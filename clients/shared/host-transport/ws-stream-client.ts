@@ -478,6 +478,11 @@ export class WsStreamClient<
   private readonly ownedSessions = new Set<StreamSession<Registry>>();
   private readonly detachAdmissionInvalidation: (() => void) | undefined;
   private readonly methodSupport = new Map<string, StreamMethodSupport>();
+  private manifestSource: {
+    readonly owner: HostInstance;
+    readonly observed: string;
+    readonly endpointUrl: string;
+  } | null = null;
   /**
    * Whether any handshake of this client's has settled. Latched on, never off:
    * a reconnect CLEARS `methodSupport` but does not restore this client's
@@ -770,13 +775,39 @@ export class WsStreamClient<
       clientIdentity: this.clientIdentity,
       capabilities: this.openCapabilities,
       onDispose: () => removeSession(),
-      onManifest: (manifest, subscribedMethod, support, handshakeHostId) =>
+      onManifest: (
+        manifest,
+        subscribedMethod,
+        support,
+        handshakeHostId,
+        owner,
+        endpointUrl,
+      ) =>
         this.applyHostManifest(
           manifest,
           subscribedMethod,
           support,
           handshakeHostId,
+          owner,
+          endpointUrl,
         ),
+      mayPreserveManifest: (owner, endpointUrl) => {
+        const source = this.manifestSource;
+        if (
+          source === null ||
+          owner !== source.owner ||
+          owner.observed !== source.observed ||
+          !this.hosts.isCurrent(owner) ||
+          endpointUrl !== source.endpointUrl
+        )
+          return false;
+        const endpoint = this.options.endpoint();
+        return (
+          endpoint !== null &&
+          endpoint.hostId === owner.hostId &&
+          endpoint.websocketUrl === endpointUrl
+        );
+      },
       onTransportReconnect: (reconnectingMethod) =>
         this.resetMethodSupport(reconnectingMethod),
       nextCredentialSocketSequence: () => ++this.openedCredentialSocketSequence,
@@ -1516,7 +1547,13 @@ export class WsStreamClient<
     subscribedMethod: string,
     subscribedMethodSupport: "supported" | "unsupported",
     handshakeHostId: string | null,
+    owner: HostInstance | null,
+    endpointUrl: string | null,
   ): void {
+    this.manifestSource =
+      owner === null || owner.observed === null || endpointUrl === null
+        ? null
+        : { owner, observed: owner.observed, endpointUrl };
     // First contact. From here on this client answers only from its own
     // evidence - see `seededMethodSupport`.
     this.hasCompletedHandshake = true;
@@ -1673,6 +1710,7 @@ export class WsStreamClient<
 
   /** `versionChanged`: the caller already moved a negotiated version, so listeners are owed a call either way. */
   private forgetHostManifest(versionChanged: boolean): void {
+    this.manifestSource = null;
     const hadMethodSupport = this.methodSupport.size > 0;
     // The manifest predictions are derived from the SAME evidence
     // `methodSupport` is, so they are re-probed on the same terms: a new
@@ -1874,7 +1912,13 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
      * `stream-method-support-registry.ts`.
      */
     hostId: string | null,
+    owner: HostInstance | null,
+    endpointUrl: string | null,
   ) => void;
+  readonly mayPreserveManifest: (
+    owner: HostInstance | null,
+    endpointUrl: string | null,
+  ) => boolean;
   readonly onTransportReconnect: (
     reconnectingMethod: keyof Registry & string,
   ) => void;
@@ -2153,6 +2197,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * from an owner no longer current makes none.
    */
   private socketOwner: HostInstance | null = null;
+  private socketEndpointUrl: string | null = null;
   /** Leaves the door's count of admitted connections, while this socket is in it. */
   private admissionRelease: DoorAdmissionRelease | null = null;
   /** The host instance this socket's invited sign-in was written to, until that open is answered or its socket ends. */
@@ -2861,6 +2906,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // The instance this dial is for, observed as the socket is committed to
     // it: an instance observed later never answered this connection.
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
+    this.socketEndpointUrl = selected.websocketUrl;
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
     this.acknowledgedHostInstanceId = undefined;
@@ -3276,6 +3322,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.config.method,
         "unsupported",
         this.openFrameHostId,
+        this.socketOwner,
+        this.socketEndpointUrl,
       );
       const terminalFrame: ClientStreamFatalErrorFrame = {
         kind: "fatalError",
@@ -3357,6 +3405,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.config.method,
       "supported",
       this.openFrameHostId,
+      this.socketOwner,
+      this.socketEndpointUrl,
     );
     // Read BEFORE `transitionTo("open")` overwrites it: a session that was
     // "reconnecting" (dropped socket, or failed dial attempts) has just proved
@@ -3757,9 +3807,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       ) {
         // Planned before the teardown drops the dialed host.
         this.planNext("owner-sign-in-next");
+        const endpointUrl = this.socketEndpointUrl;
         this.teardownSocket(1000, "owner-sign-in");
-        // The invitation changes authentication, not the host's capabilities.
-        this.redialWithSignInNow(true);
+        this.redialWithSignInNow(owner, endpointUrl);
         return;
       }
       this.declineProbe(reason);
@@ -3910,7 +3960,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       const refusedBy = this.socketOwner;
       this.planNext("sign-in-next");
       this.teardownSocket(1000, "released-host-sign-on");
-      this.redialWithSignInNow(false);
+      this.redialWithSignInNow(null, null);
       if (refusedBy !== null) this.config.releasedWayTaken?.(refusedBy);
       return;
     }
@@ -4738,8 +4788,21 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   /** Redials at once, with no timer, to hand over the sign-in this dial just planned. */
-  private redialWithSignInNow(preserveManifest: boolean): void {
+  private redialWithSignInNow(
+    owner: HostInstance | null,
+    endpointUrl: string | null,
+  ): void {
+    const preserveManifest = this.config.mayPreserveManifest(
+      owner,
+      endpointUrl,
+    );
     this.resetForReconnect(null, preserveManifest);
+    // Status listeners may change the host or endpoint before the next dial.
+    if (
+      preserveManifest &&
+      !this.config.mayPreserveManifest(owner, endpointUrl)
+    )
+      this.config.onTransportReconnect(this.config.method);
     this.connect();
   }
 
@@ -4766,6 +4829,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.presentedToken = null;
     this.openFrameHostId = null;
     this.socketOwner = null;
+    this.socketEndpointUrl = null;
     this.supportsCredentialUpdate = false;
     // Reset with its siblings. Not currently reachable - the push is gated on
     // `phase === "subscribed"`, which no redial reaches before the next
@@ -4837,6 +4901,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.presentedToken = null;
     this.openFrameHostId = null;
     this.socketOwner = null;
+    this.socketEndpointUrl = null;
     this.pendingBinaryEnvelope = null;
     if (socket === null) {
       return;

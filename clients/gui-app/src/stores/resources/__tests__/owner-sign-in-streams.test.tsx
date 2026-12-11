@@ -19,6 +19,8 @@ afterEach(cleanup);
 it("settles resource and capability-gated chat subscriptions after owner sign-in", async () => {
   const sockets: StubStreamWebSocket[] = [];
   const signedIn = new MutableBearerLease("sign-in", "user-a");
+  const hosts = createReleasedHostMemory();
+  hosts.observeInstance(mockLocalHostEntry.hostId, "instance-a");
   const client = new WsStreamClient({
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
@@ -34,7 +36,7 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
       heldTokenRefused: () => false,
       forgetHeldRefusal: () => undefined,
       mayPresentSignIn: () => true,
-      hosts: createReleasedHostMemory(),
+      hosts,
     },
     auth: null,
     clock: null,

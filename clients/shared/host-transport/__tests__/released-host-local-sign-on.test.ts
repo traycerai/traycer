@@ -628,9 +628,9 @@ describe("a late refusal of an earlier sign-in, on the real token source", () =>
 });
 
 describe("released personal host, local stream", () => {
-  it.each(["sign-out", "user switch"])(
-    "replaces seeded support with the next host acknowledgement after %s",
-    async (reason) => {
+  it.each(["same user", "another user"])(
+    "replaces seeded support when a new client for %s receives an ack",
+    async (identity) => {
       const bearer = new MutableBearerLease(HOST_TOKEN, USER_ID);
       const { factory, sockets } = makeStubSocketFactory();
       const oldClient = makeStreamClientHolding(
@@ -648,8 +648,8 @@ describe("released personal host, local stream", () => {
       expect(oldClient.getMethodSupport("host.chatRecords.subscribe")).toBe(
         "supported",
       );
-      oldClient.close(reason);
-      const nextUser = reason === "user switch" ? "another-user" : USER_ID;
+      oldClient.close("test replacement");
+      const nextUser = identity === "another user" ? "another-user" : USER_ID;
       const nextBearer = new MutableBearerLease("new-token", nextUser);
       const nextClient = makeStreamClientHolding(
         factory,
@@ -710,6 +710,7 @@ describe("released personal host, local stream", () => {
 
   it("keeps a sibling's manifest through the owner invitation and applies the next ack", async () => {
     const hosts = createReleasedHostMemory();
+    hosts.observeInstance(mockLocalHostEntry.hostId, "instance-a");
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
     let bearer: MutableBearerLease | null = new MutableBearerLease(
       HOST_TOKEN,
@@ -765,6 +766,85 @@ describe("released personal host, local stream", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it.each([
+    "before invitation",
+    "during reconnect",
+    "endpoint removed",
+    "endpoint changed",
+    "unobserved instance",
+    "session closed after change",
+  ])("forgets a manifest when its provenance changes %s", async (change) => {
+    const hosts = createReleasedHostMemory();
+    if (change !== "unobserved instance")
+      hosts.observeInstance(mockLocalHostEntry.hostId, "instance-a");
+    const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    let bearer: MutableBearerLease | null = new MutableBearerLease(
+      HOST_TOKEN,
+      USER_ID,
+    );
+    let endpoint: HostTransportEndpoint = mockLocalHostEntry;
+    const { factory, sockets } = makeStubSocketFactory();
+    const client = makeStreamClientAt({
+      factory,
+      endpoint: () => endpoint,
+      hostId: mockLocalHostEntry.hostId,
+      bearer: () => bearer,
+      userId: USER_ID,
+      releasedSignOn: {
+        signIn: () => signIn,
+        recovery: null,
+        hostTokenUnobtainable: () => true,
+        ownerSignInEligible: () => true,
+        heldTokenRefused: () => false,
+        forgetHeldRefusal: () => undefined,
+        mayPresentSignIn: () => true,
+        hosts,
+      },
+      auth: null,
+      door: recordingDoor().door,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const old = subscribe(client);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+    const open = await openFrame(sockets[0]);
+    const manifest = { ...(open.manifest as Record<string, unknown>) };
+    delete manifest["host.chatRecords.subscribe"];
+    sockets[0].fireText({ kind: "openAck", manifest, capabilities: [] });
+    await untilStatus(old.statuses, "open");
+    expect(client.getMethodSupport("host.chatRecords.subscribe")).toBe(
+      "unsupported",
+    );
+    expect(client.getMethodSchemaVersion("resources.subscribe")).not.toBeNull();
+
+    if (change === "before invitation")
+      hosts.observeInstance(mockLocalHostEntry.hostId, "instance-b");
+    if (change === "endpoint changed")
+      endpoint = {
+        ...mockLocalHostEntry,
+        websocketUrl: "ws://localhost:43210",
+      };
+    bearer = null;
+    const probe = subscribe(client);
+    probe.session.onStatusChange((status) => {
+      if (status !== "reconnecting") return;
+      if (
+        change === "during reconnect" ||
+        change === "session closed after change"
+      )
+        hosts.observeInstance(mockLocalHostEntry.hostId, "instance-b");
+      if (change === "session closed after change") probe.session.close();
+      if (change === "endpoint removed")
+        endpoint = { ...mockLocalHostEntry, websocketUrl: null };
+    });
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+    expect((await openFrame(sockets[1])).token).toBe(NO_HOST_TOKEN_PROBE);
+    sockets[1].fireText(namedRefusal("owner_sign_in"));
+    expect(client.getMethodSupport("host.chatRecords.subscribe")).toBe(
+      "unknown",
+    );
+    expect(client.getMethodSchemaVersion("resources.subscribe")).toBeNull();
   });
 
   it("redials a registering probe without declining or reporting it, then accepts the settled invitation", async () => {
