@@ -170,6 +170,11 @@ export class FakeRelayHost {
   readonly received = new ReceivedMessages();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
   private readonly hostPqKeys = generateXWingKeyPair();
+  /**
+   * True answers as a released host: NK only, whatever message 0 it is sent,
+   * dropping the socket when it cannot open it.
+   */
+  releasedResponder = false;
   /** Length of each Noise message 0 a client sent, in arrival order. */
   readonly firstMessageLengths: number[] = [];
   private readonly connections: FakeConnection[] = [];
@@ -511,7 +516,7 @@ export class FakeRelayHost {
       this.firstMessageLengths.push(data.byteLength);
       // The responder is chosen by the exact length of message 0, as the host does.
       const handshake =
-        data.byteLength === NOISE_V2_MESSAGE0_BYTES
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES && !this.releasedResponder
           ? await createResponderHandshakeV2(
               this.hostKeys,
               {
@@ -524,7 +529,13 @@ export class FakeRelayHost {
               NOISE_PROLOGUE,
             )
           : await createResponderHandshake(this.hostKeys, NOISE_PROLOGUE);
-      await handshake.readMessage(data);
+      try {
+        await handshake.readMessage(data);
+      } catch (error) {
+        if (!this.releasedResponder) throw error;
+        this.dropCurrentConnection();
+        return;
+      }
       const msg1 = await handshake.writeMessage(new Uint8Array(0));
       connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(
