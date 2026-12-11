@@ -1141,9 +1141,20 @@ function projectUnavailableAttachment(value: unknown): unknown {
   ) {
     return { type: "text", text: `${value.attrs.fileName} unavailable` };
   }
-  return Array.isArray(value.content)
-    ? { ...value, content: value.content.map(projectUnavailableAttachment) }
-    : value;
+  if (!Array.isArray(value.content)) return value;
+  const children: unknown[] = value.content;
+  return {
+    ...value,
+    content: children.flatMap((child, index) => {
+      const previous = children[index - 1];
+      return isRecord(previous) &&
+        previous.type === "externalUnavailableAttachment" &&
+        isRecord(child) &&
+        child.type === "externalUnavailableAttachment"
+        ? [{ type: "text", text: " " }, projectUnavailableAttachment(child)]
+        : [projectUnavailableAttachment(child)];
+    }),
+  };
 }
 
 function projectPreExternalMessageFrame(
