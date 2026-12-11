@@ -1,4 +1,3 @@
-import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import { createContext, useContext } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
@@ -20,13 +19,11 @@ export interface PersonalPageContextValue {
   /** The window's host and the client that reaches it. */
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
-  /** This page's convergence notices and "needs you" rows. */
+  /** This page's convergence notices. */
   readonly notices: readonly EnvironmentNotice[];
-  readonly review: readonly ReviewHeldEntry[];
 }
 
 export const NO_NOTICES: readonly EnvironmentNotice[] = [];
-export const NO_REVIEW: readonly ReviewHeldEntry[] = [];
 
 export const PersonalPageContext =
   createContext<PersonalPageContextValue | null>(null);

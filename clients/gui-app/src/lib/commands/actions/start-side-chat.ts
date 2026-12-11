@@ -32,7 +32,7 @@ import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
-  registerFirstMessageHandoff,
+  registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 
@@ -126,7 +126,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     chatId,
   };
   if (hasMessage) {
-    const saved = registerFirstMessageHandoff({
+    const saved = registerInitialChatHandoff({
       ...scope,
       chatId,
       content: args.content,

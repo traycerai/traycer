@@ -9,7 +9,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
-import { HeldItemsLine } from "@/components/settings/secrets/held-items-line";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -132,9 +131,6 @@ export function SecretsPage(props: {
   const personal = pick.kind === "personal" || source.kind === "host";
   return (
     <section className="flex flex-col gap-3" data-testid="secrets-page">
-      {source.kind === "host" ? (
-        <HeldItemsLine client={props.client} hostId={props.hostId} />
-      ) : null}
       {read.failed ? (
         <div
           role="status"

@@ -18,7 +18,6 @@ import {
   ManualSendsClock,
   UndeliveredSendsTestMain,
 } from "@/lib/persist/__tests__/undelivered-sends-test-main";
-import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { openModalWindow } from "./new-conversation-modal-desktop-window";
 
 const USER = "user-1";
@@ -57,7 +56,6 @@ it("keeps a refused modal Send, then retires its owning host's draft on delivery
     folder: main.directory,
     clock,
     fs,
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   handoffs = sends;
   const messenger = new MockHostMessenger({

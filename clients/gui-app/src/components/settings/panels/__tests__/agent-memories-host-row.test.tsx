@@ -6,8 +6,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
 }));
+// The save scope's own binding read asks the computer's `environment.status`
+// first. That status is reported unsupported here, so the observer's reads are
+// the only status requests this suite counts; a test that renders the Personal
+// revision turns it on.
+const statusSupport = vi.hoisted(() => ({ on: false }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSupport: () => true,
+  useHostMethodSupport: (_hostId: string | null, method: string) =>
+    method !== "environment.status" || statusSupport.on,
 }));
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-local",
@@ -153,6 +159,11 @@ function handlers(): MockHandlerMap<HostRpcRegistry> {
     "config.agentMemories.set": (request) => script.set(request),
     "environment.status": () =>
       script.status ? script.status() : nextOf(script.statuses),
+    // The computer answers no binding, so the save scope has nothing to
+    // follow and every save goes to the computer, as the app sees it.
+    "environment.host.read": () => {
+      throw new Error("no binding");
+    },
   };
 }
 
@@ -203,6 +214,7 @@ async function flipOn(): Promise<void> {
 }
 
 beforeEach(() => {
+  statusSupport.on = false;
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(toast, "error");
   vi.spyOn(toast, "info");
@@ -273,6 +285,7 @@ describe("Memories ▸ the host row's write", () => {
           gcTime: 300_000,
         },
       });
+      statusSupport.on = true;
       render(
         <>
           <PersonalRevision />
@@ -385,6 +398,7 @@ describe("Memories ▸ the host row's write", () => {
         gcTime: 300_000,
       },
     });
+    statusSupport.on = true;
     render(
       <>
         <PersonalRevision />

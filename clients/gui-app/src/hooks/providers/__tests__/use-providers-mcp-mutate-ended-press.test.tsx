@@ -59,11 +59,7 @@ function deferred<T>() {
   return Promise.withResolvers<T>();
 }
 
-const NOTHING_TO_FOLLOW: PendingSettingsSave = {
-  kind: "send",
-  answered: () => undefined,
-  failed: () => undefined,
-};
+const NOTHING_TO_FOLLOW: PendingSettingsSave = { kind: "send" };
 
 async function mountHarness(): Promise<Harness> {
   const signIn = await createRealSignInBinding();

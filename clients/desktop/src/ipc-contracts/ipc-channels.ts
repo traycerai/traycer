@@ -238,12 +238,6 @@ export const RunnerHostInvoke = {
   authSessionAcknowledgeAccountRetirements:
     "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
-  accountCachesLease: "runnerHost:accountCaches:lease",
-  accountCachesRelease: "runnerHost:accountCaches:release",
-  accountCachesRetiredBuckets: "runnerHost:accountCaches:retiredBuckets",
-  accountCachesReadIdentity: "runnerHost:accountCaches:readIdentity",
-  accountCachesIdentityFence: "runnerHost:accountCaches:identityFence",
-  accountCachesWriteIdentity: "runnerHost:accountCaches:writeIdentity",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
   supportSnapshotGet: "runnerHost:support:snapshot:get",
@@ -613,10 +607,6 @@ export const RunnerHostEvent = {
   authPresentation: "runnerHost:event:windows:authPresentation",
   /** Main accepted retirement and names the account's renderer-local buckets. */
   authAccountRetired: "runnerHost:event:windows:authAccountRetired",
-  /** Main ended one of this window's account cache leases. */
-  accountCachesRevoked: "runnerHost:event:accountCaches:revoked",
-  /** What main may grant or retire for account caches changed. */
-  accountCachesChanged: "runnerHost:event:accountCaches:changed",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *

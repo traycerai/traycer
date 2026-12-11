@@ -45,7 +45,6 @@ import {
   ManualSendsClock,
   UndeliveredSendsTestMain,
 } from "./undelivered-sends-test-main";
-import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -817,14 +816,13 @@ function registerResumedOpenings(
           folder: under.directory,
           clock,
           fs: new FaultyLandingSendsFs(),
-          staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
         });
       const sends = await attachHandoffs(main, ledger.clock);
       const undelivered = await import("@/lib/persist/undelivered-sends-port");
       undelivered.installDesktopUndeliveredSends(sends.bridgeFor("w1"));
-      const { registerFirstMessageHandoff } =
+      const { registerInitialChatHandoff } =
         await import("@/stores/epics/initial-chat-handoff-store");
-      expect(registerFirstMessageHandoff(handoff)).toBe(true);
+      expect(registerInitialChatHandoff(handoff)).toBe(true);
       const hostDraftId = "mirrored-modal-opening";
       const deliveries =
         surface === "modal"
