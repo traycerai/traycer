@@ -169,7 +169,10 @@ function persistPqKey(
     if (pqPinAttempts.get(identity) === attempt) pqPinAttempts.delete(identity);
   };
   const active = (): boolean =>
-    !attempt.cancelled && installed === pinning && attempt.isCurrent();
+    !attempt.cancelled &&
+    installed === pinning &&
+    attempt.isCurrent() &&
+    !conflictingPqKeys.has(identity);
   const schedule = (): void => {
     attempt.timer = setTimeout(() => {
       attempt.timer = null;
@@ -794,6 +797,8 @@ export async function applyHostKeyPinsGuarded(
       continue;
     }
     holdPqKey(host.hostId, host.publicKey, held);
+    // A `held` listener may have fenced the host: no K of it is persisted.
+    if (conflictingPqKeys.has(identity)) continue;
     if (pinning !== null && durable === null) {
       persistPqKey(pinning, host.hostId, host.publicKey, held, isCurrent);
     }
