@@ -629,7 +629,9 @@ export function createRemoteHostTransport<
             kind: "withheld",
             detail: "host identity unavailable",
           });
-          if (!readCompleted || !stillAsked()) return withhold();
+          // Asked whatever the read's outcome: a session superseded while its
+          // first stored-K read stalls ends at this refusal too.
+          if (!stillAsked() || !readCompleted) return withhold();
           if (options.beforeGrant !== undefined) {
             const allowed = await options
               .beforeGrant(stillAsked)
