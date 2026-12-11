@@ -177,6 +177,7 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { isProjectingDraftRecord } from "@/lib/persist/preference-storage";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
@@ -301,6 +302,7 @@ import {
   createEmptyNewConversationContent,
   NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
+  type NewConversationModalDraftPatch,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -395,6 +397,133 @@ async function confirmCreateAttachmentHashes(input: {
     onProgress: null,
   });
   return confirmed.byHash;
+}
+
+type PendingHostDraftProjection = {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly bodyChanged: boolean;
+  readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
+  readonly resetHistory: boolean;
+};
+
+function sameDraftSelection(
+  left: NewConversationModalDraftPatch["selection"] | undefined,
+  right: NewConversationModalDraftPatch["selection"],
+): boolean {
+  return left?.from === right?.from && left?.to === right?.to;
+}
+
+type HostSelectionIntent = {
+  readonly selectionNeedsProjection: boolean;
+  readonly independentSelectionNeedsProjection: boolean;
+};
+
+/** Carry selection work across a draft identity change. */
+function carriedHostSelection(
+  before: NewConversationModalDraftPatch | undefined,
+  pending: PendingHostDraftProjection | null,
+  identityChanged: boolean,
+): HostSelectionIntent {
+  const firstIdentity = before === undefined || before.draftId === null;
+  return {
+    selectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity ||
+        pending?.bodyChanged === true ||
+        pending?.selectionChanged === true),
+    independentSelectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity || pending?.independentSelectionChanged === true),
+  };
+}
+
+/** Merge a host selection change with work that has not reached the editor. */
+function mergedHostSelection(
+  before: NewConversationModalDraftPatch["selection"] | undefined,
+  after: NewConversationModalDraftPatch["selection"],
+  options: HostSelectionIntent & {
+    readonly pending: PendingHostDraftProjection | null;
+  },
+): {
+  readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
+} {
+  const selectionDiffers = !sameDraftSelection(before, after);
+  return {
+    selectionChanged:
+      options.selectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.selectionChanged === true,
+    independentSelectionChanged:
+      options.independentSelectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.independentSelectionChanged === true,
+  };
+}
+
+/** Keep a pending host body through metadata edits, but not a local body edit. */
+function pendingAfterLocalDraftChange(
+  pending: PendingHostDraftProjection | null,
+  before: NewConversationModalDraftPatch,
+  after: NewConversationModalDraftPatch,
+): PendingHostDraftProjection | null {
+  if (pending === null || before.generation === after.generation)
+    return pending;
+  if (before.content !== after.content) return null;
+  return { ...pending, revision: after.revision };
+}
+
+function isAcceptedHostDraftTransition(
+  before: NewConversationModalDraftPatch | undefined,
+  after: NewConversationModalDraftPatch,
+): after is NewConversationModalDraftPatch & {
+  readonly draftId: string;
+  readonly content: JsonContent;
+} {
+  return (
+    after.draftId !== null &&
+    after.content !== null &&
+    after.generation === (before?.generation ?? 0) &&
+    after.generation <= after.syncedGeneration &&
+    (after.draftId !== before?.draftId || after.revision !== before.revision)
+  );
+}
+
+function acceptedHostDraftProjection(
+  before: NewConversationModalDraftPatch | undefined,
+  after: NewConversationModalDraftPatch,
+  fallbackContent: () => JsonContent,
+  options: HostSelectionIntent & {
+    readonly pending: PendingHostDraftProjection | null;
+    readonly identityChanged: boolean;
+  },
+): PendingHostDraftProjection | null {
+  if (!isAcceptedHostDraftTransition(before, after)) return null;
+  const { pending, identityChanged } = options;
+  const previousContent =
+    before?.draftId !== after.draftId
+      ? fallbackContent()
+      : (before.content ?? fallbackContent());
+  const bodyChanged =
+    !sameDraftHostContent(previousContent, after.content) ||
+    pending?.bodyChanged === true;
+  const { selectionChanged, independentSelectionChanged } = mergedHostSelection(
+    before?.selection,
+    after.selection,
+    options,
+  );
+  const resetHistory = identityChanged || pending?.resetHistory === true;
+  if (!bodyChanged && !selectionChanged && !resetHistory) return null;
+  return {
+    draftId: after.draftId,
+    revision: after.revision,
+    bodyChanged,
+    selectionChanged,
+    independentSelectionChanged,
+    resetHistory,
+  };
 }
 
 function captureReadyForPress<T>(
@@ -1652,11 +1781,13 @@ function ComputerNewConversationModalBody(
     };
   });
   const projectedDraftChanged = useRef(false);
+  const hostDraftChanged = useRef<PendingHostDraftProjection | null>(null);
   const syncProjectedDraft = useCallback(() => {
     const editor = editorRef.current;
     if (!projectedDraftChanged.current || editor === null || !editor.isReady())
       return;
     projectedDraftChanged.current = false;
+    hostDraftChanged.current = null;
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
     editor.resetContent(
@@ -1664,29 +1795,94 @@ function ComputerNewConversationModalBody(
       patch?.selection ?? null,
     );
   }, [epicId, seed.content]);
+  const syncHostDraft = useCallback(() => {
+    const editor = editorRef.current;
+    const pending = hostDraftChanged.current;
+    if (pending === null || editor === null || !editor.isReady()) return;
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (
+      patch?.draftId !== pending.draftId ||
+      patch.content === null ||
+      patch.revision !== pending.revision
+    ) {
+      hostDraftChanged.current = null;
+      return;
+    }
+    if (
+      editor.projectHostDraft(
+        patch.content,
+        patch.selection,
+        pending.bodyChanged,
+        {
+          resetHistory: pending.resetHistory,
+          applySelection: pending.selectionChanged,
+          applySelectionIfEquivalent: pending.independentSelectionChanged,
+        },
+      ) &&
+      hostDraftChanged.current === pending
+    )
+      hostDraftChanged.current = null;
+  }, [epicId]);
   const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
+  const syncAcceptedHostDraft = useEffectEvent(syncHostDraft);
   useLayoutEffect(
     () =>
       useNewConversationModalStore.subscribe((state, previous) => {
         const before = previous.draftPatchesByEpicId[epicId];
         const after = state.draftPatchesByEpicId[epicId];
-        if (
-          !isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY) ||
-          before === after
-        )
+        if (before === after) return;
+        if (isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY)) {
+          projectedDraftChanged.current = true;
+          syncRetiredDraft();
           return;
-        projectedDraftChanged.current = true;
-        syncRetiredDraft();
+        }
+        const identityChanged = before?.draftId !== after?.draftId;
+        const selectionIntent = carriedHostSelection(
+          before,
+          hostDraftChanged.current,
+          identityChanged,
+        );
+        if (identityChanged) hostDraftChanged.current = null;
+        if (after === undefined) return;
+        if (before !== undefined)
+          hostDraftChanged.current = pendingAfterLocalDraftChange(
+            hostDraftChanged.current,
+            before,
+            after,
+          );
+        const projection = acceptedHostDraftProjection(
+          before,
+          after,
+          () =>
+            before?.draftId !== after.draftId
+              ? (editorRef.current?.getJSON() ?? initialContent)
+              : initialContent,
+          {
+            pending: hostDraftChanged.current,
+            ...selectionIntent,
+            identityChanged,
+          },
+        );
+        if (projection === null) return;
+        hostDraftChanged.current = projection;
+        syncAcceptedHostDraft();
       }),
-    [epicId],
+    [epicId, initialContent],
   );
   // A clear applied while the editor was being created removed the draft it
   // was created from: it starts afresh before its pending images are read.
   const handleEditorReady = useCallback(() => {
     catchUpOnClear();
     syncProjectedDraft();
+    syncHostDraft();
     reingestPendingImages();
-  }, [catchUpOnClear, reingestPendingImages, syncProjectedDraft]);
+  }, [
+    catchUpOnClear,
+    reingestPendingImages,
+    syncHostDraft,
+    syncProjectedDraft,
+  ]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,

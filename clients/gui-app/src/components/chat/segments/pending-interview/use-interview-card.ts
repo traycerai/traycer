@@ -359,6 +359,9 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
       Math.max(safeIndex + direction, 0),
       Math.max(total - 1, 0),
     );
+    // At the first or last question the page does not move: writing the
+    // unchanged draft would make it outrank the host's later delete.
+    if (nextIndex === safeIndex) return;
     setStep(direction);
     // The index is canonical: persist it so the subscription moves this view
     // (and any duplicate view) to the new page.
