@@ -29,6 +29,7 @@ import {
 import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentIsSuspended,
+  stagedWorktreeIntentRevision,
   useWorktreeIntentStagingStore,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -40,6 +41,11 @@ export interface LandingWorkspaceContext {
     Record<string, WorkspaceFolderInfo>
   >;
   readonly worktreeIntent: WorktreeIntent | null;
+  /** Release only the pick this launch captured, if no later edit replaced it. */
+  readonly stagedPick: {
+    readonly key: WorktreeStagingKey;
+    readonly revision: number;
+  } | null;
   /** Whether every folder's cached summary has resolved on `hostId`. */
   readonly folderSummariesSettled: boolean;
   readonly worktreeIntentSuspended: boolean;
@@ -70,6 +76,13 @@ export function readLandingWorkspaceContext(
     draftId: exactDraftId,
   };
   const stagedWorktreeIntent = readStagedWorktreeIntent(landingStagingKey);
+  const stagedPick =
+    stagedWorktreeIntent === null
+      ? null
+      : {
+          key: landingStagingKey,
+          revision: stagedWorktreeIntentRevision(landingStagingKey),
+        };
   const worktreeIntentSuspended =
     stagedWorktreeIntentIsSuspended(landingStagingKey);
   if (activeDraft !== null) {
@@ -91,6 +104,7 @@ export function readLandingWorkspaceContext(
         activeDraft.workspace,
       ),
       worktreeIntentSuspended,
+      stagedPick,
       draftId: exactDraftId,
       hostId,
     };
@@ -120,6 +134,7 @@ export function readLandingWorkspaceContext(
       globalWorkspace,
     ),
     worktreeIntentSuspended,
+    stagedPick,
     draftId: null,
     hostId,
   };
