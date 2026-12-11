@@ -147,3 +147,132 @@ describe("layout editor lease: release", () => {
     });
   });
 });
+
+// The watcher is mounted for the window's whole life. Its poll exists to see
+// another window's lease lapse by expiry, which emits no storage event, so it
+// runs only while such a lease is held. A lease written into localStorage
+// without a `storage` event stands for what only a poll could notice.
+describe("layout editor lease: the watcher's poll", () => {
+  function writeOtherWindowLease(
+    lease: typeof import("@/lib/layout/editor-lease"),
+    expiresAt: number,
+  ): void {
+    localStorage.setItem(
+      lease.LAYOUT_EDITOR_LEASE_KEY,
+      JSON.stringify({ token: "other-window", expiresAt }),
+    );
+  }
+
+  function deliverStorageEvent(
+    lease: typeof import("@/lib/layout/editor-lease"),
+  ): void {
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: lease.LAYOUT_EDITOR_LEASE_KEY }),
+    );
+  }
+
+  it("polls for nothing while no lease exists anywhere", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    const onLost = vi.fn();
+    const stop = lease.watchLayoutEditorLease(onLost);
+
+    vi.advanceTimersByTime(10_000);
+    // Another window's lease with no storage event: only a poll would see it.
+    writeOtherWindowLease(lease, 100_000);
+    vi.advanceTimersByTime(10_000);
+
+    expect(store.getState().lockedBy).toBe("none");
+    expect(onLost).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("frees another window's lease within one heartbeat of its expiry, then stops polling", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    writeOtherWindowLease(lease, 5_000);
+    const stop = lease.watchLayoutEditorLease(vi.fn());
+    expect(store.getState().lockedBy).toBe("other-window");
+
+    vi.advanceTimersByTime(4_999);
+    expect(store.getState().lockedBy).toBe("other-window");
+    vi.advanceTimersByTime(2_001);
+    expect(store.getState().lockedBy).toBe("none");
+
+    // The poll is gone: a later lease with no storage event goes unseen.
+    writeOtherWindowLease(lease, 100_000);
+    vi.advanceTimersByTime(10_000);
+    expect(store.getState().lockedBy).toBe("none");
+    stop();
+  });
+
+  it("starts polling for a lease another window writes, and notices its expiry without another event", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    const stop = lease.watchLayoutEditorLease(vi.fn());
+    expect(store.getState().lockedBy).toBe("none");
+
+    writeOtherWindowLease(lease, 5_000);
+    deliverStorageEvent(lease);
+    expect(store.getState().lockedBy).toBe("other-window");
+
+    vi.advanceTimersByTime(7_000);
+    expect(store.getState().lockedBy).toBe("none");
+    stop();
+  });
+
+  it("arms no watcher poll for a lease this window holds, and its heartbeat keeps renewing it", async () => {
+    const { lease } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    const stop = lease.watchLayoutEditorLease(vi.fn());
+    expect(lease.acquireLayoutEditorLease()).toBe(true);
+    lease.startLayoutEditorHeartbeat(vi.fn());
+
+    vi.advanceTimersByTime(20_000);
+
+    // Only the heartbeat is running, and it has kept the lease alive.
+    expect(vi.getTimerCount()).toBe(1);
+    expect(lease.readLayoutEditorLease()).toEqual({
+      token: "me",
+      expiresAt: 26_000,
+    });
+    stop();
+    lease.releaseLayoutEditorLease();
+  });
+
+  it("reports the lease lost when another window's arrives by storage event with a session open", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    store.getState().beginSession({
+      entry: "pointer",
+      source: "direct_ui",
+      startedAt: 0,
+      origin: { kind: "tab" },
+    });
+    const onLost = vi.fn();
+    const stop = lease.watchLayoutEditorLease(onLost);
+    expect(onLost).not.toHaveBeenCalled();
+
+    writeOtherWindowLease(lease, 100_000);
+    deliverStorageEvent(lease);
+
+    expect(onLost).toHaveBeenCalledOnce();
+    stop();
+    store.getState().endSession();
+  });
+
+  it("clears an armed poll on dispose", async () => {
+    const { lease, store } = await freshLease();
+    lease.initializeLayoutEditorWindow("me");
+    writeOtherWindowLease(lease, 5_000);
+    const stop = lease.watchLayoutEditorLease(vi.fn());
+    expect(store.getState().lockedBy).toBe("other-window");
+
+    stop();
+    vi.advanceTimersByTime(10_000);
+
+    // A poll left running would have freed the expired lease.
+    expect(store.getState().lockedBy).toBe("other-window");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
