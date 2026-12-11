@@ -727,12 +727,11 @@ describe("Variables and shells service variables", () => {
     fireEvent.blur(name);
     await putStarted;
     expect(puts).toHaveLength(1);
-    await waitFor(() =>
-      expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
-        "value",
-        "NEXT_ENV",
-      ),
-    );
+    await waitFor(() => {
+      const heldName = screen.getByLabelText("Name for NODE_ENV");
+      expect(heldName).toHaveProperty("value", "NEXT_ENV");
+      expect(heldName).toHaveProperty("disabled", false);
+    });
 
     const heldName = screen.getByLabelText("Name for NODE_ENV");
     fireEvent.change(heldName, { target: { value: "NODE_ENV" } });
