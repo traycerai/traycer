@@ -24,6 +24,21 @@ const IMAGE_INPUT_MODALITIES = new Set([
   "visual",
 ]);
 
+export function chatRunSettingsSeedKey(
+  settingsSeed: ChatRunSettings | null,
+): string {
+  if (settingsSeed === null) return "default";
+  return [
+    settingsSeed.harnessId,
+    settingsSeed.model,
+    settingsSeed.permissionMode,
+    settingsSeed.reasoningEffort ?? "",
+    settingsSeed.serviceTier ?? "",
+    settingsSeed.profileId ?? "",
+    settingsSeed.ultracode ? "true" : "false",
+  ].join("\u0000");
+}
+
 export function buildChatRunSettings(input: {
   selection: HarnessModelSelection;
   permission: PermissionMode;

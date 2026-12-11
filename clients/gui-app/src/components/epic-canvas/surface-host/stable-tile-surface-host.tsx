@@ -45,6 +45,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  use,
+  memo,
   Suspense,
   type PointerEvent,
   type ReactNode,
@@ -52,18 +54,31 @@ import {
 import { cn } from "@/lib/utils";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
-import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneFocusProbeContext,
+  PanePortalContainerContext,
+  PaneSurfaceActivityContext,
+  runPresentationLossBlur,
+} from "@/components/epic-tabs/pane-visibility-context";
+import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
+import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import {
   getTileSurfaceMembership,
   subscribeTileSurfaceMembership,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
   getTileSurfaceEnvironment,
+  hasLiveTileEnvironment,
   isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
   subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
+  type TileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
   registerTileSurfaceGeometryHost,
@@ -93,6 +108,7 @@ export interface StableTileSurfaceHostProps {
 export function StableTileSurfaceHost(
   props: StableTileSurfaceHostProps,
 ): ReactNode {
+  const restored = use(SelectedRestoredChatDraftContext);
   const memberInstanceIds = useSyncExternalStore(
     subscribeTileSurfaceMembership,
     getTileSurfaceMembership,
@@ -149,6 +165,9 @@ export function StableTileSurfaceHost(
           key={instanceId}
           instanceId={instanceId}
           renderBody={props.renderRecordBody}
+          restored={
+            restored?.tile.tileInstanceId === instanceId ? restored : null
+          }
         />
       ))}
     </div>
@@ -178,9 +197,10 @@ function sameTileSurfaceRect(
   );
 }
 
-function TileSurfaceRecord(props: {
+const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
+  readonly restored: BoundRestoredChatDraft | null;
 }): ReactNode {
   const { instanceId } = props;
   const subscribe = useCallback(
@@ -220,6 +240,11 @@ function TileSurfaceRecord(props: {
     return applied !== null && isUsableTileSurfaceRect(applied);
   }, []);
   const [canMountBody, setCanMountBody] = useState(false);
+  const { binding: restored, ownsDock } = useRecordRestoredDraft(
+    props.restored,
+    environment,
+    canMountBody,
+  );
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const visible = isTileSurfacePresented(environment);
 
@@ -291,10 +316,17 @@ function TileSurfaceRecord(props: {
       ref={elementRef}
       aria-hidden={!visible}
       inert={
-        !visible || (environment?.presentation.readOnly === true && !composing)
+        !visible ||
+        (restored === null &&
+          environment?.presentation.readOnly === true &&
+          !composing)
       }
       className={cn(
-        "pointer-events-auto absolute left-0 top-0 overflow-hidden",
+        "absolute left-0 top-0 overflow-hidden",
+        ownsDock && "[anchor-scope:--restored-chat-pane]",
+        hasLiveTileEnvironment(environment)
+          ? "pointer-events-auto"
+          : "pointer-events-none",
         // `visibility: hidden` can leave independently composited descendant
         // layers painted for several frames in Electron. Opacity makes the
         // retained record an atomic invisible compositor group while keeping
@@ -318,24 +350,96 @@ function TileSurfaceRecord(props: {
           }
         : {})}
     >
-      {environment !== null && canMountBody ? (
-        // The boundary sits OUTSIDE Suspense so a throw from a lazily loaded
-        // body module is caught here too. Its reset key is the slot's anchor
-        // element - the one field that changes exactly when the record is
-        // re-hosted in a different slot (transfer) - and deliberately NOT the
-        // environment object: the slot republishes a fresh environment on
-        // every presentation change (tab select, pane focus), which would turn
-        // a deterministic crash into a fresh throw and Sentry capture per
-        // focus toggle. Same-slot recovery is the user's Retry.
-        <HostedTileBodyBoundary
+      {canMountBody && environment !== null ? (
+        <HostedTileRecordBody
           instanceId={instanceId}
-          resetKey={environment.services.geometryAnchorElement}
-        >
-          <ConcealmentKeepsBoxContext value={appliedRectHasArea}>
-            <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
-          </ConcealmentKeepsBoxContext>
-        </HostedTileBodyBoundary>
+          environment={environment}
+          restored={restored}
+          ownsDock={ownsDock}
+          composing={composing}
+          appliedRectHasArea={appliedRectHasArea}
+          renderBody={props.renderBody}
+        />
       ) : null}
     </div>
+  );
+});
+
+function useRecordRestoredDraft(
+  candidate: BoundRestoredChatDraft | null,
+  environment: TileSurfaceEnvironment,
+  bodyMounted: boolean,
+) {
+  const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
+  if (owned === null && !bodyMounted && candidate?.mayEdit() === true) {
+    setOwned(candidate);
+  }
+  const binding =
+    owned !== null &&
+    environment !== null &&
+    owned.canRetain() &&
+    environment.identity.contentId === owned.tile.chatId &&
+    environment.identity.hostId === owned.hostId &&
+    environment.placement.epicId === owned.tile.epicId &&
+    environment.placement.viewTabId === owned.tile.viewTabId
+      ? owned
+      : null;
+  return { binding, ownsDock: owned !== null };
+}
+
+function HostedTileRecordBody(props: {
+  readonly instanceId: string;
+  readonly environment: NonNullable<TileSurfaceEnvironment>;
+  readonly restored: BoundRestoredChatDraft | null;
+  readonly ownsDock: boolean;
+  readonly composing: boolean;
+  readonly appliedRectHasArea: () => boolean;
+  readonly renderBody: StableTileSurfaceHostProps["renderRecordBody"];
+}): ReactNode {
+  const { environment, restored, instanceId } = props;
+  // Catch failures in lazy bodies and reset only when their anchor changes.
+  const body = hasLiveTileEnvironment(environment) ? (
+    <HostedTileBodyBoundary
+      instanceId={instanceId}
+      resetKey={environment.services.geometryAnchorElement}
+    >
+      <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
+        <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
+      </ConcealmentKeepsBoxContext>
+    </HostedTileBodyBoundary>
+  ) : null;
+  // The record chose its placement before the live body mounted. Keep that
+  // body's tree position even when the restored draft loses its binding.
+  if (!props.ownsDock) return body;
+  const visible = isTileSurfacePresented(environment);
+  const readOnly = environment.presentation.readOnly === true;
+  const inert = readOnly && !props.composing;
+  const focused =
+    visible &&
+    environment.presentation.topLevelFocused &&
+    environment.canvasActivity.canvasPaneActive;
+  return (
+    <PaneSurfaceActivityContext value={{ visible, focused }}>
+      <PaneFocusProbeContext value={environment.services.isPaneFocusedNow}>
+        <PanePortalContainerContext
+          value={environment.services.panePortalContainer}
+        >
+          <PaneActivationFocusIntentContext
+            value={environment.paneActivation.focusIntent}
+          >
+            <RestoredChatComposerOwner
+              binding={restored}
+              showPending={focused}
+              liveReadOnly={readOnly}
+              composing={props.composing}
+            >
+              <div className="relative h-full min-h-0" inert={inert}>
+                {body}
+              </div>
+            </RestoredChatComposerOwner>
+          </PaneActivationFocusIntentContext>
+        </PanePortalContainerContext>
+      </PaneFocusProbeContext>
+    </PaneSurfaceActivityContext>
   );
 }

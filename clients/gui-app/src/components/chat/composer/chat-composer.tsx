@@ -33,6 +33,12 @@ import {
 import { useStore } from "zustand";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import {
+  appliedClearCount,
+  currentDesktopClearRevision,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   GuiHarnessId,
@@ -77,7 +83,10 @@ import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
-import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import {
+  chatRunSettingsSeedKey,
+  selectedModelRejectsImageAttachments,
+} from "@/lib/composer/chat-run-settings";
 import {
   authoritativeOrFallbackSeedSource,
   type ComposerSeedSource,
@@ -129,6 +138,7 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
@@ -193,7 +203,7 @@ const SETTINGS_RESTART_REASONS = ["settings"] as const;
 // handlers imports them from one place.
 export type { ChatComposerSideChatInput };
 
-interface ChatComposerProps {
+export interface ChatComposerProps {
   readonly taskId: string;
   /**
    * When true, this composer is the tile currently active inside
@@ -225,6 +235,7 @@ interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  readonly restoredDraft?: RestoredChatDraft | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -453,6 +464,68 @@ function useAgentRunGate(input: {
   };
 }
 
+function useChatComposerProviderGates(input: {
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+  readonly selectedModel: ModelOption | null;
+  readonly workingDirectory: string | null;
+  readonly focused: boolean;
+  readonly settingsPending: boolean;
+  readonly seedKind: ComposerSeedSource["kind"];
+  readonly restingSandbox: RestingChatSandbox | null;
+  readonly remedies: SandboxAgentRemedies;
+}) {
+  const { hostId, harnessId, profileId, settingsPending, restingSandbox } =
+    input;
+  // During a restore the toolbar can still contain account defaults. Those
+  // defaults must not select a provider notice or start a provider read.
+  const active = input.focused && !settingsPending;
+  const client = settingsPending ? null : input.hostClient;
+  const reauthGate = useProviderReauthGate(
+    harnessId,
+    profileId,
+    active && restingSandbox === null,
+    input.seedKind,
+  );
+  const eligibility = useProfileEligibilityGate(
+    client,
+    harnessId,
+    profileId,
+    active,
+  );
+  const agentRunGate = useAgentRunGate({
+    hostClient: client,
+    hostId,
+    harnessId: settingsPending ? null : harnessId,
+    focused: active,
+    restingSandbox,
+    remedies: input.remedies,
+  });
+  // The switch prompt only advises about a limit on the selected model.
+  const rateLimitPrompt = useProfileRateLimitSwitchPrompt({
+    harnessId,
+    profileId,
+    selectedModel: input.selectedModel,
+    workingDirectory: input.workingDirectory,
+    active,
+    hostId,
+    client,
+  });
+  // Keep the providers list current when a turn reports a changed limit.
+  const refresh = focusedProviderRefreshInputs(active, harnessId, hostId);
+  useRefreshProvidersListOnTurn(refresh.harnessId, refresh.hostId);
+  return {
+    reauthGate,
+    profileEligibility: settingsPending
+      ? { ...eligibility, disabled: false }
+      : eligibility,
+    agentRunGate,
+    rateLimitPrompt,
+  };
+}
+
 /**
  * The sandbox agent gate's refusal, standing above the composer while it
  * holds, with the configuration's Providers: the disabled Send's hint
@@ -494,6 +567,7 @@ type ChatComposerToolbarInput = Pick<
   readonly hostId: string | null;
   readonly focused: boolean;
   readonly resting: boolean;
+  readonly settingsPending: boolean;
 };
 
 function prestartCatalogReady(
@@ -522,11 +596,14 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   readonly toolbarStore: ComposerToolbarStore;
   readonly defaultAccountReady: boolean;
   readonly prestartReady: boolean;
+  readonly settingsPending: boolean;
 } {
+  const hostClient = input.settingsPending ? null : input.hostClient;
+  const focused = input.focused && !input.settingsPending;
   const seedSource = authoritativeOrFallbackSeedSource(
     input.settingsSeed,
     input.fallbackSettingsSeed,
-    input.hostClient,
+    hostClient,
   );
   const settingsWriteSupported = useUltracodeCarrierSupported(
     input.hostId,
@@ -551,11 +628,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     [onSettingsChange],
   );
   const toolbarStore = useComposerToolbarStore(
-    input.focused ? "chat-tile" : null,
+    focused ? "chat-tile" : null,
     seedSource,
     onSettingsChange === null ? null : handleSettingsChange,
     {
-      hostClient: input.hostClient,
+      hostClient,
       hostId: input.hostId,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
@@ -568,8 +645,8 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   );
   const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
-    input.focused && input.defaultsSignedOutAccount === true,
-    input.hostClient,
+    focused && input.defaultsSignedOutAccount === true,
+    hostClient,
     input.hostId,
   );
   const confirmedSelection = useStore(toolbarStore, (state) =>
@@ -578,6 +655,19 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       : null,
   );
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
+  // A newly confirmed seed is applied in a layout effect. Suppress notices
+  // from the previous selection even during that first live render.
+  const expectedSeedKey = chatRunSettingsSeedKey(
+    seedSource.kind === "none" ? null : seedSource.settings,
+  );
+  const [waitingForRestoredSeed, setWaitingForRestoredSeed] = useState(
+    input.settingsPending,
+  );
+  const settingsPending =
+    input.settingsPending ||
+    (waitingForRestoredSeed && seedKey !== expectedSeedKey);
+  if (waitingForRestoredSeed !== settingsPending)
+    setWaitingForRestoredSeed(settingsPending);
   const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
@@ -614,6 +704,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     defaultAccountReady,
     prestartReady: defaultAccountReady && defaultCatalogReady,
+    settingsPending,
   };
 }
 
@@ -646,6 +737,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isActive,
     sendDisabled,
     sendDisabledHint,
+    restoredDraft,
     mentionRoots,
     runWorkingDirectory,
     fallbackToGlobalMentionRoots,
@@ -700,6 +792,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
+      // The editor's own attachment settlement keeps a pending insertion in
+      // that editor. Its normal unmounted fallback would write a shared row.
+      if (restoredDraft !== undefined) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -707,7 +802,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         .getState()
         .setSnapshot(draftAddress, next, draft.selection);
     },
-    [draftAddress],
+    [draftAddress, restoredDraft],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -747,6 +842,20 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const workspaceBlocked = !workspaceComposerCanStart(workspaceAvailability);
 
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const [pendingImages, setPendingImages] = useState<{
+    readonly clearCount: number;
+    readonly content: JsonContent;
+  } | null>(null);
+  const pendingEdit = useRef<{
+    readonly clearCount: number;
+    readonly clearRevision: number;
+    readonly draftGeneration: number;
+    selection: { from: number; to: number };
+  } | null>(null);
+  const hasPendingEdit = useCallback(
+    () => restoredDraft !== undefined && pendingEdit.current !== null,
+    [restoredDraft],
+  );
   const epicImagePresence = useEpicAttachmentBytesPresence();
   const hasPastedImageBytes = useCallback(
     (hash: string) => {
@@ -798,8 +907,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
   const chatTitle = useMaybeEpicStore(selectChatTitle, null);
   const epicTitle = useRegisteredEpicTitle(currentEpicId);
-
   const {
+    heardClear: clears,
     initialContent,
     initialSelection,
     draftHasText,
@@ -812,6 +921,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
+    awaitingRestoredChat: restoredDraft !== undefined,
+    hasPendingEdit,
     editorRef,
     editorReadyTick,
     chatTitle,
@@ -826,12 +937,13 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () => ({
       take: () => {
         if (startupTile === null) return null;
+        if (restoredDraft?.mayEdit() === false) return null;
         const text = takeStartupKeys(startupTile, signedInUserId);
         if (text !== null) applyPendingDraft();
         return text;
       },
     }),
-    [applyPendingDraft, signedInUserId, startupTile],
+    [applyPendingDraft, restoredDraft, signedInUserId, startupTile],
   );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
@@ -842,19 +954,25 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore, defaultAccountReady, prestartReady } =
-    useChatComposerToolbar({
-      settingsSeed,
-      fallbackSettingsSeed,
-      defaultsSignedOutAccount: props.defaultsSignedOutAccount,
-      onSettingsChange,
-      autoPermissionModeProtocolSupported,
-      ultracodeProtocolSupported,
-      hostClient,
-      hostId: tabHostId,
-      focused,
-      resting,
-    });
+  const {
+    seedSource,
+    toolbarStore,
+    defaultAccountReady,
+    prestartReady,
+    settingsPending,
+  } = useChatComposerToolbar({
+    settingsSeed,
+    fallbackSettingsSeed,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+    onSettingsChange,
+    autoPermissionModeProtocolSupported,
+    ultracodeProtocolSupported,
+    hostClient,
+    hostId: tabHostId,
+    focused,
+    resting,
+    settingsPending: restoredDraft !== undefined,
+  });
   const prestartSupport = useHostMethodSupport(
     tabHostId,
     "chat.prestartRuntime",
@@ -868,6 +986,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
       if (!focused || resting || prestartSupport !== true) return;
+      if (restoredDraft !== undefined) return;
       if (
         readStagedWorktreeIntent({
           surface: "owner",
@@ -896,6 +1015,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     [
       focused,
       resting,
+      restoredDraft,
       currentEpicId,
       prestartSupport,
       tabHostId,
@@ -937,17 +1057,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   }, [toolbarStore, draftHasText, draftHasImages, requestPrestart]);
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
-  const reauthGate = useProviderReauthGate(
-    harnessId,
-    profileId,
-    focused && !resting,
-    seedSource.kind,
-  );
-  const profileEligibility = useProfileEligibilityGate(
-    runHostClient,
-    harnessId,
-    profileId,
-    focused,
+  const selectedModel = useStore(toolbarStore, (s) =>
+    settingsPending ? null : s.selectedModel,
   );
   // "Cancel the message": not sent - the refusal it answered closes, and the
   // text stays in the composer, unsent.
@@ -963,14 +1074,20 @@ function ChatComposerImpl(props: ChatComposerProps) {
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
-  const agentRunGate = useAgentRunGate({
-    hostClient: runHostClient,
-    hostId: tabHostId,
-    harnessId,
-    focused,
-    restingSandbox,
-    remedies: boundSandboxRemedies,
-  });
+  const { reauthGate, profileEligibility, agentRunGate, rateLimitPrompt } =
+    useChatComposerProviderGates({
+      hostClient: runHostClient,
+      hostId: tabHostId,
+      harnessId,
+      profileId,
+      selectedModel,
+      workingDirectory: runWorkingDirectory,
+      focused,
+      settingsPending,
+      seedKind: seedSource.kind,
+      restingSandbox,
+      remedies: boundSandboxRemedies,
+    });
   const { sendBlocked, sendBlockedHint } = resolveSendBlock({
     workspaceDisabledHint: workspaceAvailability.disabledHint,
     profileMissing: reauthGate.reason === "profile_missing",
@@ -980,19 +1097,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     defaultAccountReady,
     sendDisabled,
     sendDisabledHint,
-  });
-  const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
-  // Rate-limit switch prompt: purely informational + user-confirmed, so it
-  // never blocks send the way the reauth gate does. Scoped to the selected
-  // model - a limit gating only another model family stays silent here.
-  const rateLimitPrompt = useProfileRateLimitSwitchPrompt({
-    harnessId,
-    profileId,
-    selectedModel,
-    workingDirectory: runWorkingDirectory,
-    active: focused,
-    hostId: tabHostId,
-    client: runHostClient,
   });
   // ONE value for both readers: the chain's `rateLimitVisible` below and the
   // return banner, which OUTRANKS the advisory in that chain and so absorbs
@@ -1008,19 +1112,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     prompt: rateLimitPrompt,
     signedOut: reauthGate.signedOut,
   });
-  // Keeps the switch prompt's own `providers.list` read converging with a
-  // turn's passive rate-limit capture: without this, a turn that just pushed
-  // this harness's profile into near/hard limit wouldn't surface the banner
-  // until `providers.list`'s next unrelated 15-minute refetch.
-  const providerRefreshInputs = focusedProviderRefreshInputs(
-    focused,
-    harnessId,
-    tabHostId,
-  );
-  useRefreshProvidersListOnTurn(
-    providerRefreshInputs.harnessId,
-    providerRefreshInputs.hostId,
-  );
   const onSwitchProfile = useCallback(
     (nextProfileId: string | null) => {
       commitProfileSelection(toolbarStore, nextProfileId);
@@ -1060,6 +1151,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending,
     harnessId,
     profileId,
     mentionRoots: resolvedMentionRoots,
@@ -1127,17 +1219,65 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     tabHostId,
   });
+  useLayoutEffect(
+    () =>
+      restoredDraft?.onConfirmation?.(() => {
+        const editor = editorRef.current;
+        const edit = pendingEdit.current;
+        pendingEdit.current = null;
+        if (editor === null || edit === null || !editor.isReady()) return;
+        const clearRevision = currentDesktopClearRevision();
+        if (
+          appliedClearCount() !== edit.clearCount ||
+          editor.draftGeneration() !== edit.draftGeneration ||
+          (clearRevision !== null && clearRevision !== edit.clearRevision)
+        )
+          return;
+        authority.noteEdit();
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
+        recordComposerAuthoredEdit(draftAddress);
+      }),
+    [authority, draftAddress, restoredDraft],
+  );
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
-  const handleAuthoredDocumentChange = useCallback(
-    () => recordComposerAuthoredEdit(draftAddress),
-    [draftAddress],
-  );
+  const handleAuthoredDocumentChange = useCallback(() => {
+    if (restoredDraft !== undefined) return;
+    recordComposerAuthoredEdit(draftAddress);
+  }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
-      authority.noteEdit();
-      handleDocumentChange(content, selection);
+      if (restoredDraft?.mayEdit() === false) return;
+      if (restoredDraft !== undefined) {
+        const editor = editorRef.current;
+        if (editor === null) return;
+        const generation = editor.draftGeneration();
+        const edit = pendingEdit.current;
+        if (edit === null || edit.draftGeneration !== generation) {
+          pendingEdit.current = {
+            clearCount: appliedClearCount(),
+            clearRevision: preferenceStorage.editClearRevision(),
+            draftGeneration: generation,
+            selection,
+          };
+        } else {
+          edit.selection = selection;
+        }
+        const images = imageAttachmentNodes(content);
+        setPendingImages((previous) =>
+          replaceEqualDeep(previous, {
+            clearCount: appliedClearCount(),
+            content: { type: "doc", content: images },
+          }),
+        );
+        deferredPrestartChatId.current = taskId;
+      } else {
+        authority.noteEdit();
+        handleDocumentChange(content, selection);
+      }
       // The document is the queue, and mount-time re-entry cannot see a node
       // that did not exist at mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters
@@ -1145,7 +1285,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
       // started is never looked at again this mount - so this costs one scan.
       noteContentImages(content);
     },
-    [authority, handleDocumentChange, noteContentImages],
+    [authority, handleDocumentChange, restoredDraft, noteContentImages, taskId],
+  );
+  const saveEditorSelection = useCallback(
+    (selection: { from: number; to: number }, documentChanged: boolean) => {
+      if (restoredDraft?.mayEdit() === false) return;
+      if (restoredDraft !== undefined && pendingEdit.current !== null) {
+        pendingEdit.current.selection = selection;
+        return;
+      }
+      handleSelectionChange(selection, documentChanged);
+    },
+    [handleSelectionChange, restoredDraft],
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
@@ -1401,6 +1552,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
+                      pendingContent={
+                        restoredDraft !== undefined &&
+                        pendingImages?.clearCount === clears
+                          ? pendingImages.content
+                          : undefined
+                      }
                       hostId={tabHostId}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
@@ -1424,7 +1581,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onDocumentChange={handleDocumentChangeNotingEdit}
                         onAuthoredDocumentChange={handleAuthoredDocumentChange}
                         onUserInput={handleUserInput}
-                        onSelectionChange={handleSelectionChange}
+                        onSelectionChange={saveEditorSelection}
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
                         introPlaceholder={introPlaceholder}
@@ -1451,6 +1608,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       dictation={dictationControl}
                       dictationPreparing={dictationPreparing}
                       settingsLocked={false}
+                      settingsPending={settingsPending}
                       createProfileHostId={tabHostId}
                       runTargetHostId={tabHostId}
                       terminalLoginSurface={terminalLoginSurface}
@@ -1553,11 +1711,15 @@ function ChatComposerDraftAttachmentsStrip(
   props: Omit<
     ComponentProps<typeof ChatComposerAttachmentsStrip>,
     "content" | "draftAddress"
-  > & { readonly draftAddress: ChatDraftAddress },
+  > & {
+    readonly draftAddress: ChatDraftAddress;
+    readonly pendingContent: JsonContent | undefined;
+  },
 ) {
-  const { draftAddress, ...strip } = props;
+  const { draftAddress, pendingContent, ...strip } = props;
   const content = useComposerDraftStore(
     (state) =>
+      pendingContent ??
       selectComposerDraft(state.drafts, draftAddress)?.content ??
       EMPTY_COMPOSER_DRAFT.content,
   );
@@ -1568,6 +1730,12 @@ function ChatComposerDraftAttachmentsStrip(
       content={content}
     />
   );
+}
+
+/** The pending editor owns the document. Project just the strip's image nodes. */
+function imageAttachmentNodes(content: JsonContent): JsonContent[] {
+  if (content.type === "imageAttachment") return [content];
+  return content.content?.flatMap(imageAttachmentNodes) ?? [];
 }
 
 // Narrowed props for `ProviderReauthBanner`, resolved once so neither the
