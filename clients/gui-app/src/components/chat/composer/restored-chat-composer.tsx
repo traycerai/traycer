@@ -10,7 +10,14 @@ import {
 import { createPortal } from "react-dom";
 import { shallow } from "zustand/shallow";
 import { useStore } from "zustand";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  answersAsAgent,
+  type ChatReadOnlyReason,
+} from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
@@ -53,6 +60,7 @@ import type {
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { cn } from "@/lib/utils";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { ChatComposer, type ChatComposerProps } from "./chat-composer";
 import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
@@ -159,7 +167,16 @@ function pendingComposerInput(
   };
 }
 
-function createComposerPlacement(binding: BoundRestoredChatDraft) {
+interface RestoredComposerPlacement {
+  readonly binding: BoundRestoredChatDraft;
+  readonly pendingDraft: RestoredChatDraft;
+  confirmDraft(): void;
+  trySettle(): boolean;
+}
+
+function createComposerPlacement(
+  binding: BoundRestoredChatDraft,
+): RestoredComposerPlacement {
   let settled = false;
   let confirm: (() => void) | null = null;
   return {
@@ -188,23 +205,36 @@ function createComposerPlacement(binding: BoundRestoredChatDraft) {
  * The retained tile record owns the dock. The live chat supplies its lower
  * rows and composer inputs without changing the editor's DOM parent.
  */
-export function RestoredChatComposerOwner(props: {
+interface RestoredChatComposerOwnerProps {
   readonly binding: BoundRestoredChatDraft | null;
   readonly showPending: boolean;
+  readonly liveRouteMatches: boolean;
+  readonly livePresented: boolean;
+  readonly maySettle: boolean;
   readonly liveReadOnly: boolean;
   readonly composing: boolean;
   readonly children: ReactNode;
-}): ReactNode {
-  const { binding, showPending } = props;
+}
+
+export function RestoredChatComposerOwner(
+  props: RestoredChatComposerOwnerProps,
+): ReactNode {
+  const { binding } = props;
   const [placement, setPlacement] = useState(() =>
     binding === null ? null : createComposerPlacement(binding),
   );
-  const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [registeredLive, setLive] = useState<LiveRestoredComposerSlot | null>(
+    null,
+  );
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const [verdict, setVerdict] = useState<"pending" | "confirmed" | "refused">(
     "pending",
   );
+  const pending = verdict === "pending";
+  const maySettle = props.livePresented && props.maySettle;
+  const acceptsLiveSlot = props.liveRouteMatches && (!pending || maySettle);
+  const live = acceptsLiveSlot ? registeredLive : null;
   if ((placement?.binding ?? null) !== binding) {
     setPlacement(binding === null ? null : createComposerPlacement(binding));
     setLive(null);
@@ -219,6 +249,8 @@ export function RestoredChatComposerOwner(props: {
     if (binding === null || placement === null) return null;
     return {
       binding,
+      acceptsLiveSlot,
+      pending,
       dock,
       dockRows,
       clear: (id) =>
@@ -236,8 +268,9 @@ export function RestoredChatComposerOwner(props: {
       },
       refused,
       settle: (writable) => {
+        if (!acceptsLiveSlot || !maySettle || !binding.mayConfirm()) return;
         if (!placement.trySettle()) return;
-        if (writable && binding.mayConfirm()) {
+        if (writable) {
           placement.confirmDraft();
           setVerdict("confirmed");
         } else {
@@ -245,23 +278,17 @@ export function RestoredChatComposerOwner(props: {
         }
       },
     };
-  }, [binding, dock, dockRows, placement, refused]);
-  const input =
-    binding === null || placement === null
-      ? null
-      : restoredComposerInput({
-          binding,
-          live,
-          verdict,
-          pendingDraft: placement.pendingDraft,
-          showPending,
-          liveReadOnly: props.liveReadOnly,
-        });
+  }, [
+    binding,
+    acceptsLiveSlot,
+    dock,
+    dockRows,
+    maySettle,
+    pending,
+    placement,
+    refused,
+  ]);
   const contexts = live?.contexts ?? inherited;
-  // Keep the composed word in the editor until it commits. The live
-  // read-only verdict still gates Send and other host actions.
-  const liveInert = props.liveReadOnly && !props.composing;
-  const dockInert = liveInert && verdict !== "pending";
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -269,6 +296,12 @@ export function RestoredChatComposerOwner(props: {
     // handling and the pane's claim.
     return { claim: dropClaim, eventsReachPane: false };
   }, [dropClaim]);
+  const { input, hideDock, liveInert, dockInert } = restoredDockPresentation(
+    props,
+    placement,
+    live,
+    verdict,
+  );
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
@@ -276,7 +309,11 @@ export function RestoredChatComposerOwner(props: {
         <div
           data-chat-pane=""
           data-restored-chat-dock-pane=""
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]"
+          aria-hidden={hideDock || undefined}
+          className={cn(
+            "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
+            hideDock && "invisible",
+          )}
           style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
         >
           <div
@@ -375,6 +412,36 @@ export function RestoredChatComposerOwner(props: {
   );
 }
 
+function restoredDockPresentation(
+  props: RestoredChatComposerOwnerProps,
+  placement: RestoredComposerPlacement | null,
+  live: LiveRestoredComposerSlot | null,
+  verdict: "pending" | "confirmed" | "refused",
+) {
+  const { binding, livePresented, showPending } = props;
+  const pending = verdict === "pending";
+  const liveReadOnly = props.liveReadOnly || !livePresented;
+  // Let a composed word finish while the live write controls are held.
+  const liveInert =
+    (liveReadOnly || (pending && !props.maySettle)) && !props.composing;
+  return {
+    hideDock: !pending && !livePresented,
+    liveInert,
+    dockInert: liveInert && !pending,
+    input:
+      binding === null || placement === null
+        ? null
+        : restoredComposerInput({
+            binding,
+            live,
+            verdict,
+            pendingDraft: placement.pendingDraft,
+            showPending,
+            liveReadOnly,
+          }),
+  };
+}
+
 function restoredComposerInput(options: {
   readonly binding: BoundRestoredChatDraft;
   readonly live: LiveRestoredComposerSlot | null;
@@ -430,11 +497,22 @@ function matchesRestoredTile(
 export function ChatLowerDock(props: {
   readonly tile: StartupChatTile;
   readonly onElement: (element: HTMLDivElement | null) => void;
+  readonly useRestoredDock?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const owner = use(RestoredComposerContext);
   const { tile, onElement, children } = props;
-  if (matchesRestoredTile(owner, tile)) {
+  if (
+    matchesRestoredTile(owner, tile) &&
+    owner.pending &&
+    !owner.acceptsLiveSlot
+  )
+    return null;
+  if (
+    matchesRestoredTile(owner, tile) &&
+    owner.acceptsLiveSlot &&
+    props.useRestoredDock !== false
+  ) {
     return (
       <RestoredLowerRows owner={owner} onElement={onElement}>
         {children}
@@ -449,7 +527,7 @@ export function ChatLowerDock(props: {
       className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
       data-chat-lower-surfaces-overlay=""
     >
-      {children}
+      <RestoredComposerContext value={null}>{children}</RestoredComposerContext>
     </div>
   );
 }
@@ -485,26 +563,56 @@ export function RestoredChatLiveVerdict(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
   readonly handle: ChatSessionStoreHandle;
-  readonly isReadOnly: boolean;
+  readonly isCopy: boolean;
+  readonly readOnlyReason: ChatReadOnlyReason | null;
+  readonly messageInput: boolean;
 }): ReactNode {
-  const { handle, hostId, isReadOnly, tile } = props;
+  const { handle, hostId, isCopy, readOnlyReason, messageInput, tile } = props;
+  // Another host can show the chat without answering for this local draft.
+  const local = handle.servingHostId === hostId && handle.readOnlyPool !== true;
   const verdict = useStore(handle.store, (state) => {
-    if (state.fatalClose !== null) return "refused";
+    if (!local) return "pending";
+    if (state.fatalClose !== null) {
+      return state.fatalClose.retryable === true ||
+        state.fatalClose.restartIntent !== undefined
+        ? "pending"
+        : "refused";
+    }
+    if (!hasCurrentSnapshot(state)) return "pending";
+    if (state.access === null) return "pending";
     if (
-      state.connectionStatus !== "open" ||
-      !state.snapshotLoaded ||
-      state.transcriptBaselineEpoch !== state.connectionEpoch
+      isCopy ||
+      state.access.role !== "owner" ||
+      state.access.ownerUserId !== handle.userId ||
+      !state.access.canAct ||
+      answersAsAgent(state.personWrite)
     )
+      return "refused";
+    // The task's migration check can finish after the transcript snapshot.
+    // A temporary lock must not consume the draft's single verdict.
+    if (awaitsWriteAnswer(readOnlyReason, state.personWrite === null))
       return "pending";
-    return !isReadOnly &&
-      handle.servingHostId === hostId &&
-      handle.readOnlyPool !== true &&
-      state.access?.role === "owner" &&
-      state.access.ownerUserId === handle.userId
-      ? "writable"
-      : "refused";
+    return readOnlyReason === null && messageInput ? "writable" : "refused";
   });
   return <RestoredChatComposerSnapshot tile={tile} verdict={verdict} />;
+}
+
+function hasCurrentSnapshot(state: ChatSessionState): boolean {
+  return (
+    state.connectionStatus === "open" &&
+    state.snapshotLoaded &&
+    state.transcriptBaselineEpoch === state.connectionEpoch
+  );
+}
+
+function awaitsWriteAnswer(
+  reason: ChatReadOnlyReason | null,
+  missingAnswer: boolean,
+): boolean {
+  if (typeof reason !== "string") return false;
+  return reason === "unknown" || reason === "unknown-elsewhere"
+    ? missingAnswer
+    : true;
 }
 
 export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {
@@ -512,7 +620,14 @@ export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {
   const tile = use(ComposerStartupTileContext);
   const hostId = useTabHostId();
   if (
+    matchesRestoredTile(owner, tile) &&
+    owner.pending &&
+    !owner.acceptsLiveSlot
+  )
+    return null;
+  if (
     !matchesRestoredTile(owner, tile) ||
+    !owner.acceptsLiveSlot ||
     owner.refused ||
     owner.binding.hostId !== hostId ||
     props.editingQueueItemId !== null

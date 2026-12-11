@@ -499,7 +499,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       expect(
         sourceOf("components/epic-canvas/renderers/chat-tile.tsx"),
       ).toMatch(
-        /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s*>\s*<div className="pointer-events-none">/,
+        /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useRestoredDock=\{hasRestoredDock\}\s*>\s*<div className="pointer-events-none">/,
       );
     });
   });

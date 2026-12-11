@@ -58,11 +58,14 @@ function provesDraftOwner(
     tile.id === restored.tile.chatId &&
     tile.hostId === restored.localHostId &&
     (tile.ownerUserId === undefined || tile.ownerUserId === userId) &&
-    (tile.localDraftOwnerUserId ?? tile.ownerUserId) === userId &&
-    !composerDraftRowIsForeign(
-      readComposerDraftSnapshot(restored.tile),
-      restored.localHostId,
-    )
+    (tile.localDraftOwnerUserId ?? tile.ownerUserId) === userId
+  );
+}
+
+function ownsDraftRow(restored: RestoredWindowChat): boolean {
+  return !composerDraftRowIsForeign(
+    readComposerDraftSnapshot(restored.tile),
+    restored.localHostId,
   );
 }
 
@@ -117,39 +120,48 @@ export function useRestoredChatDraft(
       tab?.kind !== "epic" ||
       !matchesRestoredTile(restored.tile, focusedChatTile()) ||
       !matchesRestoredView(restored.tile, epicId, viewTabId, tileInstanceId) ||
-      !provesDraftOwner(tile, restored, admittedUser)
+      !provesDraftOwner(tile, restored, admittedUser) ||
+      !ownsDraftRow(restored)
     )
       return null;
 
     const canRetain = (): boolean => {
       const auth = useAuthStore.getState();
-      const directory = getHostBindingSnapshot()?.directory;
+      const state = useEpicCanvasStore.getState();
       return (
         admitsLocalPlane(auth.status) &&
         auth.profile?.userId === admittedUser &&
+        accountWriteLifetimeCurrent(lifetime) &&
+        state.openTabOrder.includes(viewTabId) &&
+        state.tabsById[viewTabId]?.epicId === restored.tile.epicId &&
+        provesDraftOwner(
+          state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId],
+          restored,
+          admittedUser,
+        )
+      );
+    };
+    const mayConfirm = (): boolean => {
+      const directory = getHostBindingSnapshot()?.directory;
+      return (
+        canRetain() &&
+        ownsDraftRow(restored) &&
         matchesLocalHost(
           restored.localHostId,
           directory?.getLocalHostId() ?? null,
           directory?.findById(restored.localHostId)?.kind,
-        ) &&
-        accountWriteLifetimeCurrent(lifetime)
+        )
       );
     };
-    const mayConfirm = (): boolean =>
-      canRetain() &&
-      provesDraftOwner(
-        useEpicCanvasStore.getState().canvasByTabId[viewTabId]
-          ?.tilesByInstanceId[tileInstanceId],
-        restored,
-        admittedUser,
-      );
     return {
       tile: restored.tile,
       hostId: restored.localHostId,
       canRetain,
       mayConfirm,
       mayEdit: () =>
-        mayConfirm() && matchesRestoredTile(restored.tile, focusedChatTile()),
+        canRetain() &&
+        ownsDraftRow(restored) &&
+        matchesRestoredTile(restored.tile, focusedChatTile()),
     };
   }, [
     admittedUser,
@@ -241,9 +253,9 @@ export function useClaimedRestoredChatDraft(
     if (!claimed || draft === null) return null;
     return {
       ...draft,
-      canRetain: () => readClaim() && draft.canRetain(),
+      // A registry eviction can make a still-open tab reclaim its slot. The
+      // document stays in this window until the tab or draft owner leaves.
       mayConfirm: () => readClaim() && draft.mayConfirm(),
-      mayEdit: () => readClaim() && draft.mayEdit(),
     };
   }, [claimed, draft, readClaim]);
 }
