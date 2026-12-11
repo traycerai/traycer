@@ -7,6 +7,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
@@ -38,6 +39,7 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
+import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
 import type {
   ArchivedTaskBot,
@@ -88,6 +90,14 @@ export function TaskPanelBotsTab(props: {
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const [query, setQuery] = useState("");
   const searching = query.trim().length > 0;
+  // A tile's "Reveal in Sidebar" lands on a row of the list, which a query
+  // hides: a new reveal clears the query.
+  const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
+  const [seenReveal, setSeenReveal] = useState(reveal);
+  if (reveal !== seenReveal) {
+    setSeenReveal(reveal);
+    if (reveal !== null) setQuery("");
+  }
   return (
     <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
       <TaskBotsSearchField value={query} onValueChange={setQuery} />

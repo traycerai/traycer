@@ -12,10 +12,7 @@ import {
   SectionContinuation,
 } from "@/components/chat-search/chat-search-results-view";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
-import {
-  messageHitsTreeState,
-  type ChatTreeMessageHits,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -33,6 +30,7 @@ import {
   chatSearchRoleLabels,
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -69,16 +67,25 @@ export function TaskBotsSearchField(props: {
   const { value, onValueChange } = props;
   const inputRef = useRef<HTMLInputElement>(null);
   const phone = useIsMobileViewport();
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // An empty box leaves Escape to whatever holds the panel, the phone's
-    // drawer among them.
+    // An empty box leaves Escape to whatever holds the panel. The phone's
+    // drawer hears Escape before the box does, and leaves a box with text
+    // alone itself (`MobileTaskPanelDrawer`).
     if (event.key !== "Escape" || value.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
     onValueChange("");
   };
   return (
-    <div className="pb-1">
+    // Held at the top of the panel's scroller, over the rows scrolled under
+    // it, in the surface it sits on.
+    <div
+      className={cn(
+        "sticky top-0 z-10 -mt-1.5 pt-1.5 pb-1",
+        inDrawer ? "bg-popover" : "bg-background",
+      )}
+    >
       <PanelSearchField
         value={value}
         onValueChange={onValueChange}
@@ -118,10 +125,19 @@ export function TaskBotsSearchResults(props: {
   const search = useTaskBotsSearch(props);
   const { inBots, other } = search.results;
   const { messages } = search;
-  const messageState = messageHitsTreeState(messages);
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const openCloud = useOpenCloudTaskChat(epicId);
+  const closeDrawer = useTaskPanelDrawerClose();
   const open = (subject: TaskSearchSubject, messageId: string | null) => {
+    openSubject(subject, messageId);
+    // On a phone the result shows under the drawer, the bot already in front
+    // included, so the drawer goes whatever the canvas does.
+    if (closeDrawer !== null) closeDrawer();
+  };
+  const openSubject = (
+    subject: TaskSearchSubject,
+    messageId: string | null,
+  ) => {
     switch (subject.kind) {
       case "bot":
         openBotTab(epicId, subject.chat, sessionHostId);
@@ -152,51 +168,48 @@ export function TaskBotsSearchResults(props: {
         messageId,
       });
   };
-  const expansionBase =
-    messages.kind === "ready" ? messages.expansionBase : null;
   const total = inBots.length + other.length;
-  const rows = (results: ReadonlyArray<TaskSearchResult>): ReactNode => (
-    <ul className="flex flex-col gap-px">
-      {results.map((result) => (
-        <SearchResultRow
-          key={result.key}
-          epicId={epicId}
-          sessionHostId={sessionHostId}
-          result={result}
-          expansionBase={expansionBase}
-          client={search.client}
-          onOpen={open}
-        />
-      ))}
-    </ul>
-  );
+  const groups = [
+    { label: "Results", results: inBots },
+    { label: "Other chats in this task", results: other },
+  ].filter((group) => group.results.length > 0);
+  const waiting = messages.kind === "loading";
   return (
     <div className="flex flex-col" data-testid="task-panel-bots-search-results">
       <p className="sr-only" role="status" aria-live="polite">
-        {searchStatusLine(total, messageState)}
+        {searchStatusLine(total, waiting)}
       </p>
-      {total === 0 ? null : (
-        <>
+      {groups.map((group, index) => (
+        <section
+          key={group.label}
+          aria-label={group.label}
+          className="flex flex-col"
+        >
           <PanelGroupHeading
-            label="Results"
-            count={total}
+            label={group.label}
+            count={group.results.length}
             add={null}
-            end={<AllTasksLink query={query} />}
+            end={index === 0 ? <AllTasksLink query={query} /> : null}
           />
-          {rows(inBots)}
-          {other.length === 0 ? null : (
-            <>
-              <PanelGroupHeading
-                label="Other chats in this task"
-                count={other.length}
-                add={null}
-                end={null}
+          <ul className="flex flex-col gap-px">
+            {group.results.map((result) => (
+              <SearchResultRow
+                key={result.key}
+                epicId={epicId}
+                sessionHostId={sessionHostId}
+                result={result}
+                expansionBase={
+                  result.message === null
+                    ? null
+                    : search.expansionBases[result.message.source]
+                }
+                client={search.client}
+                onOpen={open}
               />
-              {rows(other)}
-            </>
-          )}
-        </>
-      )}
+            ))}
+          </ul>
+        </section>
+      ))}
       {messages.kind === "ready" ? (
         <SectionContinuation
           error={messages.loadMoreError}
@@ -205,7 +218,7 @@ export function TaskBotsSearchResults(props: {
           onShowMore={messages.showMore}
         />
       ) : null}
-      {messages.kind === "loading" ? (
+      {waiting ? (
         <div
           className="flex px-2 py-1.5"
           data-testid="task-panel-bots-search-loading"
@@ -218,18 +231,23 @@ export function TaskBotsSearchResults(props: {
           />
         </div>
       ) : null}
+      {messages.kind === "computer-needed" ? (
+        <ComputerNeededState testId="task-panel-bots-search-computer-needed" />
+      ) : null}
       {messages.kind === "error" ? (
         <p role="alert" className="px-2 py-1.5 text-ui-xs text-destructive">
           {messages.message}
         </p>
       ) : null}
-      {total === 0 && messageState !== "loading" ? (
+      {total === 0 && !waiting ? (
         <div
           className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
           data-testid="task-panel-bots-search-empty"
         >
-          <p className="text-foreground">No agents match your search.</p>
-          {messageState === "empty" ? <p>…and no messages match.</p> : null}
+          <p className="text-foreground">{NO_MATCHES}</p>
+          {messages.kind === "ready" && messages.empty ? (
+            <p>…and no messages match.</p>
+          ) : null}
         </div>
       ) : null}
       {search.messagesUnsupported ? (
@@ -246,12 +264,11 @@ export function TaskBotsSearchResults(props: {
   );
 }
 
-function searchStatusLine(
-  total: number,
-  messageState: ChatTreeMessageHits["state"],
-): string {
+const NO_MATCHES = "No bots or chats match your search.";
+
+function searchStatusLine(total: number, waiting: boolean): string {
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
-  return messageState === "loading" ? "" : "No agents match your search.";
+  return waiting ? "" : NO_MATCHES;
 }
 
 /**
@@ -326,7 +343,9 @@ function SearchResultRow(props: RowProps): ReactNode {
           {...props}
           lead={null}
           title={titleOf(subject)}
+          kindLabel={KIND_LABEL[subject.titleKind]}
           line={null}
+          lineNamesKind={false}
           openable
         />
       );
@@ -362,12 +381,15 @@ function OwnResultRow(
 ): ReactNode {
   const { subject } = props;
   const powers = useChatPowers(subject.chat.id, subject.chat.hostId);
+  const kindLine = ownKindLine(subject);
   return (
     <ResultRowView
       {...props}
       lead={ownLead(subject, powers)}
       title={props.title}
-      line={powers === "full" ? ownLine(subject) : CHAT_POWERS_ROW_LINE[powers]}
+      kindLabel={ownKindLabel(subject)}
+      line={powers === "full" ? kindLine : CHAT_POWERS_ROW_LINE[powers]}
+      lineNamesKind={powers === "full"}
       openable={powers !== "set-aside"}
     />
   );
@@ -395,7 +417,16 @@ function ownLead(
   ) : null;
 }
 
-function ownLine(
+/** What a result is called as a thing, for its accessible name. */
+const KIND_LABEL: Readonly<Record<ChatTitleKind, string>> = {
+  bot: "Bot",
+  thread: "Thread",
+  agent: "Agent",
+  chat: "Chat",
+};
+
+/** A thread's or an agent's kind and bot, as its second line shows them. */
+function ownKindLine(
   subject: Extract<
     TaskSearchSubject,
     { readonly kind: "bot" | "thread" | "agent" }
@@ -408,6 +439,22 @@ function ownLine(
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `Agent · ${displayTitle(subject.bot.title, "bot")}`;
+  }
+}
+
+function ownKindLabel(
+  subject: Extract<
+    TaskSearchSubject,
+    { readonly kind: "bot" | "thread" | "agent" }
+  >,
+): string {
+  switch (subject.kind) {
+    case "bot":
+      return "Bot";
+    case "thread":
+      return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
+    case "agent":
+      return `Agent of ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
@@ -437,7 +484,11 @@ function TeammateResultRow(
         )
       }
       title={titleOf(subject)}
+      kindLabel={
+        subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
+      }
       line={<TeammateLine line={line} />}
+      lineNamesKind={false}
       openable
     />
   );
@@ -447,12 +498,17 @@ function ResultRowView(
   props: RowProps & {
     readonly lead: ReactNode;
     readonly title: string;
+    /** Read before the title: what the result is. */
+    readonly kindLabel: string;
     readonly line: ReactNode;
+    /** The line only repeats `kindLabel`, so it is not read again. */
+    readonly lineNamesKind: boolean;
     readonly openable: boolean;
   },
 ): ReactNode {
   const { result, onOpen, openable } = props;
-  const { match, subject } = result;
+  const { subject } = result;
+  const match = result.message === null ? null : result.message.match;
   return (
     <li
       className="flex min-w-0 flex-col"
@@ -474,10 +530,14 @@ function ResultRowView(
         )}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="min-w-0 truncate text-ui-sm text-foreground">
+            <span className="sr-only">{`${props.kindLabel}: `}</span>
             {props.title}
           </span>
           {props.line === null ? null : (
-            <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            <span
+              aria-hidden={props.lineNamesKind ? true : undefined}
+              className="min-w-0 truncate text-ui-xs text-muted-foreground"
+            >
               {props.line}
             </span>
           )}

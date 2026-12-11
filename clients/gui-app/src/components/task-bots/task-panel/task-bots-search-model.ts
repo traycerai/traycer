@@ -44,11 +44,25 @@ export type TaskSearchSubject =
       readonly titleKind: ChatTitleKind;
     };
 
+/**
+ * Which message search a match came from. A bot's and a thread's chats are
+ * searched in the person's own words only: the host indexes the bot's hidden
+ * prose as its reply text, not what the bot sent the person, so their other
+ * text would show and land on what the bots view does not draw. Every other
+ * chat is searched in all of its text.
+ */
+export type TaskSearchMessageSource = "own-words" | "all-text";
+
+export interface TaskSearchMessageHit {
+  readonly match: ChatSearchMessageMatch;
+  readonly source: TaskSearchMessageSource;
+}
+
 export interface TaskSearchResult {
   readonly key: string;
   readonly subject: TaskSearchSubject;
   /** Its matching messages, when its message text matched. */
-  readonly match: ChatSearchMessageMatch | null;
+  readonly message: TaskSearchMessageHit | null;
 }
 
 export interface TaskSearchResults {
@@ -66,13 +80,16 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
 
 /**
  * The task's chats matched by title (from one character) and by message text
- * (`messages`, the host's answer), each chat once: a chat that matched both
- * keeps its title rank and carries its messages. Title matches come first, best
- * first, then chats that matched by message alone, in the host's order.
+ * (the host's answers), each chat once: a chat that matched both keeps its
+ * title rank and carries its messages. Title matches come first, best first,
+ * then chats that matched by message alone, in the host's order.
  *
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, and threads someone has written in. A message match
- * is kept whatever its chat's state, as the host answers it.
+ * unless `showArchived`, threads someone has written in or that branched from
+ * a message (by `threadTitles`, the names their rows show), and teammates'
+ * bots and threads. A message match is kept whatever its chat's state, as the
+ * host answers it: from `ownWords` for a bot or a thread, from `allText` for
+ * any other chat, so each chat's messages come from one answer only.
  */
 export function taskSearchResults(input: {
   readonly query: string;
@@ -82,7 +99,12 @@ export function taskSearchResults(input: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly showArchived: boolean;
-  readonly messages: ReadonlyArray<ChatSearchMessageMatch>;
+  /** The names of threads with no title that branched from a message. */
+  readonly threadTitles: ReadonlyMap<string, string>;
+  /** Matches in the person's own words. */
+  readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
+  /** Matches in all of a chat's text. */
+  readonly allText: ReadonlyArray<ChatSearchMessageMatch>;
 }): TaskSearchResults {
   const subjects = taskSearchSubjects(input);
   const candidates = titleCandidates(input, subjects);
@@ -94,13 +116,11 @@ export function taskSearchResults(input: {
       : matchChatSearchRows(
           [...candidates].map(([id, subject]) => ({
             id,
-            title: titleOf(subject),
+            title: input.threadTitles.get(id) ?? titleOf(subject),
           })),
           input.query,
         );
-  const messageByChat = new Map(
-    input.messages.map((match) => [match.chatId, match]),
-  );
+  const hits = messageHitsByChat(input, subjects);
   const results: TaskSearchResult[] = [];
   const listed = new Set<string>();
   for (const row of titleMatches) {
@@ -110,28 +130,56 @@ export function taskSearchResults(input: {
     results.push({
       key: row.id,
       subject,
-      match: ownChat ? (messageByChat.get(row.id) ?? null) : null,
+      message: ownChat ? (hits.get(row.id) ?? null) : null,
     });
     if (ownChat) listed.add(row.id);
   }
-  for (const match of input.messages) {
-    if (listed.has(match.chatId)) continue;
-    listed.add(match.chatId);
+  for (const [chatId, hit] of hits) {
+    if (listed.has(chatId)) continue;
     results.push({
-      key: match.chatId,
-      subject: subjects.get(match.chatId) ?? {
+      key: chatId,
+      subject: subjects.get(chatId) ?? {
         kind: "other",
-        chatId: match.chatId,
-        title: match.title,
+        chatId,
+        title: hit.match.title,
         titleKind: "chat",
       },
-      match,
+      message: hit,
     });
   }
   return {
     inBots: results.filter((result) => result.subject.kind !== "other"),
     other: results.filter((result) => result.subject.kind === "other"),
   };
+}
+
+/**
+ * Each chat's message hit, from the one answer its kind is searched in, in
+ * the order the host ranked them: the own-words answer's first.
+ */
+function messageHitsByChat(
+  input: {
+    readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
+    readonly allText: ReadonlyArray<ChatSearchMessageMatch>;
+  },
+  subjects: ReadonlyMap<string, TaskSearchSubject>,
+): ReadonlyMap<string, TaskSearchMessageHit> {
+  const hits = new Map<string, TaskSearchMessageHit>();
+  for (const match of input.ownWords) {
+    const subject = subjects.get(match.chatId);
+    if (subject === undefined || !searchedInOwnWords(subject)) continue;
+    hits.set(match.chatId, { match, source: "own-words" });
+  }
+  for (const match of input.allText) {
+    const subject = subjects.get(match.chatId);
+    if (subject !== undefined && searchedInOwnWords(subject)) continue;
+    hits.set(match.chatId, { match, source: "all-text" });
+  }
+  return hits;
+}
+
+function searchedInOwnWords(subject: TaskSearchSubject): boolean {
+  return subject.kind === "bot" || subject.kind === "thread";
 }
 
 /**
@@ -143,6 +191,7 @@ function titleCandidates(
     readonly chats: ReadonlyArray<TaskChatRow>;
     readonly teammates: ReadonlyArray<TeammateTaskBot>;
     readonly showArchived: boolean;
+    readonly threadTitles: ReadonlyMap<string, string>;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
 ): ReadonlyMap<string, TaskSearchSubject> {
@@ -152,7 +201,13 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
-    if (subject.kind === "thread" && chat.title.length === 0) continue;
+    if (
+      subject.kind === "thread" &&
+      chat.title.length === 0 &&
+      !input.threadTitles.has(chat.id)
+    ) {
+      continue;
+    }
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {
@@ -216,6 +271,8 @@ function taskSearchSubjects(input: {
     let current: TaskChatRow | undefined = chat;
     while (current !== undefined && !seen.has(current.id)) {
       seen.add(current.id);
+      // Under an archived thread or agent, it is in no listed bot's group.
+      if (current.archivedAt !== null) return null;
       const role = roles.get(current.id);
       if (role === "bot") return botsById.get(current.id) ?? null;
       if (role === "thread") {
@@ -230,8 +287,7 @@ function taskSearchSubjects(input: {
   };
   const subjects = new Map<string, TaskSearchSubject>();
   for (const { chat, role } of placed) {
-    const bot = chat.archivedAt === null ? listedBotOf(chat) : null;
-    subjects.set(chat.id, subjectOf(chat, role, bot));
+    subjects.set(chat.id, subjectOf(chat, role, listedBotOf(chat)));
   }
   return subjects;
 }
