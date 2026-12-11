@@ -2378,7 +2378,7 @@ function createEpicSessionController(): EpicSessionController {
     // when a surface attaches - a derivation move is not a reason to churn
     // every hidden session's transport, and it never was: an unmounted
     // provider re-pointed nothing.
-    if (!inputs.mounted) return;
+    if (!inputs.mounted && owedWriteCount(entry.epicId) === 0) return;
     startRepoint({
       entry,
       run,
