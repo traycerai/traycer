@@ -98,7 +98,7 @@ interface CreateEpicMutationContext {
 
 export interface EpicCreateDeadline {
   readonly signal: AbortSignal | undefined;
-  readonly pastDeadline: () => boolean;
+  readonly canDispatch: () => boolean;
 }
 
 interface EpicCreateVariables {
@@ -113,7 +113,7 @@ function clientForCreate(
   if (deadline === null) return client;
   const dispatchSignal = guardHostDispatch(
     new AbortController().signal,
-    () => !deadline.pastDeadline(),
+    () => deadline.canDispatch(),
   );
   return new Proxy(client, {
     get(target, property) {
@@ -144,7 +144,7 @@ function finishCreateResponse(
 ): ResponseOfMethod<HostRpcRegistry, "epic.create"> {
   if (
     response.refusal?.kind === "missing-attachment-bytes" &&
-    deadline?.pastDeadline() !== true &&
+    deadline?.canDispatch() !== false &&
     !writePressEnded(press)
   )
     reportEpicCreateRefusal(
@@ -262,7 +262,7 @@ export function useEpicCreateForClient(
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
-      if (deadline?.pastDeadline() === true) return response;
+      if (deadline?.canDispatch() === false) return response;
       // The hash-only nodes, which are exactly the ones the host was asked to
       // resolve. `putDraftBlobs` directly rather than the submit path's
       // confirm helper: the whole point is to re-upload bytes this renderer
@@ -290,7 +290,7 @@ export function useEpicCreateForClient(
           return finishCreateResponse(response, deadline, press, client);
         throw error;
       }
-      if (writePressEnded(press) || deadline?.pastDeadline() === true)
+      if (writePressEnded(press) || deadline?.canDispatch() === false)
         return finishCreateResponse(response, deadline, press, client);
       return finishCreateResponse(await redispatch(), deadline, press, client);
     },
@@ -322,7 +322,7 @@ export function useEpicCreateForClient(
         // never emits that pair, so reading the refusal first is what keeps a
         // shape the host cannot produce from being read as a create.
         if (response.refusal !== undefined) {
-          if (deadline?.pastDeadline() === true) return;
+          if (deadline?.canDispatch() === false) return;
           Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
             source: "direct_ui",
             mode: "chat",
@@ -370,7 +370,7 @@ export function useEpicCreateForClient(
         patchCreatedTaskIntoCloudTaskCaches(queryClient, ctx, task);
       },
       onError: (error, { request: variables, deadline }, ctx) => {
-        if (deadline?.pastDeadline() === true) return;
+        if (deadline?.canDispatch() === false) return;
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationFailed, {
           source: "direct_ui",
           mode: "chat",
