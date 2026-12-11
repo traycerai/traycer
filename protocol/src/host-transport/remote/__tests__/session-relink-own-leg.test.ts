@@ -936,6 +936,7 @@ interface FixtureConfig {
   readonly issueKeys: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
+  readonly identityAdmitted: () => boolean;
 }
 
 async function readyFixture(config: FixtureConfig): Promise<Fixture> {
@@ -956,6 +957,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     attachBaseUrl: ATTACH_URL,
     hostStaticPublicKey: relay.publicKey,
     hostStaticPqPublicKey: null,
+    identityAdmitted: config.identityAdmitted,
     grantProvider: grants,
     auth: hostAuth(config.revalidate, () => openBearer),
     clock: null,
@@ -1011,7 +1013,11 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   };
 }
 
-const LIVE: FixtureConfig = { issueKeys: true, revalidate: null };
+const LIVE: FixtureConfig = {
+  issueKeys: true,
+  revalidate: null,
+  identityAdmitted: () => true,
+};
 
 function callStatus(session: Session): Promise<unknown> {
   return session.sendUnary(
@@ -1486,10 +1492,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
   describe("a redial request during an attach grant mint", () => {
     it("does not remember a wake for the failure that is still in flight", async () => {
-      const fixture = await readyFixture({
-        issueKeys: false,
-        revalidate: null,
-      });
+      const fixture = await readyFixture({ ...LIVE, issueKeys: false });
       const { relay, session, grants } = fixture;
       const pendingGrant: {
         resolve: ((provision: AttachGrantProvision) => void) | null;
@@ -2865,6 +2868,67 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await step(1_000);
 
       expect(relay.legs[1]?.textSends).toEqual([]);
+    });
+  });
+
+  describe("a held session superseded between its grant and the wire", () => {
+    /** Every dial outcome the session has recorded. */
+    function dialOutcomes(spies: EvidenceSpies): number[] {
+      return [
+        spies.reportDialSuccess.mock.calls.length,
+        spies.reportDialRefusal.mock.calls.length,
+        spies.reportDialHostAbsent.mock.calls.length,
+        spies.reportDialIndeterminate.mock.calls.length,
+      ];
+    }
+
+    /** The next mint succeeds, and the identity is withdrawn as it returns. */
+    function supersededOnNextMint(): {
+      readonly config: FixtureConfig;
+      readonly mint: () => Promise<AttachGrantProvision>;
+    } {
+      let admitted = true;
+      return {
+        config: { ...LIVE, identityAdmitted: () => admitted },
+        mint: () => {
+          admitted = false;
+          return Promise.resolve(OK_GRANT);
+        },
+      };
+    }
+
+    it("opens no claim leg and records no dial outcome", async () => {
+      const superseded = supersededOnNextMint();
+      const { relay, spies, grants } = await readyFixture(superseded.config);
+      // Taken as the claim asks for its grant: the drop has its own outcome.
+      let outcomes: number[] | null = null;
+      grants.mockImplementationOnce(() => {
+        outcomes = dialOutcomes(spies);
+        return superseded.mint();
+      });
+
+      relay.dropLeg(1006, "server-drop");
+      await step(RECONNECT_MAX_BACKOFF_MS);
+
+      expect(grants.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(relay.legs).toHaveLength(1);
+      expect(dialOutcomes(spies)).toEqual(outcomes);
+    });
+
+    it("sends no re-auth grant on its leg and records no dial outcome", async () => {
+      const superseded = supersededOnNextMint();
+      const { relay, spies, grants } = await readyFixture(superseded.config);
+      const outcomes = dialOutcomes(spies);
+      grants.mockImplementationOnce(superseded.mint);
+
+      await advanceFeedingHost(
+        relay,
+        CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS,
+      );
+
+      expect(grants).toHaveBeenCalledTimes(2);
+      expect(relay.currentLeg().textSends).toEqual([]);
+      expect(dialOutcomes(spies)).toEqual(outcomes);
     });
   });
 
