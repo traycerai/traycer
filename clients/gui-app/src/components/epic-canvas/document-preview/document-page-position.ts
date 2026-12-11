@@ -1,8 +1,8 @@
 /**
- * Page arithmetic for the Word viewer's page navigation. docx-preview lays
- * every page out as its own section in one scroll container, so "the current
- * page" is a question about geometry, answered here from bounding rects so
- * the viewer can be tested without a layout engine. Rects are visual
+ * Page/slide arithmetic for shadow-DOM document viewers. Each renderer lays
+ * every page or slide out as its own section in one scroll container, so "the
+ * current page" is a question about geometry, answered here from bounding
+ * rects so the viewer can be tested without a layout engine. Rects are visual
  * coordinates, which is what makes this correct under CSS `zoom`.
  */
 

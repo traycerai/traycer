@@ -6,7 +6,7 @@ import {
   removeRemotePartitions,
   renewRemotePartitionWriterId,
 } from "../browser-view/remote-network/remote-partition-store";
-import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
+import { landingStagingShown } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
@@ -46,7 +46,6 @@ export interface DesktopStateIpcBridge {
   readonly perWindowState?: LandingPreferenceWindows;
   pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
   selectionSnapshot?(): SelectionAuthoritySnapshot | null;
-  onSelectionPlacementChanged?(listener: () => void): () => void;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -218,32 +217,15 @@ export function registerDesktopStateIpc(
       }),
     );
     if (retirements !== null) {
-      const staging = service.trackLandingStaging(
-        retirements,
-        reconcileLandingPlacement(
+      service.setLandingStagingPlacement(
+        landingStagingShown(
           windows,
           (windowId) => bridge.windowRegistry.getRecordById(windowId) !== null,
           () => bridge.selectionSnapshot?.() ?? null,
         ),
       );
-      bridge.windowRegistry.on("change", staging.reconcile);
-      windows.on("change", staging.reconcile);
-      const stopAuthority = bridge.onSelectionPlacementChanged?.(
-        staging.reconcile,
-      );
       bridge.disposeFns.push(
-        staging.dispose,
-        () => bridge.windowRegistry.off("change", staging.reconcile),
-        () => windows.off("change", staging.reconcile),
-        () => stopAuthority?.(),
-        service.onChange((change) => {
-          if (
-            change.kind === "record" &&
-            service.routeOf(change.id.key)?.members?.kind ===
-              "surface-host-selection"
-          )
-            staging.reconcile();
-        }),
+        service.trackMirroredDraftRetirements(retirements),
       );
     }
   }

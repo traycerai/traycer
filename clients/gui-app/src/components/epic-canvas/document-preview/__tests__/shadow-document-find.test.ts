@@ -1,5 +1,5 @@
 /**
- * `DocxFindEngine`'s search/paint contract (docx-find.ts): a match may span
+ * `ShadowDocumentFindEngine`'s search/paint contract (shadow-document-find.ts): a match may span
  * multiple text nodes (Word runs split a paragraph at every formatting
  * boundary), so the engine flattens each block's text into one string before
  * searching it. Two adjacent blocks (a `<p>`, a table cell) must never read
@@ -10,7 +10,7 @@
  * test.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DocxFindEngine } from "../docx-find";
+import { ShadowDocumentFindEngine } from "../shadow-document-find";
 
 class FakeHighlight {
   readonly ranges: readonly Range[];
@@ -26,7 +26,7 @@ function installHighlightApi(): Map<string, FakeHighlight> {
   return registry;
 }
 
-describe("docx-find", () => {
+describe("shadow-document-find", () => {
   let registry: Map<string, FakeHighlight>;
 
   beforeEach(() => {
@@ -41,7 +41,7 @@ describe("docx-find", () => {
     it("finds a match that spans two runs within the same paragraph", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p><span>Hel</span><span>lo world</span></p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("hello world")).toBe(1);
       expect(engine.result()).toEqual({ current: 1, total: 1 });
@@ -50,7 +50,7 @@ describe("docx-find", () => {
     it("matches case-insensitively", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>Hello World</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("HELLO world")).toBe(1);
     });
@@ -58,7 +58,7 @@ describe("docx-find", () => {
     it("never matches across a paragraph boundary", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello</p><p>world</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       // The flattened text is "hello\nworld" - a phrase spanning the
       // boundary is absent even though the two words look adjacent.
@@ -70,16 +70,26 @@ describe("docx-find", () => {
     it("separates table cells the same way it separates paragraphs", () => {
       const root = document.createElement("div");
       root.innerHTML = "<table><tr><td>alpha</td><td>beta</td></tr></table>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("alphabeta")).toBe(0);
       expect(engine.search("alpha")).toBe(1);
     });
 
+    it("inserts a boundary between non-block text and a following paragraph", () => {
+      const root = document.createElement("div");
+      root.innerHTML = "<div>Chart</div><p>Revenue</p>";
+      const engine = new ShadowDocumentFindEngine(root);
+
+      expect(engine.search("ChartRevenue")).toBe(0);
+      expect(engine.search("Chart")).toBe(1);
+      expect(engine.search("Revenue")).toBe(1);
+    });
+
     it("returns 0 and paints nothing for an empty query", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("")).toBe(0);
       expect(engine.result()).toBeNull();
@@ -89,7 +99,7 @@ describe("docx-find", () => {
     it("finds every occurrence across the document", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat</p><p>cat again</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("cat")).toBe(3);
       expect(engine.result()).toEqual({ current: 1, total: 3 });
@@ -98,7 +108,7 @@ describe("docx-find", () => {
     it("maps a match after an expanding lowercase character to original offsets", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>İstanbul report</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       expect(engine.search("report")).toBe(1);
 
@@ -126,8 +136,8 @@ describe("docx-find", () => {
     shadowB.append(rootB);
     document.body.append(hostA, hostB);
 
-    const engineA = new DocxFindEngine(rootA);
-    const engineB = new DocxFindEngine(rootB);
+    const engineA = new ShadowDocumentFindEngine(rootA);
+    const engineB = new ShadowDocumentFindEngine(rootB);
     expect(engineA.search("hello report")).toBe(1);
     expect(engineB.search("goodbye world")).toBe(1);
     const bHighlights = [...registry.values()].filter((highlight) =>
@@ -161,7 +171,7 @@ describe("docx-find", () => {
     it("paints only the active highlight when there is a single match", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       engine.search("hello");
 
@@ -173,7 +183,7 @@ describe("docx-find", () => {
     it("splits matches between the match and active highlights when there are several", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat and cat</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       engine.search("cat");
 
@@ -188,7 +198,7 @@ describe("docx-find", () => {
     it("clears every highlight on dispose", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
 
       engine.search("hello");
       expect(registry.size).toBeGreaterThan(0);
@@ -203,7 +213,7 @@ describe("docx-find", () => {
     it("cycles forward and wraps around", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat and cat</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
       engine.search("cat");
 
       expect(engine.result()).toEqual({ current: 1, total: 3 });
@@ -218,7 +228,7 @@ describe("docx-find", () => {
     it("cycles backward and wraps around", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>cat and cat and cat</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
       engine.search("cat");
 
       engine.previous();
@@ -228,7 +238,7 @@ describe("docx-find", () => {
     it("is a no-op with no matches", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
       engine.search("nothing to find here");
 
       engine.next();
@@ -241,7 +251,7 @@ describe("docx-find", () => {
     it("scrolls the active match's element into view, centered", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>alpha bravo charlie</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
       engine.search("bravo");
 
       const scrollSpy = vi
@@ -260,7 +270,7 @@ describe("docx-find", () => {
     it("does nothing with no active match", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>alpha bravo charlie</p>";
-      const engine = new DocxFindEngine(root);
+      const engine = new ShadowDocumentFindEngine(root);
       engine.search("nothing to find");
 
       const scrollSpy = vi
