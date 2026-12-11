@@ -13706,6 +13706,15 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
+    it("lists an agent's waiting message as one queue row in the Detailed view, with no Sending", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith([AGENT_PROMPT]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+    });
+
     it("keeps an agent's paused message in the queue, with Resume, and does not say Sending for it", async () => {
       await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
 

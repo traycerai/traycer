@@ -40,10 +40,7 @@ interface ChatFollowDriver {
     readonly accept: (messageId: string) => void;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
-    readonly agentQueueAdded: (
-      messageId: string,
-      status: "pending" | "paused",
-    ) => void;
+    readonly agentQueueAdded: (messageId: string) => void;
     readonly queueRemoved: () => void;
     readonly earlierTurnEnded: () => void;
     readonly streamReply: (tokens: number, intervalMs: number) => void;

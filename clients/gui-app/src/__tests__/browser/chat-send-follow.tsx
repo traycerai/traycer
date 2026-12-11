@@ -145,10 +145,10 @@ interface SendDriver {
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
     /**
-     * The host holds a message an agent sent this chat as a queue item
-     * (`pending`, or `paused` as a stop or a sign-in leaves it) before it runs it.
+     * The host holds a message an agent sent this chat as a pending queue
+     * item before it runs it.
      */
-    agentQueueAdded: (messageId: string, status: "pending" | "paused") => void;
+    agentQueueAdded: (messageId: string) => void;
     earlierTurnEnded: () => void;
     setupCreating: (messageId: string) => void;
     /** Streams `tokens` words into the reply, one per `intervalMs`. */
@@ -700,7 +700,7 @@ const driver: SendDriver = {
       queued = [];
       emitQueue();
     },
-    agentQueueAdded: (messageId, status) => {
+    agentQueueAdded: (messageId) => {
       queued = [
         ...queued,
         {
@@ -714,7 +714,7 @@ const driver: SendDriver = {
             inReplyTo: null,
           },
           delivery: "next_turn",
-          status,
+          status: "pending",
         },
       ];
       emitQueue();
