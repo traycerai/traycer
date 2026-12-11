@@ -850,10 +850,27 @@ export class MobileRunnerHost implements IRunnerHost {
         route: row.route,
       }));
     const current = this.selectionFleet.snapshot();
-    const registryIds =
-      registryHostIds === null || read !== this.fleetReadsStarted
-        ? null
-        : [...new Set(registryHostIds)].sort();
+    const observedIds =
+      registryHostIds === null ? null : [...new Set(registryHostIds)].sort();
+    const sameRoutes =
+      current.identityGeneration === generation &&
+      current.localHostId === null &&
+      sameFleetHosts(current.hosts, hosts);
+    // An overtaken read that agrees with the held complete answer adds no
+    // evidence and need not discard that answer while the newer read runs.
+    if (
+      read !== this.fleetReadsStarted &&
+      observedIds !== null &&
+      sameRoutes &&
+      current.registryComplete === true &&
+      current.registryHostIds?.length === observedIds.length &&
+      observedIds.every(
+        (hostId, index) => current.registryHostIds?.[index] === hostId,
+      )
+    ) {
+      return;
+    }
+    const registryIds = read === this.fleetReadsStarted ? observedIds : null;
     const sameRegistry =
       registryIds === null
         ? current.registryComplete === false
@@ -862,12 +879,7 @@ export class MobileRunnerHost implements IRunnerHost {
           registryIds.every(
             (hostId, index) => current.registryHostIds?.[index] === hostId,
           );
-    if (
-      current.identityGeneration === generation &&
-      current.localHostId === null &&
-      sameFleetHosts(current.hosts, hosts) &&
-      sameRegistry
-    ) {
+    if (sameRoutes && sameRegistry) {
       return;
     }
     this.selectionFleet.publishRegistry(generation, null, hosts, registryIds);

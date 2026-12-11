@@ -2021,6 +2021,129 @@ describe("MobileRunnerHost", () => {
     });
   });
 
+  describe("an older registry read that completes while a newer one is pending", () => {
+    /** A signed-in host whose registry reads each wait for the test's answer. */
+    async function withReadsHeld(rows: readonly HostListItem[]) {
+      const { host } = await signedInOverRegistry(rows);
+      const answers: Array<(response: Response) => void> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(
+          () =>
+            new Promise<Response>((resolve) => {
+              answers.push(resolve);
+            }),
+        ),
+      );
+      const answerWith = (index: number, hosts: readonly HostListItem[]) => {
+        answers[index]?.(Response.json({ hosts }));
+      };
+      const fail = (index: number) => {
+        answers[index]?.(new Response("unavailable", { status: 500 }));
+      };
+      return { host, answers, answerWith, fail };
+    }
+
+    const heldRow = registryRow("held-host", "connectable", null);
+    const otherRow = registryRow("a-host", "connectable", null);
+
+    it("changes nothing when its answer is the one already published and the newer read then fails", async () => {
+      const { host, answers, answerWith, fail } = await withReadsHeld([
+        heldRow,
+        otherRow,
+      ]);
+      const before = host.selectionFleet.snapshot();
+      expect(before.registryComplete).toBe(true);
+
+      const older = host.refreshHostFleet();
+      const newer = host.refreshHostFleet();
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      answerWith(0, [heldRow, otherRow]);
+      await older;
+      fail(1);
+      await newer;
+
+      const after = host.selectionFleet.snapshot();
+      expect(after.revision).toBe(before.revision);
+      expect(after.registryComplete).toBe(true);
+      expect(after.registryHostIds).toEqual(before.registryHostIds);
+    });
+
+    it("publishes a changed membership as incomplete even when every admitted route is the same", async () => {
+      // Two hosts the registry lists but this process turns away for their K.
+      const withheld = (hostId: string): HostListItem => ({
+        ...registryRow(hostId, "connectable", null),
+        publicKey: staticKeyHex(hostId),
+      });
+      for (const hostId of ["withheld-1", "withheld-2"]) {
+        applyHostPqKeySignal({
+          kind: "held",
+          hostId,
+          publicKey: staticKeyHex(hostId),
+          pqPublicKey: pqKeyWire(hostId),
+        });
+      }
+      try {
+        const { host, answers, answerWith } = await withReadsHeld([
+          heldRow,
+          otherRow,
+          withheld("withheld-1"),
+        ]);
+        const before = host.selectionFleet.snapshot();
+        expect(before.registryHostIds).toContain("withheld-1");
+        expect(before.hosts.map((entry) => entry.hostId)).not.toContain(
+          "withheld-1",
+        );
+
+        const older = host.refreshHostFleet();
+        const newer = host.refreshHostFleet();
+        await vi.waitFor(() => {
+          expect(answers).toHaveLength(2);
+        });
+        answerWith(0, [heldRow, otherRow, withheld("withheld-2")]);
+        await older;
+
+        const after = host.selectionFleet.snapshot();
+        expect(after.hosts).toEqual(before.hosts);
+        expect(after.revision).toBeGreaterThan(before.revision);
+        expect(after.registryComplete).not.toBe(true);
+        answerWith(1, [heldRow, otherRow, withheld("withheld-2")]);
+        await newer;
+      } finally {
+        clearHostKeyPinStore();
+      }
+    });
+
+    it("publishes its changed routes as incomplete while the newer read is pending", async () => {
+      const { host, answers, answerWith } = await withReadsHeld([
+        heldRow,
+        otherRow,
+      ]);
+      const before = host.selectionFleet.snapshot();
+
+      const older = host.refreshHostFleet();
+      const newer = host.refreshHostFleet();
+      await vi.waitFor(() => {
+        expect(answers).toHaveLength(2);
+      });
+      answerWith(0, [
+        heldRow,
+        otherRow,
+        registryRow("added-host", "connectable", null),
+      ]);
+      await older;
+
+      const after = host.selectionFleet.snapshot();
+      expect(after.revision).toBeGreaterThan(before.revision);
+      expect(after.hosts.map((entry) => entry.hostId)).toContain("added-host");
+      expect(after.registryComplete).not.toBe(true);
+      answerWith(1, [heldRow, otherRow]);
+      await newer;
+    });
+  });
+
   describe("a host turned away for its K", () => {
     afterEach(() => {
       clearHostKeyPinStore();
