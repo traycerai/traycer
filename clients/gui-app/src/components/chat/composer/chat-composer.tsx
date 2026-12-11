@@ -74,7 +74,6 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { ComposerShell } from "@/components/home/composer/composer-shell";
 import {
   useIntroChoiceSubmit,
   type IntroSendGate,
@@ -141,7 +140,8 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
-import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
+import { SendChatComposerShell } from "./chat-composer-editor-slot";
+import type { ChatComposerEditorSlotProps } from "./chat-composer-editor-props";
 import {
   ComposerStartupTextContext,
   ComposerStartupTileContext,
@@ -151,7 +151,10 @@ import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
-import { createComposerPickerStore } from "./picker/composer-picker-store";
+import {
+  useSendChatComposerDock,
+  useSendComposerPickerStore,
+} from "./send-composer-dock-context";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -188,7 +191,6 @@ import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-swi
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
 import { recordFocusedChat } from "@/stores/chat/last-focused-chat-store";
-import { ComposerAttachmentDropZone } from "./composer-attachment-drop-zone";
 import { useComposerDropScopeTarget } from "./composer-drop-scope";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -879,7 +881,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleComposerFocus = useCallback(() => {
     recordFocusedChat(currentEpicId, taskId);
   }, [currentEpicId, taskId]);
-  const [pickerStore] = useState(() => createComposerPickerStore());
+  const startupTile = use(ComposerStartupTileContext);
+  const sendDock = useSendChatComposerDock(startupTile, tabHostId);
+  const pickerStore = useSendComposerPickerStore(sendDock);
   // The mention/slash menu renders through a body portal. It belongs to the
   // one focused canvas tile, not merely every visible split member, so close
   // its logical picker state whenever the exact focused owner changes. All
@@ -931,7 +935,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Text typed while the window was starting, when this composer is in the
   // tile the window restored. It goes into the draft as it is now: one that
   // arrived while the editor was being built is applied first.
-  const startupTile = use(ComposerStartupTileContext);
   const signedInUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const startupText = useMemo<ComposerStartupText>(
     () => ({
@@ -1439,6 +1442,29 @@ function ChatComposerImpl(props: ChatComposerProps) {
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
   });
+  const editorSlot: Omit<ChatComposerEditorSlotProps, "ref"> = {
+    chatId: taskId,
+    pickerStore,
+    initialContent,
+    initialSelection,
+    slashProviderId: harnessId,
+    hasPastedImageBytes,
+    ingestPastedComposerImages,
+    isActive: focused,
+    disabled: false,
+    onDocumentChange: handleDocumentChangeNotingEdit,
+    onAuthoredDocumentChange: handleAuthoredDocumentChange,
+    onUserInput: handleUserInput,
+    onSelectionChange: saveEditorSelection,
+    onSubmit: handleSubmitDraft,
+    steerHintActive,
+    introPlaceholder,
+    onPaste,
+    onDragOver,
+    onDrop,
+    onEditorReady: handleEditorReady,
+    onFocus: handleComposerFocus,
+  };
 
   return (
     <>
@@ -1534,90 +1560,64 @@ function ChatComposerImpl(props: ChatComposerProps) {
           {topSlot}
           <div className="relative flex flex-col gap-3">
             <ComposerTileIdProvider tileId={taskId}>
-              <ComposerAttachmentDropZone
-                viewTabId={viewTabId}
-                hostId={tabHostId}
-                editorRef={editorRef}
-              >
-                <ComposerShell
-                  pickerStore={pickerStore}
-                  onDragOver={frameDrop.onDragOver}
-                  onDrop={frameDrop.onDrop}
-                  onDragEnter={frameDrop.onDragEnter}
-                  onDragLeave={frameDrop.onDragLeave}
-                  dragOverlayVariant={frameDrop.overlayVariant}
-                  utilityRail={null}
-                  expansion={composerExpansion}
-                  attachmentsStrip={
-                    <ChatComposerDraftAttachmentsStrip
-                      draftAddress={draftAddress}
-                      pendingContent={
-                        restoredDraft !== undefined &&
-                        pendingImages?.clearCount === clears
-                          ? pendingImages.content
-                          : undefined
-                      }
-                      hostId={tabHostId}
-                      editingQueueItemId={editingQueueItemId}
-                      onCancelQueueEdit={onCancelQueueEdit}
-                      queueEditNote={queueEditNote}
-                      onRemoveImage={removeImage}
-                    />
-                  }
-                  editor={
-                    <ComposerStartupTextContext value={startupText}>
-                      <ChatComposerEditorSlot
-                        ref={editorRef}
-                        chatId={taskId}
-                        pickerStore={pickerStore}
-                        initialContent={initialContent}
-                        initialSelection={initialSelection}
-                        slashProviderId={harnessId}
-                        hasPastedImageBytes={hasPastedImageBytes}
-                        ingestPastedComposerImages={ingestPastedComposerImages}
-                        isActive={focused}
-                        disabled={false}
-                        onDocumentChange={handleDocumentChangeNotingEdit}
-                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
-                        onUserInput={handleUserInput}
-                        onSelectionChange={saveEditorSelection}
-                        onSubmit={handleSubmitDraft}
-                        steerHintActive={steerHintActive}
-                        introPlaceholder={introPlaceholder}
-                        onPaste={onPaste}
-                        onDragOver={onDragOver}
-                        onDrop={onDrop}
-                        onEditorReady={handleEditorReady}
-                        onFocus={handleComposerFocus}
+              <ComposerStartupTextContext value={startupText}>
+                <SendChatComposerShell
+                  binding={sendDock}
+                  editorRef={editorRef}
+                  editorSlot={editorSlot}
+                  dropTarget={{ viewTabId, hostId: tabHostId, editorRef }}
+                  shell={{
+                    pickerStore,
+                    onDragOver: frameDrop.onDragOver,
+                    onDrop: frameDrop.onDrop,
+                    onDragEnter: frameDrop.onDragEnter,
+                    onDragLeave: frameDrop.onDragLeave,
+                    dragOverlayVariant: frameDrop.overlayVariant,
+                    utilityRail: null,
+                    expansion: composerExpansion,
+                    attachmentsStrip: (
+                      <ChatComposerDraftAttachmentsStrip
+                        draftAddress={draftAddress}
+                        pendingContent={
+                          restoredDraft !== undefined &&
+                          pendingImages?.clearCount === clears
+                            ? pendingImages.content
+                            : undefined
+                        }
+                        hostId={tabHostId}
+                        editingQueueItemId={editingQueueItemId}
+                        onCancelQueueEdit={onCancelQueueEdit}
+                        queueEditNote={queueEditNote}
+                        onRemoveImage={removeImage}
                       />
-                    </ComposerStartupTextContext>
-                  }
-                  toolbar={
-                    <ChatComposerToolbarSlot
-                      store={toolbarStore}
-                      onAttachImages={attachImageFiles}
-                      onAttachFiles={attachFiles}
-                      canSubmit={canSubmit}
-                      attachmentPending={attachmentPending}
-                      onSubmit={handleSubmitFromButton}
-                      activeTurnStatus={activeTurnStatus}
-                      stopDisabled={stopDisabled}
-                      onStopTurn={onStopTurn}
-                      composerDisabledHint={sendBlockedHint}
-                      dictation={dictationControl}
-                      dictationPreparing={dictationPreparing}
-                      settingsLocked={false}
-                      settingsPending={settingsPending}
-                      createProfileHostId={tabHostId}
-                      runTargetHostId={tabHostId}
-                      terminalLoginSurface={terminalLoginSurface}
-                      autoPermissionModeProtocolSupported={
-                        autoPermissionModeProtocolSupported
-                      }
-                    />
-                  }
+                    ),
+                    toolbar: (
+                      <ChatComposerToolbarSlot
+                        store={toolbarStore}
+                        onAttachImages={attachImageFiles}
+                        onAttachFiles={attachFiles}
+                        canSubmit={canSubmit}
+                        attachmentPending={attachmentPending}
+                        onSubmit={handleSubmitFromButton}
+                        activeTurnStatus={activeTurnStatus}
+                        stopDisabled={stopDisabled}
+                        onStopTurn={onStopTurn}
+                        composerDisabledHint={sendBlockedHint}
+                        dictation={dictationControl}
+                        dictationPreparing={dictationPreparing}
+                        settingsLocked={false}
+                        settingsPending={settingsPending}
+                        createProfileHostId={tabHostId}
+                        runTargetHostId={tabHostId}
+                        terminalLoginSurface={terminalLoginSurface}
+                        autoPermissionModeProtocolSupported={
+                          autoPermissionModeProtocolSupported
+                        }
+                      />
+                    ),
+                  }}
                 />
-              </ComposerAttachmentDropZone>
+              </ComposerStartupTextContext>
               {workspaceControls !== null ? (
                 <div
                   hidden={focusLayout ? shortKeyboard : false}

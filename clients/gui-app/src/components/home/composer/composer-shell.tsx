@@ -483,7 +483,7 @@ function ComposerAreaImpl({
 
 export const ComposerArea = memo(ComposerAreaImpl);
 
-interface ComposerShellProps {
+export interface ComposerShellProps {
   readonly pickerStore: ComposerPickerStore;
   readonly onDragOver: DragEventHandler<HTMLElement>;
   readonly onDrop: DragEventHandler<HTMLElement>;

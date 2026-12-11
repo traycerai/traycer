@@ -5,7 +5,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
+  type ComposerPromptEditorProps,
 } from "@/components/chat/composer/composer-prompt-editor";
+import { SendComposerShell } from "@/components/chat/composer/send-composer-dock";
+import type { SendComposerDockBinding } from "@/components/chat/composer/send-composer-dock-context";
 import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
@@ -15,7 +18,6 @@ import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ComposerExpansion } from "@/components/home/composer/composer-shell";
-import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
@@ -26,6 +28,7 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
 
 export interface ComposerBodyProps {
+  readonly sendDock?: SendComposerDockBinding | null | undefined;
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly toolbarStore: ComposerToolbarStore;
@@ -104,6 +107,7 @@ export interface ComposerBodyProps {
 }
 
 export function ComposerBody({
+  sendDock,
   pickerStore,
   editorRef,
   toolbarStore,
@@ -167,56 +171,59 @@ export function ComposerBody({
     chatLineCarriesAutoMode: null,
   } as const;
 
+  const editor: Omit<ComposerPromptEditorProps, "ref"> = {
+    pickerStore,
+    initialContent,
+    initialSelection,
+    slashProviderId: harnessId,
+    hasPastedImageBytes,
+    ingestPastedComposerImages,
+    isActive: chatEditorIsActive,
+    disabled: isSubmitting || editorReadOnly,
+    placeholder: placeholder ?? COMPOSER_PLACEHOLDER,
+    editorClassName,
+    stabilizeImageAttachmentCaret: true,
+    onDocumentChange,
+    onAuthoredDocumentChange,
+    onSelectionChange,
+    onSubmit,
+    onPaste: paste.onPaste,
+    onDragOver: paste.onDragOver,
+    onDrop: paste.onDrop,
+    onKeyDown: undefined,
+    onFocus: NOOP,
+    onBlur: NOOP,
+    onEditorReady,
+  };
   return (
     <div className="flex flex-col gap-3">
       {header}
       {topBanner}
-      <ComposerShell
-        pickerStore={pickerStore}
-        onDragOver={paste.onDragOver}
-        onDrop={paste.onDrop}
-        onDragEnter={paste.onDragEnter}
-        onDragLeave={paste.onDragLeave}
-        dragOverlayVariant={paste.dragOverlayVariant}
-        utilityRail={draftsControl}
-        expansion={expansion}
-        attachmentsStrip={attachmentsStrip}
-        editor={
-          <ComposerPromptEditor
-            ref={editorRef}
-            pickerStore={pickerStore}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            slashProviderId={harnessId}
-            hasPastedImageBytes={hasPastedImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            isActive={chatEditorIsActive}
-            disabled={isSubmitting || editorReadOnly}
-            placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
-            editorClassName={editorClassName}
-            stabilizeImageAttachmentCaret
-            onDocumentChange={onDocumentChange}
-            onAuthoredDocumentChange={onAuthoredDocumentChange}
-            onSelectionChange={onSelectionChange}
-            onSubmit={onSubmit}
-            onPaste={paste.onPaste}
-            onDragOver={paste.onDragOver}
-            onDrop={paste.onDrop}
-            onKeyDown={undefined}
-            onFocus={NOOP}
-            onBlur={NOOP}
-            onEditorReady={onEditorReady}
-          />
-        }
-        toolbar={
-          <ComposerTileIdProvider tileId="landing">
-            {toolbarLayout === "collapsed" ? (
-              <ComposerMobileToolbar {...sharedToolbarProps} />
-            ) : (
-              <ComposerToolbar {...sharedToolbarProps} />
-            )}
-          </ComposerTileIdProvider>
-        }
+      <SendComposerShell
+        binding={sendDock ?? null}
+        editorRef={editorRef}
+        editor={editor}
+        shell={{
+          pickerStore,
+          onDragOver: paste.onDragOver,
+          onDrop: paste.onDrop,
+          onDragEnter: paste.onDragEnter,
+          onDragLeave: paste.onDragLeave,
+          dragOverlayVariant: paste.dragOverlayVariant,
+          utilityRail: draftsControl,
+          expansion,
+          attachmentsStrip,
+          editor: <ComposerPromptEditor {...editor} ref={editorRef} />,
+          toolbar: (
+            <ComposerTileIdProvider tileId="landing">
+              {toolbarLayout === "collapsed" ? (
+                <ComposerMobileToolbar {...sharedToolbarProps} />
+              ) : (
+                <ComposerToolbar {...sharedToolbarProps} />
+              )}
+            </ComposerTileIdProvider>
+          ),
+        }}
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
     </div>
