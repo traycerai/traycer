@@ -1,0 +1,471 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  accumulateTurnContent,
+  createTurnContentState,
+} from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import type { ApprovalSegment } from "@/stores/composer/chat-store";
+import {
+  OWNER_ACCESS,
+  openRequestSession,
+  permissionRequest,
+  REQUEST_IDS,
+  seatRequests,
+  settlement,
+  stampOf,
+  VIEWER_ACCESS,
+  type RequestSession,
+} from "@/stores/chats/__tests__/request-test-support";
+
+const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
+  () => ({ handle: null }),
+);
+
+vi.mock("@/lib/registries/chat-session-registry", () => ({
+  useExistingChatSessionHandle: () => mockSession.handle,
+}));
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Priya",
+}));
+vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
+  useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+}));
+
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+
+const SCOPE = {
+  epicId: REQUEST_IDS.epicId,
+  chatId: REQUEST_IDS.chatId,
+  hostId: "host-a",
+  servingHostId: "host-a",
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+
+let session: RequestSession;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_700_000_000_000 });
+  session = openRequestSession(true);
+  mockSession.handle = session.handle;
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+});
+
+afterEach(() => {
+  cleanup();
+  session.handle.dispose();
+  mockSession.handle = null;
+  vi.useRealTimers();
+});
+
+function card(stamp: ChatRequestStamp): ReactNode {
+  return cardOf(stamp, {
+    id: "approval-block",
+    kind: "approval",
+    toolName: "bash",
+    description: "Apply the migration",
+    inputSummary: "psql -f 0042.sql",
+    inputDetail: null,
+    decision: null,
+    request: stamp,
+  });
+}
+
+function cardOf(stamp: ChatRequestStamp, segment: ApprovalSegment): ReactNode {
+  return (
+    <TooltipProvider>
+      <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        <RequestPermissionCard
+          subject={{ kind: "tool", segment }}
+          stamp={stamp}
+          forChild={null}
+        />
+      </ChatAttachmentScopeContext.Provider>
+    </TooltipProvider>
+  );
+}
+
+function press(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+function decisions() {
+  return session.sent.filter((frame) => frame.kind === "requestDecide");
+}
+
+function open(
+  id: string,
+  access: typeof OWNER_ACCESS | typeof VIEWER_ACCESS,
+  overrides: Parameters<typeof permissionRequest>[1],
+) {
+  const request = permissionRequest(id, overrides);
+  seatRequests(session, access, [request]);
+  render(card(stampOf(id, null, null)));
+  return request;
+}
+
+describe("RequestPermissionCard open", () => {
+  it("draws the request in a shell with its footer actions and sends Allow once", () => {
+    const request = open("allow-once", OWNER_ACCESS, {});
+
+    const shell = screen.getByRole("region", {
+      name: "Permission request from the agent",
+    });
+    expect(within(shell).getByText("Needs you")).toBeDefined();
+    expect(within(shell).getByText("Permission")).toBeDefined();
+    expect(within(shell).getByText("Use bash?")).toBeDefined();
+    expect(
+      within(shell)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Allow once", "Allow in this chat", "Always allow", "Deny…"]);
+    fireEvent.click(press("Allow once"));
+
+    expect(decisions()).toEqual([
+      expect.objectContaining({
+        requestId: request.id,
+        decision: "allowOnce",
+        note: null,
+      }),
+    ]);
+    expect(press("Allow once").hasAttribute("disabled")).toBe(true);
+  });
+
+  it("shows a call named by its whole command once, under the question it asks", () => {
+    const command = "curl -sS -X PUT https://postman-echo.com/put";
+    const request = permissionRequest("named-by-command", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: command,
+        description: "PUT README.md to Postman Echo",
+        inputSummary: command,
+        inputDetail: { kind: "command", command },
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    expect(screen.getByText("Run this command?")).toBeDefined();
+    expect(screen.getAllByText(command)).toHaveLength(1);
+  });
+
+  it("shows a Codex command as its model typed it, a multi-line one in the mono block", () => {
+    const typed =
+      "set -o pipefail\ncurl -sS -X PUT --data-binary @README.md https://postman-echo.com/put | python -c 'print(1)'";
+    const wrapped = `/usr/bin/zsh -lc "${typed}"`;
+    const { blocks } = accumulateTurnContent(createTurnContentState(), {
+      type: "approval.requested",
+      blockId: "approval-block",
+      timestamp: 1,
+      toolName: "command",
+      description: wrapped,
+      input: { command: wrapped },
+    });
+    const block = blocks.find((each) => each.type === "approval");
+    if (block?.type !== "approval") throw new Error("no approval block");
+    const request = permissionRequest("codex-command", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: block.blockId,
+        kind: "approval",
+        toolName: block.toolName,
+        description: block.description,
+        inputSummary: block.inputSummary,
+        inputDetail: block.inputDetail,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const shown = screen.getByText(
+      (_content, element) =>
+        element?.tagName === "PRE" && element.textContent === typed,
+    );
+    expect(shown.className).toContain("whitespace-pre-wrap");
+    expect(shown.className).toContain("font-mono");
+    expect(screen.queryByText(/zsh -lc/)).toBeNull();
+  });
+
+  it("asks before allowing in this chat, and Back sends nothing", () => {
+    open("allow-chat", OWNER_ACCESS, {});
+
+    fireEvent.click(press("Allow in this chat"));
+    fireEvent.click(press("Back"));
+    expect(decisions()).toEqual([]);
+
+    fireEvent.click(press("Allow in this chat"));
+    fireEvent.click(press("Allow in this chat"));
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowInChat" }),
+    ]);
+  });
+
+  it("moves focus to each step it opens, and Escape in the note returns to the choice without leaving the card", () => {
+    open("focus-steps", OWNER_ACCESS, {});
+
+    fireEvent.click(press("Allow in this chat"));
+    expect(document.activeElement).toBe(press("Allow in this chat"));
+    expect(screen.getByRole("button", { name: "Back" })).toBeDefined();
+    fireEvent.click(press("Back"));
+    expect(document.activeElement).toBe(press("Allow in this chat"));
+
+    fireEvent.click(press("Deny…"));
+    const note = screen.getByLabelText("Tell the agent why (optional)");
+    expect(document.activeElement).toBe(note);
+    fireEvent.click(press("Cancel"));
+    expect(document.activeElement).toBe(press("Deny…"));
+
+    fireEvent.click(press("Deny…"));
+    const reachedDocument = vi.fn();
+    document.addEventListener("keydown", reachedDocument);
+    fireEvent.keyDown(screen.getByLabelText("Tell the agent why (optional)"), {
+      key: "Escape",
+    });
+    document.removeEventListener("keydown", reachedDocument);
+
+    expect(document.activeElement).toBe(press("Deny…"));
+    expect(reachedDocument).not.toHaveBeenCalled();
+  });
+
+  it("sends a trimmed denial note, and null when the note is empty", () => {
+    open("deny-note", OWNER_ACCESS, {});
+    fireEvent.click(press("Deny…"));
+    fireEvent.change(screen.getByLabelText("Tell the agent why (optional)"), {
+      target: { value: "  not on prod \n" },
+    });
+    fireEvent.click(press("Deny"));
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "deny", note: "not on prod" }),
+    ]);
+    cleanup();
+
+    session.sent.length = 0;
+    open("deny-empty", OWNER_ACCESS, {});
+    fireEvent.click(press("Deny…"));
+    fireEvent.click(press("Deny"));
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "deny", note: null }),
+    ]);
+  });
+
+  it("offers only what the request's scopes allow", () => {
+    open("once-only", OWNER_ACCESS, { allowScopes: ["once"] });
+
+    expect(
+      screen
+        .getAllByRole("button")
+        .map((button) => button.textContent)
+        .sort(),
+    ).toEqual(["Allow once", "Deny…"]);
+  });
+
+  it("tells a viewer who may answer and offers them nothing", () => {
+    open("viewer", VIEWER_ACCESS, {});
+
+    expect(screen.getByText("Only Priya can answer this.")).toBeDefined();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("points at the earlier request only while it is still open", () => {
+    const earlier = permissionRequest("earlier", {});
+    const later = permissionRequest("later", { linkedRequestId: earlier.id });
+    seatRequests(session, OWNER_ACCESS, [earlier, later]);
+    render(card(stampOf(later.id, null, null)));
+
+    fireEvent.click(press("Show it"));
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ],
+    ).toMatchObject({ target: { kind: "block", blockId: earlier.blockId } });
+    cleanup();
+
+    const settled = {
+      ...earlier,
+      settlement: settlement({ outcome: "denied" }),
+    };
+    seatRequests(session, OWNER_ACCESS, [settled, later]);
+    render(card(stampOf(later.id, null, null)));
+    expect(screen.queryByRole("button", { name: "Show it" })).toBeNull();
+  });
+});
+
+describe("RequestPermissionCard settled", () => {
+  it.each([
+    [
+      "allowedInChat",
+      null,
+      "Allowed in this chat",
+      "The agent can run this again in this chat without asking.",
+    ],
+    [
+      "allowedAlways",
+      null,
+      "Always allowed",
+      "The agent can do this from now on without asking.",
+    ],
+    ["denied", "too risky", "Denied", "It did not run."],
+    [
+      "autoAllowed",
+      null,
+      "Auto-allowed",
+      "Full access was on, so it ran without asking.",
+    ],
+    [
+      "withdrawn",
+      null,
+      "Taken back",
+      "The agent no longer needs this. It did not run.",
+    ],
+  ] as const)(
+    "draws %s as one line that opens downward to the command and what became of it",
+    (outcome, note, verdict, sentence) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        card(
+          stampOf("settled", null, settlement({ outcome, note, by: "owner" })),
+        ),
+      );
+
+      const line = screen.getByRole("button", { expanded: false });
+      expect(within(line).getByText(verdict)).toBeDefined();
+      expect(within(line).getByText("psql -f 0042.sql")).toBeDefined();
+      const details = document.getElementById(
+        line.getAttribute("aria-controls") ?? "",
+      );
+      expect(details?.hasAttribute("inert")).toBe(true);
+
+      fireEvent.click(line);
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(details?.hasAttribute("inert")).toBe(false);
+      expect(screen.getByText(sentence)).toBeDefined();
+      if (note !== null)
+        expect(screen.getByText(`Your note: ${note}`)).toBeDefined();
+      expect(
+        document.querySelectorAll("[data-request-line] button"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(["Enter", " "])("opens the line from the keyboard with %j", (key) => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({ outcome: "allowedOnce", by: "owner" }),
+        ),
+      ),
+    );
+    const line = screen.getByRole("button", { expanded: false });
+    line.focus();
+    // A native button turns Enter and Space into a click; jsdom does not.
+    fireEvent.keyDown(line, { key });
+    fireEvent.click(line);
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps a decision the agent has not received in plain view, and interrupts only for the owner while a turn runs", () => {
+    const request = permissionRequest("undelivered", {
+      settlement: settlement({ outcome: "allowedOnce" }),
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, request.settlement);
+    const { rerender } = render(card(stamp));
+
+    expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+
+    session.handle.store.setState({ runStatus: "running" });
+    rerender(card(stamp));
+    expect(
+      screen.getByText(
+        "The agent gets this when it finishes its current step.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(press("Interrupt now"));
+
+    expect(
+      session.sent.filter((frame) => frame.kind === "requestInterruptNow"),
+    ).toEqual([expect.objectContaining({ requestId: request.id })]);
+    expect(press("Interrupt now").hasAttribute("disabled")).toBe(true);
+
+    const [sent] = session.sent.filter(
+      (frame) => frame.kind === "requestInterruptNow",
+    );
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: sent.clientActionId,
+        action: "requestInterruptNow",
+        status: "rejected",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+  });
+
+  it("offers the interrupt again when its press was dropped by a reconnect, not refused", () => {
+    const request = permissionRequest("dropped-interrupt", {
+      settlement: settlement({ outcome: "allowedOnce" }),
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    session.handle.store.setState({ runStatus: "running" });
+    const stamp = stampOf(request.id, null, request.settlement);
+    render(card(stamp));
+    fireEvent.click(press("Interrupt now"));
+    expect(press("Interrupt now").hasAttribute("disabled")).toBe(true);
+
+    act(() => {
+      session.callbacks().onConnectionStatus("closed", null, null, null);
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    act(() => {
+      session.handle.store.setState({ runStatus: "running" });
+    });
+
+    expect(press("Interrupt now").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("offers a viewer no interrupt", () => {
+    const request = permissionRequest("viewer-undelivered", {
+      settlement: settlement({ outcome: "allowedOnce" }),
+    });
+    seatRequests(session, VIEWER_ACCESS, [request]);
+    session.handle.store.setState({ runStatus: "running" });
+    render(card(stampOf(request.id, null, request.settlement)));
+
+    expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+  });
+});

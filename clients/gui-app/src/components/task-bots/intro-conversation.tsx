@@ -157,7 +157,7 @@ function ChatGreetingIntro(props: {
     <div
       data-testid="chat-greeting-intro"
       className={cn(
-        "mx-auto flex w-full flex-col items-start gap-4.5 px-6 pt-6 pb-4.5",
+        "mx-auto box-content flex w-[calc(100%-2rem)] flex-col items-start gap-4.5 px-4 pt-6 pb-4.5",
         readingWidth.className,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}

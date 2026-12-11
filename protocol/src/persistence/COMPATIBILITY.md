@@ -786,3 +786,34 @@ No reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key; a reader of it shows the send without a
 quote.
+
+### Agent requests (chat-sync 1.20)
+
+A `tool_call`, an `approval` and a `file_change` block may carry `request`: the id of the
+request for a person's input, permission or secret that the block raised, and
+its settlement once it settles. The settlement is written once and never
+changes; it names a role (`owner`, `member`, `agent`, `host`), never an
+account, because the block is published. Its `outcome` parses an unheard-of
+value as `unknown`, so a newer writer's outcome cannot fail the block. The key
+defaults to `null`: a block written before it, or one that raised nothing,
+parses unchanged. A secret request's stamp also carries `secret`, the
+variable's name and the agent's reason, never its value; the key defaults to
+`null`, so a stamp written without it parses unchanged. A question's field may
+carry `details` and each option a `description` and a `preview`; each defaults
+to `null`, so a stamp written without them parses unchanged.
+
+The same minor adds three chat-event types: `request.opened`,
+`request.settled` and `request.pass.closed`. The unknown-variant passthrough
+keeps them whole for an older reader.
+
+`chat.subscribe` 1.53 carries the stamp on rows in tails and ranges, and the
+events. Lines 1.44 through 1.52 bind frozen tool-call, approval, file-change and event
+leaves without them, and outbound projection removes them for those peers. An
+`approval` block keeps the decision its request implies on those lines: none
+while the request is open, so the older app answers it on the approval card
+it is shown, then the person's allow or deny. An older app gets no
+notification for a question or a secret request, and is shown neither; a
+permission request stays answerable on its approval card. No
+reader floor: an older chat-sync reader keeps the raw block and event, which
+its preserved variants re-emit verbatim. The legacy epic record is unchanged
+and never carries the key.

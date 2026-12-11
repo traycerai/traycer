@@ -134,6 +134,7 @@ function emptyChatSnapshot(
     turnInProgress: false,
     pendingApprovals: [],
     pendingInterviews: [],
+    pendingRequests: [],
     worktreeBinding: null,
     missingWorktreePaths: [],
     pendingFileEditApprovals: [],

@@ -1,0 +1,281 @@
+import { useId, useState, type ReactNode } from "react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
+import type { OutcomeTone } from "@/components/chat/segments/request-look";
+import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
+import { useMessageTime } from "@/lib/relative-time";
+import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
+import { cn } from "@/lib/utils";
+
+/**
+ * The two shapes every request an agent raised is drawn in, whichever path
+ * draws it (a chat's transcript, a bot's conversation, the bar's child
+ * cards): a bordered shell while it waits on the person, and one line once it
+ * is history. A border means "waiting on you"; a line without one is settled.
+ */
+
+export type RequestKindLabel = "Permission" | "Question" | "Secret";
+
+/**
+ * An open request: the header (dot, "Needs you", kind, time), the body, and
+ * the footer strip with its actions. The body's parts are
+ * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
+ */
+export function RequestShell(props: {
+  /** The section's accessible name. */
+  readonly label: string;
+  readonly kind: RequestKindLabel;
+  /** When it was asked, or `null` when the record does not say. */
+  readonly askedAt: number | null;
+  /** Beside the kind, before the time: whose request, a pager. */
+  readonly aside: ReactNode;
+  readonly children: ReactNode;
+  readonly footer: ReactNode;
+}): ReactNode {
+  return (
+    <section
+      aria-label={props.label}
+      data-find-skip=""
+      data-request-card=""
+      // A request is the agent speaking: it is a bot bubble, in both views,
+      // as wide as the column. The bottom scroll margin clears the "Jump to
+      // latest" pill, which floats over the transcript just above the message
+      // box: a jump to this card stops with its actions above it.
+      className={cn(
+        "flex w-full min-w-0 scroll-mb-12 flex-col gap-2 text-ui-sm",
+        COURIER_BOT_BUBBLE,
+      )}
+    >
+      <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
+        <span
+          aria-hidden
+          className="size-1.5 shrink-0 rounded-full bg-warning"
+        />
+        <span className="shrink-0 font-medium text-warning-foreground">
+          Needs you
+        </span>
+        <span className="shrink-0">{props.kind}</span>
+        <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
+          {props.aside}
+        </span>
+        {props.askedAt === null || !Number.isFinite(props.askedAt) ? null : (
+          <RequestTime at={props.askedAt} />
+        )}
+      </div>
+      <div className="flex min-w-0 flex-col gap-2">{props.children}</div>
+      {props.footer === null ? null : (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
+          {props.footer}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** What the request asks, in the body's one medium line. */
+export function RequestAsk(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <p className="m-0 min-w-0 font-medium break-words text-foreground">
+      {props.children}
+    </p>
+  );
+}
+
+/** A command, whole: it wraps inside the column, keeping its own lines. */
+export function RequestCommand(props: {
+  readonly command: string;
+  readonly faded: boolean;
+}): ReactNode {
+  return (
+    <pre
+      className={cn(
+        "m-0 min-w-0 rounded-sm bg-foreground/5 px-2.5 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]",
+        props.faded && "text-muted-foreground",
+      )}
+    >
+      {props.command}
+    </pre>
+  );
+}
+
+/** A quiet line: why it was asked, or what became of it. */
+export function RequestWhy(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <p className="m-0 min-w-0 text-ui-xs break-words text-muted-foreground">
+      {props.children}
+    </p>
+  );
+}
+
+function RequestTime(props: { readonly at: number }): ReactNode {
+  const label = useMessageTime(props.at);
+  return (
+    <time
+      // Not part of any line's find text.
+      data-find-skip=""
+      dateTime={new Date(props.at).toISOString()}
+      className="shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+    >
+      {label}
+    </time>
+  );
+}
+
+const TONE_CLASS: Record<OutcomeTone, string> = {
+  success: "text-success-foreground",
+  destructive: "text-destructive",
+  warning: "text-warning-foreground",
+  muted: "text-muted-foreground",
+};
+
+/**
+ * A settled request, or anything else that is history, as one line: icon,
+ * verdict, what it was about, the time at the column's edge, and a chevron
+ * when there is more to read. The line opens downward: it stays a line, and
+ * the details appear under it, indented to the verdict. `notice` is always
+ * shown under the line (an answer the agent has not taken yet).
+ */
+export function OutcomeLine(props: {
+  readonly icon: LucideIcon;
+  readonly tone: OutcomeTone;
+  readonly verdict: string;
+  /** What it was about, cut to the line. */
+  readonly subject: ReactNode;
+  /** Whether the subject is a command or a name, set in mono. */
+  readonly mono: boolean;
+  readonly at: number | null;
+  /** What opens under the line; `null` for a line with nothing more. */
+  readonly details: ReactNode;
+  readonly notice: ReactNode;
+  /** Opened at mount: a row a reader asked to see in an activity group. */
+  readonly initiallyOpen: boolean;
+  /**
+   * The row's find unit, for a line find indexes (its verdict and subject);
+   * `null` keeps the whole line out of find.
+   */
+  readonly findUnitId: string | null;
+}): ReactNode {
+  const [open, setOpen] = useState(props.initiallyOpen);
+  // In an activity group's bounded live window the line does not open where
+  // it stands: the click opens the group with this line opened in it.
+  const promote = useLiveActivityPromote();
+  const detailsId = useId();
+  const Icon = props.icon;
+  const opens = props.details !== null;
+  const row = (
+    <>
+      <Icon
+        className={cn("size-3.5 shrink-0 self-center", TONE_CLASS[props.tone])}
+        aria-hidden
+      />
+      <span className="shrink-0 font-medium whitespace-nowrap text-foreground">
+        {props.verdict}
+      </span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          // The verdict's line height; the row's fixed height keeps a line
+          // with a command as tall as one without, on the same baseline.
+          props.mono && "font-mono text-code-sm leading-5",
+        )}
+      >
+        {props.subject}
+      </span>
+      {props.at === null ? null : <RequestTime at={props.at} />}
+      {/* A line with nothing to open keeps the chevron's room, so every
+          line's time ends at the same place. */}
+      {opens ? (
+        <ChevronRight
+          className={cn(
+            "size-3.5 shrink-0 self-center transition-transform duration-150 ease-out motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+          aria-hidden
+        />
+      ) : (
+        <span aria-hidden className="size-3.5 shrink-0 self-center" />
+      )}
+    </>
+  );
+  const findable = props.findUnitId !== null;
+  const rowClass =
+    "flex h-7 w-full min-w-0 items-baseline gap-2 rounded-md px-1 py-1 text-left text-ui-sm text-muted-foreground";
+  return (
+    <div
+      data-find-skip={findable ? undefined : ""}
+      data-request-line=""
+      className="flex w-full min-w-0 flex-col"
+    >
+      {opens ? (
+        <button
+          type="button"
+          // A promote opens the group, not this line: it discloses nothing.
+          aria-expanded={promote === null ? open : undefined}
+          aria-controls={promote === null ? detailsId : undefined}
+          data-activity-row-trigger=""
+          data-testid={promote === null ? undefined : "activity-row-promote"}
+          data-chat-find-unit={props.findUnitId ?? undefined}
+          data-find-include={findable ? "true" : undefined}
+          onClick={promote ?? (() => setOpen(!open))}
+          className={cn(
+            rowClass,
+            "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
+          )}
+        >
+          {row}
+        </button>
+      ) : (
+        <div
+          data-chat-find-unit={props.findUnitId ?? undefined}
+          className={rowClass}
+        >
+          {row}
+        </div>
+      )}
+      {props.notice === null ? null : (
+        <div className="flex min-w-0 flex-col gap-1.5 pt-0.5 pr-1 pb-1 pl-6.5">
+          {props.notice}
+        </div>
+      )}
+      {opens ? (
+        <div
+          id={detailsId}
+          inert={!open}
+          data-open={open}
+          className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none data-[open=true]:grid-rows-[1fr]"
+        >
+          <div
+            data-open={open}
+            className="min-h-0 overflow-hidden opacity-0 transition-opacity duration-120 motion-reduce:transition-none data-[open=true]:opacity-100"
+          >
+            {/* Indented to the verdict: the row's inset, the icon, the gap. */}
+            <div className="flex min-w-0 flex-col gap-2 pt-1 pr-1 pb-1.5 pl-6.5 text-ui-sm">
+              {props.details}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** One fact under a line or in a shell's body, in the detailed view. */
+export function RequestFacts(props: {
+  readonly facts: ReadonlyArray<{
+    readonly label: string;
+    readonly value: ReactNode;
+  }>;
+}): ReactNode {
+  if (props.facts.length === 0) return null;
+  return (
+    <dl className="m-0 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-xs">
+      {props.facts.map((fact) => (
+        <div key={fact.label} className="contents">
+          <dt className="text-muted-foreground">{fact.label}</dt>
+          <dd className="m-0 min-w-0 break-words text-foreground/85">
+            {fact.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}

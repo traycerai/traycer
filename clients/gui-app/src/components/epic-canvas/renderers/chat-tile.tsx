@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
@@ -20,6 +21,10 @@ import {
   useChatOwnerPoolState,
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
@@ -45,6 +50,7 @@ import {
   useCourierChatSkin,
   useDrawnOldHistory,
   courierHasMessages,
+  useCourierDetailedViewToggleInset,
   useMarkCourierChatSeen,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -2060,6 +2066,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [view.node.instanceId, view.viewTabId],
   );
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
+  const viewToggleInset = useCourierDetailedViewToggleInset(
+    view.node.id,
+    hasMessages,
+  );
   useMarkCourierChatSeen({
     chatId: view.node.id,
     visible: view.surfaceVisible,
@@ -2805,7 +2815,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                * size container for the dock panel's proportional height. */}
               <ComposerDropPane
                 data-chat-pane=""
-                className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+                className={cn(
+                  "relative flex min-h-0 flex-1 flex-col [container-type:size]",
+                  viewToggleInset,
+                )}
               >
                 <CourierSkinContext value={courierSkin}>
                   <ChatSandboxDestroyedLine hostId={view.tabHostId} />
@@ -2909,7 +2922,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   {view.snapshotLoaded ? (
                     <div
                       ref={setLowerSurfacesElement}
-                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+                      // The transcript's scrollbar gutter, reserved here too
+                      // (`overflow-hidden` is what lets a gutter be reserved), so
+                      // the message box's column is the transcript's column.
+                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
                       data-chat-lower-surfaces-overlay=""
                     >
                       <div className="pointer-events-none">
@@ -3400,6 +3416,28 @@ function useChatTileSessionViewModel(
       handle.clearSurfaceVisibility(viewTabId);
     };
   }, [handle, surfaceVisible, viewTabId]);
+  // Attention for requests an agent raised: this surface shows the chat, it
+  // is the focused one, and the window is visible and has focus. The agent
+  // waits briefly for a live answer only while some surface attends.
+  useEffect(() => {
+    if (!surfaceVisible || !surfaceFocused) return;
+    const report = (): void => {
+      handle.setSurfaceAttending(
+        viewTabId,
+        isDocumentVisible() && document.hasFocus(),
+      );
+    };
+    report();
+    const unsubscribe = subscribeDocumentVisibility(report);
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+      handle.setSurfaceAttending(viewTabId, false);
+    };
+  }, [handle, surfaceFocused, surfaceVisible, viewTabId]);
   const [uiState, dispatchUi] = useReducer(
     chatTileUiReducer,
     undefined,

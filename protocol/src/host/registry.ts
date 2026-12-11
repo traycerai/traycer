@@ -45,6 +45,7 @@ import {
   chatSubscribeV150,
   chatSubscribeV151,
   chatSubscribeV152,
+  chatSubscribeV153,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1311,7 +1312,9 @@ import {
   hostNotificationsListUpgradeV24ToV25,
   hostNotificationsListV26,
   hostNotificationsListUpgradeV25ToV26,
-  hostNotificationsListDowngradeV26ToV10,
+  hostNotificationsListV27,
+  hostNotificationsListUpgradeV26ToV27,
+  hostNotificationsListDowngradeV27ToV10,
   hostNotificationsMarkAllRead,
   hostNotificationsMarkAllReadUpgradeV10ToV11,
   hostNotificationsMarkAllReadV11,
@@ -1329,6 +1332,7 @@ import {
   hostNotificationsFeedSubscribeV18,
   hostNotificationsFeedSubscribeV19,
   hostNotificationsFeedSubscribeV110,
+  hostNotificationsFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -1339,6 +1343,7 @@ import {
   hostNotificationsCloudFeedSubscribeV17,
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
+  hostNotificationsCloudFeedSubscribeV110,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -13157,7 +13162,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: hostNotificationsListV20,
@@ -13213,9 +13218,15 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           upgradeFromPreviousVersion: hostNotificationsListUpgradeV25ToV26,
           responseGrowthProjectionGated: true,
         },
+        // 2.7 adds `request.opened` under the same projection gate.
+        7: {
+          contract: hostNotificationsListV27,
+          upgradeFromPreviousVersion: hostNotificationsListUpgradeV26ToV27,
+          responseGrowthProjectionGated: true,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostNotificationsListDowngradeV26ToV10,
+        1: hostNotificationsListDowngradeV27ToV10,
       },
     },
   },
@@ -15674,7 +15685,7 @@ type HostRpcNotificationMethodMap = {
       readonly downgradePathsFromLatest: Record<never, never>;
     };
     readonly 2: {
-      readonly latestMinor: 6;
+      readonly latestMinor: 7;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsListV20;
@@ -15708,9 +15719,14 @@ type HostRpcNotificationMethodMap = {
           readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV25ToV26;
           readonly responseGrowthProjectionGated: true;
         };
+        readonly 7: {
+          readonly contract: typeof hostNotificationsListV27;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsListUpgradeV26ToV27;
+          readonly responseGrowthProjectionGated: true;
+        };
       };
       readonly downgradePathsFromLatest: {
-        readonly 1: typeof hostNotificationsListDowngradeV26ToV10;
+        readonly 1: typeof hostNotificationsListDowngradeV27ToV10;
       };
     };
   };
@@ -16012,7 +16028,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
   // on the negotiated minor rather than assuming tolerance.
   "host.notifications.feed.subscribe": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: hostNotificationsFeedSubscribeV10,
@@ -16051,6 +16067,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
         // `bySeverity` on every summary rides `@1.10`, gated on
         // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
         10: { contract: hostNotificationsFeedSubscribeV110 },
+        // @1.11 widens the entry union with `request.opened`.
+        11: { contract: hostNotificationsFeedSubscribeV111 },
       },
     },
   },
@@ -16087,7 +16105,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16114,7 +16132,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         6: { contract: hostNotificationsCloudFeedSubscribeV16 },
         7: { contract: hostNotificationsCloudFeedSubscribeV17 },
         8: { contract: hostNotificationsCloudFeedSubscribeV18 },
+        // `@1.9`: collaboration access and comment kinds.
         9: { contract: hostNotificationsCloudFeedSubscribeV19 },
+        // `@1.10`: `request.opened`.
+        10: { contract: hostNotificationsCloudFeedSubscribeV110 },
       },
     },
   },
@@ -17222,7 +17243,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 52,
+      latestMinor: 53,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17462,6 +17483,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.52: a tool call's `quotedPersonMessage` and the snapshot's
         // person-write answer with `personWriteChanged` (stripped below).
         52: { contract: chatSubscribeV152 },
+        // @1.53: requests an agent raises for a person (stamp and events
+        // stripped below; an open permission shows as an approval card).
+        53: { contract: chatSubscribeV153 },
       },
     },
   },

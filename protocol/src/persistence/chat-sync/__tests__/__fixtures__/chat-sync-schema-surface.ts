@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 19
+              "const": 20
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 19
+              "const": 20
             }
           },
           "required": [
@@ -1000,7 +1000,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                               "setup.succeeded",
                               "setup.failed",
                               "setup.cancelled",
-                              "worktree.missing"
+                              "worktree.missing",
+                              "request.opened",
+                              "request.settled",
+                              "request.pass.closed"
                             ]
                           },
                           "timestamp": {
@@ -1425,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 19
+              "const": 20
             }
           },
           "required": [
@@ -1500,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 19
+              "const": 20
             }
           },
           "required": [
@@ -4541,6 +4544,305 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "senderUserId"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "request": {
+                                              "default": null,
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "requestId": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "input": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "title": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            },
+                                                            "fields": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "label": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "details": {
+                                                                    "default": null,
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "string"
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  "type": {
+                                                                    "type": "string",
+                                                                    "enum": [
+                                                                      "choice",
+                                                                      "multiChoice",
+                                                                      "text"
+                                                                    ]
+                                                                  },
+                                                                  "options": {
+                                                                    "type": "array",
+                                                                    "items": {
+                                                                      "type": "object",
+                                                                      "properties": {
+                                                                        "id": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "label": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "description": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        },
+                                                                        "preview": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      },
+                                                                      "required": [
+                                                                        "id",
+                                                                        "label",
+                                                                        "description",
+                                                                        "preview"
+                                                                      ],
+                                                                      "additionalProperties": false
+                                                                    }
+                                                                  },
+                                                                  "allowsCustomAnswer": {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  "pick": {
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                          "optionIds": {
+                                                                            "type": "array",
+                                                                            "items": {
+                                                                              "type": "string"
+                                                                            }
+                                                                          },
+                                                                          "text": {
+                                                                            "anyOf": [
+                                                                              {
+                                                                                "type": "string"
+                                                                              },
+                                                                              {
+                                                                                "type": "null"
+                                                                              }
+                                                                            ]
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "optionIds",
+                                                                          "text"
+                                                                        ],
+                                                                        "additionalProperties": false
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "label",
+                                                                  "details",
+                                                                  "type",
+                                                                  "options",
+                                                                  "allowsCustomAnswer",
+                                                                  "pick"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "title",
+                                                            "fields"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "secret": {
+                                                      "default": null,
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "name": {
+                                                              "type": "string"
+                                                            },
+                                                            "reason": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "name",
+                                                            "reason"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "settlement": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "outcome": {
+                                                              "default": "unknown",
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "answered",
+                                                                "skipped",
+                                                                "answeredInChat",
+                                                                "allowedOnce",
+                                                                "allowedInChat",
+                                                                "allowedAlways",
+                                                                "denied",
+                                                                "autoAllowed",
+                                                                "provided",
+                                                                "declined",
+                                                                "withdrawn",
+                                                                "unknown"
+                                                              ]
+                                                            },
+                                                            "at": {
+                                                              "type": "number"
+                                                            },
+                                                            "by": {
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "owner",
+                                                                "member",
+                                                                "agent",
+                                                                "host"
+                                                              ]
+                                                            },
+                                                            "answers": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "value": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                      "optionIds": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                          "type": "string"
+                                                                        }
+                                                                      },
+                                                                      "text": {
+                                                                        "anyOf": [
+                                                                          {
+                                                                            "type": "string"
+                                                                          },
+                                                                          {
+                                                                            "type": "null"
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    },
+                                                                    "required": [
+                                                                      "optionIds",
+                                                                      "text"
+                                                                    ],
+                                                                    "additionalProperties": false
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "value"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            },
+                                                            "note": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "outcome",
+                                                            "at",
+                                                            "by",
+                                                            "answers",
+                                                            "note"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "requestId",
+                                                    "input",
+                                                    "secret",
+                                                    "settlement"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [
@@ -4568,7 +4870,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "artifact",
                                             "mcpApp",
                                             "feedbackDraft",
-                                            "sandbox"
+                                            "sandbox",
+                                            "request"
                                           ],
                                           "additionalProperties": false
                                         },
@@ -4659,6 +4962,305 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "not_intercepted",
                                                 "denied"
                                               ]
+                                            },
+                                            "request": {
+                                              "default": null,
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "requestId": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "input": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "title": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            },
+                                                            "fields": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "label": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "details": {
+                                                                    "default": null,
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "string"
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  "type": {
+                                                                    "type": "string",
+                                                                    "enum": [
+                                                                      "choice",
+                                                                      "multiChoice",
+                                                                      "text"
+                                                                    ]
+                                                                  },
+                                                                  "options": {
+                                                                    "type": "array",
+                                                                    "items": {
+                                                                      "type": "object",
+                                                                      "properties": {
+                                                                        "id": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "label": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "description": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        },
+                                                                        "preview": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      },
+                                                                      "required": [
+                                                                        "id",
+                                                                        "label",
+                                                                        "description",
+                                                                        "preview"
+                                                                      ],
+                                                                      "additionalProperties": false
+                                                                    }
+                                                                  },
+                                                                  "allowsCustomAnswer": {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  "pick": {
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                          "optionIds": {
+                                                                            "type": "array",
+                                                                            "items": {
+                                                                              "type": "string"
+                                                                            }
+                                                                          },
+                                                                          "text": {
+                                                                            "anyOf": [
+                                                                              {
+                                                                                "type": "string"
+                                                                              },
+                                                                              {
+                                                                                "type": "null"
+                                                                              }
+                                                                            ]
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "optionIds",
+                                                                          "text"
+                                                                        ],
+                                                                        "additionalProperties": false
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "label",
+                                                                  "details",
+                                                                  "type",
+                                                                  "options",
+                                                                  "allowsCustomAnswer",
+                                                                  "pick"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "title",
+                                                            "fields"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "secret": {
+                                                      "default": null,
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "name": {
+                                                              "type": "string"
+                                                            },
+                                                            "reason": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "name",
+                                                            "reason"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "settlement": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "outcome": {
+                                                              "default": "unknown",
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "answered",
+                                                                "skipped",
+                                                                "answeredInChat",
+                                                                "allowedOnce",
+                                                                "allowedInChat",
+                                                                "allowedAlways",
+                                                                "denied",
+                                                                "autoAllowed",
+                                                                "provided",
+                                                                "declined",
+                                                                "withdrawn",
+                                                                "unknown"
+                                                              ]
+                                                            },
+                                                            "at": {
+                                                              "type": "number"
+                                                            },
+                                                            "by": {
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "owner",
+                                                                "member",
+                                                                "agent",
+                                                                "host"
+                                                              ]
+                                                            },
+                                                            "answers": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "value": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                      "optionIds": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                          "type": "string"
+                                                                        }
+                                                                      },
+                                                                      "text": {
+                                                                        "anyOf": [
+                                                                          {
+                                                                            "type": "string"
+                                                                          },
+                                                                          {
+                                                                            "type": "null"
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    },
+                                                                    "required": [
+                                                                      "optionIds",
+                                                                      "text"
+                                                                    ],
+                                                                    "additionalProperties": false
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "value"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            },
+                                                            "note": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "outcome",
+                                                            "at",
+                                                            "by",
+                                                            "answers",
+                                                            "note"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "requestId",
+                                                    "input",
+                                                    "secret",
+                                                    "settlement"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [
@@ -4673,7 +5275,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "afterHash",
                                             "additions",
                                             "deletions",
-                                            "reason"
+                                            "reason",
+                                            "request"
                                           ],
                                           "additionalProperties": false
                                         },
@@ -5137,6 +5740,305 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "type": "null"
                                                 }
                                               ]
+                                            },
+                                            "request": {
+                                              "default": null,
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "requestId": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "input": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "title": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            },
+                                                            "fields": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "label": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "details": {
+                                                                    "default": null,
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "string"
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  },
+                                                                  "type": {
+                                                                    "type": "string",
+                                                                    "enum": [
+                                                                      "choice",
+                                                                      "multiChoice",
+                                                                      "text"
+                                                                    ]
+                                                                  },
+                                                                  "options": {
+                                                                    "type": "array",
+                                                                    "items": {
+                                                                      "type": "object",
+                                                                      "properties": {
+                                                                        "id": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "label": {
+                                                                          "type": "string"
+                                                                        },
+                                                                        "description": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        },
+                                                                        "preview": {
+                                                                          "default": null,
+                                                                          "anyOf": [
+                                                                            {
+                                                                              "type": "string"
+                                                                            },
+                                                                            {
+                                                                              "type": "null"
+                                                                            }
+                                                                          ]
+                                                                        }
+                                                                      },
+                                                                      "required": [
+                                                                        "id",
+                                                                        "label",
+                                                                        "description",
+                                                                        "preview"
+                                                                      ],
+                                                                      "additionalProperties": false
+                                                                    }
+                                                                  },
+                                                                  "allowsCustomAnswer": {
+                                                                    "type": "boolean"
+                                                                  },
+                                                                  "pick": {
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "object",
+                                                                        "properties": {
+                                                                          "optionIds": {
+                                                                            "type": "array",
+                                                                            "items": {
+                                                                              "type": "string"
+                                                                            }
+                                                                          },
+                                                                          "text": {
+                                                                            "anyOf": [
+                                                                              {
+                                                                                "type": "string"
+                                                                              },
+                                                                              {
+                                                                                "type": "null"
+                                                                              }
+                                                                            ]
+                                                                          }
+                                                                        },
+                                                                        "required": [
+                                                                          "optionIds",
+                                                                          "text"
+                                                                        ],
+                                                                        "additionalProperties": false
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "label",
+                                                                  "details",
+                                                                  "type",
+                                                                  "options",
+                                                                  "allowsCustomAnswer",
+                                                                  "pick"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "title",
+                                                            "fields"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "secret": {
+                                                      "default": null,
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "name": {
+                                                              "type": "string"
+                                                            },
+                                                            "reason": {
+                                                              "type": "string"
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "name",
+                                                            "reason"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "settlement": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "object",
+                                                          "properties": {
+                                                            "outcome": {
+                                                              "default": "unknown",
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "answered",
+                                                                "skipped",
+                                                                "answeredInChat",
+                                                                "allowedOnce",
+                                                                "allowedInChat",
+                                                                "allowedAlways",
+                                                                "denied",
+                                                                "autoAllowed",
+                                                                "provided",
+                                                                "declined",
+                                                                "withdrawn",
+                                                                "unknown"
+                                                              ]
+                                                            },
+                                                            "at": {
+                                                              "type": "number"
+                                                            },
+                                                            "by": {
+                                                              "type": "string",
+                                                              "enum": [
+                                                                "owner",
+                                                                "member",
+                                                                "agent",
+                                                                "host"
+                                                              ]
+                                                            },
+                                                            "answers": {
+                                                              "type": "array",
+                                                              "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                  "fieldId": {
+                                                                    "type": "string"
+                                                                  },
+                                                                  "value": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                      "optionIds": {
+                                                                        "type": "array",
+                                                                        "items": {
+                                                                          "type": "string"
+                                                                        }
+                                                                      },
+                                                                      "text": {
+                                                                        "anyOf": [
+                                                                          {
+                                                                            "type": "string"
+                                                                          },
+                                                                          {
+                                                                            "type": "null"
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    },
+                                                                    "required": [
+                                                                      "optionIds",
+                                                                      "text"
+                                                                    ],
+                                                                    "additionalProperties": false
+                                                                  }
+                                                                },
+                                                                "required": [
+                                                                  "fieldId",
+                                                                  "value"
+                                                                ],
+                                                                "additionalProperties": false
+                                                              }
+                                                            },
+                                                            "note": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "type": "string"
+                                                                },
+                                                                {
+                                                                  "type": "null"
+                                                                }
+                                                              ]
+                                                            }
+                                                          },
+                                                          "required": [
+                                                            "outcome",
+                                                            "at",
+                                                            "by",
+                                                            "answers",
+                                                            "note"
+                                                          ],
+                                                          "additionalProperties": false
+                                                        },
+                                                        {
+                                                          "type": "null"
+                                                        }
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "requestId",
+                                                    "input",
+                                                    "secret",
+                                                    "settlement"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
                                             }
                                           },
                                           "required": [
@@ -5148,7 +6050,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "description",
                                             "inputSummary",
                                             "inputDetail",
-                                            "decision"
+                                            "decision",
+                                            "request"
                                           ],
                                           "additionalProperties": false
                                         },
@@ -7844,7 +8747,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                           "setup.succeeded",
                           "setup.failed",
                           "setup.cancelled",
-                          "worktree.missing"
+                          "worktree.missing",
+                          "request.opened",
+                          "request.settled",
+                          "request.pass.closed"
                         ]
                       },
                       "timestamp": {

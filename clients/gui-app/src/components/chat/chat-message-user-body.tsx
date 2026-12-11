@@ -4,12 +4,15 @@ import {
   ChevronUp,
   Copy,
   ImagePlus,
+  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
   Trash2,
   X,
 } from "lucide-react";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { useMessageTime } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
@@ -77,8 +80,8 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
   CourierBubbleMore,
-  type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
+import type { CourierBubbleMoreEntry } from "@/components/courier/use-copy-text-entry";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import {
   useCourierChatScope,
@@ -141,6 +144,13 @@ import {
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
+import { InterviewMarkdown } from "./segments/interview-visuals";
+import { OutcomeLine, RequestFacts } from "./segments/request-shell";
+import { outcomeLook } from "./segments/request-look";
+import {
+  requestIdOfAnswerMessage,
+  useRecordedRequest,
+} from "./segments/use-request-session";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -256,6 +266,22 @@ export function UserMessageBody({
     );
   }
 
+  if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
+    const answeredRequestId = requestIdOfAnswerMessage(message.id);
+    return answeredRequestId === null ? (
+      <TraycerNoticeLine
+        messageText={message.content}
+        sentAt={message.sentAt ?? message.createdAt}
+      />
+    ) : (
+      <RequestAnswerLine
+        requestId={answeredRequestId}
+        messageText={message.content}
+        sentAt={message.sentAt ?? message.createdAt}
+      />
+    );
+  }
+
   if (message.agentSenderInfo !== null) {
     return (
       <>
@@ -277,6 +303,83 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+/**
+ * The message Traycer sent the agent with a person's answer to one of its
+ * requests, drawn as that request's outcome line rather than as agent
+ * traffic: opened, it shows what the agent was told and when. Until the
+ * asking block is loaded it names the request generically.
+ */
+function RequestAnswerLine(props: {
+  readonly requestId: string;
+  readonly messageText: string;
+  readonly sentAt: number;
+}): ReactNode {
+  const recorded = useRecordedRequest(props.requestId);
+  const told = useMessageTime(props.sentAt);
+  const look =
+    recorded === null
+      ? { verdict: "Answered", icon: Check, tone: "muted" as const }
+      : outcomeLook(recorded.settlement.outcome);
+  return (
+    <div className="w-full min-w-0">
+      <OutcomeLine
+        initiallyOpen={false}
+        findUnitId={null}
+        icon={look.icon}
+        tone={look.tone}
+        verdict={look.verdict}
+        subject={recorded?.subject ?? "Request"}
+        mono={recorded?.mono ?? false}
+        at={props.sentAt}
+        details={
+          <>
+            <RequestFacts facts={[{ label: "Agent told", value: told }]} />
+            <ToldText messageText={props.messageText} />
+          </>
+        }
+        notice={null}
+      />
+    </div>
+  );
+}
+
+/**
+ * Any other message Traycer sent the agent (a call held for the person, a
+ * delivery it could not make). Its words are written for the agent, so the
+ * line only says the agent was told, and opens to what it was told.
+ */
+function TraycerNoticeLine(props: {
+  readonly messageText: string;
+  readonly sentAt: number;
+}): ReactNode {
+  return (
+    <div className="w-full min-w-0">
+      <OutcomeLine
+        initiallyOpen={false}
+        findUnitId={null}
+        icon={Info}
+        tone="muted"
+        verdict="Told the agent"
+        subject={null}
+        mono={false}
+        at={props.sentAt}
+        details={<ToldText messageText={props.messageText} />}
+        notice={null}
+      />
+    </div>
+  );
+}
+
+/** What Traycer told the agent, under an opened line. */
+function ToldText(props: { readonly messageText: string }): ReactNode {
+  return (
+    <InterviewMarkdown
+      markdown={props.messageText}
+      className="text-ui-xs text-muted-foreground"
+    />
+  );
 }
 
 /**

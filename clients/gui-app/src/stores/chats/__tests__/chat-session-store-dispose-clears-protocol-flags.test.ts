@@ -59,6 +59,7 @@ function createHarness(): Harness {
         ultracodeProtocolSupported: () => true,
         queuePauseReasonProtocolSupported: () => true,
         queuedWorktreeIntentProtocolSupported: () => true,
+        requestsProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         close: () => undefined,

@@ -1,0 +1,581 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  choiceField,
+  inputRequest,
+  OWNER_ACCESS,
+  openRequestSession,
+  plainOption,
+  questionInput,
+  REQUEST_IDS,
+  seatRequests,
+  settlement,
+  stampOf,
+  VIEWER_ACCESS,
+  type RequestSession,
+} from "@/stores/chats/__tests__/request-test-support";
+
+const NOW = 1_700_000_000_000;
+
+const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
+  () => ({ handle: null }),
+);
+
+vi.mock("@/lib/registries/chat-session-registry", () => ({
+  useExistingChatSessionHandle: () => mockSession.handle,
+}));
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Priya",
+}));
+
+import { RequestQuestionCard } from "@/components/chat/segments/request-question-card";
+
+const SCOPE = {
+  epicId: REQUEST_IDS.epicId,
+  chatId: REQUEST_IDS.chatId,
+  hostId: "host-a",
+  servingHostId: "host-a",
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+
+function withScope(children: ReactNode): ReactNode {
+  return (
+    <TooltipProvider>
+      <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        {children}
+      </ChatAttachmentScopeContext.Provider>
+    </TooltipProvider>
+  );
+}
+
+let session: RequestSession;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+  session = openRequestSession(true);
+  mockSession.handle = session.handle;
+});
+
+afterEach(() => {
+  cleanup();
+  session.handle.dispose();
+  mockSession.handle = null;
+  vi.useRealTimers();
+});
+
+const CURRENCY = questionInput("Currency", [
+  choiceField("currency", {
+    label: "Currency",
+    pick: { optionIds: ["orig"], text: null },
+    options: [
+      plainOption("orig", "Original currency"),
+      plainOption("usd", "US dollars"),
+    ],
+  }),
+]);
+
+function press(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+describe("RequestQuestionCard open", () => {
+  it("preselects and tags the agent's pick, and keeps the label while its answer is sent", () => {
+    const request = inputRequest("open-pick", CURRENCY, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+
+    expect(press("Original currency").getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(screen.getAllByText("Agent's pick")).toHaveLength(1);
+
+    fireEvent.click(press("US dollars"));
+    fireEvent.click(press("Send answer"));
+
+    expect(session.sent).toContainEqual(
+      expect.objectContaining({
+        kind: "requestAnswer",
+        requestId: request.id,
+        answers: [
+          { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+        ],
+      }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: /^Send answer/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("draws the agent's pick for a text field on its own line under the input", () => {
+    const typed = questionInput("Name", [
+      choiceField("name", {
+        label: "Project name",
+        type: "text",
+        options: [],
+        pick: { optionIds: [], text: "Apollo" },
+      }),
+    ]);
+    const request = inputRequest("open-text-pick", typed, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, typed, null)}
+        />,
+      ),
+    );
+
+    const input = screen.getByRole("textbox", { name: "Project name" });
+    const pick = screen.getByText("Agent's pick: Apollo");
+
+    expect(pick.parentElement).toBe(input.parentElement);
+    expect(input.contains(pick)).toBe(false);
+    expect(
+      input.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("offers no Skip, and sends once something is chosen", () => {
+    const stopped = questionInput("Account", [
+      choiceField("account", { label: "Account", pick: null }),
+    ]);
+    const request = inputRequest("open-stopped", stopped, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, stopped, null)}
+        />,
+      ),
+    );
+
+    const shell = screen.getByRole("region", {
+      name: "Question from the agent",
+    });
+    expect(within(shell).getByText("Needs you")).toBeDefined();
+    expect(within(shell).getByText("Question")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(press("Option B"));
+    expect(press("Send answer").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("answers short fields on one page and pages the rest", () => {
+    const shortFields = questionInput("Import", [
+      choiceField("batch", { label: "Batch" }),
+      choiceField("stop", { label: "Stop" }),
+    ]);
+    const longFields = questionInput("Deploy", [
+      choiceField("env", {
+        label: "Environment",
+        options: [
+          plainOption("1", "Dev"),
+          plainOption("2", "Staging"),
+          plainOption("3", "Prod"),
+        ],
+      }),
+      choiceField("region", { label: "Region" }),
+    ]);
+    const one = inputRequest("open-short", shortFields, {});
+    const two = inputRequest("open-long", longFields, {});
+    seatRequests(session, OWNER_ACCESS, [one, two]);
+
+    const { unmount } = render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(one.id, shortFields, null)}
+        />,
+      ),
+    );
+    expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(2);
+    expect(press("Send answers")).toBeDefined();
+    unmount();
+
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(two.id, longFields, null)}
+        />,
+      ),
+    );
+    expect(screen.getByText("1 of 2")).toBeDefined();
+    expect(press("Skip all")).toBeDefined();
+    fireEvent.click(press("Next"));
+    expect(screen.getByText("2 of 2")).toBeDefined();
+    expect(press("Send answers")).toBeDefined();
+  });
+
+  it("lets a viewer answer a question opened to members and not an owner-only one", () => {
+    const owner = inputRequest("open-owner-only", CURRENCY, {
+      responders: "owner",
+    });
+    const members = inputRequest("open-members", CURRENCY, {
+      responders: "members",
+    });
+    seatRequests(session, VIEWER_ACCESS, [owner, members]);
+    render(
+      withScope(
+        <>
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(owner.id, CURRENCY, null)}
+          />
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(members.id, CURRENCY, null)}
+          />
+        </>,
+      ),
+    );
+
+    const [ownerOnly, open] = screen.getAllByRole("region", {
+      name: "Question from the agent",
+    });
+    expect(
+      within(ownerOnly).getByText("Only Priya can answer this."),
+    ).toBeDefined();
+    expect(
+      within(ownerOnly)
+        .getByRole("button", { name: "US dollars" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    fireEvent.click(within(open).getByRole("button", { name: "US dollars" }));
+    fireEvent.click(within(open).getByRole("button", { name: "Send answer" }));
+    expect(
+      session.sent.filter((frame) => frame.kind === "requestAnswer"),
+    ).toEqual([expect.objectContaining({ requestId: members.id })]);
+  });
+});
+
+/** Two questions on one card, with details, option descriptions and a preview. */
+const LAYOUT = questionInput("Layout", [
+  choiceField("nav", {
+    label: "Navigation",
+    details: "Where the **main links** live.",
+    pick: { optionIds: ["top"], text: null },
+    options: [
+      {
+        id: "top",
+        label: "Top bar",
+        description: "Links across the top",
+        preview: "```text\n[Home] [Docs] [Pricing]\n```",
+      },
+      plainOption("side", "Side rail"),
+    ],
+  }),
+  choiceField("theme", {
+    label: "Theme",
+    pick: { optionIds: ["light"], text: null },
+    options: [
+      { ...plainOption("dark", "Dark"), description: "For late work" },
+      plainOption("light", "Light"),
+    ],
+  }),
+]);
+
+describe("RequestQuestionCard option details", () => {
+  it("shows each field's details and each option's description, and opens a preview inline", () => {
+    const request = inputRequest("rich-open", LAYOUT, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, LAYOUT, null)}
+        />,
+      ),
+    );
+
+    expect(screen.getByText("main links")).toBeDefined();
+    expect(press("Top bar").getAttribute("aria-describedby")).not.toBeNull();
+    expect(screen.getByText("Links across the top")).toBeDefined();
+    expect(screen.getByText("For late work")).toBeDefined();
+    expect(screen.queryByText(/\[Home\]/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Side rail details" }),
+    ).toBeNull();
+
+    fireEvent.click(press("Top bar details"));
+    expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
+
+    fireEvent.click(press("Dark"));
+    fireEvent.click(press("Send answers"));
+    expect(session.sent).toContainEqual(
+      expect.objectContaining({
+        kind: "requestAnswer",
+        answers: [
+          { fieldId: "nav", value: { optionIds: ["top"], text: null } },
+          { fieldId: "theme", value: { optionIds: ["dark"], text: null } },
+        ],
+      }),
+    );
+  });
+});
+
+describe("RequestQuestionCard settled", () => {
+  const answeredUsd = settlement({
+    outcome: "answered",
+    by: "owner",
+    answers: [
+      { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+    ],
+  });
+
+  it.each([
+    ["answered", answeredUsd, "You answered", "Currency US dollars"],
+    [
+      "skipped",
+      settlement({ outcome: "skipped" }),
+      "Skipped",
+      "Currency Original currency",
+    ],
+    [
+      "answeredInChat",
+      settlement({ outcome: "answeredInChat" }),
+      "Answered in chat",
+      "Currency",
+    ],
+    [
+      "withdrawn",
+      settlement({ outcome: "withdrawn", by: "agent" }),
+      "Taken back",
+      "Currency",
+    ],
+  ] as const)(
+    "draws a %s question as one line with its verdict, question and answer",
+    (_outcome, settled, verdict, subject) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf("folded", CURRENCY, settled)}
+          />,
+        ),
+      );
+
+      const line = screen.getByRole("button", { expanded: false });
+      expect(within(line).getByText(verdict)).toBeDefined();
+      expect(line.textContent).toContain(subject);
+    },
+  );
+
+  it("opens to each option with the answer marked, who gave it, and no way to change it", () => {
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf("opened", CURRENCY, answeredUsd)}
+        />,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+    const choices = screen
+      .getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(choices).toEqual([
+      "Original currencyAgent's pick",
+      "Chosen: US dollars",
+    ]);
+    expect(screen.getByText("Decided by")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { expanded: true }));
+    expect(screen.getByRole("button", { expanded: false })).toBeDefined();
+  });
+
+  it.each([
+    ["owner", "You skipped it. The agent kept its pick."],
+    ["member", "A teammate skipped it. The agent kept its pick."],
+    ["host", "Nobody answered, so the agent kept its pick."],
+  ] as const)(
+    "says who skipped a question settled by %s, and shows the pick the agent kept",
+    (by, sentence) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(
+              "opened",
+              CURRENCY,
+              settlement({ outcome: "skipped", by }),
+            )}
+          />,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+      expect(screen.getByText(sentence)).toBeDefined();
+      expect(
+        screen.getAllByRole("listitem").map((item) => item.textContent),
+      ).toEqual(["Chosen: Original currencyAgent's pick", "US dollars"]);
+    },
+  );
+
+  it("shows no Decided by fact for a question answered in chat", () => {
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(
+            "opened",
+            CURRENCY,
+            settlement({ outcome: "answeredInChat" }),
+          )}
+        />,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+    expect(screen.queryByText("Decided by")).toBeNull();
+  });
+
+  it("keeps an answer the agent has not received yet in plain view", () => {
+    const request = inputRequest("undelivered", CURRENCY, {
+      settlement: answeredUsd,
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    session.handle.store.setState({ runStatus: "running" });
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, answeredUsd)}
+        />,
+      ),
+    );
+
+    const line = screen.getByText(
+      "The agent gets this when it finishes its current step.",
+    );
+    expect(line).toBeDefined();
+  });
+
+  it("counts an answer the host refused as not sent", () => {
+    const request = inputRequest("refused", CURRENCY, {
+      responders: "members",
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const { rerender } = render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    fireEvent.click(press("US dollars"));
+    fireEvent.click(press("Send answer"));
+    const [answer] = session.sent.filter(
+      (frame) => frame.kind === "requestAnswer",
+    );
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: answer.clientActionId,
+        action: "requestAnswer",
+        status: "rejected",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+
+    session.callbacks().onRequestFrame({
+      kind: "requestClosed",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      requestId: request.id,
+    });
+    rerender(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(
+            request.id,
+            CURRENCY,
+            settlement({ by: "member", answers: [] }),
+          )}
+        />,
+      ),
+    );
+
+    expect(
+      screen.getByText(
+        "A teammate answered this a moment ago. Your answer was not sent.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("tells the person their draft was not sent when a teammate settled first", () => {
+    const request = inputRequest("preempted", CURRENCY, {
+      responders: "members",
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const { rerender } = render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    fireEvent.click(press("US dollars"));
+
+    const byTeammate: ChatRequestStamp = stampOf(
+      request.id,
+      CURRENCY,
+      settlement({ by: "member", answers: [] }),
+    );
+    session.callbacks().onRequestFrame({
+      kind: "requestClosed",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      requestId: request.id,
+    });
+    rerender(
+      withScope(<RequestQuestionCard askedAt={null} stamp={byTeammate} />),
+    );
+
+    expect(
+      screen.getByText(
+        "A teammate answered this a moment ago. Your answer was not sent.",
+      ),
+    ).toBeDefined();
+  });
+});

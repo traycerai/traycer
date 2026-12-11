@@ -80,6 +80,8 @@ interface OpenRun {
   lastBubble: PlacedBubble | null;
   /** Whether nothing is drawn after its last bubble. */
   endsOnBubble: boolean;
+  /** Whether it ends on a request or its outcome, which shows its own time. */
+  endsOnRequest: boolean;
 }
 
 interface MutableMarks {
@@ -95,6 +97,23 @@ export function courierSegmentKey(
   segmentId: string,
 ): string {
   return `${messageId}:${segmentId}`;
+}
+
+/**
+ * The items a bot's turn draws with a time of their own: a request the
+ * agent raised, in its shell's header or its outcome line. An interview, an
+ * approval that raised no request and an unchecked-command line carry no
+ * time, so the run keeps its own.
+ */
+function isRequestItem(segment: MessageSegment): boolean {
+  switch (segment.kind) {
+    case "tool":
+    case "file_change":
+    case "approval":
+      return segment.request !== undefined;
+    default:
+      return false;
+  }
 }
 
 /** The text blocks a bot's turn draws as bubbles. */
@@ -130,7 +149,7 @@ function closeRun(run: OpenRun | null, marks: MutableMarks): void {
     showTime(run.lastBubble);
     return;
   }
-  if (run.running || !Number.isFinite(run.time)) return;
+  if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
   marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
 }
 
@@ -154,6 +173,7 @@ function openRun(
     messageId,
     lastBubble: null,
     endsOnBubble: false,
+    endsOnRequest: false,
   };
 }
 
@@ -216,6 +236,7 @@ function walkTurn(
     walk.floor = at;
     run.time = at;
     run.endsOnBubble = isBubble(segment);
+    run.endsOnRequest = isRequestItem(segment);
     if (isBubble(segment)) {
       placeBubble(run, {
         times: marks.botBubbleTime,
@@ -233,7 +254,10 @@ function walkTurn(
       }
     }
   }
-  if (walk.endCards.has(message.id)) run.endsOnBubble = false;
+  if (walk.endCards.has(message.id)) {
+    run.endsOnBubble = false;
+    run.endsOnRequest = false;
+  }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;

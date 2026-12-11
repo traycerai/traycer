@@ -1,3 +1,4 @@
+import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 
 /**
@@ -6,7 +7,9 @@ import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/b
  * does.
  */
 export function genericToolRowName(toolName: string): string {
-  return isTraycerBrowserReplToolName(toolName) ? "Browser" : toolName;
+  return isTraycerBrowserReplToolName(toolName)
+    ? "Browser"
+    : bareToolName(toolName);
 }
 
 /** The first non-empty line of `text`, trimmed; null when there is none. */

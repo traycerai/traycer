@@ -4621,10 +4621,16 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       includes the status in its tooltip and accessible name. The mode card
       adds: "Auto mode is experimental. We’re still improving its reliability
       and speed."
-    - Desktop and mobile pickers show **Supervised**, **Auto-accept edits**,
-      **Full access**, then **Auto**, using `PERMISSION_PICKER_OPTIONS`. The
-      safety order in `PERMISSION_OPTIONS` stays separate and unchanged, as do
-      compatibility fallbacks. The Auto row has the same label-and-description
+    - Desktop and mobile pickers show **Full access**, then **Auto**, using
+      `PERMISSION_PICKER_OPTIONS`; Supervised and Auto-accept edits were
+      removed. A saved default that names one rehydrates as Auto and sets
+      `defaultPermissionWasRemoved`, which shows a one-time notice above the
+      mode cards and in a composer's picker until dismissed (the
+      `permission-modes-removed` announcement). Only a host from before Auto
+      still shows a removed mode, as the mode it runs. The safety order in
+      `PERMISSION_OPTIONS` stays separate, as do compatibility fallbacks.
+      Auto stays selectable mid-turn whichever judge reviews: the host binds
+      Traycer's judge for the rest of a running turn. The Auto row has the same label-and-description
       shape as its peers; reviewer/model/billing metadata is shown in Judge
       settings, not the picker. For a provider judge whose effective choice is
       listed as Max Mode only, the Auto row adds only `· Max Mode`, on desktop
@@ -4635,8 +4641,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     command in Auto mode on this machine, over `autoJudge.get` /
     `autoJudge.set` (`~/.traycer/host/config/auto-judge.json`,
     `selection: null` = Automatic). The heading carries an **Experimental**
-    badge. Two readers share one cache entry with the composer's mid-turn
-    availability check, and the harness catalog invalidates it when the
+    badge. Two readers share one cache entry with the composer's Auto row,
+    and the harness catalog invalidates it when the
     Traycer row's enabled / available / auth facts change (see
     `auto-judge-billing.ts`). The save invalidates it too, after writing its
     echo.
@@ -5147,9 +5153,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **What the card says when the judge does not decide** is the other end of
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by
-    `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is printed
-    verbatim and in mono - a screenshot of one is a diagnosis - with a human
-    sentence BESIDE it, never in its place. There are three sentences, because
+    `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is not
+    printed; the card says it in a human sentence instead. There are three
+    sentences, because
     the constants describe three situations and one sentence is false for two
     of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable

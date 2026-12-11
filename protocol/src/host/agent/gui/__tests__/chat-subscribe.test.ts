@@ -1937,6 +1937,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     artifact: null,
     mcpApp: null,
     feedbackDraft: null,
+    request: null,
   };
 
   const resolutionStates = imageResolutionStateSchema.options;
@@ -2406,9 +2407,10 @@ describe("chat.subscribe registry membership", () => {
     // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
     // `49` the open request's `expected`, and `50` the created sandbox stamp.
     // `51` carries open shells only, and shells on another host, stripped for
-    // every `<=1.50` peer, and `52` a send's quoted person message, stripped
-    // for every `<=1.51` peer.
-    expect(entry[1].latestMinor).toBe(52);
+    // every `<=1.50` peer, `52` a send's quoted person message, stripped
+    // for every `<=1.51` peer, and `53` the requests an agent raises,
+    // stripped for every `<=1.52` peer.
+    expect(entry[1].latestMinor).toBe(53);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

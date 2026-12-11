@@ -8,6 +8,7 @@ import type {
 import {
   needsYouItemChatId,
   needsYouItemEpicId,
+  needsYouReasonOfRequest,
   useNeedsYouItems,
   type NeedsYouItem,
   type NeedsYouReason,
@@ -55,7 +56,11 @@ function pendingReasonOf(state: ChatSessionState): NeedsYouReason | null {
   ) {
     return "approval";
   }
-  return state.pendingInterviews.length > 0 ? "reply" : null;
+  if (state.pendingInterviews.length > 0) return "reply";
+  const open = state.pendingRequests.find(
+    (request) => request.settlement === null,
+  );
+  return open === undefined ? null : needsYouReasonOfRequest(open.kind);
 }
 
 function answerInputsChanged(
@@ -67,7 +72,8 @@ function answerInputsChanged(
     state.connectionStatus !== previous.connectionStatus ||
     state.pendingApprovals !== previous.pendingApprovals ||
     state.pendingFileEditApprovals !== previous.pendingFileEditApprovals ||
-    state.pendingInterviews !== previous.pendingInterviews
+    state.pendingInterviews !== previous.pendingInterviews ||
+    state.pendingRequests !== previous.pendingRequests
   );
 }
 

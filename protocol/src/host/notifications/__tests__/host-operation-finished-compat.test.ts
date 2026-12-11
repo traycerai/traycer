@@ -13,7 +13,7 @@ import {
   hostNotificationEntrySchema,
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
-  hostNotificationCloudEntrySchemaV29,
+  hostNotificationCloudEntrySchemaV210,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV11,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV12,
@@ -27,6 +27,7 @@ import {
   hostNotificationsCloudFeedSubscribeV17,
   hostNotificationsCloudFeedSubscribeV18,
   hostNotificationsCloudFeedSubscribeV19,
+  hostNotificationsCloudFeedSubscribeV110,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -38,15 +39,18 @@ import {
   hostNotificationsFeedSubscribeV18,
   hostNotificationsFeedSubscribeV19,
   hostNotificationsFeedSubscribeV110,
+  hostNotificationsFeedSubscribeV111,
   HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR,
   hostNotificationsSubscribeServerFrameSchemaV12,
   hostNotificationsSubscribeServerFrameSchemaV13,
   HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
-  hostNotificationsListDowngradeV26ToV10,
+  hostNotificationsListDowngradeV27ToV10,
   hostNotificationsListUpgradeV24ToV25,
   hostNotificationsListUpgradeV25ToV26,
+  hostNotificationsListUpgradeV26ToV27,
   hostNotificationsListV25,
   hostNotificationsListV26,
+  hostNotificationsListV27,
   hostNotificationsListResponseSchema,
   hostNotificationsListResponseSchemaV10,
   hostNotificationsListResponseSchemaV21,
@@ -275,9 +279,13 @@ describe("released schemas stay frozen", () => {
 });
 
 describe("registry wiring", () => {
-  it("advertises @2.6 as the canonical list minor with @2.0-@2.5 still installed", () => {
+  it("advertises @2.7 as the canonical list minor with @2.0-@2.6 still installed", () => {
     const line = hostRpcRegistry["host.notifications.list"][2];
-    expect(line.latestMinor).toBe(6);
+    expect(line.latestMinor).toBe(7);
+    expect(line.versions[7].contract).toBe(hostNotificationsListV27);
+    expect(line.versions[7].upgradeFromPreviousVersion).toBe(
+      hostNotificationsListUpgradeV26ToV27,
+    );
     expect(line.versions[6].contract).toBe(hostNotificationsListV26);
     expect(line.versions[6].upgradeFromPreviousVersion).toBe(
       hostNotificationsListUpgradeV25ToV26,
@@ -304,13 +312,14 @@ describe("registry wiring", () => {
       hostNotificationsListUpgradeV21ToV22,
     );
     expect(line.downgradePathsFromLatest[1]).toBe(
-      hostNotificationsListDowngradeV26ToV10,
+      hostNotificationsListDowngradeV27ToV10,
     );
   });
 
-  it("advertises feed @1.10 with @1.0-@1.9 still installed for older peers", () => {
+  it("advertises feed @1.11 with @1.0-@1.10 still installed for older peers", () => {
     const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
+    expect(line.versions[11].contract).toBe(hostNotificationsFeedSubscribeV111);
     expect(line.versions[10].contract).toBe(hostNotificationsFeedSubscribeV110);
     expect(line.versions[9].contract).toBe(hostNotificationsFeedSubscribeV19);
     expect(line.versions[8].contract).toBe(hostNotificationsFeedSubscribeV18);
@@ -400,10 +409,13 @@ describe("registry wiring", () => {
     expect(Object.keys(line.versions)).toEqual(["0"]);
   });
 
-  it("advertises cloud feed @1.9 with the prior minors installed for older peers", () => {
+  it("advertises cloud feed @1.10 with the prior minors installed for older peers", () => {
     const line =
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(10);
+    expect(line.versions[10].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV110,
+    );
     expect(line.versions[9].contract).toBe(
       hostNotificationsCloudFeedSubscribeV19,
     );
@@ -598,6 +610,7 @@ describe("negotiated-version visibility projection", () => {
           "collab.comment.added",
           "collab.thread.resolved",
           "collab.thread.deleted",
+          "request.opened",
         ]);
       }
     }
@@ -606,7 +619,7 @@ describe("negotiated-version visibility projection", () => {
   it("keeps a fully-capable caller's exclusion to the retired kinds", () => {
     const hidden = hiddenHostNotificationKinds(
       { method: "host.notifications.cloudFeed.subscribe" },
-      { major: 1, minor: 9 },
+      { major: 1, minor: 10 },
     );
     expect([...hidden].sort()).toEqual(
       [...RETIRED_HOST_NOTIFICATION_KINDS].sort(),
@@ -614,7 +627,7 @@ describe("negotiated-version visibility projection", () => {
   });
 
   it("covers every kind the entry unions can carry", () => {
-    const armKinds = hostNotificationCloudEntrySchemaV29.options.map(
+    const armKinds = hostNotificationCloudEntrySchemaV210.options.map(
       (option) => option.shape.kind.value,
     );
     expect([...ALL_HOST_NOTIFICATION_KINDS].sort()).toEqual(
@@ -660,7 +673,7 @@ describe("channel-emission capability", () => {
 
 describe("@2.3 -> @1.0 downgrade", () => {
   it("cannot hand a v1.1.7 caller an arm it has no parser for", () => {
-    const result = hostNotificationsListDowngradeV26ToV10.downgradeResponse({
+    const result = hostNotificationsListDowngradeV27ToV10.downgradeResponse({
       entries: [AGENT_STOPPED_ENTRY, OPERATION_FINISHED_ENTRY],
       nextCursor: { kind: "chronological", updatedAt: 1, id: "x" },
     });

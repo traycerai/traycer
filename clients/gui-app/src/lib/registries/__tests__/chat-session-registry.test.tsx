@@ -1317,6 +1317,7 @@ const PROBE_NAMES = [
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
+  "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
   "managedCommandsOpenOnlyProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
@@ -1344,6 +1345,7 @@ const STORE_READS: Record<
   autoPermissionModeProtocolSupported: (s) =>
     s.autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
+  requestsProtocolSupported: (s) => s.requestsProtocolSupported,
   queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
   managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
   queuedSteerRestartConfirmationSupported: (s) =>

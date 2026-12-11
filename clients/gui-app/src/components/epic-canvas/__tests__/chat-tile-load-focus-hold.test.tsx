@@ -342,6 +342,7 @@ function deliverFirstSnapshot(input: {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [...input.pendingInterviews],
+      pendingRequests: [],
       worktreeBinding: {
         entries: [
           {

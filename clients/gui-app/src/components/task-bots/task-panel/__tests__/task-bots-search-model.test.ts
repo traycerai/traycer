@@ -304,6 +304,7 @@ describe("taskSearchResults", () => {
       ownWords: messages("user", "own-bot"),
     });
 
+    const ownBotMatch: unknown = expect.objectContaining({ chatId: "own-bot" });
     expect(
       result.inBots.map(({ key, subject, message }) => [
         key,
@@ -316,7 +317,7 @@ describe("taskSearchResults", () => {
         "bot",
         expect.objectContaining({
           source: "own-words",
-          match: expect.objectContaining({ chatId: "own-bot" }),
+          match: ownBotMatch,
         }),
       ],
       ["task-search:teammate:teammate-bot", "teammate-bot", null],

@@ -5,7 +5,8 @@ import type {
 } from "@traycer/protocol/host";
 import {
   ALL_PERMISSION_MODES,
-  type PermissionMode,
+  type SelectablePermissionMode,
+  toSelectablePermissionMode,
 } from "@traycer/protocol/persistence/epic/foundation";
 
 /**
@@ -920,15 +921,16 @@ function readRunTupleProfile(agent: AgentSummary): string | null {
 }
 
 /**
- * `permissionMode` off a row, narrowed to a mode this build knows. A word
- * outside the list is unobservable: the caller cannot hand it back to
- * `traycer_configure_agent` from here.
+ * `permissionMode` off a row, narrowed to a mode this build knows and shown as
+ * the mode it runs as. A word outside the list is unobservable: the caller
+ * cannot hand it back to `traycer_configure_agent` from here.
  */
 function readRunTuplePermissionMode(
   agent: AgentSummary,
-): PermissionMode | null {
+): SelectablePermissionMode | null {
   const value: unknown = agent.permissionMode;
-  return ALL_PERMISSION_MODES.find((mode) => mode === value) ?? null;
+  const mode = ALL_PERMISSION_MODES.find((candidate) => candidate === value);
+  return mode === undefined ? null : toSelectablePermissionMode(mode);
 }
 
 /**

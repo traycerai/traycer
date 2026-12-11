@@ -394,6 +394,7 @@ export function openStreamInTurn(
         ...(turn === "streaming" ? { turnInProgress: true } : {}),
         pendingApprovals: [],
         pendingInterviews: [],
+        pendingRequests: [],
         worktreeBinding: {
           entries: [
             {

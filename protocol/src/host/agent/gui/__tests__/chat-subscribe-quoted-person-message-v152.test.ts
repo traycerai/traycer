@@ -177,8 +177,7 @@ const CARRIERS: readonly Carrier[] = [
 ];
 
 describe("chat.subscribe@1.52 registration", () => {
-  it("is the head, with its own contract and 1.51's open request and client frames", () => {
-    expect(line.latestMinor).toBe(52);
+  it("has its own contract and 1.51's open request and client frames", () => {
     expect(line.versions[52].contract).toBe(chatSubscribeV152);
     expect(chatSubscribeV152.schemaVersion).toEqual({ major: 1, minor: 52 });
     expect(chatSubscribeV152.openRequestSchema).toBe(

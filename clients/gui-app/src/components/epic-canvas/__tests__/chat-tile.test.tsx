@@ -1310,6 +1310,11 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { isFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import {
   hostRefusesEpicStore,
@@ -1997,6 +2002,7 @@ function emitChatSnapshotWithMessages(input: {
       activeTurn: input.activeTurn,
       pendingApprovals: [],
       pendingInterviews: [...(input.pendingInterviews ?? [])],
+      pendingRequests: [],
       worktreeBinding:
         input.worktreeBinding === undefined
           ? testWorktreeBinding()
@@ -2282,6 +2288,7 @@ function poolWindowedSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -11292,7 +11299,9 @@ describe("<ChatTile />", () => {
         });
       });
 
-      const card = await screen.findByRole("region", { name: "Question" });
+      const card = await screen.findByRole("region", {
+        name: "Question from the agent",
+      });
       expect(within(card).getByText("Which path should we take?")).toBeTruthy();
       expect(screen.queryByTestId("approval-prompt")).toBeNull();
       fireEvent.click(within(card).getByRole("button", { name: "Option A" }));
@@ -11572,8 +11581,9 @@ describe("<ChatTile />", () => {
       });
       const highlighted = (): string | null =>
         screen
-          .getByRole("region", { name: "Question" })
-          .getAttribute("data-navigation-highlighted");
+          .getByRole("region", { name: "Question from the agent" })
+          .closest("[data-block-id]")
+          ?.getAttribute("data-navigation-highlighted") ?? null;
 
       act(() => {
         useChatTranscriptJumpStore
@@ -13509,7 +13519,7 @@ describe("<ChatTile />", () => {
             pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
           });
         });
-        await screen.findByRole("region", { name: "Question" });
+        await screen.findByRole("region", { name: "Question from the agent" });
       }
       const editor = screen.getByTestId("composer-editor");
       const paragraph = editor.querySelector("p");
@@ -17101,6 +17111,37 @@ describe("<ChatTile />", () => {
         ).toBeNull();
         expect(isFullscreenBlocked()).toBe(true);
       });
+    });
+
+    it("an open request engages the fullscreen blocker until it closes", async () => {
+      await mountHiddenStreamingTile();
+      expect(isFullscreenBlocked()).toBe(false);
+      const frame = {
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+      } as const;
+      act(() => {
+        chatHarness.callbacks().onRequestFrame({
+          ...frame,
+          kind: "requestOpened",
+          request: inputRequest(
+            "req-1",
+            questionInput("Which one?", [choiceField("f1", {})]),
+            {},
+          ),
+        });
+      });
+      expect(isFullscreenBlocked()).toBe(true);
+
+      act(() => {
+        chatHarness.callbacks().onRequestFrame({
+          ...frame,
+          kind: "requestClosed",
+          requestId: "req-1",
+        });
+      });
+      expect(isFullscreenBlocked()).toBe(false);
     });
 
     const D_QUEUE_ITEM: ChatQueuedItem = {

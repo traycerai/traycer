@@ -1,0 +1,266 @@
+import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { create, useStore } from "zustand";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+} from "@/lib/bots-in-tasks";
+import { displayTitle } from "@/lib/display-title";
+import {
+  getChatSessionRegistry,
+  useExistingChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
+import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+
+type BarSessionSlice = Pick<
+  ChatSessionState,
+  "pendingRequests" | "worktreeBinding"
+>;
+const noSessionSlice = create<BarSessionSlice>()(() => ({
+  pendingRequests: [],
+  worktreeBinding: null,
+}));
+
+/** This tile's chat's session store, or an empty one while it has none. */
+export function useScopedChatSession() {
+  const scope = useChatAttachmentScope();
+  const handle = useExistingChatSessionHandle(
+    scope?.epicId ?? "",
+    scope?.chatId ?? "",
+    scope?.hostId ?? null,
+  );
+  return handle === null ? noSessionSlice : handle.store;
+}
+
+/**
+ * Scrolls this tile's transcript to a request's card. Only this tile's: the
+ * chat may be open in another tile too.
+ */
+export function useRequestJump(): (blockId: string) => void {
+  const scope = useChatAttachmentScope();
+  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
+  const requestTileJump = useChatTranscriptJumpStore(
+    (state) => state.requestTileJump,
+  );
+  const tileInstanceId = use(TileMinimapContext);
+  return (blockId) => {
+    if (scope === null) return;
+    const target = { kind: "block", blockId } as const;
+    if (tileInstanceId === null) {
+      requestJump(scope.hostId, scope.chatId, target);
+    } else {
+      requestTileJump(scope.hostId, scope.chatId, tileInstanceId, target);
+    }
+  };
+}
+
+/**
+ * This tile's chat's open requests, in the order they opened. Empty on a host
+ * below `chat.subscribe@1.53`, which sends none.
+ */
+export function useOpenChatRequests(): ReadonlyArray<ChatRequest> {
+  const store = useScopedChatSession();
+  const pending = useStore(store, (state) => state.pendingRequests);
+  return useMemo(
+    () => pending.filter((request) => request.settlement === null),
+    [pending],
+  );
+}
+
+/** An agent chat under this tile's chat, at any depth, and its own host. */
+export interface ChildRequestChat {
+  readonly id: string;
+  readonly hostId: string;
+  readonly name: string;
+}
+
+/** An open permission request of a child agent, read from the child's chat. */
+export interface ChildChatRequest {
+  readonly request: Extract<ChatRequest, { kind: "permission" }>;
+  readonly chat: ChildRequestChat;
+}
+
+const NO_CHATS: ReadonlyArray<ChildRequestChat> = [];
+const noEpicSlice = create<Pick<OpenEpicState, "chats">>()(() => ({
+  chats: { byId: {}, allIds: [] },
+}));
+const NO_REQUESTS: ReadonlyArray<ChatRequest> = [];
+
+/** The agent chats under `rootId`, at any depth, that name a host. */
+function descendantAgentChats(
+  chats: ChatsSlice,
+  rootId: string,
+): ReadonlyArray<ChildRequestChat> {
+  const census = censusOf({ chatIds: chats.allIds, artifactIds: null });
+  const seen = new Set([rootId]);
+  const found: ChildRequestChat[] = [];
+  let parents = new Set([rootId]);
+  while (parents.size > 0) {
+    const next = new Set<string>();
+    for (const id of chats.allIds) {
+      if (seen.has(id) || !Object.hasOwn(chats.byId, id)) continue;
+      const chat = chats.byId[id];
+      if (chat.parentId === null || !parents.has(chat.parentId)) continue;
+      if (classifyTaskChat(classifiableChat(chat), census) !== "agent") {
+        continue;
+      }
+      seen.add(id);
+      next.add(id);
+      if (chat.hostId !== null) {
+        found.push({
+          id,
+          hostId: chat.hostId,
+          name: displayTitle(chat.title, "agent"),
+        });
+      }
+    }
+    parents = next;
+  }
+  return found;
+}
+
+/**
+ * Reads each chat's session's `pendingRequests`, in order, returning the same
+ * array while none of them changed, as `useSyncExternalStore` requires.
+ */
+function pendingRequestsReader(
+  epicId: string,
+  chats: ReadonlyArray<ChildRequestChat>,
+): () => ReadonlyArray<ReadonlyArray<ChatRequest>> {
+  let last: ReadonlyArray<ReadonlyArray<ChatRequest>> = [];
+  return () => {
+    const registry = getChatSessionRegistry();
+    const next = chats.map(
+      (chat) =>
+        registry.peek(epicId, chat.id, chat.hostId)?.store.getState()
+          .pendingRequests ?? NO_REQUESTS,
+    );
+    const same =
+      next.length === last.length &&
+      next.every((pending, index) => pending === last[index]);
+    if (!same) last = next;
+    return last;
+  };
+}
+
+/**
+ * The open permission requests of the agents under this tile's chat, which
+ * the person answers from here. A child's questions go to its parent agent, so
+ * only its permissions reach the person.
+ *
+ * `asking` is the children an unresolved `request.opened` notification names
+ * for a permission, in any feed this window holds: only those get a session
+ * (`ChildRequestSessions`), never every child. The request itself is read from
+ * the child's own session, which a child tile shown elsewhere shares.
+ */
+export function useChildChatRequests(): {
+  readonly asking: ReadonlyArray<ChildRequestChat>;
+  readonly requests: ReadonlyArray<ChildChatRequest>;
+} {
+  const scope = useChatAttachmentScope();
+  const epicId = scope?.epicId ?? "";
+  const chatId = scope?.chatId ?? null;
+  const chats = useStore(
+    useMaybeOpenEpicHandle()?.store ?? noEpicSlice,
+    (state) => state.chats,
+  );
+  const hostById = useHostNotificationsStore((state) => state.byId);
+  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
+  const cloudRows = useCloudNotificationsStore((state) => state.rows);
+  const asking = useMemo(() => {
+    if (chatId === null) return NO_CHATS;
+    const named = new Set<string>();
+    const entries = [
+      ...Object.values(hostById),
+      ...Object.values(otherOrigins).flatMap((origin) =>
+        Object.values(origin.byId),
+      ),
+      ...Object.values(cloudRows).flatMap((row) =>
+        row === undefined ? [] : [row.entry],
+      ),
+    ];
+    for (const entry of entries) {
+      if (entry.kind !== "request.opened" || entry.resolvedAt !== null) {
+        continue;
+      }
+      const known = parseKnownHostNotificationPayloadForKind(
+        entry.kind,
+        entry.payload,
+      );
+      if (
+        known?.kind === "agent_request" &&
+        known.epicId === epicId &&
+        known.requestKind === "permission"
+      ) {
+        named.add(known.chatId);
+      }
+    }
+    if (named.size === 0) return NO_CHATS;
+    return descendantAgentChats(chats, chatId).filter((chat) =>
+      named.has(chat.id),
+    );
+  }, [chatId, chats, cloudRows, epicId, hostById, otherOrigins]);
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const registry = getChatSessionRegistry();
+      const subscriptions = new Map<ChatSessionStoreHandle, () => void>();
+      const reconcile = (): void => {
+        reconcileStoreSubscriptions(
+          asking.flatMap((chat) => {
+            const handle = registry.peek(epicId, chat.id, chat.hostId);
+            return handle === null ? [] : [handle];
+          }),
+          subscriptions,
+          (handle) =>
+            handle.store.subscribe((state, previous) => {
+              if (state.pendingRequests !== previous.pendingRequests) {
+                onChange();
+              }
+            }),
+        );
+      };
+      const unsubscribeRegistry = registry.subscribe(() => {
+        reconcile();
+        onChange();
+      });
+      reconcile();
+      return () => {
+        unsubscribeRegistry();
+        for (const unsubscribe of subscriptions.values()) unsubscribe();
+        subscriptions.clear();
+      };
+    },
+    [asking, epicId],
+  );
+  const getSnapshot = useMemo(
+    () => pendingRequestsReader(epicId, asking),
+    [asking, epicId],
+  );
+  const pending = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const requests = useMemo(
+    () =>
+      asking.flatMap((chat, index) =>
+        (pending.at(index) ?? NO_REQUESTS).flatMap((request) =>
+          request.kind === "permission" && request.settlement === null
+            ? [{ request, chat }]
+            : [],
+        ),
+      ),
+    [asking, pending],
+  );
+  return { asking, requests };
+}

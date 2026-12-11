@@ -1265,13 +1265,153 @@ export type ToolCallQuotedPersonMessage = z.infer<
   typeof toolCallQuotedPersonMessageSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** The tool block `chat.subscribe@1.52` ships: no request stamp. */
+export const toolCallBlockSchemaPreRequest = lazySchema(() =>
   toolCallBlockSchemaPreQuotedPerson.extend({
     /**
      * The person's message this send to them answers
      * (`chat.subscribe@1.52`). Absent for every other call.
      */
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
+  }),
+);
+
+/**
+ * One field's value in a request for input: the options picked by id, and the
+ * typed text (a `text` field's answer, or a custom answer to a choice field
+ * that allows one). Shared by the agent's pick and the person's answer.
+ */
+export const chatRequestFieldValueSchema = lazySchema(() =>
+  z.object({
+    optionIds: z.array(z.string()),
+    text: z.string().nullable(),
+  }),
+);
+export type ChatRequestFieldValue = z.infer<typeof chatRequestFieldValueSchema>;
+
+/**
+ * How a request an agent raised ended. Input: `answered`, `skipped`,
+ * `answeredInChat`; permission: `allowedOnce`, `allowedInChat`,
+ * `allowedAlways`, `denied`, `autoAllowed`; secret: `provided`, `declined`;
+ * any kind: `withdrawn`. `unknown` is never written: it is what an outcome
+ * this reader has not heard of parses as, so a newer writer's outcome cannot
+ * fail the published block.
+ */
+export const chatRequestOutcomeSchema = lazySchema(() =>
+  z
+    .enum([
+      "answered",
+      "skipped",
+      "answeredInChat",
+      "allowedOnce",
+      "allowedInChat",
+      "allowedAlways",
+      "denied",
+      "autoAllowed",
+      "provided",
+      "declined",
+      "withdrawn",
+      "unknown",
+    ])
+    .catch("unknown"),
+);
+export type ChatRequestOutcome = z.infer<typeof chatRequestOutcomeSchema>;
+
+/**
+ * A request's settlement. Written once, the first settlement wins, and never
+ * changed after. `by` names a role, never an account: the block that carries
+ * it is published. `answers` is empty except for an input request; `note` is
+ * the person's note on a denied permission, `null` otherwise.
+ */
+export const chatRequestSettlementSchema = lazySchema(() =>
+  z.object({
+    outcome: chatRequestOutcomeSchema,
+    at: z.number(),
+    by: z.enum(["owner", "member", "agent", "host"]),
+    answers: z.array(
+      z.object({
+        fieldId: z.string(),
+        value: chatRequestFieldValueSchema,
+      }),
+    ),
+    note: z.string().nullable(),
+  }),
+);
+export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;
+
+/**
+ * One field of a request for input. `details` is markdown shown under the
+ * label. `options` is empty for a `text` field; an option's `description` is
+ * one short line under its label and its `preview` markdown the person can
+ * open inline. `pick` is what the agent carries on with while the question
+ * is open, and revises if the answer differs; `null` means the agent has no
+ * pick for it.
+ */
+const chatRequestInputFieldSchema = lazySchema(() =>
+  z.object({
+    fieldId: z.string(),
+    label: z.string(),
+    details: z.string().nullable().default(null),
+    type: z.enum(["choice", "multiChoice", "text"]),
+    options: z.array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        description: z.string().nullable().default(null),
+        preview: z.string().nullable().default(null),
+      }),
+    ),
+    allowsCustomAnswer: z.boolean(),
+    pick: chatRequestFieldValueSchema.nullable(),
+  }),
+);
+
+/** The question an input request asks: its title and fields. */
+export const chatRequestInputSchema = lazySchema(() =>
+  z.object({
+    title: z.string().nullable(),
+    fields: z.array(chatRequestInputFieldSchema),
+  }),
+);
+export type ChatRequestInput = z.infer<typeof chatRequestInputSchema>;
+
+/**
+ * What a secret request asks for: the environment variable's name and the
+ * agent's reason. Never the value: the person's value goes to the host once,
+ * in the action that saves it, and no record carries it.
+ */
+export const chatRequestSecretSchema = lazySchema(() =>
+  z.object({
+    name: z.string(),
+    reason: z.string(),
+  }),
+);
+export type ChatRequestSecret = z.infer<typeof chatRequestSecretSchema>;
+
+/**
+ * The request a block raised (`chat.subscribe@1.53`), on the `tool_call`,
+ * `approval` or `file_change` block that asked. `input` is the question of an
+ * input request and `secret` what a secret request asks for, each written once
+ * when the request opens and never changed; both null for a permission
+ * request, whose block already shows what was asked. `settlement` is null
+ * while the request is open and is written once when it settles, so a
+ * transcript draws the settled card from the block alone; the open request
+ * lives only on the chat stream.
+ */
+export const chatRequestStampSchema = lazySchema(() =>
+  z.object({
+    requestId: z.string().min(1),
+    input: chatRequestInputSchema.nullable(),
+    secret: chatRequestSecretSchema.nullable().default(null),
+    settlement: chatRequestSettlementSchema.nullable(),
+  }),
+);
+export type ChatRequestStamp = z.infer<typeof chatRequestStampSchema>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreRequest.extend({
+    /** See `chatRequestStampSchema`. Null for every call that asked nothing. */
+    request: chatRequestStampSchema.nullable().default(null),
   }),
 );
 
@@ -1478,7 +1618,8 @@ export const fileEditReasonSchema = lazySchema(() =>
 );
 export type FileEditReason = z.infer<typeof fileEditReasonSchema>;
 
-export const fileChangeBlockSchema = lazySchema(() =>
+/** The file change block `chat.subscribe@1.52` ships: no request stamp. */
+export const fileChangeBlockSchemaPreRequest = lazySchema(() =>
   z.object({
     ...baseBlockFields,
     status: actionBlockStatus,
@@ -1504,6 +1645,16 @@ export const fileChangeBlockSchema = lazySchema(() =>
     additions: z.number().default(0),
     deletions: z.number().default(0),
     reason: fileEditReasonSchema,
+  }),
+);
+
+export const fileChangeBlockSchema = lazySchema(() =>
+  fileChangeBlockSchemaPreRequest.extend({
+    /**
+     * The permission request this file edit became
+     * (`chatRequestStampSchema`). Null for an edit that asked nothing.
+     */
+    request: chatRequestStampSchema.nullable().default(null),
   }),
 );
 export type FileChangeBlock = z.infer<typeof fileChangeBlockSchema>;
@@ -1623,7 +1774,8 @@ export const approvalDecisionSchema = lazySchema(() =>
 );
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
 
-export const approvalBlockSchema = lazySchema(() =>
+/** The approval block `chat.subscribe@1.52` ships: no request stamp. */
+export const approvalBlockSchemaPreRequest = lazySchema(() =>
   z.object({
     ...baseBlockFields,
     type: z.literal("approval"),
@@ -1634,6 +1786,16 @@ export const approvalBlockSchema = lazySchema(() =>
     inputSummary: z.string().nullable().default(null),
     inputDetail: toolInputDetailSchema.nullable().default(null),
     decision: approvalDecisionSchema.nullable(),
+  }),
+);
+
+export const approvalBlockSchema = lazySchema(() =>
+  approvalBlockSchemaPreRequest.extend({
+    /**
+     * The permission request this prompt became (`chatRequestStampSchema`).
+     * Null for a prompt that was decided while it waited.
+     */
+    request: chatRequestStampSchema.nullable().default(null),
   }),
 );
 export type ApprovalBlock = z.infer<typeof approvalBlockSchema>;
@@ -3119,10 +3281,10 @@ export const contentBlockSchemaPreHtml = lazySchema(() =>
     textBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3139,10 +3301,10 @@ export const contentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     textBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3269,10 +3431,10 @@ export const contentBlockSchemaPreReasonix = lazySchema(() =>
     textBlockSchemaPreReasonix,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchemaPreReasonix,
     errorBlockSchemaPreFallback,
@@ -3300,10 +3462,10 @@ export const contentBlockSchemaPreImage = lazySchema(() =>
     textBlockSchemaPreReasonix,
     reasoningBlockSchema,
     toolCallBlockSchemaPreImage,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchemaPreReasonix,
     errorBlockSchemaPreFallback,
@@ -3330,10 +3492,10 @@ export const contentBlockSchemaPreSettlement = lazySchema(() =>
     textBlockSchemaPreReasonix,
     reasoningBlockSchema,
     toolCallBlockSchemaPreReceipt,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchemaPreReasonix,
     errorBlockSchemaPreFallback,
@@ -3400,10 +3562,10 @@ export const contentBlockSchemaPreFallback = lazySchema(() =>
     textBlockSchemaPreFallback,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchemaPreFallback,
@@ -3428,10 +3590,10 @@ export const contentBlockSchemaPreShellHost = lazySchema(() =>
     textBlockSchemaPreBrowser,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3452,10 +3614,10 @@ export const contentBlockSchemaPreBrowser = lazySchema(() =>
     textBlockSchemaPreBrowser,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3479,10 +3641,10 @@ export const contentBlockSchemaPreReceipt = lazySchema(() =>
     textBlockSchemaPreReceipt,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3506,10 +3668,10 @@ export const contentBlockSchemaPreMcpApp = lazySchema(() =>
     textBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchema,
@@ -3550,10 +3712,10 @@ export const contentBlockSchemaV18 = lazySchema(() =>
     textBlockSchemaPreFallback,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     planBlockSchema,
     errorBlockSchemaPreFallback,

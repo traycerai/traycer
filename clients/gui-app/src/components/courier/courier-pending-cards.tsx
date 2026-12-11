@@ -6,30 +6,21 @@ import type {
   InterviewQuestion,
   InterviewQuestionOption,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { OptionRow } from "@/components/chat/segments/pending-interview/question-page";
 import {
-  CourierBotBubble,
-  CourierCard,
-} from "@/components/courier/courier-cards";
+  RequestAsk,
+  RequestShell,
+} from "@/components/chat/segments/request-shell";
+import {
+  REQUEST_END_TARGET,
+  REQUEST_TARGET,
+} from "@/components/chat/segments/request-look";
 import {
   PENDING_CARD_HIGHLIGHT_CLASSNAME,
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-
-/** The marker on a card the bot is waiting on the person to answer. */
-function WaitingForYou() {
-  return (
-    <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-ui-xs font-semibold text-warning-foreground">
-      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
-      Waiting for you
-    </div>
-  );
-}
-
-const CHIP_LABEL_MAX = 32;
-const CHIP_OPTIONS_MAX = 3;
-const OPTION_KEYS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 interface CourierQuestionProps {
   readonly question: InterviewQuestion;
@@ -41,10 +32,9 @@ interface CourierQuestionProps {
 }
 
 /**
- * A question with choices: the bot's bubble with the choices as chips under
- * it, or, for longer or more choices, a card listing them by letter under the
- * marker approvals waiting on the person carry. A choice answers at once, and
- * Skip skips it. "Something else", when the question
+ * A question with choices, in the request shell every open request is drawn
+ * in, its choices as the rows the request question card draws. A choice
+ * answers at once, and Skip skips it. "Something else", when the question
  * takes a written answer, opens the full question card. A notification that
  * lands on the question pulses and focuses it, as it does the full card.
  */
@@ -56,7 +46,7 @@ export function CourierQuestionCard(
   },
 ) {
   const { navigationHighlighted, highlightGeneration } = props;
-  const containerRef = useRef<HTMLElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   useRestartHighlightPulse(
     navigationHighlighted,
     highlightGeneration,
@@ -72,9 +62,8 @@ export function CourierQuestionCard(
     containerRef.current?.focus({ preventScroll: true });
   }, [highlightGeneration, navigationHighlighted, shown]);
   return (
-    <section
+    <div
       ref={containerRef}
-      aria-label="Question"
       data-block-id={props.blockId}
       data-navigation-highlighted={navigationHighlighted ? "true" : undefined}
       tabIndex={-1}
@@ -90,7 +79,7 @@ export function CourierQuestionCard(
         onSkip={props.onSkip}
         onSomethingElse={props.onSomethingElse}
       />
-    </section>
+    </div>
   );
 }
 
@@ -98,7 +87,6 @@ function CourierQuestionBody(props: CourierQuestionProps) {
   const { question } = props;
   const disabled = props.onAnswer === null || props.isBusy;
   const skipDisabled = props.onSkip === null || props.isBusy;
-  const somethingElse = question.allowsCustomAnswer;
   const pick = (option: InterviewQuestionOption, index: number) => {
     if (props.onAnswer === null || props.isBusy) return;
     props.onAnswer([
@@ -116,37 +104,20 @@ function CourierQuestionBody(props: CourierQuestionProps) {
       },
     ]);
   };
-  if (asChips(question.options)) {
-    return (
-      <div
-        className="flex flex-col items-start gap-2"
-        data-testid="courier-question-chips"
-      >
-        <CourierBotBubble focusable={false}>
-          <p className="m-0 text-ui leading-normal text-foreground">
-            {question.question}
-          </p>
-        </CourierBotBubble>
-        <div className="flex flex-wrap gap-2">
-          {question.options.map((option, index) => (
+  return (
+    <RequestShell
+      label="Question from the agent"
+      kind="Question"
+      askedAt={null}
+      aside={null}
+      footer={
+        <>
+          {question.allowsCustomAnswer ? (
             <Button
-              key={option.label}
               type="button"
+              size="default"
               variant="outline"
-              className="rounded-full"
-              disabled={disabled}
-              onClick={() => {
-                pick(option, index);
-              }}
-            >
-              {option.label}
-            </Button>
-          ))}
-          {somethingElse ? (
-            <Button
-              type="button"
-              variant="muted"
-              className="rounded-full"
+              className={REQUEST_TARGET}
               disabled={disabled}
               onClick={props.onSomethingElse}
             >
@@ -155,97 +126,50 @@ function CourierQuestionBody(props: CourierQuestionProps) {
           ) : null}
           <Button
             type="button"
+            size="default"
             variant="ghost"
-            className="rounded-full"
+            className={REQUEST_END_TARGET}
             disabled={skipDisabled}
             onClick={props.onSkip ?? undefined}
           >
             Skip
           </Button>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <CourierCard tone="waiting" shape="card" testId="courier-question-list">
-      <WaitingForYou />
-      <div className="flex flex-col gap-2 p-3">
-        {/* The card grows up from the message box, so a long list is bounded
-            and scrolls, as the classic question card's body does, while Skip
-            stays put. */}
-        <div
-          data-native-scrollbar="true"
-          className="flex min-h-0 max-h-[min(55dvh,36rem)] flex-col gap-2 overflow-y-auto overscroll-contain"
-        >
-          <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
-            {question.question}
-          </h3>
-          {question.options.map((option, index) => (
-            <Button
-              key={option.label}
-              type="button"
-              variant="card-row"
-              size="card-row"
-              className="w-full"
+        </>
+      }
+    >
+      <RequestAsk>{question.question}</RequestAsk>
+      {/* The card grows up from the message box, so a long list is bounded
+          and scrolls while Skip stays put. */}
+      <ul
+        data-native-scrollbar="true"
+        className="m-0 flex max-h-[min(55dvh,36rem)] min-h-0 list-none flex-col gap-1.5 overflow-y-auto overscroll-contain pl-0"
+      >
+        {question.options.map((option, index) => (
+          <li key={option.label}>
+            <OptionRow
+              label={option.label}
+              ariaLabel={option.label}
+              option={null}
+              description={
+                option.description === option.label ? null : option.description
+              }
+              selected={false}
+              pending={false}
               disabled={disabled}
-              onClick={() => {
+              choiceKind="single"
+              badge={null}
+              onToggle={() => {
                 pick(option, index);
               }}
-            >
-              <OptionKey index={index} />
-              <span className="flex min-w-0 flex-col">
-                <span className="whitespace-normal text-foreground">
-                  {option.label}
-                </span>
-                {option.description === null ||
-                option.description === option.label ? null : (
-                  <small className="whitespace-normal text-ui-xs text-muted-foreground">
-                    {option.description}
-                  </small>
-                )}
-              </span>
-            </Button>
-          ))}
-          {somethingElse ? (
-            <Button
-              type="button"
-              variant="card-row"
-              size="card-row"
-              className="w-full"
-              disabled={disabled}
-              onClick={props.onSomethingElse}
-            >
-              <OptionKey index={question.options.length} />
-              <span className="text-muted-foreground">Something else</span>
-            </Button>
-          ) : null}
-        </div>
-        <div className="flex justify-end">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={skipDisabled}
-            onClick={props.onSkip ?? undefined}
-          >
-            Skip
-          </Button>
-        </div>
-      </div>
-    </CourierCard>
+            />
+          </li>
+        ))}
+      </ul>
+    </RequestShell>
   );
 }
 
-function asChips(options: ReadonlyArray<InterviewQuestionOption>): boolean {
-  return (
-    options.length <= CHIP_OPTIONS_MAX &&
-    options.every(
-      (option) =>
-        option.label.length <= CHIP_LABEL_MAX &&
-        (option.description === null || option.description.trim() === ""),
-    )
-  );
-}
+const OPTION_KEYS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /** A choice's letter, A for the first. */
 export function OptionKey(props: { readonly index: number }) {

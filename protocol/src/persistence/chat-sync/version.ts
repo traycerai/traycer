@@ -220,7 +220,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // 1.19 carries an optional `quotedPersonMessage` on a tool call block: the
 // person's message a send to them answers. No reader floor: an older reader
 // keeps the raw block and its preserved variant re-emits it verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 19 } as const;
+// 1.20 carries the request stamp (`request`) on a tool call, an approval and
+// a file change block, and the `request.*` chat-event types. No reader floor: an
+// older reader keeps the raw block and event and re-emits them verbatim.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 20 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

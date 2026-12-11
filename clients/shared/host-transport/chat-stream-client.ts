@@ -21,6 +21,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
+  CHAT_SUBSCRIBE_REQUEST_MINOR,
   CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
@@ -51,7 +52,10 @@ export interface ChatStreamCallbacks {
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
   readonly onActionAck: (
-    frame: Extract<ChatSubscribeServerFrame, { readonly kind: "actionAck" }>,
+    frame: Extract<
+      ChatSubscribeServerFrame | OpenChatSubscribeWindowedServerFrame,
+      { readonly kind: "actionAck" }
+    >,
   ) => void;
   readonly onMessageAccepted: (
     frame: Extract<
@@ -123,6 +127,13 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "interviewErrored" }
+    >,
+  ) => void;
+  /** A request an agent raised opened, changed, or reached the agent. */
+  readonly onRequestFrame: (
+    frame: Extract<
+      ChatSubscribeServerFrame | OpenChatSubscribeWindowedServerFrame,
+      { readonly kind: "requestOpened" | "requestChanged" | "requestClosed" }
     >,
   ) => void;
   readonly onEventAppended: (
@@ -565,6 +576,20 @@ export class ChatStreamClient {
     );
   }
 
+  /**
+   * Whether THIS session's line carries requests an agent raised: the
+   * `pendingRequests` snapshot field, the request frames, `requestAnswer` and
+   * `attention`. Below it the client sends neither.
+   */
+  requestsProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
+    );
+  }
+
   /** Whether THIS session's host can materialize hash-only draft images at send. */
   draftBlobBridgeSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
@@ -861,6 +886,12 @@ export class ChatStreamClient {
         this.callbacks.onThinkingTokens(frame);
         return;
       }
+      case "requestOpened":
+      case "requestChanged":
+      case "requestClosed": {
+        this.callbacks.onRequestFrame(frame);
+        return;
+      }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
         return;
@@ -1123,6 +1154,12 @@ export class ChatStreamClient {
       }
       case "thinkingTokens": {
         this.callbacks.onThinkingTokens(frame);
+        return;
+      }
+      case "requestOpened":
+      case "requestChanged":
+      case "requestClosed": {
+        this.callbacks.onRequestFrame(frame);
         return;
       }
       case "personWriteChanged": {

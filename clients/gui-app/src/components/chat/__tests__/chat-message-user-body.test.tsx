@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
@@ -1910,6 +1911,35 @@ describe("<UserMessageBody /> agent messages", () => {
     } finally {
       clipboard.restore();
     }
+  });
+
+  it("draws a Traycer notice as one collapsed line that opens to what the agent was told", () => {
+    const body =
+      "Not done yet, and not refused: `curl -s https://example.com` needs the person's approval.";
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage(body),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+        }}
+      />,
+    );
+
+    const line = screen.getByRole("button", { expanded: false });
+    expect(line.textContent).toContain("Told the agent");
+    expect(line.textContent).not.toContain("Not done yet");
+
+    fireEvent.click(line);
+
+    expect(
+      screen.getByText(/Not done yet, and not refused:/).textContent,
+    ).toContain("curl -s https://example.com needs the person's approval.");
   });
 });
 

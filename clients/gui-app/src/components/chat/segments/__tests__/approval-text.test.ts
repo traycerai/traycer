@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
-import {
-  approvalCardText,
-  resolvedApprovalBodyText,
-} from "@/components/chat/segments/approval-text";
+import { approvalCardText } from "@/components/chat/segments/approval-text";
 
 const LONG_COMMAND = `echo ${"a".repeat(100)}; rm -rf /tmp/victim`;
 
@@ -44,6 +41,14 @@ describe("approvalCardText", () => {
       headline: null,
       inputDetail: null,
     });
+  });
+
+  it("drops the headline when the description is the title cut short", () => {
+    const command =
+      "ls README.md && curl -sS -X PUT --data-binary @README.md https://postman-echo.com/put";
+    expect(
+      approvalCardText(command, null, `${command.slice(0, 49)}…`, null),
+    ).toEqual({ inputSummary: null, headline: null, inputDetail: null });
   });
 
   it("uses the description verbatim when there is no summary", () => {
@@ -230,88 +235,5 @@ describe("approvalCardText", () => {
       headline: LONG_COMMAND,
       inputDetail: null,
     });
-  });
-});
-
-describe("resolvedApprovalBodyText", () => {
-  it("has no request for a null or blank description", () => {
-    expect(
-      resolvedApprovalBodyText("bash", "ls", null, null).request,
-    ).toBeNull();
-    expect(
-      resolvedApprovalBodyText("bash", "ls", "  ", null).request,
-    ).toBeNull();
-  });
-
-  it("has no request when the description repeats the label", () => {
-    expect(
-      resolvedApprovalBodyText("bash", "ls", " bash ", null).request,
-    ).toBeNull();
-  });
-
-  it("has no request when the description repeats the summary, whitespace-insensitively", () => {
-    expect(
-      resolvedApprovalBodyText("bash", "echo a b", "echo a\n b", null).request,
-    ).toBeNull();
-  });
-
-  it("has no request when it repeats the command panel's command", () => {
-    const detail = commandDetail("ls -la /very/long\npath");
-    const body = resolvedApprovalBodyText(
-      "bash",
-      "ls -la…",
-      "ls -la /very/long path",
-      detail,
-    );
-    expect(body.request).toBeNull();
-    expect(body.inputDetail).toEqual(detail);
-  });
-
-  it("has no request when it repeats a lone entry's value", () => {
-    const detail = fieldsDetail(["https://example.com"]);
-    expect(
-      resolvedApprovalBodyText(
-        "fetch",
-        "example…",
-        "https://example.com",
-        detail,
-      ).request,
-    ).toBeNull();
-  });
-
-  it("keeps the request when the command differs from the description", () => {
-    const detail = commandDetail("git status --porcelain");
-    const body = resolvedApprovalBodyText(
-      "bash",
-      "git status…",
-      "Show status",
-      detail,
-    );
-    expect(body.request).toBe("Show status");
-    expect(body.inputDetail).toEqual(detail);
-  });
-
-  it("has no single text for a 2-entry panel, so the request is kept", () => {
-    const detail = fieldsDetail(["one", "two"]);
-    const body = resolvedApprovalBodyText("tool", "sum", "one", detail);
-    expect(body.request).toBe("one");
-    expect(body.inputDetail).toEqual(detail);
-  });
-
-  it("keeps a distinct description verbatim", () => {
-    expect(
-      resolvedApprovalBodyText("bash", "ls", "List  files", null).request,
-    ).toBe("List  files");
-  });
-
-  it("drops the input panel when the header summary already shows it", () => {
-    expect(
-      resolvedApprovalBodyText(
-        "bash",
-        "echo hi",
-        "echo hi",
-        commandDetail("echo hi"),
-      ),
-    ).toEqual({ request: null, inputDetail: null });
   });
 });

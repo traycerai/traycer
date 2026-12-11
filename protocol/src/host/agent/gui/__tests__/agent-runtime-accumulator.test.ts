@@ -4452,6 +4452,59 @@ describe("accumulateEvent - blocks of different types sharing one blockId", () =
     expect(toolCallBlocks[0].progress).toBe("running");
   });
 
+  it("request.stamped puts the stamp on the block of its type only, and a later one replaces it", () => {
+    let blocks = makeBlocks();
+    blocks = accumulateEvent(blocks, {
+      type: "tool_call.started",
+      blockId: "X",
+      timestamp: 1,
+      toolName: "Bash",
+      input: { command: "git push" },
+      agentMessageSend: null,
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "approval.requested",
+      blockId: "X",
+      timestamp: 2,
+      toolName: "Bash",
+      description: "git push",
+    });
+    const opened = {
+      requestId: "r-1",
+      input: null,
+      secret: null,
+      settlement: null,
+    };
+    blocks = accumulateEvent(blocks, {
+      type: "request.stamped",
+      blockId: "X",
+      timestamp: 3,
+      blockType: "approval",
+      request: opened,
+    });
+    expect(approvalBlocksIn(blocks)[0].request).toEqual(opened);
+    expect(toolCallBlocksIn(blocks)[0].request).toBeNull();
+
+    const settled = {
+      ...opened,
+      settlement: {
+        outcome: "allowedOnce" as const,
+        at: 4,
+        by: "owner" as const,
+        answers: [],
+        note: null,
+      },
+    };
+    blocks = accumulateEvent(blocks, {
+      type: "request.stamped",
+      blockId: "X",
+      timestamp: 4,
+      blockType: "approval",
+      request: settled,
+    });
+    expect(approvalBlocksIn(blocks)[0].request).toEqual(settled);
+  });
+
   it("Codex order (approval.requested -> approval.resolved -> command.started -> command.completed) keeps one approval block and one command block", () => {
     let blocks = makeBlocks();
     blocks = accumulateEvent(blocks, {

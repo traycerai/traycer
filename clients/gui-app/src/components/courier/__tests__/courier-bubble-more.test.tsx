@@ -22,8 +22,8 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
   CourierBubbleMore,
-  type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
+import type { CourierBubbleMoreEntry } from "@/components/courier/use-copy-text-entry";
 import {
   CourierChatScopeContext,
   type CourierChatScope,
