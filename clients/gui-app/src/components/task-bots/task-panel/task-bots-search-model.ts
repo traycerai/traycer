@@ -86,10 +86,18 @@ export function taskSearchResults(input: {
 }): TaskSearchResults {
   const subjects = taskSearchSubjects(input);
   const candidates = titleCandidates(input, subjects);
-  const titleMatches = matchChatSearchRows(
-    [...candidates].map(([id, subject]) => ({ id, title: titleOf(subject) })),
-    input.query,
-  );
+  // The matcher answers a blank query with every row; a blank query matches
+  // no title here.
+  const titleMatches =
+    input.query.trim().length === 0
+      ? []
+      : matchChatSearchRows(
+          [...candidates].map(([id, subject]) => ({
+            id,
+            title: titleOf(subject),
+          })),
+          input.query,
+        );
   const messageByChat = new Map(
     input.messages.map((match) => [match.chatId, match]),
   );

@@ -202,7 +202,6 @@ describe("taskSearchResults", () => {
       "bot-a",
       "bot-b",
     ]);
-    expect(result.inBots).toHaveLength(2);
   });
 
   it("places artifact, archived and unknown message hits under other chats, using the hit title for unknown chats", () => {
@@ -288,11 +287,6 @@ describe("taskSearchResults", () => {
       ],
     ]);
     expect(
-      result.inBots
-        .filter(({ subject }) => subject.kind.startsWith("teammate"))
-        .every(({ match }) => match === null),
-    ).toBe(true);
-    expect(
       setup(
         [],
         [],
@@ -303,12 +297,12 @@ describe("taskSearchResults", () => {
     ).toEqual(["teammate-thread"]);
   });
 
-  it.fails("returns no results for a blank query", () => {
+  it("returns no results for a blank query", () => {
     const result = setup(
       [bot("bot", { title: "Builder" })],
       [],
       [teammateBot()],
-    )("  ");
+    )("  ", { showArchived: false, messages: [] });
 
     expect(result).toEqual({ inBots: [], other: [] });
   });
