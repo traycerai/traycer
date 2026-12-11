@@ -1,10 +1,13 @@
 import { z } from "zod";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "./bot-box-draft-operations";
 import {
   isFieldRecord,
   type PreferenceFieldRecord,
   type PreferenceFieldValue,
 } from "./preference-field-edits";
+
+/** Retained for reading drafts written by earlier builds. */
+export const BOT_BOX_DRAFTS_ROUTE_KEY =
+  "traycer-gui-app:bot-box-drafts-by-account";
 
 /** The routed records unsent drafts are kept in on the desktop. */
 export const DRAFT_RECORD_KEYS = [
