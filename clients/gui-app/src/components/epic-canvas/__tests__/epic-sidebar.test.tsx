@@ -64,7 +64,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 
-const BROWSERS_SIMULATORS_STACK_ID = railStackId([
+const TERMINALS_STACK_ID = railStackId([
   "railTerminals",
   "railBrowsers",
   "railSimulators",
@@ -482,6 +482,12 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   it("labels and lights the visible members of a 3-member stack (L-181)", () => {
+    // Mobile simulators draws only where a machine runs one or the task holds
+    // one, and this suite has neither, so pin it shown to put all three
+    // members on the rail.
+    useLayoutStore.getState().setRegionValues("railSimulators", {
+      shown: "shown",
+    });
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
     useLayoutEditorStore.getState().beginSession({
       entry: "pointer",
@@ -517,7 +523,7 @@ describe("<EpicLeftPanelRail />", () => {
     ).toEqual(["epic-rail-terminals"]);
     expect(
       screen.getByTestId("epic-rail-terminals").getAttribute("aria-label"),
-    ).toBe("Terminals · Browsers");
+    ).toBe("Terminals · Browsers · Mobile simulators");
     // Lit for Terminals - a non-top member - being the displayed panel.
     expect(
       screen.getByTestId("epic-rail-terminals").getAttribute("aria-current"),
@@ -525,7 +531,7 @@ describe("<EpicLeftPanelRail />", () => {
     // The count badge draws only while the editor is customizing this rail.
     expect(
       stack.querySelector('[data-testid="epic-rail-stack-count"]')?.textContent,
-    ).toBe("2");
+    ).toBe("3");
 
     useLayoutEditorStore.getState().endSession();
   });
@@ -1284,8 +1290,8 @@ describe("<EpicLeftPanelRail />", () => {
           .getAllByRole("menuitemcheckbox")
           .map((item) => item.textContent.replace(/No PRs yet|Needs.*/, "")),
       ).toEqual([
-        "Bots",
         "Agents",
+        "Bots",
         "Threads",
         "Skills",
         "Terminals",
@@ -1604,9 +1610,7 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     // where it stands alone.
     act(() => {
       applyRail(
-        DEFAULT_RAIL.filter(
-          (entry) => entry.id !== BROWSERS_SIMULATORS_STACK_ID,
-        ),
+        DEFAULT_RAIL.filter((entry) => entry.id !== TERMINALS_STACK_ID),
       );
     });
   });

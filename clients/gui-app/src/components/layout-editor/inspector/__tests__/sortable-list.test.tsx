@@ -897,6 +897,37 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     ]);
     expect(historyDepth()).toBe(1);
   });
+
+  it("swaps the top member of a stack with the one below it, keeping the stack", () => {
+    render(section("railBots", vi.fn()));
+
+    fireEvent.keyDown(row("railBots", document), {
+      key: "ArrowDown",
+      altKey: true,
+    });
+
+    expect(
+      useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
+    ).toEqual([
+      "railArtifacts",
+      "stack:railArtifacts+railBots",
+      "railBots",
+      "railAgents",
+      "railThreads",
+      "railSkills",
+      "railTerminals",
+      "stack:railTerminals+railBrowsers+railSimulators",
+      "railBrowsers",
+      "railSimulators",
+      "railGitDiff",
+      "stack:railGitDiff+railPullRequests",
+      "railPullRequests",
+      "railFileTree",
+      "railSharing",
+      "railComments",
+    ]);
+    expect(historyDepth()).toBe(1);
+  });
 });
 
 /**

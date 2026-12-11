@@ -1239,9 +1239,31 @@ describe("the defaults that changed for a new install only", () => {
     { kind: "panel", id: "railComments" },
   ];
 
+  // The first rail version 9 shipped: Browsers and Simulators alone, with
+  // Git Diff stacked on Pull Requests.
+  const VERSION_9_FIRST_RAIL: ReadonlyArray<RailEntry> = [
+    { kind: "panel", id: "railAgents" },
+    { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+    { kind: "panel", id: "railArtifacts" },
+    { kind: "panel", id: "railTerminals" },
+    { kind: "panel", id: "railBrowsers" },
+    { kind: "panel", id: "railSimulators" },
+    { kind: "panel", id: "railGitDiff" },
+    { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+    { kind: "panel", id: "railPullRequests" },
+    { kind: "panel", id: "railFileTree" },
+    { kind: "panel", id: "railSharing" },
+    { kind: "panel", id: "railComments" },
+  ];
+
   it.each(
     [7, 8, 9, 10].flatMap((version) =>
-      [EARLIER_INSTALL_RAIL, DESKTOP_V15_RAIL, VERSION_9_RAIL].map((rail) => ({
+      [
+        EARLIER_INSTALL_RAIL,
+        DESKTOP_V15_RAIL,
+        VERSION_9_FIRST_RAIL,
+        VERSION_9_RAIL,
+      ].map((rail) => ({
         version,
         rail,
       })),
@@ -1263,29 +1285,28 @@ describe("the defaults that changed for a new install only", () => {
     },
   );
 
+  /** A rail someone arranged: Agents stacked with Terminals, and a divider. */
+  const ARRANGED_V10_RAIL: ReadonlyArray<RailEntry> = [
+    { kind: "panel", id: "railArtifacts" },
+    { kind: "panel", id: "railAgents" },
+    { kind: "stack", id: railStackId(["railAgents", "railTerminals"]) },
+    { kind: "panel", id: "railTerminals" },
+    { kind: "divider", id: "divider:1" },
+    { kind: "panel", id: "railBrowsers" },
+    { kind: "panel", id: "railSimulators" },
+    { kind: "panel", id: "railGitDiff" },
+    { kind: "panel", id: "railPullRequests" },
+    { kind: "panel", id: "railFileTree" },
+    { kind: "panel", id: "railSharing" },
+    { kind: "panel", id: "railComments" },
+  ];
+
   it("keeps an arranged version-10 rail and its hidden panel override while adding the new members", () => {
-    const customRail: ReadonlyArray<RailEntry> = [
-      { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railAgents" },
-      {
-        kind: "stack",
-        id: railStackId(["railAgents", "railTerminals"]),
-      },
-      { kind: "panel", id: "railTerminals" },
-      { kind: "divider", id: "divider:1" },
-      { kind: "panel", id: "railBrowsers" },
-      { kind: "panel", id: "railSimulators" },
-      { kind: "panel", id: "railGitDiff" },
-      { kind: "panel", id: "railPullRequests" },
-      { kind: "panel", id: "railFileTree" },
-      { kind: "panel", id: "railSharing" },
-      { kind: "panel", id: "railComments" },
-    ];
     const migrated = migrateLayoutPersistedState(
       {
         basePreset: "default",
         overrides: { railSkills: { shown: "hidden" } },
-        arrangement: { ...DEFAULT_ARRANGEMENT, rail: customRail },
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: ARRANGED_V10_RAIL },
       },
       10,
       { present: false, settings: {}, leftPanel: {} },
@@ -1312,6 +1333,24 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railComments" },
     ]);
     expect(migrated.overrides.railSkills).toEqual({ shown: "hidden" });
+  });
+
+  it("migrates an arranged version-10 record once: a second launch reads the same state at version 11", async () => {
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: ARRANGED_V10_RAIL },
+      },
+      10,
+    );
+
+    const first = (await relaunchStore()).state();
+    const second = (await relaunchStore()).state();
+
+    expect(first.arrangement.rail).not.toEqual(ARRANGED_V10_RAIL);
+    expect(second).toEqual(first);
+    expect(storedLayoutVersion()).toBe(11);
   });
 
   /** The arrangement fields a pre-change install holds, whatever else its record says. */

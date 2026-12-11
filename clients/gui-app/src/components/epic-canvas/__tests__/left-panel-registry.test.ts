@@ -1,3 +1,4 @@
+import { BotMessageSquare, MessagesSquare } from "lucide-react";
 import { describe, expect, it } from "vitest";
 import {
   isLeftPanelVisible,
@@ -52,6 +53,11 @@ function isVisible(
 }
 
 describe("epic left panel registry", () => {
+  it("gives Agents the bot-chat icon and Threads the messages icon", () => {
+    expect(definition("chats").icon).toBe(BotMessageSquare);
+    expect(definition("threads").icon).toBe(MessagesSquare);
+  });
+
   it("keeps chats as the default first panel", () => {
     expect(LEFT_PANEL_DEFINITIONS.map((entry) => entry.id)).toEqual([
       "chats",

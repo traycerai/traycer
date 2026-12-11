@@ -36,7 +36,6 @@ import {
   DEFAULT_ARRANGEMENT,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
-import { railStackId } from "@/lib/layout/rail";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import {
@@ -44,12 +43,6 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-
-const BROWSERS_SIMULATORS_STACK_ID = railStackId([
-  "railTerminals",
-  "railBrowsers",
-  "railSimulators",
-]);
 
 /**
  * EVERY LAYOUT SETTING CHANGES THE APP COLUMN, in jsdom.
@@ -124,17 +117,6 @@ const CONFIGURED_PREFIXES = SWEEP_CONFIGURED_PROVIDERS.map(
   (providerId) => `provider-display:${providerId}:`,
 );
 
-/**
- * The shipped Browsers and Simulators stack and the two members' unstack
- * verbs: Mobile simulators draws in neither window, so the stack is left with
- * one shown member and taking it apart changes nothing on screen.
- */
-const SIMULATORS_STACK_ENTRIES: ReadonlySet<string> = new Set([
-  `rail-structure:remove-stack:${BROWSERS_SIMULATORS_STACK_ID}`,
-  "rail-structure:unstack:railBrowsers",
-  "rail-structure:unstack:railSimulators",
-]);
-
 const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
   {
     id: "unconfigured-provider-hidden",
@@ -164,11 +146,6 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
     id: "simulators-hidden",
     matches: (entry) => entry.id === "region-display:railSimulators:hidden",
     why: "the Mobile simulators panel draws where a machine can run one or the task holds one, and neither window has either, so Auto already draws no icon for Hidden to take away; the Shown pin does draw one, so that half is not silent",
-  },
-  {
-    id: "simulators-stack",
-    matches: (entry) => SIMULATORS_STACK_ENTRIES.has(entry.id),
-    why: "the stack holds Mobile simulators, which draws in neither window, so it is left with one shown member and the rail draws that member standing alone with or without the link (T3)",
   },
   {
     id: "file-tree-stack",

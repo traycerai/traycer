@@ -97,7 +97,7 @@ const PRE_BOTS_RAIL_LAYOUT_VERSION = 10;
 export const LAYOUT_PERSIST_VERSION = 11;
 
 /**
- * The rail every build up to desktop-v1.5 shipped, frozen: Agents with
+ * The rail every desktop-v1.5 release shipped, frozen: Agents with
  * Artifacts stacked under it, then every other panel alone. desktop-v1.5.0's
  * rail had no Simulators, which `normalizeRail` puts back where this one has
  * it.
@@ -117,8 +117,27 @@ const EARLIER_INSTALL_RAIL: ReadonlyArray<RailEntry> = [
 ];
 
 /**
- * The rail a new install got at versions 9 and 10, frozen: the earlier rail
- * with Browsers stacked on Simulators and Git Diff on Pull Requests.
+ * The first rail a new install got at version 9, frozen: the earlier rail with
+ * Git Diff stacked on Pull Requests, and Browsers and Simulators alone.
+ */
+const VERSION_9_FIRST_RAIL: ReadonlyArray<RailEntry> = [
+  { kind: "panel", id: "railAgents" },
+  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "panel", id: "railBrowsers" },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
+
+/**
+ * The rail a new install got later at version 9 and at version 10, frozen:
+ * the first version-9 rail with Browsers stacked on Simulators as well.
  */
 const VERSION_9_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railAgents" },
@@ -140,9 +159,15 @@ const VERSION_9_RAIL: ReadonlyArray<RailEntry> = [
  * Every rail an earlier build shipped, as this build reads it: with the panels
  * it adds placed by `normalizeRail`, exactly as a stored copy of one is read.
  * A translated rail equal to one of these is a rail nobody arranged.
+ *
+ * One shipped rail is deliberately missing: a pre-release build's rail with no
+ * stacks at all. It is also exactly what a person gets by unstacking Agents
+ * from Artifacts on the earlier rail, so treating it as unarranged would move
+ * that person's choice to the new default.
  */
 const FORMER_SHIPPED_RAILS: ReadonlyArray<ReadonlyArray<RailEntry>> = [
   EARLIER_INSTALL_RAIL,
+  VERSION_9_FIRST_RAIL,
   VERSION_9_RAIL,
 ].map(normalizeRail);
 
