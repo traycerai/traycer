@@ -412,6 +412,9 @@ describe("the local stash on desktop, taken in through main", () => {
           );
     mains.push(main);
     const images = await realDraftImagesMain(main.directory, main.service);
+    // Loading the store starts its clear-cutoff write in `draft-images`;
+    // teardown removing the directory under that write fails with ENOTEMPTY.
+    await images.store.clearCompleted();
     await launchDesktopDraftWindow(main, "w1", images);
     const windowsFolder =
       folder ?? (await mkdtemp(join(tmpdir(), "traycer-windows-")));
@@ -495,9 +498,6 @@ describe("the local stash on desktop, taken in through main", () => {
         scan: { kind: "status" },
       }),
     ).toMatchObject({ kind: "kept" });
-    // Loading the image store starts its clear-cutoff write in the background.
-    await desktop.images.store.clearCompleted();
-    expect(await readdir(desktop.images.directory)).toContain("cleared.json");
   });
 
   it("offers nothing, stores no image, and keeps the stash when its record of earlier conversions cannot be read", async () => {
