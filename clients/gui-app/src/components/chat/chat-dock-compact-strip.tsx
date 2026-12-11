@@ -1,5 +1,6 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cn } from "@/lib/utils";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
 import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
@@ -288,6 +289,7 @@ export function ChatDockCompactStrip(props: {
   const { actionsRef } = props;
   const editing = useLayoutEditorStore((state) => state.session !== null);
   const value = useChatDockCompactStrip();
+  const atRowEnd = useCourierSkin();
   const motionEnabled = useMotionEnabled();
   const hasChips = value !== null && value.chips.length > 0;
   // The strip arms itself one commit after it has drawn a pill over SETTLED
@@ -329,7 +331,13 @@ export function ChatDockCompactStrip(props: {
       <div
         data-testid="chat-dock-compact-strip"
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
-        className="flex min-w-0 flex-wrap items-center gap-1.5"
+        className={cn(
+          // Takes no pointer of its own: each chip and the open pill's
+          // actions do, and the transcript scrolls through the rest. In the
+          // bots view the chips stand at the row's right end.
+          "pointer-events-none flex min-w-0 flex-wrap items-center gap-1.5",
+          atRowEnd ? "ml-auto" : "flex-1",
+        )}
       >
         <ChatDockChipArrival suppressed={!settled}>
           {/* Gated on `settled` for the same reason the ring is: without it
@@ -342,7 +350,7 @@ export function ChatDockCompactStrip(props: {
           {value.chips.map((chip) => (
             <m.span
               key={chip.section}
-              className="inline-flex shrink-0 items-center"
+              className="pointer-events-auto inline-flex shrink-0 items-center"
               initial={motionEnabled && settled ? PILL_HIDDEN : false}
               animate={PILL_SHOWN}
               transition={PILL_ENTER_TRANSITION}
@@ -368,7 +376,7 @@ export function ChatDockCompactStrip(props: {
         <div
           ref={actionsRef}
           data-testid="chat-dock-pill-actions"
-          className="ml-auto flex shrink-0 items-center gap-1"
+          className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1"
         />
       </div>
     </LayoutClusterContextMenu>

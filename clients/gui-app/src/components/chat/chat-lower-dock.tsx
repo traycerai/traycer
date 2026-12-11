@@ -1,5 +1,5 @@
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { use, useCallback, useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import type {
   BackgroundItem,
@@ -34,6 +34,7 @@ import {
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
 import {
+  ChatDockRowLeadContext,
   useChatDockCompactStrip,
   type ChatDockCompactStripValue,
 } from "@/components/chat/chat-dock-compact-context";
@@ -87,7 +88,7 @@ export interface DockRowHotspot {
  * bordered box with nothing in it is not a frame, it is a bug.
  */
 const DOCK_FRAME_CLASS =
-  "@container mx-3 -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-foreground/3 empty:hidden";
+  "@container relative isolate mx-3 -mb-px overflow-hidden rounded-t-lg border border-b-0 border-border bg-canvas empty:hidden before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-foreground/3";
 
 export interface ChatLowerDockProps {
   readonly snapshotLoaded: boolean;
@@ -199,6 +200,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // rather than inside its workspace row: a fully compact chat has no row at
   // all and must still draw them (A.4.4).
   const strip = useChatDockCompactStrip();
+  const lead = use(ChatDockRowLeadContext);
   const readingWidth = useReadingWidthStyle();
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must
@@ -275,7 +277,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     [strip, openSection],
   );
 
-  if (!anyRowVisible && !anyChipVisible && !queueVisible) {
+  if (!anyRowVisible && !anyChipVisible && !queueVisible && lead === null) {
     return null;
   }
 
@@ -298,7 +300,11 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               // gap is between two flex children, so a chat with no frame
               // (`empty:hidden`) pays nothing for it and keeps the composer's
               // own `pt-4` as its separation.
-              "pointer-events-auto mx-auto flex w-full flex-col gap-3 bg-canvas",
+              // No fill and no pointer events of its own: the transcript
+              // shows, and scrolls, through every part of the dock that is
+              // not a chip, the working line or the frame, each of which
+              // paints and takes the pointer itself.
+              "pointer-events-none mx-auto flex w-full flex-col gap-3",
               readingWidth.className,
               topPadding,
             )}
@@ -315,11 +321,21 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               side effect of a move, which is not what L-68..L-71 describe - so
               `normalizeArrangement`'s cross-cluster refusal keeps meaning what
               it says. */}
-            <ChatDockCompactStrip
-              actionsRef={setPillActionsHost}
-              snapshotLoaded={props.snapshotLoaded}
-              onSettled={markStripSettled}
-            />
+            {/* The chip row, with the bots view's working line on its left
+              and the chips at its right end, wrapping under the line where
+              the row is too narrow for both. Hidden when it holds nothing,
+              so its gap goes with it. */}
+            <div
+              data-testid="chat-dock-chip-row"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 empty:hidden"
+            >
+              {lead}
+              <ChatDockCompactStrip
+                actionsRef={setPillActionsHost}
+                snapshotLoaded={props.snapshotLoaded}
+                onSettled={markStripSettled}
+              />
+            </div>
             {/* The box the dock's rows are laid out in, which is what a canvas
               drag reorders inside, under ONE quick-verb menu for the
               whole stack (L-144). A right-click anywhere on a row that does
@@ -331,7 +347,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
             <LayoutClusterContextMenu>
               <div
                 {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
-                className={DOCK_FRAME_CLASS}
+                className={cn(DOCK_FRAME_CLASS, "pointer-events-auto")}
               >
                 {/* The one pill-opened panel, topmost and replaceable (L-142):
                   clicking another pill puts a different section here, clicking

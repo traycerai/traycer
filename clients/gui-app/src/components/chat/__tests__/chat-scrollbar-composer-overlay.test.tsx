@@ -5,6 +5,10 @@
  *    the transcript scrollbar edge lanes stay visible and reachable.
  * 2. Outer px-4 wrappers carry no bg-canvas and no vertical pt/pb; centered
  *    max-w-3xl children own bg-canvas + vertical spacing + pointer restore.
+ *    The dock's centered column is the exception: it owns vertical spacing
+ *    only, and the transcript shows and scrolls through it; what it holds
+ *    (the chips, the working line, the joined frame) paints and takes the
+ *    pointer itself.
  * 3. Main ChatComposer (always) and ComposerSlotShell (when bottomSpacing is
  *    "normal") paint a 1px pointer-free after: seal so scrolling transcript
  *    cannot peek a 1px seam under the backplate.
@@ -144,6 +148,49 @@ function expectEdgeLaneOuterWithCenteredPaint(
   return centered as HTMLElement;
 }
 
+/**
+ * The dock's wrappers: the same full-width edge lane, around a centered column
+ * that neither paints nor takes the pointer, so the transcript behind it shows
+ * and scrolls. The joined frame inside it does both for itself.
+ */
+function expectEdgeLaneOuterWithClearColumn(
+  outer: Element,
+  options: {
+    readonly centeredMustInclude: ReadonlyArray<string>;
+    readonly centeredMustExclude: ReadonlyArray<string>;
+  },
+): HTMLElement {
+  const outerClass = (outer as HTMLElement).className;
+  expect(outerClass).toContain("pointer-events-none");
+  expect(outerClass).toContain("px-4");
+  expect(classTokens(outerClass).has("pointer-events-auto")).toBe(false);
+  expect(outerClass).not.toContain("bg-canvas");
+  expect(hasAnyVerticalPadding(outerClass)).toBe(false);
+
+  const centered = outer.querySelector(":scope > .max-w-3xl");
+  expect(centered).not.toBeNull();
+  const centeredClass = (centered as HTMLElement).className;
+  const centeredTokens = classTokens(centeredClass);
+  expect(centeredTokens.has("pointer-events-none")).toBe(true);
+  expect(centeredTokens.has("pointer-events-auto")).toBe(false);
+  expect(centeredTokens.has("bg-canvas")).toBe(false);
+  expect(centeredClass).toContain("mx-auto");
+  expect(centeredClass).toContain("w-full");
+  for (const token of options.centeredMustInclude) {
+    expect(centeredClass).toContain(token);
+  }
+  for (const token of options.centeredMustExclude) {
+    expect(centeredClass).not.toContain(token);
+  }
+
+  const frame = centered?.querySelector(":scope > .rounded-t-lg");
+  expect(frame).not.toBeNull();
+  const frameTokens = classTokens((frame as HTMLElement).className);
+  expect(frameTokens.has("pointer-events-auto")).toBe(true);
+  expect(frameTokens.has("bg-canvas")).toBe(true);
+  return centered as HTMLElement;
+}
+
 describe("chat scrollbar + lower composer overlay pointer isolation", () => {
   afterEach(() => {
     cleanup();
@@ -191,7 +238,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
   });
 
   describe("ChatLowerDock (render)", () => {
-    it("keeps full-width chrome as edge-lane only; centered column owns paint and vertical spacing", () => {
+    it("keeps full-width chrome as edge-lane only; the centered column owns vertical spacing, and the frame in it paints and takes the pointer", () => {
       render(
         // The dock's background panel reads the tile's bound host to open a
         // managed command's output window, as it does inside a real tile.
@@ -254,8 +301,9 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       );
 
       const dock = screen.getByTestId("chat-lower-dock");
-      const centered = expectEdgeLaneOuterWithCenteredPaint(dock, {
+      const centered = expectEdgeLaneOuterWithClearColumn(dock, {
         centeredMustInclude: ["pt-4"],
+        centeredMustExclude: [],
       });
       // Dock is not a bottom-of-pane backplate; it has no 1px after seal.
       expect(centered.className).not.toContain("after:h-px");
@@ -329,7 +377,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       );
 
       const dock = screen.getByTestId("chat-lower-dock");
-      expectEdgeLaneOuterWithCenteredPaint(dock, {
+      expectEdgeLaneOuterWithClearColumn(dock, {
         centeredMustInclude: ["pt-2"],
         centeredMustExclude: ["pt-4"],
       });
@@ -407,10 +455,13 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
         `pointer-events-auto relative mx-auto w-full bg-canvas ${BOTTOM_SEAL_CLASSES}`,
       );
       // Vertical spacing stays on the centered child, not the outer: pb-4 always
-      // and pt-4 for normal spacing, or the focus layout's row; the gutter never
-      // carries any.
+      // with pt-4 for normal spacing and pt-2 for close, or the focus layout's
+      // row; the gutter never carries any.
       expect(source).toMatch(
-        /frame\.block,[\s\S]*function composerFrame\([\s\S]*gutter: "px-2", block: "py-0\.5"[\s\S]*gutter: "px-4",\s*block: topSpacing === "normal" \? "pt-4 pb-4" : "pb-4"/,
+        /frame\.block,[\s\S]*function composerFrame\([\s\S]*gutter: "px-2", block: "py-0\.5"[\s\S]*gutter: "px-4",\s*block: COMPOSER_TOP_PADDING\[topSpacing\]/,
+      );
+      expect(source).toMatch(
+        /const COMPOSER_TOP_PADDING\b[^=]*=[^{]*\{\s*normal: "pt-4 pb-4",\s*close: "pt-2 pb-4",\s*connected: "pb-4",\s*\};/,
       );
 
       // Negative: full-width wrappers must not re-own the old paint/spacing.
@@ -492,8 +543,9 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       expect(shellSource).toMatch(
         /style=\{\{ maxWidth: readingWidth\.maxWidth \}\}/,
       );
-      expect(shellSource).toMatch(
-        /props\.topSpacing === "normal" \? "pt-4" : "pt-0"/,
+      expect(shellSource).toMatch(/SLOT_TOP_PADDING\[props\.topSpacing\],/);
+      expect(source).toMatch(
+        /const SLOT_TOP_PADDING\b[^=]*=[^{]*\{\s*normal: "pt-4",\s*close: "pt-2",\s*connected: "pt-0",\s*\};/,
       );
       expect(shellSource).toMatch(
         /props\.bottomSpacing === "normal" \? "pb-4" : "pb-0"/,
