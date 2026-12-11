@@ -26,7 +26,10 @@ import {
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
-import { setCourierReply } from "@/stores/courier/courier-reply-store";
+import {
+  setCourierReply,
+  type CourierQuotedMessage,
+} from "@/stores/courier/courier-reply-store";
 
 const COPIED_RESET_MS = 1600;
 
@@ -195,13 +198,15 @@ export type CourierBubbleMoreContent =
 
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
- * reply with a quote that names `author`, start a thread from it or open the
- * one it has, and More as `more` says.
+ * reply with a quote that names `author` and carries `quoted`, so the reply's
+ * quote leads back to this bubble, start a thread from it or open the one it
+ * has, and More as `more` says.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
+  readonly quoted: CourierQuotedMessage;
   readonly more: CourierBubbleMoreContent;
 }): ReactNode {
   const { scope, anchor } = props;
@@ -223,7 +228,7 @@ export function CourierBubbleActions(props: {
         onClick={() => {
           setCourierReply(
             { hostId: scope.hostId, chatId: scope.chatId },
-            { author: props.author, text: anchor.text },
+            { author: props.author, text: anchor.text, quoted: props.quoted },
           );
           focusIntroComposer(scope.chatId);
         }}

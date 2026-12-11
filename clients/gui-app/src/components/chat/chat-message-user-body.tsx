@@ -10,6 +10,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import {
+  COURIER_PERSON_REPLY_AUTHOR,
+  courierReplyQuoteOf,
+  replyQuoteTargetOf,
+  type CourierReplyQuote,
+} from "@/components/courier/courier-reply-quote";
+import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -487,6 +495,50 @@ function UserMessageDisplayBody(props: {
   );
 }
 
+/**
+ * The quote a reply leads with, at the top of the person's bubble: the
+ * message it answers, by the id the reply carries (`replyQuoteTargetOf`).
+ */
+function UserMessageReplyQuote(props: {
+  readonly quote: CourierReplyQuote | null;
+  readonly message: ChatMessageModel;
+}): ReactNode {
+  const { quote, message } = props;
+  const repliedAt = message.sentAt ?? message.createdAt;
+  const target = useMemo(
+    () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
+    [quote, repliedAt],
+  );
+  if (quote === null) return null;
+  return (
+    <CourierQuoteStrip
+      side="person"
+      author={quote.author}
+      text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
+      target={target}
+    />
+  );
+}
+
+/**
+ * In a bot's conversation, the quote a reply leads with, drawn as its own
+ * strip, a way to the message it answers, while the body below it is what the
+ * person wrote. Copying the message still copies both, as it was sent.
+ * Anywhere else, the Detailed view included, a quote is the message's own
+ * content, drawn whole.
+ */
+function useCourierReplyQuote(
+  displayContent: JsonContent | null,
+): CourierReplyQuote | null {
+  const inConversation = useChatQuoteJump() !== null;
+  const botName = useCourierChatScope()?.botName ?? null;
+  return useMemo(
+    () =>
+      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
+    [botName, displayContent, inConversation],
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -521,8 +573,12 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
+  const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
-    <UserMessageDisplayBody message={message} displayContent={displayContent} />
+    <UserMessageDisplayBody
+      message={message}
+      displayContent={replyQuote?.rest ?? displayContent}
+    />
   );
 
   const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
@@ -586,6 +642,7 @@ function UserMessageDisplayView({
           <BrowserReferenceChips
             annotations={message.browserAnnotations ?? []}
           />
+          <UserMessageReplyQuote quote={replyQuote} message={message} />
           <div
             ref={contentRef}
             data-chat-find-unit={findUnitId}
@@ -753,12 +810,13 @@ function userMessageCourierLineActions(
   return (
     <CourierBubbleActions
       scope={scope}
-      author="You"
+      author={COURIER_PERSON_REPLY_AUTHOR}
       anchor={{
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
       }}
+      quoted={{ kind: "message", messageId: props.messageId }}
       more={hasText ? { kind: "items", items: moreItems } : NO_MORE}
     />
   );

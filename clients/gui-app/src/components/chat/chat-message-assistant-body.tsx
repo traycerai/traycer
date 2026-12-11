@@ -654,6 +654,7 @@ function CourierTextItem({
           at: courierSegmentTime(segment) ?? sentAt,
           text: segment.markdown,
         }}
+        quoted={{ kind: "block", blockId: segment.id }}
       />
     );
   return (
