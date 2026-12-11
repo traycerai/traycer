@@ -2,6 +2,8 @@ import {
   cloudPartRequests,
   cloudResolverRequests,
   installPublishedChatTileHooks,
+  runtime,
+  mockUseHostReachability,
   mountPublishedChatCanvas,
   fixtureState,
   transcriptQueryTestState,
@@ -15,7 +17,13 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import {
+  assistantMessage,
+  DEFAULT_PUBLISH,
+  publishCloudChat,
+  servingBehaviour,
+  userMessage,
+} from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import {
   chatSubscribeV17,
   chatSubscribeV18,
@@ -28,8 +36,9 @@ import * as poolReadiness from "@traycer-clients/shared/host-transport/remote";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -65,6 +74,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     installRealPoolChatTransport,
     installRealPoolTransportForFirstStream,
     installRecordingChatTransport,
+    markCanvasOwnerDead,
     markCanvasChatSetAside,
     mountPoolSession,
     openCanvasChat,
@@ -169,6 +179,57 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     expect(screen.queryByTestId("courier-thread-header")).toBeNull();
   });
+
+  function recordPublishedReadResponders(): string[] {
+    const readsByHost: string[] = [];
+    const createRequester: unknown = Reflect.get(
+      HostClient.prototype,
+      "createRequesterForHostId",
+    );
+    if (typeof createRequester !== "function") {
+      throw new Error("expected HostClient.createRequesterForHostId");
+    }
+    const requesterSpy = vi
+      .spyOn(HostClient.prototype, "createRequesterForHostId")
+      .mockImplementation(function (this: HostClient<HostRpcRegistry>, hostId) {
+        const requester: unknown = Reflect.apply(createRequester, this, [
+          hostId,
+        ]);
+        if (!(requester instanceof HostClient))
+          throw new Error("expected a requester");
+        return new Proxy(requester, {
+          get(target, property, receiver) {
+            const member: unknown = Reflect.get(target, property, receiver);
+            if (typeof member !== "function") return member;
+            return (...args: unknown[]): unknown => {
+              if (args[0] === "epic.resolveCloudChatHead" && hostId !== null)
+                readsByHost.push(hostId);
+              if (
+                args[0] === "epic.resolveCloudChatHead" &&
+                hostId === OWNER_NODE.hostId
+              ) {
+                return Promise.reject(new Error("the computer is unreachable"));
+              }
+              return Reflect.apply(member, target, args);
+            };
+          },
+        });
+      });
+    onTestFinished(() => requesterSpy.mockRestore());
+    const messenger = runtime.messenger;
+    if (messenger === null) throw new Error("expected the test messenger");
+    const request = messenger.request.bind(messenger);
+    const listSpy = vi
+      .spyOn(messenger, "request")
+      .mockImplementation((method, params, options) => {
+        const published = fixtureState.cloudResolverFixture;
+        if (method === "epic.listCloudChats" && published !== null)
+          return Promise.resolve({ chats: [published.summary] });
+        return request(method, params, options);
+      });
+    onTestFinished(() => listSpy.mockRestore());
+    return readsByHost;
+  }
 
   it("reads the clicked owner on a cold off-switch, rejects the other row, and opens windows after reopening", async () => {
     createCanvasAuthority("dead");
@@ -368,6 +429,189 @@ describe("TabGroupView with the live and published chat renderers", () => {
     );
   });
 
+  it("reads the copy of a chat whose computer is unreachable from Traycer cloud while the cloud serves", async () => {
+    createCanvasAuthority("dead");
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    canvas.sessionClientHostId = OWNER_NODE.hostId;
+    // The task's projection holds no record of the chat, so only the cloud row names it.
+    canvas.session.store.setState({ chats: { allIds: [], byId: {} } });
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Ada's Mac",
+    });
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    await clearChatPartCache(undefined);
+    const readsByHost: string[] = [];
+    const createRequester: unknown = Reflect.get(
+      HostClient.prototype,
+      "createRequesterForHostId",
+    );
+    if (typeof createRequester !== "function") {
+      throw new Error("expected HostClient.createRequesterForHostId");
+    }
+    const spy = vi
+      .spyOn(HostClient.prototype, "createRequesterForHostId")
+      .mockImplementation(function (this: HostClient<HostRpcRegistry>, hostId) {
+        const requester: unknown = Reflect.apply(createRequester, this, [
+          hostId,
+        ]);
+        if (!(requester instanceof HostClient)) {
+          throw new Error("expected a requester");
+        }
+        return new Proxy(requester, {
+          get(target, property, receiver) {
+            const member: unknown = Reflect.get(target, property, receiver);
+            if (typeof member !== "function") return member;
+            return (...args: unknown[]): unknown => {
+              if (args[0] === "epic.resolveCloudChatHead" && hostId !== null) {
+                readsByHost.push(hostId);
+              }
+              if (
+                args[0] === "epic.resolveCloudChatHead" &&
+                hostId === OWNER_NODE.hostId
+              ) {
+                return Promise.reject(new Error("the computer is unreachable"));
+              }
+              return Reflect.apply(member, target, args);
+            };
+          },
+        });
+      });
+    onTestFinished(() => spy.mockRestore());
+    const messenger = runtime.messenger;
+    if (messenger === null) throw new Error("expected the test messenger");
+    const request = messenger.request.bind(messenger);
+    const listSpy = vi
+      .spyOn(messenger, "request")
+      .mockImplementation((method, params, options) => {
+        const published = fixtureState.cloudResolverFixture;
+        if (method === "epic.listCloudChats" && published !== null) {
+          return Promise.resolve({
+            chats: [published.summary],
+          });
+        }
+        return request(method, params, options);
+      });
+    onTestFinished(() => listSpy.mockRestore());
+    openCanvasChat({
+      id: OWNER_NODE.id,
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: OWNER_NODE.hostId,
+      instanceId: "unreachable-computer-copy",
+    });
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(screen.queryByText(/Could not reach the cloud/)).toBeNull();
+    expect(readsByHost).toContain(POOL_ID);
+    expect(readsByHost).not.toContain(OWNER_NODE.hostId);
+  });
+
+  it("continues reading a published chat through the reachable pool after B takes service", async () => {
+    const authority = createCanvasAuthority("dead");
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    canvas.sessionClientHostId = OWNER_NODE.hostId;
+    canvas.session.store.setState({ chats: { allIds: [], byId: {} } });
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Ada's Mac",
+    });
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    await clearChatPartCache(undefined);
+    const readsByHost = recordPublishedReadResponders();
+    openCanvasChat({
+      id: OWNER_NODE.id,
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: OWNER_NODE.hostId,
+      instanceId: "pool-to-b-copy",
+    });
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(readsByHost).toContain(POOL_ID);
+
+    await act(async () => authority.serveFromB());
+    expect(authority.authority.engine.snapshot()).toMatchObject({
+      effectiveHostId: "host-1",
+      servingPeer: { kind: "computer", hostId: "host-1" },
+    });
+    const messenger = runtime.messenger;
+    if (messenger === null) throw new Error("expected the test messenger");
+    const callBoundary = messenger.calls.length;
+    fixtureState.cloudResolverFixture = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [
+        [
+          userMessage("m-new-user"),
+          assistantMessage("m-new", [
+            {
+              type: "text",
+              blockId: "fresh-text",
+              status: "completed",
+              timestamp: 3,
+              text: "Fresh after B",
+            },
+          ]),
+        ],
+      ],
+    });
+    await clearChatPartCache(undefined);
+    void fixtureState.queryClient.invalidateQueries({
+      predicate: (query) => query.queryKey.includes("cloud-chat"),
+    });
+    await waitFor(() =>
+      expect(
+        messenger.calls
+          .slice(callBoundary)
+          .some((call) => call.method === "epic.resolveCloudChatHead"),
+      ).toBe(true),
+    );
+    expect(await screen.findByText("Fresh after B")).not.toBeNull();
+    expect(
+      messenger.calls
+        .slice(callBoundary)
+        .filter((call) => call.method === "epic.resolveCloudChatHead")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toContain(POOL_ID);
+  });
+
+  it("reads a published chat through the reachable pool when B was serving as A became unreachable", async () => {
+    const authority = createCanvasAuthority("ready");
+    await act(async () => authority.serveFromB());
+    markCanvasOwnerDead(authority);
+    expect(authority.authority.engine.snapshot()).toMatchObject({
+      effectiveHostId: "host-1",
+      servingPeer: { kind: "computer", hostId: "host-1" },
+    });
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    canvas.sessionClientHostId = OWNER_NODE.hostId;
+    canvas.session.store.setState({ chats: { allIds: [], byId: {} } });
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Ada's Mac",
+    });
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    await clearChatPartCache(undefined);
+    const readsByHost = recordPublishedReadResponders();
+    openCanvasChat({
+      id: OWNER_NODE.id,
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: OWNER_NODE.hostId,
+      instanceId: "b-before-a-drop-copy",
+    });
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(readsByHost).toContain(POOL_ID);
+    expect(readsByHost).not.toContain(OWNER_NODE.hostId);
+    expect(readsByHost).not.toContain("host-1");
+  });
+
   it("reports the pool incompatibility when the complete-identity copy read is unusable", async () => {
     retirePoolSessionFixtures();
     const entry = poolHostDirectoryEntry(
@@ -524,16 +768,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    // Nine existing host/owner capability observers do not depend on this row
-    // (main's tenth is the standalone bots bridge, which left with Tracy).
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
+    // Existing host/owner observers include the bound computer reachability read.
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(5);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(5);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
   });
 
   it("reads a relevant pool's missing auth context without registering capability listeners", async () => {
@@ -565,14 +808,14 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions.activeCount()).toBe(4);
     expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
   });
 
   it("asks for no part of a held head once the chat is set aside", async () => {

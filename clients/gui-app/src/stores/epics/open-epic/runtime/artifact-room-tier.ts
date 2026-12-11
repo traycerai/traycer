@@ -1,3 +1,4 @@
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   captureRendererBodyCut,
   type RendererBodyBasis,
@@ -9,6 +10,7 @@ import {
   type BodyBatchProof,
   snapshotContainsBodyUpdate,
   snapshotContainsSnapshot,
+  sharesHistory,
 } from "./body-update-coverage";
 import { completeSnapshot } from "./worker/owed-body-work";
 import { bodyOwesWork } from "./body-work-custody";
@@ -621,6 +623,7 @@ export interface ArtifactRoomTier {
   demoteColdestUnpinned(overBytes: number): HotDocEvictionOutcome;
 
   /** Whether the tier holds any unsent or unacknowledged local body state. */
+  divergentRoomIds(): readonly string[] | null;
   hasDivergence(): boolean;
   holdsBody(artifactRoomId: string): boolean;
   holdsBodyWork(artifactRoomId: string): boolean;
@@ -866,6 +869,33 @@ export interface ArtifactRoomTier {
   dispose(): void;
 }
 
+/**
+ * Whether `update` holds the same body as `doc`, whatever its history. Read
+ * from copies, so the live replica's root keeps its type. A room with any
+ * other root answers false.
+ */
+function readsTheSame(
+  artifactRoomId: string,
+  doc: Y.Doc,
+  update: Uint8Array,
+): boolean {
+  const body = artifactBodyFragmentName(artifactRoomId);
+  if ([...doc.share.keys()].some((name) => name !== body)) return false;
+  const held = new Y.Doc();
+  const other = new Y.Doc();
+  try {
+    Y.applyUpdate(held, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(other, update);
+    if ([...other.share.keys()].some((name) => name !== body)) return false;
+    return (
+      held.getXmlFragment(body).toJSON() === other.getXmlFragment(body).toJSON()
+    );
+  } finally {
+    held.destroy();
+    other.destroy();
+  }
+}
+
 export function createArtifactRoomTier(
   sources: ArtifactRoomTierSources,
 ): ArtifactRoomTier {
@@ -1036,18 +1066,34 @@ export function createArtifactRoomTier(
   /** Keep the true source of an offline edit when a full seed independently
    * rebuilds the body under the same GUID. The named grant will place the
    * archived cut on the new replica before sending any bytes.
+   *
+   * A basis that holds something shows whether the seed kept its history. An
+   * empty one (typed on an empty copy) is in every seed, and with no basis
+   * nothing is outstanding. Then the replica's own items are the history: a
+   * seed that shares none of them rebuilt the body, and merged raw the
+   * replica's items would land beside the rebuilt ones. The replica is
+   * replaced only when the rebuilt body reads the same, so a rebuild that
+   * dropped words still gets them back from the reconcile.
    */
   function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
     if (input.seed !== "full" || input.docGuid === null) return false;
     const entry = replicas.get(input.artifactRoomId);
     if (entry === undefined) return false;
-    const basis = freezeOutgoingBasis(entry);
-    if (basis === null) return false;
-    const incoming = Y.createSnapshot(
-      Y.decodeUpdate(input.snapshotBytes).ds,
-      Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
+    const incoming = Y.decodeStateVector(
+      Y.encodeStateVectorFromUpdate(input.snapshotBytes),
     );
-    return !snapshotContainsSnapshot(incoming, basis);
+    const basis = freezeOutgoingBasis(entry);
+    if (basis !== null && basis.sv.size > 0)
+      return !snapshotContainsSnapshot(
+        Y.createSnapshot(Y.decodeUpdate(input.snapshotBytes).ds, incoming),
+        basis,
+      );
+    return (
+      !sharesHistory(
+        incoming,
+        Y.decodeStateVector(Y.encodeStateVector(entry.doc)),
+      ) && readsTheSame(input.artifactRoomId, entry.doc, input.snapshotBytes)
+    );
   }
 
   /**
@@ -1869,6 +1915,19 @@ export function createArtifactRoomTier(
       entry.pendingReconcileUpdate !== null ||
       entry.pendingUpdates.length > 0
     );
+  }
+
+  /** Null means the worker also holds work outside a current room watermark. */
+  function divergentRoomIds(): readonly string[] | null {
+    const ids: string[] = [];
+    for (const [id, entry] of replicas) {
+      if (entry.dirtyWatermarkStateVectorBase64 !== null) ids.push(id);
+      else if (hasLocalWork(entry)) return null;
+    }
+    for (const archives of replacedBodies.values())
+      for (const archive of archives.values())
+        if (hasArchivedWork(archive)) return null;
+    return ids;
   }
 
   function holdsBody(key: string): boolean {
@@ -3455,17 +3514,8 @@ export function createArtifactRoomTier(
       };
     },
 
-    hasDivergence(): boolean {
-      for (const entry of replicas.values()) {
-        if (hasLocalWork(entry)) return true;
-      }
-      for (const cuts of replacedBodies.values()) {
-        for (const archive of cuts.values()) {
-          if (hasArchivedWork(archive)) return true;
-        }
-      }
-      return false;
-    },
+    divergentRoomIds,
+    hasDivergence: () => divergentRoomIds()?.length !== 0,
 
     holdsBody,
     holdsBodyWork,

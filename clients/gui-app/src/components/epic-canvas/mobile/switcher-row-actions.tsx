@@ -35,7 +35,10 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
-import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
+import {
+  CHAT_NOT_ADOPTED_COPY,
+  type ChatWriteRoute,
+} from "@/stores/epics/open-epic/chat-write-routing";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -81,7 +84,9 @@ interface RowMenuInput {
   readonly nodeId: string;
   readonly kind: SwitcherRowKind;
   readonly canMutate: boolean;
-  readonly chatWriteUnavailable: boolean;
+  /** A chat row's rename and delete gates, each on the host it is sent to. */
+  readonly renameRoute: ChatWriteRoute;
+  readonly deleteRoute: ChatWriteRoute;
   readonly renameBusy: boolean;
   readonly canExport: boolean;
   readonly canExportNested: boolean;
@@ -98,9 +103,13 @@ interface RowMenuInput {
 function rowMenuEntries(
   input: RowMenuInput,
 ): ReadonlyArray<SidebarRowMenuEntry> {
-  const { nodeId, kind, canMutate, chatWriteUnavailable } = input;
+  const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
-  const disabledTooltip = chatWriteUnavailable ? CHAT_NOT_ADOPTED_COPY : null;
+  // Only the unadopted arm explains itself; a control whose computer cannot
+  // take the write (on Traycer cloud, or a dead computer whoever serves) is
+  // shown disabled with no copy of its own.
+  const blockedTooltip = (route: ChatWriteRoute): string | null =>
+    route === "unavailable" ? CHAT_NOT_ADOPTED_COPY : null;
   const exportEntry = (
     format: ArtifactExportFormat,
     includeNested: boolean,
@@ -139,8 +148,9 @@ function rowMenuEntries(
       id: "rename",
       label: "Rename",
       icon: <Pencil className="size-3.5" />,
-      disabled: !canMutate || chatWriteUnavailable || input.renameBusy,
-      disabledTooltip,
+      disabled:
+        !canMutate || renameRoute !== "registry-rpc" || input.renameBusy,
+      disabledTooltip: blockedTooltip(renameRoute),
       variant: "default",
       testIds: {
         dropdown: `switcher-rename-${nodeId}`,
@@ -155,8 +165,9 @@ function rowMenuEntries(
       label: isTerminal ? "Close" : "Delete",
       icon: <Trash2 className="size-3.5" />,
       disabled:
-        !canMutate || (isTerminal ? input.closePending : chatWriteUnavailable),
-      disabledTooltip,
+        !canMutate ||
+        (isTerminal ? input.closePending : deleteRoute !== "registry-rpc"),
+      disabledTooltip: isTerminal ? null : blockedTooltip(deleteRoute),
       variant: "destructive",
       testIds: {
         dropdown: `switcher-delete-${nodeId}`,
@@ -260,10 +271,19 @@ function SwitcherRowActionsBody(
   const [renameOpen, setRenameOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  // Rename and Delete both reach `ChatRegistryWriter` for a chat row, so both
-  // are gated together. `"artifact"` and `"terminal"` rows are never chats.
-  const writeRoute = useChatWriteRoute(kind === "chat", nodeId);
-  const chatWriteUnavailable = writeRoute === "unavailable";
+  // Rename and Delete both reach `ChatRegistryWriter` for a chat row, each
+  // gated on the host it is sent to. `"artifact"` and `"terminal"` rows are
+  // never chats.
+  const renameRoute = useChatWriteRoute(
+    kind === "chat",
+    nodeId,
+    "epic.renameChat",
+  );
+  const deleteRoute = useChatWriteRoute(
+    kind === "chat",
+    nodeId,
+    "epic.deleteChat",
+  );
   const deleteChat = useEpicDeleteChat();
   const ownerHostId = useEpicNodeHostId(nodeId);
   const sessionHostId = useEpicSessionHostId();
@@ -401,7 +421,8 @@ function SwitcherRowActionsBody(
     nodeId,
     kind,
     canMutate,
-    chatWriteUnavailable,
+    renameRoute,
+    deleteRoute,
     renameBusy,
     canExport,
     canExportNested,

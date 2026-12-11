@@ -47,6 +47,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The cloud-chat read hooks.
@@ -300,7 +301,11 @@ export function cloudChatListAuthorizesRecordSweep(
 ): boolean {
   if (!cloudAuthorized) return false;
   if (!query.isEnabled || query.isSuccess) return true;
-  return query.isError && query.error?.code === "E_HOST_UNSUPPORTED";
+  return (
+    query.isError &&
+    query.error !== null &&
+    isUnservedMethodCode(query.error.code)
+  );
 }
 
 export interface UseCloudChatReadArgs {
@@ -477,7 +482,7 @@ export function useCloudChatRead(
       // See the note above: this is the half that makes a reopen a new read.
       gcTime: 0,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     }),
   );
 }
@@ -746,7 +751,7 @@ export function useCloudChatPayload(args: {
         viewerUserId.length > 0,
       staleTime: Infinity,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     }),
   );
 }

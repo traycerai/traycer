@@ -17,6 +17,7 @@ import type {
   ToolInputDetail,
   TodoItem,
   ToolCallQuotedPersonMessage,
+  ToolCallPersonReaction,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -27,6 +28,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { typedCommand } from "@traycer/protocol/host/agent/gui/shell-invocation";
 import {
   isTaskTodoToolName,
   parseTaskTodoToolPayloads,
@@ -214,6 +216,13 @@ function resolveParentBlockId(
 // `text`/`reasoning` are content (a partial thought is not a failed action) and
 // are always finalized as "completed".
 export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
+
+/** The block's `personReaction` key: present only when there is one. */
+function withPersonReaction(reaction: ToolCallPersonReaction | undefined): {
+  personReaction?: ToolCallPersonReaction;
+} {
+  return reaction === undefined ? {} : { personReaction: reaction };
+}
 
 /** The block's `quotedPersonMessage` key: present only when there is one. */
 function withQuotedPersonMessage(
@@ -464,6 +473,29 @@ function toolInputDisplay(
   return {
     inputSummary: deriveToolInputSummary(toolName, input),
     inputDetail: deriveToolInputDetail(toolName, input),
+  };
+}
+
+// A Codex command approval is named, in its input and its description alike,
+// by the shell Codex runs it under; the card shows the command its model typed.
+function approvalDisplay(
+  toolName: string,
+  description: string,
+  input: unknown,
+): {
+  description: string;
+  inputSummary: string | null;
+  inputDetail: ToolInputDetail | null;
+} {
+  const typed = typedCommand(toolName, input);
+  if (typed === null || typeof input !== "object" || input === null) {
+    return { description, ...toolInputDisplay(toolName, input) };
+  }
+  const named: unknown = Reflect.get(input, "command");
+  const namedText = Array.isArray(named) ? named.join(" ") : named;
+  return {
+    description: description === namedText ? typed : description,
+    ...toolInputDisplay(toolName, { ...input, command: typed }),
   };
 }
 
@@ -807,6 +839,25 @@ export function accumulateEvent(
     case "image_resolution.updated":
       return blocks;
 
+    case "request.stamped": {
+      const at = blocks.findIndex(
+        (block) =>
+          block.type === event.blockType && block.blockId === event.blockId,
+      );
+      const block = blocks[at];
+      if (
+        block === undefined ||
+        (block.type !== "tool_call" &&
+          block.type !== "approval" &&
+          block.type !== "file_change")
+      ) {
+        return blocks;
+      }
+      const next = [...blocks];
+      next[at] = { ...block, request: event.request };
+      return next;
+    }
+
     case "steer.submitted":
       return [
         ...blocks,
@@ -1015,6 +1066,7 @@ export function accumulateEvent(
           backgroundTask: event.backgroundTask ?? null,
           stopped: false,
           imageResults: [],
+          request: null,
         },
       ];
     }
@@ -1072,6 +1124,9 @@ export function accumulateEvent(
           ...withQuotedPersonMessage(
             event.quotedPersonMessage ?? existing.quotedPersonMessage,
           ),
+          ...withPersonReaction(
+            event.personReaction ?? existing.personReaction,
+          ),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1107,7 +1162,9 @@ export function accumulateEvent(
           backgroundTask: event.backgroundTask ?? null,
           stopped: false,
           imageResults: event.imageResults,
+          request: null,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
+          ...withPersonReaction(event.personReaction),
         },
       ];
     }
@@ -1163,6 +1220,7 @@ export function accumulateEvent(
           backgroundTask: event.backgroundTask ?? null,
           stopped: event.terminationReason === "stopped",
           imageResults: [],
+          request: null,
         },
       ];
     }
@@ -1191,9 +1249,9 @@ export function accumulateEvent(
           status: "streaming",
           timestamp: event.timestamp,
           toolName: event.toolName,
-          description: event.description,
-          ...toolInputDisplay(event.toolName ?? "", event.input),
+          ...approvalDisplay(event.toolName, event.description, event.input),
           decision: null,
+          request: null,
         },
       ];
     }
@@ -1223,6 +1281,7 @@ export function accumulateEvent(
             inputSummary: null,
             inputDetail: null,
             decision,
+            request: null,
           },
         ];
       }
@@ -1696,6 +1755,7 @@ export function accumulateEvent(
           additions: 0,
           deletions: 0,
           reason: "capture_failed",
+          request: null,
         },
       ];
     }
@@ -1735,6 +1795,7 @@ export function accumulateEvent(
           additions: event.additions,
           deletions: event.deletions,
           reason: event.reason,
+          request: null,
         },
       ];
     }

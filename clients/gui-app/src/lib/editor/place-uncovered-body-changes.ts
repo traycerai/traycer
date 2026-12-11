@@ -1,4 +1,4 @@
-import type { Fragment, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Fragment, Mark, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import {
   canonicalJsonStringify,
   isJsonValue,
@@ -103,9 +103,18 @@ export type HeldLaterState = (
   seed: { readonly key: string; readonly child: Y.XmlElement | Y.XmlText },
 ) => boolean;
 
+/**
+ * Whether the server holds the seed's block as the pass found it. A block the
+ * window shows with words the server lacks does not.
+ */
+export type ServedBlock = (seed: {
+  readonly child: Y.XmlElement | Y.XmlText;
+}) => boolean;
+
 interface Placing {
   readonly previous: BodyBlockTargets | undefined;
   readonly later: HeldLaterState | undefined;
+  readonly served: ServedBlock | undefined;
 }
 
 type Match = readonly [number, number];
@@ -230,13 +239,22 @@ function paragraphText(block: Block): string | undefined {
     : undefined;
 }
 
-function sharedEdges(
+function sharedPrefix(
   left: readonly string[],
   right: readonly string[],
 ): number {
   const limit = Math.min(left.length, right.length);
   let prefix = 0;
   while (prefix < limit && left[prefix] === right[prefix]) prefix++;
+  return prefix;
+}
+
+function sharedEdges(
+  left: readonly string[],
+  right: readonly string[],
+): number {
+  const limit = Math.min(left.length, right.length);
+  const prefix = sharedPrefix(left, right);
   let suffix = 0;
   while (
     prefix + suffix < limit &&
@@ -521,18 +539,128 @@ function mergeSlot(
   const merged =
     base && authored && seed && mergeContainer(base, authored, seed, placing);
   if (merged) return [merged];
-  return theirsThenOurs(authored, seed, placing);
+  return theirsThenOurs(base, authored, seed, placing);
 }
 
-/** Both stay, unless the seed already holds the writer's own later words. */
+/** Both stay, unless the server's seed already holds the writer's words. */
 function theirsThenOurs(
+  base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  { later }: Placing,
+  { later, served }: Placing,
 ): Block[] {
-  if (authored && seed && later?.(authored.id, seed))
+  if (
+    authored &&
+    seed &&
+    (later?.(authored.id, seed) ||
+      (served?.(seed) === true && holdsAuthoredText(base, authored, seed)))
+  )
     return coalesce(authored, seed);
   return [...asBlocks(seed), ...asBlocks(authored)];
+}
+
+/**
+ * The writer only added text to the paragraph, in one place, and the seed's
+ * paragraph is the writer's text, with or without text added in one place
+ * after the writer's own: a server that took the writer's words, and perhaps
+ * later ones, its writer's or another's, on a document whose history does not
+ * name them. Placing the authored paragraph beside it would show those words
+ * twice. Text added before the end of the writer's could have taken the
+ * writer's characters' places, so it proves nothing. A writer who removed or
+ * replaced text is not held by a seed that still has it, nor is a writer's
+ * mark the seed's characters lack, nor a mark the writer removed. All must hold text only: a hard break or
+ * another inline element is not text, and its change stays the merge's to
+ * place.
+ */
+function holdsAuthoredText(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+): boolean {
+  const before = base === undefined ? [] : plainParagraphCharacters(base);
+  const ours = plainParagraphCharacters(authored);
+  const theirs = plainParagraphCharacters(seed);
+  return (
+    before !== undefined &&
+    ours !== undefined &&
+    theirs !== undefined &&
+    ours.length > 0 &&
+    addsInOnePlace(ours, before) &&
+    addsInOnePlace(theirs, ours) &&
+    sharedPrefix(theirs, ours) >=
+      sharedPrefix(ours, before) + ours.length - before.length &&
+    holdsAuthoredMarks(authored, seed, ours, theirs) &&
+    (base === undefined || keepsBaseMarks(base, authored, before, ours))
+  );
+}
+
+/** Each character's marks, in a paragraph that holds text only. */
+function characterMarks(block: Block): (readonly Mark[])[] {
+  const value = block.body.values.get(block.child);
+  const marks: (readonly Mark[])[] = [];
+  if (!value || !("type" in value)) return marks;
+  value.forEach((child) => {
+    marks.push(...Array.from(child.text ?? "", () => child.marks));
+  });
+  return marks;
+}
+
+/**
+ * Every mark on the base's characters is still on the writer's, matched as
+ * `addsInOnePlace` matched them: a writer who removed a mark changed the
+ * paragraph, and a seed that still has the mark does not hold that change.
+ */
+function keepsBaseMarks(
+  base: Block,
+  authored: Block,
+  before: readonly string[],
+  ours: readonly string[],
+): boolean {
+  const was = characterMarks(base);
+  const own = characterMarks(authored);
+  const prefix = sharedPrefix(ours, before);
+  return was.every((marks, index) => {
+    const at = index < prefix ? index : ours.length - (before.length - index);
+    return marks.every((mark) => mark.isInSet(own[at] ?? []));
+  });
+}
+
+/**
+ * Every mark on the writer's characters is on the seed's characters too,
+ * matched as `addsInOnePlace` matched them: the shared prefix, then the end.
+ */
+function holdsAuthoredMarks(
+  authored: Block,
+  seed: Block,
+  ours: readonly string[],
+  theirs: readonly string[],
+): boolean {
+  const own = characterMarks(authored);
+  const kept = characterMarks(seed);
+  const prefix = sharedPrefix(theirs, ours);
+  return own.every((marks, index) => {
+    const at = index < prefix ? index : theirs.length - (ours.length - index);
+    return marks.every((mark) => mark.isInSet(kept[at] ?? []));
+  });
+}
+
+/** `longer` is `shorter`, or `shorter` with text added in one place. */
+function addsInOnePlace(
+  longer: readonly string[],
+  shorter: readonly string[],
+): boolean {
+  return (
+    longer.length >= shorter.length &&
+    sharedEdges(longer, shorter) === shorter.length
+  );
+}
+
+function plainParagraphCharacters(block: Block): string[] | undefined {
+  const value = block.body.values.get(block.child);
+  if (!value || !("type" in value)) return undefined;
+  for (let index = 0; index < value.childCount; index++)
+    if (!value.child(index).isText) return undefined;
+  return paragraphCharacters(block);
 }
 
 function container(block: Block) {

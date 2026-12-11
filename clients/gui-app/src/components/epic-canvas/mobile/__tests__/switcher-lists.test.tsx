@@ -127,6 +127,7 @@ const holder = vi.hoisted((): Holder => ({
     searchActive: false,
     results: [],
     response: null,
+    computerNeeded: false,
     isUnsupported: false,
     isError: false,
     isFetching: false,
@@ -318,6 +319,7 @@ const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
   results: [],
   response: null,
+  computerNeeded: false,
   isUnsupported: false,
   isError: false,
   isFetching: false,
@@ -641,6 +643,22 @@ describe("<SwitcherArtifactsList />", () => {
     expect(screen.queryByRole("tree")).toBeNull();
     expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
     expect(screen.getByTestId("switcher-artifact-row-tk-2")).toBeDefined();
+  });
+
+  it("offers a computer, not a line about the host, when the search needs one", () => {
+    holder.records = [artifactFixture("tk-1", null, "Ticket", "ticket")];
+    holder.search = {
+      ...INACTIVE_SEARCH,
+      searchActive: true,
+      computerNeeded: true,
+    };
+    render(<SwitcherArtifactsList {...PROPS} />);
+
+    const state = screen.getByTestId(
+      "switcher-artifacts-search-computer-needed",
+    );
+    expect(state.textContent).toBe("Connect a computer");
+    expect(screen.queryByText(/isn.t available on this host/i)).toBeNull();
   });
 
   it("lists an artifact whose parent this category excludes as a root", () => {

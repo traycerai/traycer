@@ -426,11 +426,10 @@ describe("<WindowHostModal /> update-client (epoch rejection)", () => {
     // only fail while implying the user is fixing the right machine.
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
     expect(screen.queryByTestId("window-host-modal-retry")).toBeNull();
-    // No update bridge in this shell, so the remedy is the first-party
-    // download page - the arm that guarantees this surface is never a dead end.
-    expect(
-      screen.getByTestId("client-update-required-download-page"),
-    ).toBeTruthy();
+    // No update bridge in this shell: a browser tab, where loading the page
+    // again is the update - the arm that guarantees this surface is never a
+    // dead end.
+    expect(screen.getByTestId("client-update-required-reload")).toBeTruthy();
   });
 
   it("keeps Report issue available as a secondary action", () => {

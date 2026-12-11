@@ -8,6 +8,7 @@
  */
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { use, useEffect, useMemo, useState } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -30,6 +31,7 @@ import { useResumedFactoryLanding } from "@/components/task-bots/factory-landing
 import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
+  type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,12 +43,14 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { ClientUpdateAction } from "@/components/host/client-update-required-action";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
 } from "./renderers/editor-focus-handover";
 import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -71,12 +75,14 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const waitingForSuccessor =
-    sessionReady &&
-    presentation?.kind === "failed" &&
-    presentation.successorPending === true;
+  // Past the deadline, an attempt that is still running is only slow: it is
+  // presented `failed` with `successorPending`, and finishes by itself.
+  const stillConnecting =
+    presentation?.kind === "failed" && presentation.successorPending === true
+      ? presentation
+      : null;
   const failure =
-    presentation?.kind === "failed" && !waitingForSuccessor
+    presentation?.kind === "failed" && stillConnecting === null
       ? presentation
       : null;
   // A restart can take the entire canvas out through the session gate.
@@ -95,7 +101,12 @@ export function EpicShell(props: EpicShellProps) {
       <EpicSessionGate
         fallback={
           failure === null ? (
-            <EpicShellLoadingBody />
+            <>
+              <EpicShellLoadingBody />
+              {stillConnecting === null ? null : (
+                <EpicStillConnecting presentation={stillConnecting} />
+              )}
+            </>
           ) : (
             <EpicRepointFailure presentation={failure} />
           )
@@ -113,13 +124,14 @@ export function EpicShell(props: EpicShellProps) {
          * `establishing` keeps the body mounted. `failed` must retain it too,
          * so a recoverable retry does not discard the live tile state.
          *
-         * A planned move to the pool can keep trying after the deadline.
-         * While its successor is pending, keep the displayed editor reachable
-         * and put the delay and recovery actions beside the canvas.
+         * A move to any server, and a first open, keep trying after the
+         * deadline. While the attempt is pending, keep the displayed editor
+         * reachable and put the delay and recovery actions beside the canvas.
          *
-         * The gate's FALLBACK arm keeps rendering the card full-bleed, and
-         * that stays correct: there is no handle there, so there is no canvas
-         * to preserve and nothing is being destroyed.
+         * The gate's FALLBACK arm renders the card full-bleed for a definite
+         * failure, and the loading body with the same delay line for an
+         * attempt still running: there is no handle there, so there is no
+         * canvas to preserve and nothing is being destroyed.
          */}
         <>
           <EpicShellSessionBody
@@ -133,16 +145,9 @@ export function EpicShell(props: EpicShellProps) {
             }
             blockAll={failure !== null}
           />
-          {waitingForSuccessor && presentation.targetHostId === POOL_HOST_ID ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
-              <span role="status" className="text-ui-sm">
-                {presentation.retryAtCapacity
-                  ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
-                  : `Still connecting to ${POOL_HOST_LABEL}…`}
-              </span>
-              <RepointActions presentation={presentation} />
-            </div>
-          ) : null}
+          {stillConnecting === null ? null : (
+            <EpicStillConnecting presentation={stillConnecting} />
+          )}
           {failure === null ? null : (
             /*
              * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
@@ -178,8 +183,9 @@ function EpicShellSessionBody(
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
   useCloseRealTabsWhenNotEditable(props.epicId);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
+    selectHasActiveInitialChatHandoffForEpic(state, props.epicId, userId),
   );
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
@@ -267,6 +273,17 @@ function EpicRepointFailureCard(props: {
     targetHostId === windowHostId ? targetHostId : null,
   );
   if (
+    props.presentation.kind === "failed" &&
+    props.presentation.unserved !== undefined
+  ) {
+    return (
+      <EpicUnservedCard
+        presentation={props.presentation}
+        unserved={props.presentation.unserved}
+      />
+    );
+  }
+  if (
     targetHostId !== null &&
     targetEntry !== null &&
     hostDirectoryEntryNeedsUpdate(targetEntry, MINIMUM_HOST_VERSION)
@@ -280,10 +297,10 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
-  const hostLabel =
-    targetHostId === POOL_HOST_ID
-      ? POOL_HOST_LABEL
-      : (targetHostId ?? "the selected host");
+  const hostLabel = repointTargetLabel(
+    targetHostId,
+    targetEntry?.label ?? null,
+  );
   return (
     <div
       data-testid="epic-repoint-failure"
@@ -293,6 +310,46 @@ function EpicRepointFailureCard(props: {
         Couldn&apos;t load this task from {hostLabel}.
       </p>
       <RepointActions presentation={props.presentation} />
+    </div>
+  );
+}
+
+/**
+ * What the failure card and the delay line call the server an attempt is
+ * for: the cloud by its name, a computer by the name the person gave it,
+ * never by its id.
+ */
+function repointTargetLabel(
+  targetHostId: string | null,
+  directoryLabel: string | null,
+): string {
+  if (targetHostId === POOL_HOST_ID) return POOL_HOST_LABEL;
+  if (targetHostId === null) return UNNAMED_HOST_LABEL;
+  return hostNameFromLabel(directoryLabel, targetHostId);
+}
+
+/**
+ * The delay line of an attempt that is only slow: what is on screen stays
+ * usable, and the attempt finishes by itself when the server answers.
+ */
+function EpicStillConnecting(props: {
+  readonly presentation: EpicSessionPresentation;
+}) {
+  const { presentation } = props;
+  const targetEntry = useHostDirectoryEntry(presentation.targetHostId);
+  const retryAtCapacity =
+    presentation.kind === "failed" && presentation.retryAtCapacity === true;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
+      <span role="status" className="text-ui-sm">
+        {retryAtCapacity
+          ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
+          : `Still connecting to ${repointTargetLabel(
+              presentation.targetHostId,
+              targetEntry?.label ?? null,
+            )}…`}
+      </span>
+      <RepointActions presentation={presentation} />
     </div>
   );
 }
@@ -320,6 +377,44 @@ function RepointActions(props: {
         >
           Open on original host
         </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * No Retry: Traycer cloud cannot open this task, and the card names what will.
+ * It clears by itself when the cloud can serve it again.
+ */
+function EpicUnservedCard(props: {
+  readonly presentation: EpicSessionPresentation;
+  readonly unserved: EpicSessionUnserved;
+}) {
+  const originalHostId = props.presentation.originalHostId;
+  const updatesApp = props.unserved === "update-app";
+  return (
+    <div
+      data-testid="epic-repoint-failure"
+      className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+    >
+      <p className="text-ui-sm font-medium">
+        {updatesApp
+          ? "Update to open this task."
+          : "Opens when its computer is back."}
+      </p>
+      {updatesApp || originalHostId !== null ? (
+        <div className="flex flex-wrap gap-2">
+          {updatesApp ? <ClientUpdateAction /> : null}
+          {originalHostId !== null ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={props.presentation.openOnOriginalHost}
+            >
+              Open on original host
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

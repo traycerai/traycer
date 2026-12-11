@@ -74,12 +74,14 @@ function watchKey(chat: ChatServingKey): string {
  * A verdict changes only when the pool sends a frame. Nothing here reads a
  * host's reachability, and a pool session that drops keeps every verdict it
  * last heard until the session's own reconnect delivers a new frame, so a
- * blip on either peer never moves a chat between them.
+ * blip on either peer never moves a chat between them. An account switch is
+ * not a blip: it drops every verdict.
  */
 export class PoolChatServingWitness implements RetainingChatServingWitness {
   private readonly watched = new Map<string, Watched>();
   private readonly listeners = new Set<() => void>();
   private client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+  private viewerUserId: string | null = null;
 
   verdictFor(chat: ChatServingKey): ChatServingVerdict {
     const serving = this.servingFor(chat);
@@ -163,19 +165,32 @@ export class PoolChatServingWitness implements RetainingChatServingWitness {
 
   /**
    * The pool's stream client, or null while it is not ready (not built yet,
-   * or still the previous account's). A new client reopens every retained
-   * chat on it; the states already heard are kept until it answers.
+   * or still the previous account's), and the account it reads for. A new
+   * client reopens every retained chat on it. For the same account the states
+   * already heard are kept until it answers; for another account they are
+   * dropped first, so no chat shows what the previous account was told.
    */
   setStreamClient(
     client: IHostStreamClient<HostStreamRpcRegistry> | null,
+    viewerUserId: string | null,
   ): void {
-    if (client === this.client) return;
+    const viewerChanged = viewerUserId !== this.viewerUserId;
+    if (client === this.client && !viewerChanged) return;
     this.client = client;
+    this.viewerUserId = viewerUserId;
     for (const [key, watched] of this.watched) {
       watched.session?.close();
       watched.session = null;
+      if (viewerChanged) {
+        watched.serving = null;
+        watched.heard = false;
+        watched.endedUnserved = false;
+        watched.publicationSeen = false;
+        watched.publishedDuring = null;
+      }
       this.open(key, watched);
     }
+    if (viewerChanged) this.notify();
   }
 
   /** Closes every subscription; the witness is not used again. */

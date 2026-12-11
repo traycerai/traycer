@@ -26,12 +26,14 @@ import {
   DEFAULT_REASONING,
   DEFAULT_SELECTION,
   DEFAULT_SERVICE_TIER,
+  isPermissionMode,
   normalizeProviderId,
   type PermissionMode,
   type HarnessModelSelection,
   type ReasoningLevel,
   type ServiceTier,
 } from "@/components/home/data/landing-options";
+import { toSelectablePermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   DEFAULT_EPIC_NODE_ICON_COLORS,
   normalizeEpicNodeIconColor,
@@ -236,6 +238,13 @@ export interface SettingsState {
   defaultReasoning: ReasoningLevel;
   defaultServiceTier: ServiceTier;
   defaultPermission: PermissionMode;
+  /**
+   * Whether the saved default was Supervised or Auto-accept edits when this
+   * install loaded it. Rehydration turns that default into Auto and sets this,
+   * which keeps the one-time "removed" notice due until it is dismissed (the
+   * `permission-modes-removed` announcement).
+   */
+  defaultPermissionWasRemoved: boolean;
   preventSleepWhileRunning: boolean;
   /**
    * Which office view an epic's agent office opens on when nobody has picked
@@ -457,6 +466,7 @@ type PersistedSettingsState = Pick<
   | "defaultReasoning"
   | "defaultServiceTier"
   | "defaultPermission"
+  | "defaultPermissionWasRemoved"
   | "preventSleepWhileRunning"
   | "agentOfficeDefaultView"
   | "agentOfficeDefaultViewGeneration"
@@ -545,6 +555,7 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     defaultReasoning: state.defaultReasoning,
     defaultServiceTier: state.defaultServiceTier,
     defaultPermission: state.defaultPermission,
+    defaultPermissionWasRemoved: state.defaultPermissionWasRemoved,
     preventSleepWhileRunning: state.preventSleepWhileRunning,
     agentOfficeDefaultView: state.agentOfficeDefaultView,
     agentOfficeDefaultViewGeneration: state.agentOfficeDefaultViewGeneration,
@@ -597,6 +608,7 @@ export const useSettingsStore = create<SettingsState>()(
       defaultReasoning: DEFAULT_REASONING,
       defaultServiceTier: DEFAULT_SERVICE_TIER,
       defaultPermission: DEFAULT_PERMISSION,
+      defaultPermissionWasRemoved: false,
       preventSleepWhileRunning: false,
       agentOfficeDefaultView: DEFAULT_AGENT_OFFICE_VIEW,
       agentOfficeDefaultViewGeneration: 0,
@@ -853,7 +865,10 @@ export const useSettingsStore = create<SettingsState>()(
       // `resolvePersistedDefaultSelection`). `artifactIconColors` is
       // re-derived because a blob saved before a node kind existed (html,
       // canvas, file) has no colour for it, and that kind's glyph would render
-      // untinted forever while every other kind is coloured. Every other field
+      // untinted forever while every other kind is coloured.
+      // `defaultPermission` is re-derived because Supervised and Auto-accept
+      // edits were removed: a saved one becomes Auto, and
+      // `defaultPermissionWasRemoved` remembers that it did. Every other field
       // keeps the default shallow merge behavior.
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
@@ -863,6 +878,7 @@ export const useSettingsStore = create<SettingsState>()(
         return {
           ...merged,
           mobileSwipeHistory: persisted.mobileSwipeHistory === true,
+          ...resolvePersistedDefaultPermission(persisted),
           startPageWallpaper: parseStartPageWallpaper(
             persisted.startPageWallpaper,
           ),
@@ -1219,6 +1235,30 @@ function nextAgentOfficeDefaultViewGeneration(): number {
   // same next value. `+1` guarantees they collide; a random draw over the
   // safe-integer range does not, and ordering is never read here.
   return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+}
+
+/**
+ * The saved default as this build runs it: Supervised and Auto-accept edits
+ * were removed and read as Auto, and the flag remembers that one was saved so
+ * the one-time notice stays due across rehydrations.
+ */
+function resolvePersistedDefaultPermission(
+  persisted: Record<string, unknown>,
+): Pick<SettingsState, "defaultPermission" | "defaultPermissionWasRemoved"> {
+  const saved = persisted.defaultPermission;
+  if (typeof saved !== "string" || !isPermissionMode(saved)) {
+    return {
+      defaultPermission: DEFAULT_PERMISSION,
+      defaultPermissionWasRemoved:
+        persisted.defaultPermissionWasRemoved === true,
+    };
+  }
+  const runsAs = toSelectablePermissionMode(saved);
+  return {
+    defaultPermission: runsAs,
+    defaultPermissionWasRemoved:
+      persisted.defaultPermissionWasRemoved === true || runsAs !== saved,
+  };
 }
 
 function resolvePersistedAgentTabSurfacing(

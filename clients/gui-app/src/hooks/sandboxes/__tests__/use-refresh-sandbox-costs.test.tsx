@@ -53,13 +53,6 @@ const costs = vi.hoisted<{
   current: undefined,
   failed: false,
 }));
-// Why the control plane cannot be reached at all, or `null`.
-const unavailable = vi.hoisted(() => ({
-  reason: null as string | null,
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => unavailable.reason,
-}));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-costs-query",
   async (importOriginal) => ({
@@ -158,7 +151,6 @@ describe("useRefreshSandboxCosts", () => {
     list.current = undefined;
     costs.current = undefined;
     costs.failed = false;
-    unavailable.reason = null;
     AUTH.fetchAuthenticatedUser.mockClear();
   });
   afterEach(() => {
@@ -438,21 +430,6 @@ describe("useRefreshSandboxCosts", () => {
       } finally {
         vi.useRealTimers();
       }
-    });
-
-    it("does not poll on a failed read when the control plane cannot be reached at all", () => {
-      useAuthStore.setState({ status: "signed-in" });
-      unavailable.reason = "Sandboxes aren't available in staging builds.";
-      costs.failed = true;
-      const { wrapper, queryClient } = setup();
-      renderHook(() => useRefreshSandboxCosts(), { wrapper });
-
-      expect(creditsObservers(queryClient).length).toBeGreaterThan(0);
-      expect(
-        creditsObservers(queryClient).every(
-          (o) => o.options.refetchInterval === false,
-        ),
-      ).toBe(true);
     });
 
     it("does not fetch the credits for a signed-out user, whatever the burn", () => {

@@ -35,6 +35,45 @@ export function snapshotContainsSnapshot(
   return containsDeleteRanges(covered.ds, compared.ds);
 }
 
+/**
+ * Whether `covered` holds `basis`, and so shares the history behind it. An
+ * empty basis is contained in every document and proves nothing shared.
+ */
+export function snapshotHoldsHistory(
+  covered: Y.Snapshot,
+  basis: Y.Snapshot,
+): boolean {
+  return basis.sv.size > 0 && snapshotContainsSnapshot(covered, basis);
+}
+
+/** Whether `covered` holds any struct of a writer `compared` holds. */
+export function sharesHistory(
+  covered: ReadonlyMap<number, number>,
+  compared: ReadonlyMap<number, number>,
+): boolean {
+  for (const [client, clock] of compared)
+    if (clock > 0 && (covered.get(client) ?? 0) > 0) return true;
+  return false;
+}
+
+/**
+ * Whether a write typed on `before`, ending at `after`, can go to
+ * `destination` as it was typed. A write typed on the empty document is
+ * contained in every document; `destination` shares its history only if it
+ * holds some of the write itself. One that holds none of it, but holds the
+ * same words, holds them under other items, and a native write adds them
+ * twice.
+ */
+export function snapshotExtendsNatively(
+  destination: Y.Snapshot,
+  before: Y.Snapshot,
+  after: Y.Snapshot,
+): boolean {
+  return before.sv.size > 0
+    ? snapshotContainsSnapshot(destination, before)
+    : sharesHistory(destination.sv, after.sv);
+}
+
 export function snapshotContainsBodyUpdate(
   covered: Y.Snapshot,
   update: Uint8Array,

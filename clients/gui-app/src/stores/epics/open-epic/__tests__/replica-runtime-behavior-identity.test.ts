@@ -344,6 +344,17 @@ describe("replica runtime behaviour identity - epic.subscribe@1 scripted sequenc
       fragmentDoc.getMap("offline").set("k", "v");
     });
     expect(opened.store.getState().isDirty).toBe(true);
+    expect(opened.readOwedBodyCuts?.(undefined)).toEqual([]);
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquireMounted("epic-viewer-teardown", () => opened);
+    expect(registry.getUnsyncedExitSnapshot().map((row) => row.epicId)).toEqual(
+      [opened.epicId],
+    );
+    expect(opened.store.getState().locallyDivergentRoomIds).toEqual([
+      "artifact-room-0",
+    ]);
 
     // A reconnect snapshot naming a role nothing recognises, which decodes to no
     // role. Per
@@ -380,6 +391,8 @@ describe("replica runtime behaviour identity - epic.subscribe@1 scripted sequenc
     expect(
       opened.store.getState().artifactRooms.stateByArtifactId["art-1"],
     ).not.toBe("ready");
+    registry.release(opened.epicId, "discard", null);
+    handle = null;
   });
 
   it("a snapshot naming viewer reads as editor: it keeps every artifact room and its offline edit", async () => {

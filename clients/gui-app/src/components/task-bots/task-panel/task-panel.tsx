@@ -116,8 +116,8 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
 };
 
 /**
- * Each tab's icon; the ones today's rail also has are drawn as the rail draws
- * them, except Agents, whose rail icon is the thread mark Threads wears.
+ * Each tab's icon, the one its rail panel wears; Changes and Open wear their
+ * first panel's (Git Diff, Terminals).
  */
 const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   bots: Bot,

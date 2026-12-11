@@ -428,9 +428,7 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(
-      screen.getByText("mcp__traycer_a2a__traycer_restart_shell"),
-    ).toBeTruthy();
+    expect(screen.getByText("traycer_restart_shell")).toBeTruthy();
     expect(screen.queryByText(/^Restarted /)).toBeNull();
     expect(
       screen.queryByTestId(`managed-command-restart-outcome-${COMMAND_ID}`),

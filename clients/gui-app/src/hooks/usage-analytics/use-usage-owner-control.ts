@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import type { UsageOwnerScope } from "@traycer/protocol/host/usage-analytics/schemas";
@@ -75,6 +76,10 @@ const PENDING: UsageOwnerDefault = { kind: "pending" };
  * `takesOwnerScope` is `negotiatedUsageTakesOwnerScope` on that host: below
  * `@3.0` an environment owner is refused, so the control is `fixed` on
  * `{ kind: "none" }` and nothing is read here.
+ *
+ * Traycer cloud is no team's host and answers no `environment.status`, which
+ * is a computer's own read: for it nothing computer-only is sent, and the
+ * default is the person's own environment, as for any personal host.
  */
 export function useUsageOwnerControl(
   client: HostClient<HostRpcRegistry> | null,
@@ -82,8 +87,13 @@ export function useUsageOwnerControl(
   takesOwnerScope: boolean,
   combinedPersonal: boolean,
 ): UsageOwnerControl {
+  const servedByCloud = hostId === POOL_HOST_ID;
   const asking =
-    takesOwnerScope && !combinedPersonal && client !== null && hostId !== null;
+    takesOwnerScope &&
+    !combinedPersonal &&
+    client !== null &&
+    hostId !== null &&
+    !servedByCloud;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const status = useHostQuery<HostRpcRegistry, "environment.status">({
     cacheKeyIdentity: undefined,
@@ -119,6 +129,7 @@ export function useUsageOwnerControl(
   );
   const answer = usageOwnerDefault({
     hostId,
+    servedByCloud,
     statusSupported,
     status,
     list,
@@ -151,6 +162,7 @@ export function useUsageOwnerControl(
  */
 function usageOwnerDefault(facts: {
   readonly hostId: string | null;
+  readonly servedByCloud: boolean;
   readonly statusSupported: boolean | null;
   readonly status: {
     readonly data:
@@ -165,21 +177,15 @@ function usageOwnerDefault(facts: {
   readonly hostLists: EnvironmentHostLists;
   readonly hostListsCanAnswer: boolean;
 }): UsageOwnerDefault {
+  if (facts.servedByCloud) return personalOwnerDefault(facts);
   if (facts.hostId === null || facts.statusSupported === null) return PENDING;
   if (!facts.statusSupported || facts.status.isError) return NONE;
   const principal = facts.status.data?.principal;
   if (principal === undefined) return facts.status.isFetching ? PENDING : NONE;
   if (principal === null) return NONE;
+  if (principal.kind === "personal") return personalOwnerDefault(facts);
   if (facts.environments === undefined) {
     return facts.list.isFetching && !facts.list.isError ? PENDING : NONE;
-  }
-  if (principal.kind === "personal") {
-    const personal = facts.environments.find(
-      (environment) => environment.ownerKind === "user",
-    );
-    return personal === undefined
-      ? NONE
-      : { kind: "environment", environmentId: personal.environmentId };
   }
   return teamOwnerDefault(
     facts.hostId,
@@ -187,6 +193,22 @@ function usageOwnerDefault(facts: {
     facts.hostLists,
     facts.hostListsCanAnswer,
   );
+}
+
+/** The person's own environment, once the list names it. */
+function personalOwnerDefault(facts: {
+  readonly list: { readonly isError: boolean; readonly isFetching: boolean };
+  readonly environments: readonly EnvironmentDescriptor[] | undefined;
+}): UsageOwnerDefault {
+  if (facts.environments === undefined) {
+    return facts.list.isFetching && !facts.list.isError ? PENDING : NONE;
+  }
+  const personal = facts.environments.find(
+    (environment) => environment.ownerKind === "user",
+  );
+  return personal === undefined
+    ? NONE
+    : { kind: "environment", environmentId: personal.environmentId };
 }
 
 /**

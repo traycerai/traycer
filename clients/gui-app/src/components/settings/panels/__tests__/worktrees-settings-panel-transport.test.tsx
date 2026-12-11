@@ -25,6 +25,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -265,6 +266,7 @@ beforeEach(() => {
   client.hostIds = [];
   client.activeHostId = null;
   client.personalMembershipHostIds = [];
+  serveComputer(mockLocalHostEntry.hostId);
   // A Local pick lists the one computer as the scope's host without a cloud
   // membership read.
   useSettingsEnvironmentPickStore.setState({
@@ -364,6 +366,7 @@ describe("<WorktreesSettingsPanel /> shared scope actions", () => {
     const clientX = clientFor("host-x");
     client.hostIds = ["host-a", "host-x"];
     client.activeHostId = "host-a";
+    serveComputer("host-a");
     client.personalMembershipHostIds = ["host-a", "host-x"];
     client.byHostId = { "host-a": clientA, "host-x": clientX };
     client.current = clientA;

@@ -109,6 +109,7 @@ export function emitSnapshotWithQueue(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
       managedCommands: [],

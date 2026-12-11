@@ -6,6 +6,7 @@ import {
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
+import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   classifyEpicWriteCommandFailure,
@@ -352,6 +353,46 @@ export function createEpicSessionHandle(
     // `handleWorkerLiveness` for why this is a cell rather than a set entry.
     const liveness = { dead: false };
 
+    const sendWriteCommand = async (
+      commandId: string,
+      intent: unknown,
+    ): Promise<WriteCommandOutcome> => {
+      const narrowed = readWriteCommandIntent(intent);
+      if (narrowed === null) {
+        return {
+          ok: false,
+          failure: {
+            kind: "rejected",
+            resolution: {
+              kind: "rejected",
+              code: "RPC_ERROR",
+              reason: "unrecognised write command intent",
+              retryable: false,
+            },
+          },
+        };
+      }
+      try {
+        // A retained pool worker can have posted this call before its
+        // transport ended.
+        if (hostId === POOL_HOST_ID && transportClosed) {
+          throw new EpicWriteCommandTransportUnavailableError();
+        }
+        // The dispatch sends only as `userId`, the account that queued it.
+        const sent = await dispatchEpicWriteCommand(
+          { epicId, requester: requesterForHandleHost, owner: userId },
+          commandId,
+          narrowed,
+        );
+        return { ok: true, ...sent };
+      } catch (cause: unknown) {
+        return {
+          ok: false,
+          failure: classifyEpicWriteCommandFailure(cause),
+        };
+      }
+    };
+
     const runtimeWorker = spawnEpicRuntimeWorker<
       Partial<EpicRuntimeProjection>
     >({
@@ -397,42 +438,12 @@ export function createEpicSessionHandle(
         },
       },
       // Classified HERE, on main: an `Error` does not survive structured
-      // clone, so the worker receives the classifier's own union.
-      writeCommand: async (commandId, intent) => {
-        const narrowed = readWriteCommandIntent(intent);
-        if (narrowed === null) {
-          return {
-            ok: false,
-            failure: {
-              kind: "rejected",
-              resolution: {
-                kind: "rejected",
-                code: "RPC_ERROR",
-                reason: "unrecognised write command intent",
-                retryable: false,
-              },
-            },
-          };
-        }
-        try {
-          // A retained pool worker can have posted this call before its
-          // transport ended.
-          if (hostId === POOL_HOST_ID && transportClosed) {
-            throw new EpicWriteCommandTransportUnavailableError();
-          }
-          // The dispatch sends only as `userId`, the account that queued it.
-          const sent = await dispatchEpicWriteCommand(
-            { epicId, requester: requesterForHandleHost, owner: userId },
-            commandId,
-            narrowed,
-          );
-          return { ok: true, ...sent };
-        } catch (cause: unknown) {
-          return {
-            ok: false,
-            failure: classifyEpicWriteCommandFailure(cause),
-          };
-        }
+      // clone. Keep the send with its waiter until the worker projects the
+      // result or a pool replacement claims it.
+      writeCommand: (commandId, intent) => {
+        const send = sendWriteCommand(commandId, intent);
+        created.store.getState().retainWriteCommandSend(commandId, send);
+        return send;
       },
       // Reduced HERE, on main, for the same reason `writeCommand` is: an
       // `Error` does not survive structured clone.
@@ -470,7 +481,7 @@ export function createEpicSessionHandle(
     });
     spawnedRuntimeWorker = runtimeWorker;
 
-    const created = createOpenEpicStore({
+    const created: OpenEpicStoreHandle = createOpenEpicStore({
       epicId,
       userId,
       ...(spec.isDisplayedMovePending === undefined

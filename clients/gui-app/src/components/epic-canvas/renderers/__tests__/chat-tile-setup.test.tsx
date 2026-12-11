@@ -196,6 +196,7 @@ function emitWindowedSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       pendingFileEditApprovals: [],
       accumulatedFileChangeCount: 0,
       managedCommands: [],

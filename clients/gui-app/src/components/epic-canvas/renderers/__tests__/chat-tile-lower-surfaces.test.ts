@@ -152,6 +152,8 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
       "inset-x-0",
       "bottom-0",
       "z-10",
+      "overflow-hidden",
+      "[scrollbar-gutter:stable]",
     ]);
     expect(overlayClasses.some((token) => token.startsWith("bg-"))).toBe(false);
     expect(overlayClasses.some((token) => token.startsWith("after:"))).toBe(

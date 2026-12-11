@@ -235,6 +235,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
           }
         : null,
       pendingApprovals: [],
+      pendingRequests: [],
       pendingInterviews: asking
         ? [{ blockId: "question-1", requestedAt: 3 }]
         : [],

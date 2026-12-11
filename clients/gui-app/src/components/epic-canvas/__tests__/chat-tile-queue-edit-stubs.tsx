@@ -154,6 +154,7 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
 // decider at its own name (the convention in epic-shell-usage-entry-point).
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
 }));
 
 vi.mock("@/components/chat/composer/chat-composer", async (importActual) => {

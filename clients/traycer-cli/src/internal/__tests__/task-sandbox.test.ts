@@ -587,7 +587,7 @@ describe("readyTaskSandbox", () => {
         if (signal === null) throw new Error("poll signal was not provided");
         signal.addEventListener(
           "abort",
-          () => resolve({ kind: "unavailable", reason: "poll aborted" }),
+          () => resolve({ kind: "network-error", detail: "poll aborted" }),
           { once: true },
         );
         pollStarted.resolve(undefined);
@@ -642,7 +642,7 @@ describe("readyTaskSandbox", () => {
           );
         });
         if (signal?.aborted)
-          return { kind: "unavailable", reason: "poll aborted" };
+          return { kind: "network-error", detail: "poll aborted" };
         return {
           kind: "ok",
           response: { sandboxes: [{ ...row, state: "awake" }] },
@@ -766,10 +766,10 @@ describe("readyTaskSandbox", () => {
     },
   );
 
-  it("does not reset on an unavailable list read", async () => {
+  it("does not reset on a failed list read", async () => {
     listMock.mockResolvedValue({
-      kind: "unavailable",
-      reason: "sandboxes aren't available in this build.",
+      kind: "network-error",
+      detail: "timeout",
     });
     const error = await rejection(() =>
       readyTaskSandbox(

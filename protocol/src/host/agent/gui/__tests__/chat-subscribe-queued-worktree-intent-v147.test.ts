@@ -243,14 +243,14 @@ describe("chat.subscribe@1.47 queued worktree intent", () => {
     );
   });
 
-  it("binds 1.44, 1.45 and 1.46 to one client-frame schema and 1.47 to the live one", () => {
+  it("binds 1.44, 1.45 and 1.46 to one client-frame schema and 1.47 to its own", () => {
     expect(chatSubscribeV145.clientFrameSchema).toBe(
       chatSubscribeV144.clientFrameSchema,
     );
     expect(chatSubscribeV146.clientFrameSchema).toBe(
       chatSubscribeV144.clientFrameSchema,
     );
-    expect(chatSubscribeV147.clientFrameSchema).toBe(
+    expect(chatSubscribeV147.clientFrameSchema).not.toBe(
       chatSubscribeWindowedClientFrameSchema,
     );
     expect(chatSubscribeV147.clientFrameSchema).not.toBe(

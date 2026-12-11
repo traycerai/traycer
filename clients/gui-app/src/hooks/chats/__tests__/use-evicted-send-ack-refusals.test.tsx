@@ -112,6 +112,7 @@ function createHarness(): Harness {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
       managedCommands: [],

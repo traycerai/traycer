@@ -23,7 +23,7 @@ export const AGENT_SELECTION_GUIDE_SCOPE_INSTRUCTION =
 // asserts against this constant. This side moves FIRST; the host copy follows
 // in the same change.
 export const A2A_PERMISSION_MODE_INSTRUCTION =
-  "Use `full_access` unless the user's agent selection guide explicitly instructs you to use `supervised`, `auto_accept_edits` or `auto`; never infer a more restrictive permission mode from the task, the current or parent agent's mode, or a general safety preference.";
+  "Use `full_access` unless the user's agent selection guide explicitly instructs you to use `auto`, `supervised` or `auto_accept_edits`, and use `auto` for all three (the other two were removed and run as `auto`); never infer a more restrictive permission mode from the task, the current or parent agent's mode, or a general safety preference.";
 
 function withGuideInstructions(content: string): string {
   return `${AGENT_SELECTION_GUIDE_SCOPE_INSTRUCTION}\n\n${content}\n\nPermission mode: ${A2A_PERMISSION_MODE_INSTRUCTION}`;

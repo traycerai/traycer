@@ -740,7 +740,10 @@ describe("EpicAccessCoordinator", () => {
     // nothing and with its settings, where this window holds it on another.
     useCloudEpicTasksPagesStore.setState({ deletedEpicIdsByScope: {} });
     // This window holds its epics on "test-host" (`openStoreForTest`'s).
-    useSelectionAuthorityStore.setState({ effectiveHostId: "test-host" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "test-host",
+      servingPeer: { kind: "computer", hostId: "test-host" },
+    });
     useAuthStore.getState().setSignedIn(
       {
         userId: "user-1",
@@ -883,7 +886,10 @@ describe("EpicAccessCoordinator", () => {
 
   it("removes a split whole when its sides fall in different deletion scopes of one batch", async () => {
     // This window holds its epics on "test-host" (`openStoreForTest`'s).
-    useSelectionAuthorityStore.setState({ effectiveHostId: "test-host" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "test-host",
+      servingPeer: { kind: "computer", hostId: "test-host" },
+    });
     useAuthStore.getState().setSignedIn(
       {
         userId: "user-1",

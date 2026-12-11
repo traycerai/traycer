@@ -121,7 +121,11 @@ const REPLY = new URLSearchParams(window.location.search).get("reply") === "1";
 if (REPLY) {
   setCourierReply(
     { hostId: HOST_ID, chatId: "thread-header-thread" },
-    { author: "Release helper", text: "The rollout plan looks right to me." },
+    {
+      author: "Release helper",
+      text: "The rollout plan looks right to me.",
+      quoted: { kind: "block", blockId: "rollout-plan-send" },
+    },
   );
 }
 

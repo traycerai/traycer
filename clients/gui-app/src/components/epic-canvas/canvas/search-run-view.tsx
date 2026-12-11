@@ -26,6 +26,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { usePaletteLiveQuery } from "@/lib/commands/palette-query-context";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -56,6 +57,7 @@ import type { CommandContext } from "@/lib/commands/types";
 import type { SearchRunTarget } from "@/lib/commands/sources/open/search-target";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 export interface SearchRunViewProps {
   readonly target: SearchRunTarget;
   readonly ctx: CommandContext;
@@ -106,12 +108,30 @@ function Searching() {
   );
 }
 
+/**
+ * The search needs a computer and Traycer cloud serves: one row that opens
+ * Add a computer, in place of a line about the host.
+ */
+function ConnectComputerRow() {
+  const openConnectComputer = useOpenConnectComputer();
+  return (
+    <CommandGroup>
+      <PaletteItemRow
+        value="search:connect-a-computer"
+        keywords={[]}
+        onSelect={openConnectComputer}
+      >
+        <span className="text-ui-xs text-foreground">Connect a computer</span>
+      </PaletteItemRow>
+    </CommandGroup>
+  );
+}
+
 /** True when the optional method is unsupported by an older host (degrade path). */
 function isHostUnsupported(error: HostRpcError | null): boolean {
   return (
     error !== null &&
-    (error.code === "E_HOST_UNSUPPORTED" ||
-      error.code === "DOWNGRADE_UNSUPPORTED")
+    (isUnservedMethodCode(error.code) || error.code === "DOWNGRADE_UNSUPPORTED")
   );
 }
 
@@ -285,6 +305,7 @@ function SearchRun({
     if (trimmed.length === 0) {
       return <StatusRow>Type to search {sourceLabel}.</StatusRow>;
     }
+    if (result.computerNeeded) return <ConnectComputerRow />;
     if (result.isError) {
       return (
         <StatusRow>

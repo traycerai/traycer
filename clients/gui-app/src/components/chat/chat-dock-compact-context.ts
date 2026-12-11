@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { DiffLineCounts } from "@/lib/file-change-diff-hunks";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 
@@ -20,6 +20,13 @@ import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
  * keep their per-kind icons; that is where a kind is worth telling apart.
  */
 export type ChatDockCompactChipGlyph = ChatDockSection;
+
+/**
+ * What leads the dock's chip row, on its left: the bots view's working line,
+ * which then shares one row with the chips standing at its right end. `null`
+ * everywhere else.
+ */
+export const ChatDockRowLeadContext = createContext<ReactNode>(null);
 
 export interface ChatDockCompactChipModel {
   readonly section: ChatDockSection;

@@ -437,7 +437,6 @@ describe("SandboxFailedRowActions Retry", () => {
     ],
     ["400 shape_not_offered", refusalWith(400, "shape_not_offered"), true],
     ["network error", { kind: "network-error", detail: "offline" }, true],
-    ["unavailable", { kind: "unavailable", reason: "offline" }, true],
   ] as const)(
     "uses the correct request key after a %s",
     async (_status, answer, keepsKey) => {

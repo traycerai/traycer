@@ -192,6 +192,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 // agree.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "default-host",
+  useDerivedEffectiveHostId: () => "default-host",
 }));
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
@@ -416,6 +417,7 @@ function snapshot(callbacks: ChatStreamCallbacks, owner: string): void {
     epicId: TASK,
     chatId: CHAT,
     snapshot: {
+      pendingRequests: [],
       chat: {
         id: CHAT,
         parentId: null,

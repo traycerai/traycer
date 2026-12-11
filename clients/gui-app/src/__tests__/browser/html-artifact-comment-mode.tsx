@@ -717,6 +717,7 @@ export function CommentModeFixture(): ReactNode {
                   <TooltipProvider>
                     <Placement>
                       <HtmlArtifactCommentSurface
+                        draftOwner="comment-mode-tile"
                         epicId={EPIC_ID}
                         artifactId={ARTIFACT_ID}
                         artifactTitle={FRAME_TITLE}

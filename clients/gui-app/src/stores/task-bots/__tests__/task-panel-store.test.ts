@@ -6,6 +6,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_AGENTS_VIEW,
+  showTaskPanelViewForLeftPanel,
   useTaskAgentsView,
   useTaskPanelStore,
 } from "../task-panel-store";
@@ -15,6 +16,18 @@ afterEach(() => {
 });
 
 describe("the Agents view of a view tab", () => {
+  it.each([
+    ["bots", "bots"],
+    ["threads", "threads"],
+    ["skills", "skills"],
+  ] as const)("opens the %s task panel view", (panelId, view) => {
+    showTaskPanelViewForLeftPanel("tab-new-member", panelId);
+
+    expect(useTaskPanelStore.getState().viewByTabId["tab-new-member"]).toBe(
+      view,
+    );
+  });
+
   it("starts as every bot, not working, nothing folded", () => {
     expect(DEFAULT_AGENTS_VIEW).toEqual({
       bot: null,

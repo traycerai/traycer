@@ -1317,6 +1317,7 @@ const PROBE_NAMES = [
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
+  "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
   "managedCommandsOpenOnlyProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
@@ -1344,6 +1345,7 @@ const STORE_READS: Record<
   autoPermissionModeProtocolSupported: (s) =>
     s.autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
+  requestsProtocolSupported: (s) => s.requestsProtocolSupported,
   queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
   managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
   queuedSteerRestartConfirmationSupported: (s) =>
@@ -1444,7 +1446,7 @@ describe("the production chat stream client factory forwards every probe", () =>
     const chatClient = new FakeStreamClient(true);
     const openedHostIds: string[] = [];
     servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient);
+    servingWitness.setStreamClient(servingClient, null);
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1611,7 +1613,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       [POOL_HOST_ID, BELOW_THE_LINE],
     ]);
     servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient);
+    servingWitness.setStreamClient(servingClient, null);
     signIn();
     openTransportRef.fn = (servingHostId) => {
       const client = new NegotiatingChatClient(

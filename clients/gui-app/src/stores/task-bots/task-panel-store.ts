@@ -130,8 +130,13 @@ export function useTaskAgentsView(tabId: string): TaskAgentsView {
  */
 function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
   switch (panelId) {
+    case "bots":
     case "chats":
       return "bots";
+    case "threads":
+      return "threads";
+    case "skills":
+      return "skills";
     case "artifacts":
       return "artifacts";
     case "git-diff":

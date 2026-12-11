@@ -627,7 +627,9 @@ describe("toastFromHostError", () => {
         refusal = cause;
       }
 
-      expect(refusal?.code).toBe("E_HOST_UNSUPPORTED");
+      expect(refusal?.code).toBe(
+        hostId === POOL_HOST_ID ? "E_COMPUTER_NEEDED" : "E_HOST_UNSUPPORTED",
+      );
       expect(client.getRpcTierPlan()).toBe(routingPlan);
       expect(rawMessenger.calls).toHaveLength(expectedDispatches);
       if (expectedDispatches === 1) {
@@ -1140,7 +1142,7 @@ describe("transport-class causes never reach a reportable toast", () => {
   const NEVER_RECEIVED =
     "That didn't go through — the Traycer host never received it.";
   const NO_REPLY =
-    "No reply came back from the Traycer host, so this may or may not have gone through.";
+    "No reply came back, so this may or may not have gone through.";
 
   function closedBeforeSend(): HostTransportFailureError {
     const error = new HostTransportFailureError({
@@ -1728,6 +1730,41 @@ describe("below-minimum host errors", () => {
   });
 });
 
+describe("a computer's own method refused on Traycer cloud", () => {
+  afterEach(() => {
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.error).mockClear();
+    __resetAppLocalNotificationsStoreForTests();
+  });
+
+  it("raises no toast for background work", () => {
+    toastFromBackgroundHostError(
+      makeError("E_COMPUTER_NEEDED", "This needs one of your computers"),
+      "Couldn't list terminals.",
+    );
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ordinary", toastFromHostError],
+    ["detail-preserving", toastFromHostErrorWithDetail],
+  ])(
+    "shows the operation's fallback, never the refusal's wording, through the %s gesture mapper",
+    (_label, show) => {
+      show(
+        makeError("E_COMPUTER_NEEDED", "This needs one of your computers"),
+        "Couldn't list terminals.",
+      );
+
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't list terminals.",
+      );
+    },
+  );
+});
+
 describe("reasoned door refusal dispatch", () => {
   afterEach(() => {
     vi.mocked(toast).mockClear();
@@ -1757,7 +1794,7 @@ describe("reasoned door refusal dispatch", () => {
     );
 
     expect(toast).toHaveBeenCalledWith(
-      "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.",
+      "No reply came back, so this may or may not have gone through.",
       expect.objectContaining({
         description: "The retry was refused: Please sign in again.",
       }),

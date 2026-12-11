@@ -28,7 +28,12 @@ import {
 } from "@/components/chat/chat-dock-panel-row";
 import type { SegmentTodoItem } from "@/stores/composer/chat-store";
 
-export type ChatLowerSurfaceTopSpacing = "normal" | "connected";
+/**
+ * The space above the composer: `normal` on its own, `close` under the bots
+ * view's row of the working line and the dock's chips, which then stand just
+ * above it, and `connected` under the dock's frame, tucked into it.
+ */
+export type ChatLowerSurfaceTopSpacing = "normal" | "close" | "connected";
 export type ChatPinnedStackTopSpacing = "normal" | "compact";
 
 interface TodoCounts {

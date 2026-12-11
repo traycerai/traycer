@@ -59,6 +59,7 @@ import {
   makeOpenableNodeRef,
 } from "@/stores/epics/canvas/types";
 import { cn } from "@/lib/utils";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 
 /**
  * Matches the sidebar's own search debounce: long enough that a typed word is
@@ -336,9 +337,10 @@ function SwitcherArtifactTreeItem(props: {
  *
  * The phone needs none of the sidebar's tree-hiding machinery: this list IS the
  * results surface, so a search simply renders different rows into it. What it
- * does owe the user is the sidebar's honesty about WHY there are no rows - an
- * old host that cannot answer, a mirror that is not built yet, and a failure are
- * three different situations and only one of them means "no matches".
+ * does owe the user is the sidebar's honesty about WHY there are no rows - a
+ * search that needs a computer, an old host that cannot answer, a mirror that
+ * is not built yet, and a failure are four different situations and only one
+ * of them means "no matches".
  */
 function SwitcherArtifactSearchResults(props: {
   readonly search: ArtifactSearchResults;
@@ -350,6 +352,7 @@ function SwitcherArtifactSearchResults(props: {
   const { search, hitRecords } = props;
   const status = deriveArtifactSearchStatusMessage({
     searchActive: search.searchActive,
+    computerNeeded: search.computerNeeded,
     isUnsupported: search.isUnsupported,
     isError: search.isError,
     response: search.response,
@@ -374,6 +377,11 @@ function SwitcherArtifactSearchBody(props: {
   readonly onClose: () => void;
 }) {
   const { search, hitRecords, epicId, tabId, onClose } = props;
+  if (search.computerNeeded) {
+    return (
+      <ComputerNeededState testId="switcher-artifacts-search-computer-needed" />
+    );
+  }
   if (search.isUnsupported) {
     return (
       <SidebarPanelEmptyState

@@ -1,3 +1,5 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
   use,
@@ -1156,15 +1158,23 @@ function ResourceMonitorHostUnavailableNotice(props: {
           ? "It was removed or signed out, so its processes can't be read."
           : "Process trees are streamed from the host itself, so they're unavailable while it's offline."}
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="resource-monitor-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      <ShowActiveHost scope={scope} />
     </div>
+  );
+}
+
+/** Back to the active host, drawn only while there is one to show. */
+function ShowActiveHost(props: { readonly scope: HostScope }) {
+  if (props.scope.activeHost === null) return null;
+  return (
+    <button
+      type="button"
+      onClick={props.scope.returnToActive}
+      className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      data-testid="resource-monitor-host-return-to-active"
+    >
+      Show the active host
+    </button>
   );
 }
 
@@ -1196,14 +1206,7 @@ function ResourceMonitorHostIncompatibleNotice(props: {
         It&apos;s running an older Traycer host, which doesn&apos;t stream
         resource usage. Update it to see its processes here.
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="resource-monitor-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      <ShowActiveHost scope={scope} />
     </div>
   );
 }
@@ -1226,6 +1229,30 @@ function resourceMonitorWaitingCopy(
   return watchesNamedHost(scope, hasExplicitPick)
     ? `Waiting for ${scope.hostLabel}…`
     : "Waiting for resource data.";
+}
+
+/**
+ * What stands where the readings go before any arrive. Following the app
+ * with no computer serving while Traycer cloud does, none is on its way, so
+ * the panel offers a computer instead of a wait.
+ */
+function ResourceMonitorNoReading(props: {
+  readonly scope: HostScope;
+  readonly hasExplicitPick: boolean;
+}): ReactNode {
+  const computerNeeded = useServedByCloud() && !props.hasExplicitPick;
+  if (computerNeeded) {
+    return (
+      <div className="mt-3">
+        <ComputerNeededState testId="resource-monitor-computer-needed" />
+      </div>
+    );
+  }
+  return (
+    <div className="mt-4 text-ui-xs text-muted-foreground">
+      {resourceMonitorWaitingCopy(props.scope, props.hasExplicitPick)}
+    </div>
+  );
 }
 
 /**
@@ -1631,9 +1658,10 @@ function ResourceMonitorPanel(props: {
           />
 
           {summary === null ? (
-            <div className="mt-4 text-ui-xs text-muted-foreground">
-              {resourceMonitorWaitingCopy(scope, props.hasExplicitPick)}
-            </div>
+            <ResourceMonitorNoReading
+              scope={scope}
+              hasExplicitPick={props.hasExplicitPick}
+            />
           ) : (
             <>
               <div className="mt-3 grid grid-cols-3 divide-x divide-border/50">

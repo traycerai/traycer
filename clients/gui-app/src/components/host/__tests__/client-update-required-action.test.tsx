@@ -13,7 +13,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { ClientUpdateRequiredAction } from "@/components/host/client-update-required-action";
+import {
+  ClientUpdateAction,
+  ClientUpdateRequiredAction,
+} from "@/components/host/client-update-required-action";
 import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateChannelChange,
@@ -304,20 +307,21 @@ describe("<ClientUpdateRequiredAction /> update check on mount", () => {
   });
 
   it("never asks when there is no updater bridge at all", async () => {
-    // Web/dev shells. The manual link is the whole answer there.
+    // Web/dev shells. Loading the page again is the whole answer there.
     renderAction(
       <ClientUpdateRequiredAction requirement={requirement({})} />,
       null,
     );
     await Promise.resolve();
+    expect(screen.getByTestId("client-update-required-reload")).toBeTruthy();
     expect(
-      screen.getByTestId("client-update-required-download-page"),
-    ).toBeTruthy();
+      screen.queryByTestId("client-update-required-download-page"),
+    ).toBeNull();
   });
 });
 
 describe("<ClientUpdateRequiredAction /> manual fallback", () => {
-  it("points BOTH channels at the releases page", () => {
+  it("points BOTH channels at the releases page", async () => {
     // The stable arm used to point at an unverified marketing URL that exists
     // nowhere else in either repository - a dead link in the one place a user
     // has no other route. GitHub Releases lists prereleases alongside stable,
@@ -331,10 +335,10 @@ describe("<ClientUpdateRequiredAction /> manual fallback", () => {
         <ClientUpdateRequiredAction
           requirement={requirement({ hostReleaseChannel: channel })}
         />,
-        null,
+        new FakeAppUpdatesBridge(IDLE_SNAPSHOT),
       );
       expect(
-        screen.getByTestId("client-update-required-download-page"),
+        await screen.findByTestId("client-update-required-download-page"),
       ).toBeTruthy();
     }
   });
@@ -883,4 +887,37 @@ describe("<ClientUpdateRequiredAction /> mobile shell", () => {
     expect(note.textContent).not.toContain("TestFlight");
     expect(note.textContent).not.toContain("Google Play");
   });
+});
+
+describe("the app update actions keep their own remedy outside a browser", () => {
+  const actions = [
+    {
+      name: "ClientUpdateRequiredAction",
+      element: <ClientUpdateRequiredAction requirement={requirement({})} />,
+    },
+    { name: "ClientUpdateAction", element: <ClientUpdateAction /> },
+  ] as const;
+
+  it.each(actions)(
+    "$name on a desktop with nothing to install offers the releases page, not Reload",
+    async ({ element }) => {
+      renderAction(element, new FakeAppUpdatesBridge(IDLE_SNAPSHOT));
+      expect(
+        await screen.findByTestId("client-update-required-download-page"),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("client-update-required-reload")).toBeNull();
+    },
+  );
+
+  it.each(actions)(
+    "$name in the installed phone app offers the store note, not Reload",
+    ({ element }) => {
+      setMobileApp(true);
+      renderAction(element, null);
+      expect(
+        screen.getByTestId("client-update-required-mobile-note"),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("client-update-required-reload")).toBeNull();
+    },
+  );
 });

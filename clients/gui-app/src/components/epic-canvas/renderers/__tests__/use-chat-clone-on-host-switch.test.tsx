@@ -13,13 +13,17 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
-    directory: {},
+    directory: {
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
     hostClient: { request: vi.fn() },
   }),
 }));
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => cloneTargetState.hostId,
+  useDerivedEffectiveHostId: () => cloneTargetState.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

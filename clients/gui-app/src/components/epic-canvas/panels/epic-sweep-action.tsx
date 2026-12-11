@@ -17,6 +17,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useTaskWorktreeMetadataForClient } from "@/hooks/worktree/use-task-worktree-metadata-query";
 import {
   computeTaskMergeRollup,
@@ -66,11 +67,15 @@ function EpicSweepActionBody(props: {
   return (
     <>
       <TooltipWrapper
-        label={sweepAffordanceTooltip({
-          entryCount: sweep.entryCount,
-          rollupLabel: sweep.rollupLabel,
-          hasNodesOnOtherHosts: sweep.hasNodesOnOtherHosts,
-        })}
+        label={
+          sweep.servedByCloud
+            ? null
+            : sweepAffordanceTooltip({
+                entryCount: sweep.entryCount,
+                rollupLabel: sweep.rollupLabel,
+                hasNodesOnOtherHosts: sweep.hasNodesOnOtherHosts,
+              })
+        }
         side="bottom"
         sideOffset={undefined}
         align="end"
@@ -83,7 +88,11 @@ function EpicSweepActionBody(props: {
           // swallows the pointer events the tooltip needs, and the tooltip is
           // where the reason lives.
           aria-disabled={canSweep ? undefined : true}
-          aria-label={canSweep ? "Sweep worktrees" : "No worktrees to sweep"}
+          aria-label={
+            canSweep || sweep.servedByCloud
+              ? "Sweep worktrees"
+              : "No worktrees to sweep"
+          }
           // Only claimed when the button can actually open the dialog -
           // announcing a popup that cannot appear misdescribes it to AT.
           aria-haspopup={canSweep ? "dialog" : undefined}
@@ -234,6 +243,7 @@ interface EpicSweep {
   readonly hasNodesOnOtherHosts: boolean;
   /** False when there is nothing to sweep, which fades the affordance. */
   readonly canSweep: boolean;
+  readonly servedByCloud: boolean;
   readonly sessionHostClient: HostClient<HostRpcRegistry> | null;
   readonly sessionHostId: string | null;
   readonly preferredHostId: string | null;
@@ -269,8 +279,10 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
     const tab = s.tabsById[tabId];
     return tab?.epicId === epicId ? tab.name : null;
   });
+  const servedByCloud = useServedByCloud();
   return {
     epicIds,
+    servedByCloud,
     entryCount: entries.length,
     rollupLabel: taskMergeRollupLabel(rollup),
     hasNodesOnOtherHosts,
@@ -283,7 +295,7 @@ function useEpicSweep(epicId: string, tabId: string): EpicSweep {
     // for: agents ran on another machine, this host owns nothing, and the only
     // route to those worktrees was greyed out. The second clause is the fleet-
     // shaped question, answered from records already in hand.
-    canSweep: entries.length > 0 || hasNodesOnOtherHosts,
+    canSweep: !servedByCloud && (entries.length > 0 || hasNodesOnOtherHosts),
     sessionHostClient,
     sessionHostId,
     preferredHostId: sweepOpeningHostId({

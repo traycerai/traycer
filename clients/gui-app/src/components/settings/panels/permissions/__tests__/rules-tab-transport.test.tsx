@@ -3,7 +3,8 @@
 import "../../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -65,6 +66,10 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 
 const OWN_LINE = "Couldn't read your rules. Reopen Settings to try again.";
+
+beforeEach(() => {
+  serveComputer(mockLocalHostEntry.hostId);
+});
 
 afterEach(() => {
   cleanup();

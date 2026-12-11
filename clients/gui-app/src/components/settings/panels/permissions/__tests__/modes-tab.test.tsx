@@ -37,10 +37,8 @@ describe("ModesTab", () => {
       ctrlKey: false,
       pointerType: "mouse",
     });
-    // Matched on the option's own description: the label "Auto" is a substring
-    // of the sibling "Auto-accept edits", and each radio item's accessible name
-    // concatenates label and description. Spelled out, not imported: this is
-    // the sentence a user reads before turning the mode on.
+    // Matched on the option's own description, spelled out, not imported: this
+    // is the sentence a user reads before turning the mode on.
     fireEvent.click(
       screen.getByRole("menuitemradio", {
         name: /A judge approves routine commands and asks you about risky ones\./,
@@ -89,8 +87,6 @@ describe("ModesTab", () => {
     renderTab();
 
     const expected = {
-      supervised: ["Reads and searches"],
-      auto_accept_edits: ["Reads and searches", "File edits in the folder"],
       auto: ["Reads, searches, edits", "Commands the judge approves"],
       full_access: ["Everything, unreviewed"],
     };
@@ -103,7 +99,7 @@ describe("ModesTab", () => {
         expect(within(list).getByText(item, { exact: false })).not.toBeNull();
       }
     }
-    expect(screen.getAllByTestId(/^permission-mode-card-/)).toHaveLength(4);
+    expect(screen.getAllByTestId(/^permission-mode-card-/)).toHaveLength(2);
   });
 
   it("badges only the Auto card as Experimental, with its explanatory note", () => {
@@ -115,7 +111,7 @@ describe("ModesTab", () => {
       within(autoCard).getByText(/Auto mode is experimental/),
     ).not.toBeNull();
 
-    for (const id of ["supervised", "auto_accept_edits", "full_access"]) {
+    for (const id of ["full_access"]) {
       const card = screen.getByTestId(`permission-mode-card-${id}`);
       expect(within(card).queryByText("Experimental")).toBeNull();
       expect(within(card).queryByText(/Auto mode is experimental/)).toBeNull();

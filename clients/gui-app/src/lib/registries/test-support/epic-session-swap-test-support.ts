@@ -29,9 +29,18 @@ export function openLoadedEpicSessionAtHost(
   epicId: string,
   hostId: string,
 ): OpenedStoreForTest {
+  return openLoadedEpicSessionOf(epicId, hostId, null);
+}
+
+/** `openLoadedEpicSession`, opened for the account `userId`. */
+export function openLoadedEpicSessionOf(
+  epicId: string,
+  hostId: string,
+  userId: string | null,
+): OpenedStoreForTest {
   const streams: ControlledTestEpicStream[] = [];
   const handle = openStoreForTestAtHost(
-    loadedSessionOptions(epicId, streams),
+    loadedSessionOptions(epicId, streams, userId),
     hostId,
   );
   deliverFirstSnapshot(epicId, streams);
@@ -47,7 +56,7 @@ export async function openLoadedQueuedEpicSession(
 ): Promise<OpenedStoreForTest> {
   const streams: ControlledTestEpicStream[] = [];
   const handle = openStoreForTestWithQueuedBridge(
-    loadedSessionOptions(epicId, streams),
+    loadedSessionOptions(epicId, streams, null),
   );
   deliverFirstSnapshot(epicId, streams);
   await handle.flush();
@@ -57,6 +66,7 @@ export async function openLoadedQueuedEpicSession(
 function loadedSessionOptions(
   epicId: string,
   streams: ControlledTestEpicStream[],
+  userId: string | null,
 ): OpenStoreForTestOptions {
   const streamClientFactory: EpicStreamClientFactory = (_id, callbacks) => {
     streams.push({ callbacks, closeCount: 0 });
@@ -71,7 +81,7 @@ function loadedSessionOptions(
   };
   return {
     epicId,
-    userId: null,
+    userId,
     factories: { streamClientFactory, laneSelection: null },
     writeCommand: null,
   };
