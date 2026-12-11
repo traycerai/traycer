@@ -650,6 +650,9 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(editorDocument()).toEqual(nextBody);
     expect(editor.draftGeneration()).toBe(editorGenerationAfterReplacement);
 
+    // The click inside userEvent.type moves focus in when the editor lacks it,
+    // and the focus-in writes the start caret back to the DOM.
+    act(() => editor.focusAtEnd("hold-view"));
     await userEvent.type(mountedEditor, " typed");
     const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
       ({ write }) => write.draftId === nextDraftId,
