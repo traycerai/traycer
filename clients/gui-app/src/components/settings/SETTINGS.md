@@ -4468,11 +4468,19 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
   § Search, "Gated on the SELECTED HOST").
+  A selected environment uses the same tab layout: a Team's Rules contains its
+  versioned approval policy and Browser reads the selected configuration item. Judge
+  appears only while this device's reachable physical computer is proved to run that
+  environment. Local retains the computer's account Rules and Activity; a
+  matching Personal computer retains those existing account-scoped paths. With
+  no matching Personal computer, the empty Rules tab is hidden.
+  Personal stays read-only when that physical computer's ownership is unknown,
+  including when an unenrolled desktop is absent from the registry.
   - **The page is laid out for the scope rule.** Modes is application-scoped and
     renders with no host at all. Browser is the configuration's switch, read
     through the ambient binding `EnvironmentHostBinding` re-provides, and its
     group answers for itself when the host cannot, so it is not gated either.
-    Judge, Rules and Activity are per machine, and
+    On a Local pick, Judge, Rules and Activity are per machine, and
     `HostScopeGate` wraps each of their BODIES, never the page, so the tab bar
     is always drawn (see "Scope: the organising idea"). Inside the gate, each
     body sits behind `AutoModeHostGate` (`permissions/auto-mode-host-gate.tsx`),
@@ -5122,15 +5130,11 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   - **Browser** (`panels/browser-agent-access-group.tsx`, anchor
     `permissions-tab-browser`) holds the one switch **Let agents use the
     in-app browser**, read and written through `config.browser.get` /
-    `config.browser.set` on a host pick and through the configuration item
-    `browser_agent_access` on a team. Its words - "browser agent access",
+    `config.browser.set` on a Local pick and through the selected environment's
+    configuration item `browser_agent_access` otherwise. Its words - "browser agent access",
     "playwright", "mcp" - live on the tab trigger, because the switch's own
     section (`browser-agent-access.definitions.ts`) is retired and never
-    offered. A team's Permissions has no tabs, so there the same group is a
-    region below the policy (`TeamPermissions`' children), and the tab's
-    anchor sits on that region instead, so a search result still scrolls to
-    the switch. The host page never renders that wrapper: its trigger stays
-    the anchor's one target.
+    offered. The Browser tab's trigger carries the search anchor on every pick.
 
 - `Agents` (section id `agents`, route `/settings/agents` - both kept as
   compatibility identifiers), tabs Selection guide and Definitions. Selection
