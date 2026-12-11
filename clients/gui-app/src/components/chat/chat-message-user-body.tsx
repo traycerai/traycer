@@ -832,6 +832,7 @@ function userMessageCourierLineActions(
           details={{
             sentAt: props.at,
             steered: props.steered,
+            sentByStartedAgent: false,
             turn: null,
             openInDetailedView: null,
           }}

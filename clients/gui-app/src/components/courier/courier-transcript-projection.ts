@@ -162,7 +162,7 @@ function projectSegment(
     case "artifact_operation":
       return [segment];
     case "subagent":
-      return nestedKeptCalls(segment.children);
+      return nestedKeptCalls(segment.children, segment.id);
     case "text":
       // The agent's own prose: the person sees only what it sent them.
       return [];
@@ -246,19 +246,39 @@ function quoting<T extends MessageSegment>(
 }
 
 /**
+ * For each send to the person a subagent made, the id of the turn's own
+ * subagent card it was lifted out of: the card the full transcript draws it
+ * in, the outermost one when subagents nest.
+ */
+const liftedSendCards = new WeakMap<MessageSegment, string>();
+
+/**
+ * The subagent card a projected send was lifted out of, or `null` for a send
+ * the bot made itself.
+ */
+export function courierLiftedSendCard(segment: MessageSegment): string | null {
+  return liftedSendCards.get(segment) ?? null;
+}
+
+/**
  * The artifact-stamped calls and the clean sends to the person a subagent
  * made, at any depth, in block order, each send as the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
- * sees.
+ * sees. `cardId` is the turn's own subagent card they all sit under.
  */
 function nestedKeptCalls(
   children: ReadonlyArray<SubagentChildSegment>,
+  cardId: string,
 ): ReadonlyArray<MessageSegment> {
   return children.flatMap((child) => {
-    if (child.kind === "subagent") return nestedKeptCalls(child.children);
+    if (child.kind === "subagent") {
+      return nestedKeptCalls(child.children, cardId);
+    }
     if (child.kind !== "tool") return [];
     if (child.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-      return projectToolSegment(child);
+      const sends = projectToolSegment(child);
+      for (const send of sends) liftedSendCards.set(send, cardId);
+      return sends;
     }
     return child.artifact === null ? [] : [child];
   });

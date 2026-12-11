@@ -89,6 +89,7 @@ import {
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import {
+  courierLiftedSendCard,
   courierSegmentQuote,
   courierSegmentTime,
 } from "@/components/courier/courier-transcript-projection";
@@ -538,7 +539,14 @@ export function AssistantMessageBody({
                   <AssistantMetaTooltip
                     meta={meta}
                     stopped={stopped}
-                    startedAt={elapsedStartedAt}
+                    // An earlier slice of a finished turn carries neither the
+                    // turn's end nor a run state: its Timing would read as a
+                    // turn still running, so it states none.
+                    startedAt={
+                      completedAt === null && runState === null
+                        ? null
+                        : elapsedStartedAt
+                    }
                     completedAt={completedAt}
                   />
                 }
@@ -658,6 +666,7 @@ function CourierTextItem({
   const quote = courierSegmentQuote(segment);
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
+  const liftedFrom = courierLiftedSendCard(segment);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -671,15 +680,19 @@ function CourierTextItem({
             details={{
               sentAt: at,
               steered: false,
+              sentByStartedAgent: liftedFrom !== null,
               turn: turnDetails,
               openInDetailedView:
                 scrollToBlock === null
                   ? null
                   : () => {
-                      // The bubble's id is the block the Detailed view draws
-                      // it from; its card has no collapsible of its own.
                       setCourierDetailedView(scope.chatId, true);
-                      scrollToBlock(id, "plan");
+                      // The bot's own send is the block the Detailed view
+                      // draws it from, with no collapsible of its own; a send
+                      // an agent it started made is inside that agent's card,
+                      // which the jump opens.
+                      if (liftedFrom === null) scrollToBlock(id, "plan");
+                      else scrollToBlock(liftedFrom, "subagent");
                     },
             }}
           />

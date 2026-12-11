@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,10 @@ import { cn } from "@/lib/utils";
 
 const LABEL = "Message details";
 
+/** The chat tile the button sits in, and that tile's view switch. */
+const CHAT_TILE = '[data-testid="chat-tile"]';
+const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
+
 /**
  * What a bubble's details card says, all of it already on the row: nothing is
  * read or fetched when it opens.
@@ -27,8 +31,15 @@ export interface CourierMessageDetails {
   /** Whether the person's message was steered into the bot's running turn. */
   readonly steered: boolean;
   /**
+   * Whether an agent the bot started sent it rather than the bot itself: the
+   * turn's agent rows then describe the bot's turn, not who wrote it.
+   */
+  readonly sentByStartedAgent: boolean;
+  /**
    * The turn's own details card as the Detailed view draws it on the turn's
-   * footer, for a bot's bubble; `null` on the person's.
+   * footer, for a bot's bubble; `null` on the person's. It describes the whole
+   * turn - a turn that sent three bubbles shows its one cost on each - so it
+   * is drawn under its own "Turn" heading, never as the message's.
    */
   readonly turn: ReactNode;
   /** Shows this bubble in the Detailed view, or `null` where it cannot. */
@@ -45,6 +56,22 @@ export function CourierMessageDetailsButton(props: {
   readonly details: CourierMessageDetails;
 }): ReactNode {
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const open = props.details.openInDetailedView;
+  // The switch unmounts this button, so focus would fall to the page. Where
+  // the tile draws its view switch it goes there: it names the view the
+  // person is now in and is the way back. A phone's tile has none (its
+  // header's menu holds the switch), and focus is left alone.
+  const openInDetailedView =
+    open === null
+      ? null
+      : () => {
+          const tile = buttonRef.current?.closest(CHAT_TILE) ?? null;
+          open();
+          requestAnimationFrame(() => {
+            tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
+          });
+        };
   return (
     <Popover>
       {/* The popover's trigger outside the tooltip's, so the button carries
@@ -57,7 +84,13 @@ export function CourierMessageDetailsButton(props: {
           sideOffset={undefined}
           align={undefined}
         >
-          <Button type="button" variant="ghost" size={size} aria-label={LABEL}>
+          <Button
+            ref={buttonRef}
+            type="button"
+            variant="ghost"
+            size={size}
+            aria-label={LABEL}
+          >
             <Info className="size-3.5" aria-hidden />
           </Button>
         </TooltipWrapper>
@@ -69,7 +102,10 @@ export function CourierMessageDetailsButton(props: {
         aria-label={LABEL}
         data-testid="courier-message-details"
       >
-        <CourierMessageDetailsCard details={props.details} />
+        <CourierMessageDetailsCard
+          details={props.details}
+          openInDetailedView={openInDetailedView}
+        />
       </PopoverContent>
     </Popover>
   );
@@ -77,12 +113,15 @@ export function CourierMessageDetailsButton(props: {
 
 function CourierMessageDetailsCard(props: {
   readonly details: CourierMessageDetails;
+  readonly openInDetailedView: (() => void) | null;
 }): ReactNode {
-  const { sentAt, steered, turn, openInDetailedView } = props.details;
+  const { sentAt, steered, sentByStartedAgent, turn } = props.details;
+  const { openInDetailedView } = props;
   const timed = hasRenderableMessageTime(sentAt);
+  const message = timed || steered || sentByStartedAgent;
   return (
     <div className="flex flex-col gap-1.5 text-ui-xs select-text">
-      {timed || steered ? (
+      {message ? (
         <div className="flex flex-col gap-1.5">
           <div className="border-b border-background/20 pb-1.5 font-medium">
             Message
@@ -99,10 +138,25 @@ function CourierMessageDetailsCard(props: {
               value="Steered into the running turn"
             />
           ) : null}
+          {sentByStartedAgent ? (
+            <div className="text-background/65">
+              Sent by an agent this bot started
+            </div>
+          ) : null}
         </div>
       ) : null}
       {turn === null ? null : (
-        <div className={cn(timed || steered ? "pt-1" : null)}>{turn}</div>
+        // The turn's own card already heads its sections ("Agent", "Timing"),
+        // so "Turn" sits over them as a rule, not as one more underlined title.
+        <div
+          className={cn(
+            "flex flex-col gap-1.5",
+            message && "border-t border-background/20 pt-1.5",
+          )}
+        >
+          <div className="font-semibold">Turn</div>
+          {turn}
+        </div>
       )}
       {openInDetailedView === null ? null : (
         <button
