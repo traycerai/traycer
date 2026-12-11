@@ -389,6 +389,12 @@ describe("new-conversation modal mounted editor host updates", () => {
     expect(editorDocument()).toEqual(hostContent);
     expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
 
+    const handle = testState.editorRef?.current;
+    if (handle === null || handle === undefined)
+      throw new Error("the modal's editor is not mounted");
+    // The click inside userEvent.type moves focus in when the editor lacks it,
+    // and the focus-in writes the start caret back to the DOM.
+    act(() => handle.focusAtEnd("hold-view"));
     await userEvent.type(editor, " typed");
     const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
       (item) => item.write.draftId === DEFAULT_NEW_CHAT_DRAFT_ID,
