@@ -7,15 +7,21 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { realBridge, quotedSelection } from "./canvas-edit-test-support";
+import {
+  canvasElement,
+  realBridge,
+  quotedSelection,
+} from "./canvas-edit-test-support";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   CanvasCommentAction,
@@ -117,12 +123,16 @@ function viewOf(
 
 let registry: CanvasFrameRegistry;
 
-function tree(frameRegistry: CanvasFrameRegistry) {
+function wrap(children: ReactNode) {
   return (
     <QueryClientProvider client={createAppQueryClient()}>
-      <CanvasCommentIndex scope={scope} registry={frameRegistry} />
+      {children}
     </QueryClientProvider>
   );
+}
+
+function tree(frameRegistry: CanvasFrameRegistry) {
+  return wrap(<CanvasCommentIndex scope={scope} registry={frameRegistry} />);
 }
 
 const wholePageThread: CommentThreadWire = {
@@ -369,6 +379,107 @@ describe("<CanvasCommentPins /> comment mode", () => {
     render(boardPinsTree());
 
     expect(pinsDrawn()).toBe(false);
+  });
+});
+
+describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
+  const OTHER_BOARD = "boards/b.html";
+  const otherThread: CommentThreadWire = {
+    ...boardThread,
+    threadId: "thread-b",
+    data: { ...boardThread.data, artboard: OTHER_BOARD },
+  };
+
+  /** A board whose page answers, so a reveal is observable on its bridge. */
+  function answeringBoard(path: string) {
+    const bridge = realBridge();
+    const revealed = Promise.resolve(true);
+    const revealElement = vi
+      .spyOn(bridge, "revealElement")
+      .mockReturnValue(revealed);
+    const describeElement = vi
+      .spyOn(bridge, "describeElement")
+      .mockResolvedValue(canvasElement({ tid: "hero" }));
+    registry.update(path, {
+      bridge,
+      sha256: "sha-served",
+      frame: document.createElement("iframe"),
+    });
+    return { revealElement, describeElement, revealed };
+  }
+
+  function pinsFor(path: string) {
+    return (
+      <CanvasCommentPins scope={scope} boardPath={path} registry={registry} />
+    );
+  }
+
+  function openThread(threadId: string): void {
+    act(() =>
+      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId),
+    );
+  }
+
+  beforeEach(() => {
+    mocks.threads = [boardThread, otherThread];
+    useCanvasSelectionStore.getState().clear();
+  });
+
+  afterEach(() => useCanvasSelectionStore.getState().clear());
+
+  it.each([
+    { why: "no board is being tried out", playedBoard: null },
+    { why: "another board is being tried out", playedBoard: OTHER_BOARD },
+  ])(
+    "brings the element into view without selecting it outside comment mode, when $why",
+    async ({ playedBoard }) => {
+      const board = answeringBoard(BOARD);
+      act(() => registry.setView(viewOf(() => true, false, { playedBoard })));
+      render(wrap(pinsFor(BOARD)));
+
+      openThread(THREAD_ID);
+
+      expect(board.revealElement).toHaveBeenCalledExactlyOnceWith({
+        tid: "hero",
+      });
+      await act(() => board.revealed);
+      expect(board.describeElement).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    },
+  );
+
+  it("in board full view shows and reveals only the played board's pins", async () => {
+    const played = answeringBoard(BOARD);
+    const behind = answeringBoard(OTHER_BOARD);
+    act(() =>
+      registry.setView(
+        viewOf(() => true, true, { play: true, playedBoard: BOARD }),
+      ),
+    );
+    render(
+      wrap(
+        <>
+          {pinsFor(BOARD)}
+          {pinsFor(OTHER_BOARD)}
+        </>,
+      ),
+    );
+    expect(screen.getAllByTestId("board-pins")).toHaveLength(1);
+
+    openThread("thread-b");
+    expect(behind.revealElement).not.toHaveBeenCalled();
+    expect(useCanvasSelectionStore.getState().selection).toBeNull();
+
+    openThread(THREAD_ID);
+    expect(played.revealElement).toHaveBeenCalledExactlyOnceWith({
+      tid: "hero",
+    });
+    await waitFor(() =>
+      expect(useCanvasSelectionStore.getState().selection?.boardPath).toBe(
+        BOARD,
+      ),
+    );
+    expect(behind.revealElement).not.toHaveBeenCalled();
   });
 });
 

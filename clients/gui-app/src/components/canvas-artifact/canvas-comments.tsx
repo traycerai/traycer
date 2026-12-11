@@ -113,9 +113,13 @@ export function CanvasCommentAction(
 /**
  * A board being tried out keeps its pins for comment mode; every other board
  * shows them whatever the mode, since a pin is the only sign feedback is there.
+ * A played document covers the whole surface, so there no other board shows
+ * any.
  */
 function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
-  return view === null || view.commenting || view.playedBoard !== path;
+  if (view === null) return true;
+  if (view.play) return view.commenting && view.playedBoard === path;
+  return view.commenting || view.playedBoard !== path;
 }
 
 export function CanvasCommentPins(props: {
@@ -153,6 +157,10 @@ export function CanvasCommentPins(props: {
   const shown = useSyncExternalStore(props.registry.subscribe, () =>
     boardPinsShown(props.registry.view, props.boardPath),
   );
+  const commenting = useSyncExternalStore(
+    props.registry.subscribe,
+    () => props.registry.view?.commenting === true,
+  );
   const activeThreadId = useActiveThreadId(props.scope.epicId);
   const targetId = threads.find((thread) => thread.threadId === activeThreadId)
     ?.data.elementId;
@@ -160,20 +168,25 @@ export function CanvasCommentPins(props: {
   // entry object: geometry updates rebuild that object on every size or
   // frame change and must not re-run the reveal.
   const { bridge, sha256, page } = entry;
-  // An opened thread brings its element into view and outlines it, wherever
-  // its pin shows.
+  // An opened thread brings its element into view wherever its pin shows.
+  // Comment mode also selects the element, which it draws as an outline;
+  // outside comment mode a selection would raise the edit bar over the board,
+  // so the opened pin's ring marks the spot instead.
   useEffect(() => {
     if (!shown || targetId === undefined || bridge === null || sha256 === null)
       return;
     if (
+      commenting &&
       useCanvasSelectionStore.getState().selection?.artifactId ===
-      props.scope.artifactId
+        props.scope.artifactId
     )
       useCanvasSelectionStore.getState().clear();
     let active = true;
     void bridge
       .revealElement({ tid: targetId })
-      .then(() => bridge.describeElement({ tid: targetId }))
+      .then(() =>
+        commenting ? bridge.describeElement({ tid: targetId }) : null,
+      )
       .then((element) => {
         if (!active || element === null) return;
         useCanvasSelectionStore.getState().select({
@@ -191,6 +204,7 @@ export function CanvasCommentPins(props: {
     };
   }, [
     shown,
+    commenting,
     targetId,
     bridge,
     sha256,
