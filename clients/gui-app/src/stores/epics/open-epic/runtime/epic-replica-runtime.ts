@@ -97,6 +97,7 @@ import type {
   PoolReplacementWriteEvidence,
   PoolTaskUnserved,
 } from "./epic-runtime-projection";
+import { unservedCauseAfterIncompatible } from "./pool-task-unserved";
 import {
   EMPTY_RECORDS_PROJECTION,
   EMPTY_ROOMS_PROJECTION,
@@ -1709,7 +1710,7 @@ export function createEpicReplicaRuntime(
 
   /** An incompatible connection, unless a lane already said no instance can hold the task. */
   function noteLanesUnserved(): void {
-    if (unservedCause !== "too-large") unservedCause = "lanes";
+    unservedCause = unservedCauseAfterIncompatible(unservedCause);
   }
 
   /**
