@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
@@ -10,6 +10,15 @@ const directoryMock = vi.hoisted(() => ({
   chats: [] as ReadonlyArray<CloudChatSummary>,
   settled: true,
   snapshotSeq: 0,
+  visible: true,
+}));
+const focusMock = vi.hoisted(() => ({
+  tile: null as {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly viewTabId: string;
+    readonly tileInstanceId: string;
+  } | null,
 }));
 const readMock = vi.hoisted(() => ({
   read: vi.fn<() => Promise<{ kind: string; record: unknown }>>(),
@@ -121,12 +130,15 @@ installAbandonSubscription();
 
 vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
   useCloudDraftsDirectory: () => ({
-    visible: true,
+    visible: directoryMock.visible,
     settled: directoryMock.settled,
     scopeId: "scp_1",
     chats: directoryMock.chats,
     snapshotIngestSeq: (): number => directoryMock.snapshotSeq,
   }),
+}));
+vi.mock("@/lib/composer/focused-chat-tile", () => ({
+  focusedChatTile: () => focusMock.tile,
 }));
 vi.mock("@/lib/chats/cloud-chat-read-port", () => ({
   createHostCloudChatReadPort: () => ({}),
@@ -271,6 +283,8 @@ afterEach(() => {
   directoryMock.chats = [];
   directoryMock.settled = true;
   directoryMock.snapshotSeq = 0;
+  directoryMock.visible = true;
+  focusMock.tile = null;
   readMock.read.mockReset();
   reserveMock.reserve.mockReset();
   sweepFenceMock.reserve.mockReset();
@@ -355,6 +369,146 @@ describe("useCloudDraftsIngest", () => {
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("starts the focused row first, drains every row through eight deferred reads, and settles them all", async () => {
+    const originalIdle = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "requestIdleCallback",
+    );
+    const idleCallbacks: Array<
+      (deadline: {
+        readonly didTimeout: boolean;
+        timeRemaining(): number;
+      }) => void
+    > = [];
+    let nextIdleId = 0;
+    Object.defineProperty(globalThis, "requestIdleCallback", {
+      configurable: true,
+      value: (
+        callback: (deadline: {
+          readonly didTimeout: boolean;
+          timeRemaining(): number;
+        }) => void,
+      ) => {
+        idleCallbacks.push(callback);
+        nextIdleId += 1;
+        return nextIdleId;
+      },
+    });
+    const rows = [
+      "background-1",
+      "background-2",
+      "selected",
+      ...Array.from({ length: 9 }, (_, index) => `background-${index + 3}`),
+    ].map((chatId) =>
+      summary(DIGEST_ONE, {
+        identity: { taskId: "scp_1", chatId, ownerUserId: "user-1" },
+      }),
+    );
+    directoryMock.chats = rows;
+    focusMock.tile = {
+      epicId: "scp_1",
+      chatId: "selected",
+      viewTabId: "tab-1",
+      tileInstanceId: "tile-selected",
+    };
+    const deferredReads: Array<() => void> = [];
+    const resolvedReads = new Set<number>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    readMock.read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const readIndex = deferredReads.length;
+          deferredReads.push(() => {
+            if (resolvedReads.has(readIndex)) return;
+            resolvedReads.add(readIndex);
+            inFlight -= 1;
+            resolve({ kind: "ok", record: HEAD });
+          });
+        }),
+    );
+    ingestMock.ingest.mockResolvedValue(undefined);
+
+    try {
+      renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
+
+      await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(idleCallbacks.length).toBeGreaterThan(0));
+      idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
+      await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(8));
+      expect(reserveMock.reserve.mock.calls[0]?.[0]).toBe("selected");
+      expect(maxInFlight).toBe(8);
+
+      for (let settled = 0; settled < rows.length; settled += 1) {
+        expect(deferredReads).toHaveLength(Math.min(8 + settled, rows.length));
+        const resolveRead = deferredReads[settled];
+        resolveRead();
+        await vi.waitFor(() =>
+          expect(ingestMock.ingest).toHaveBeenCalledTimes(settled + 1),
+        );
+        const expectedStarted = Math.min(8 + settled + 1, rows.length);
+        if (expectedStarted > readMock.read.mock.calls.length) {
+          await vi.waitFor(() =>
+            expect(idleCallbacks.length).toBeGreaterThan(0),
+          );
+          idleCallbacks.shift()?.({
+            didTimeout: false,
+            timeRemaining: () => 50,
+          });
+          await vi.waitFor(() =>
+            expect(readMock.read).toHaveBeenCalledTimes(expectedStarted),
+          );
+        }
+      }
+
+      expect(maxInFlight).toBe(8);
+      expect(
+        ingestMock.ingest.mock.calls
+          .map(([args]) => args.summary.identity.chatId)
+          .sort(),
+      ).toEqual(rows.map(({ identity }) => identity.chatId).sort());
+    } finally {
+      for (const resolveRead of deferredReads) resolveRead();
+      if (originalIdle === undefined) {
+        Reflect.deleteProperty(globalThis, "requestIdleCallback");
+      } else {
+        Object.defineProperty(globalThis, "requestIdleCallback", originalIdle);
+      }
+    }
+  });
+
+  it("does not apply a head after its host scope is discarded", async () => {
+    const pending: Array<() => void> = [];
+    readMock.read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.push(() => resolve({ kind: "ok", record: HEAD }));
+        }),
+    );
+    directoryMock.chats = [summary(DIGEST_ONE, null)];
+
+    const view = renderHook(
+      ({ hostId }: { readonly hostId: string }) =>
+        useCloudDraftsIngest(CLIENT as never, hostId),
+      { initialProps: { hostId: HOST_ID } },
+    );
+    await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledOnce());
+
+    directoryMock.visible = false;
+    view.rerender({ hostId: "host-replaced" });
+    const resolveRead = pending[0];
+    expect(pending).toHaveLength(1);
+    await act(async () => {
+      resolveRead();
+      await Promise.resolve();
+    });
+
+    expect(ingestMock.ingest).not.toHaveBeenCalled();
+    expect(readMock.read).toHaveBeenCalledOnce();
   });
 
   it("drops a read that resolves after the effect was torn down", async () => {
@@ -459,14 +613,14 @@ describe("useCloudDraftsIngest", () => {
       useCloudDraftsIngest(CLIENT as never, HOST_ID),
     );
 
-    // The first attempt fails and arms the retry. The claim is not asked about
-    // on the first attempt: it holds the claim it just made.
+    // Dispatch checks the newly made claim before issuing the first read.
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
     });
     expect(readMock.read).toHaveBeenCalledTimes(1);
     expect(reserveMock.reserve).toHaveBeenCalledTimes(1);
-    expect(readingMock.reading).not.toHaveBeenCalled();
+    expect(readingMock.reading).toHaveBeenCalledOnce();
+    expect(readingMock.reading).toHaveBeenCalledWith(row);
 
     // A newer head's read displaced the claim while the timer ran: the claim
     // is gone and the record names a newer head, so the guard answers settled.
@@ -474,8 +628,8 @@ describe("useCloudDraftsIngest", () => {
     settledMock.settled.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS);
 
-    expect(readingMock.reading).toHaveBeenCalledTimes(1);
-    expect(readingMock.reading).toHaveBeenCalledWith(row);
+    expect(readingMock.reading).toHaveBeenCalledTimes(2);
+    expect(readingMock.reading).toHaveBeenNthCalledWith(2, row);
     expect(reserveMock.reserve).toHaveBeenCalledTimes(1);
     expect(readMock.read).toHaveBeenCalledTimes(1);
     expect(claimMock.release).not.toHaveBeenCalled();
@@ -521,14 +675,15 @@ describe("useCloudDraftsIngest", () => {
     expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
     expect(readMock.read).toHaveBeenCalledTimes(1);
     expect(reserveMock.reserve).toHaveBeenCalledTimes(1);
-    expect(readingMock.reading).not.toHaveBeenCalled();
+    expect(readingMock.reading).toHaveBeenCalledOnce();
+    expect(readingMock.reading).toHaveBeenCalledWith(directoryMock.chats[0]);
 
     // Displaced by a newer head: no claim, and the guard answers settled.
     readingMock.reading.mockReturnValue(false);
     settledMock.settled.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS);
 
-    expect(readingMock.reading).toHaveBeenCalledTimes(1);
+    expect(readingMock.reading).toHaveBeenCalledTimes(2);
     expect(reserveMock.reserve).toHaveBeenCalledTimes(1);
     expect(readMock.read).toHaveBeenCalledTimes(1);
     expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
@@ -553,6 +708,7 @@ describe("useCloudDraftsIngest", () => {
     await vi.waitFor(() => {
       expect(vi.getTimerCount()).toBe(1);
     });
+    expect(readingMock.reading).toHaveBeenCalledOnce();
     expect(reserveMock.reserve).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS);
@@ -560,7 +716,7 @@ describe("useCloudDraftsIngest", () => {
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
     });
-    expect(readingMock.reading).toHaveBeenCalledTimes(1);
+    expect(readingMock.reading).toHaveBeenCalledTimes(2);
     expect(readingMock.reading).toHaveBeenCalledWith(row);
     expect(reserveMock.reserve).toHaveBeenCalledTimes(2);
     expect(readMock.read).toHaveBeenCalledTimes(2);
@@ -596,7 +752,7 @@ describe("useCloudDraftsIngest", () => {
     await vi.waitFor(() => {
       expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
     });
-    expect(readingMock.reading).toHaveBeenCalledTimes(1);
+    expect(readingMock.reading).toHaveBeenCalledTimes(2);
     expect(readingMock.reading).toHaveBeenCalledWith(row);
     expect(claimMock.begin).toHaveBeenCalledTimes(2);
     expect(claimMock.begin).toHaveBeenNthCalledWith(1, row);

@@ -4250,6 +4250,42 @@ export function tagMatchedChatTile(input: {
   );
 }
 
+/** Persist the local draft's owner on the exact tab instance that proved it. */
+export function recordLocalChatDraftOwner(input: {
+  readonly tabId: string;
+  readonly epicId: string;
+  readonly instanceId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string;
+}): void {
+  const { tabId, epicId, instanceId, chatId, hostId, ownerUserId } = input;
+  setGuardedCanvasState(
+    (state) =>
+      state.tabsById[tabId]?.epicId !== epicId
+        ? state
+        : updateTabCanvas(state, tabId, (canvas) => {
+            const tile = canvas.tilesByInstanceId[instanceId];
+            if (
+              tile?.type !== "chat" ||
+              tile.id !== chatId ||
+              tile.hostId !== hostId ||
+              tile.localDraftOwnerUserId === ownerUserId
+            )
+              return canvas;
+            return {
+              ...canvas,
+              tilesByInstanceId: {
+                ...canvas.tilesByInstanceId,
+                [instanceId]: { ...tile, localDraftOwnerUserId: ownerUserId },
+              },
+            };
+          }),
+    undefined,
+    undefined,
+  );
+}
+
 /**
  * Puts every accepted canvas write, from any ingress (an action, a desktop
  * snapshot, a hydration, a tab's epic identity), to `rule` before it is

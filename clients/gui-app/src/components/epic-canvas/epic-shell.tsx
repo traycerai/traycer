@@ -8,7 +8,7 @@
  */
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
@@ -21,6 +21,15 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  RestoredChatComposerFallbackSlot,
+  RestoredChatComposerOwner,
+} from "@/components/chat/composer/restored-chat-composer";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -71,19 +80,32 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const waitingForSuccessor =
-    sessionReady &&
-    presentation?.kind === "failed" &&
-    presentation.successorPending === true;
-  const failure =
-    presentation?.kind === "failed" && !waitingForSuccessor
-      ? presentation
-      : null;
+  const { failure, successor, readOnly } = epicShellPresentation(
+    sessionReady,
+    presentation,
+  );
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
+  const snapshotLoaded = useMaybeEpicStore(
+    (state) => state.snapshotLoaded,
+    false,
+  );
+  const snapshotFailed = useMaybeEpicStore(
+    (state) => state.snapshotFetchError !== null,
+    false,
+  );
+  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
+    selectHasActiveInitialChatHandoffForEpic(state, epicId),
+  );
+  const pendingEditorVisible = active && !snapshotFailed && failure === null;
+  const ownedDraft = useOwnedRestoredDraft(
+    epicId,
+    tabId,
+    pendingEditorVisible && !snapshotLoaded,
+  );
 
-  return (
+  const surface = (
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
       data-testid="epic-shell"
@@ -92,6 +114,14 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
+      {!snapshotFailed && !hasActiveHandoff && failure === null ? (
+        <ChatStreamPrewarm
+          epicId={epicId}
+          tabId={tabId}
+          snapshotLoaded={snapshotLoaded}
+          taskOpening={!sessionReady}
+        />
+      ) : null}
       <EpicSessionGate
         fallback={
           failure === null ? (
@@ -127,44 +157,107 @@ export function EpicShell(props: EpicShellProps) {
             epicId={epicId}
             tabId={tabId}
             active={active}
-            readOnly={
-              presentation?.kind === "establishing" ||
-              presentation?.kind === "failed"
-            }
+            readOnly={readOnly}
             blockAll={failure !== null}
           />
-          {waitingForSuccessor && presentation.targetHostId === POOL_HOST_ID ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
-              <span role="status" className="text-ui-sm">
-                {presentation.retryAtCapacity
-                  ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
-                  : `Still connecting to ${POOL_HOST_LABEL}…`}
-              </span>
-              <RepointActions presentation={presentation} />
-            </div>
-          ) : null}
-          {failure === null ? null : (
-            /*
-             * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
-             * carries positioned elements up to `z-40` and `tile-canvas.tsx`
-             * establishes no `isolate` boundary between them and this shell,
-             * so they share a stacking context with this overlay and anything
-             * at or below `z-40` would otherwise paint OVER the failure card.
-             *
-             * No test on this branch can see that: jsdom has no layout or
-             * paint engine, so a card rendered completely behind a tile
-             * satisfies every assertion in the suite below. Recorded here
-             * because the arms are green either way, and raise this if the
-             * canvas ever grows a higher layer.
-             */
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/70 p-6">
-              <EpicRepointFailureCard presentation={failure} />
-            </div>
-          )}
+          <EpicRepointOverlays successor={successor} failure={failure} />
         </>
       </EpicSessionGate>
+      <RestoredChatComposerFallbackSlot />
     </div>
   );
+  return (
+    <EpicRestoredComposer binding={ownedDraft} visible={pendingEditorVisible}>
+      {surface}
+    </EpicRestoredComposer>
+  );
+}
+
+function epicShellPresentation(
+  sessionReady: boolean,
+  presentation: EpicSessionPresentation | null,
+) {
+  const failed = presentation?.kind === "failed" ? presentation : null;
+  const waitsForSuccessor = sessionReady && failed?.successorPending === true;
+  return {
+    failure: waitsForSuccessor ? null : failed,
+    successor: waitsForSuccessor ? failed : null,
+    readOnly: failed !== null || presentation?.kind === "establishing",
+  };
+}
+
+function EpicRestoredComposer(props: {
+  readonly binding: BoundRestoredChatDraft | null;
+  readonly visible: boolean;
+  readonly children: ReactNode;
+}) {
+  const { binding, children, visible } = props;
+  if (binding === null || !binding.canRetain()) return children;
+  const showPending = visible && binding.mayEdit();
+  return (
+    <RestoredChatComposerOwner binding={binding} showPending={showPending}>
+      {children}
+    </RestoredChatComposerOwner>
+  );
+}
+
+function EpicRepointOverlays(props: {
+  readonly successor: Extract<
+    EpicSessionPresentation,
+    { kind: "failed" }
+  > | null;
+  readonly failure: Extract<EpicSessionPresentation, { kind: "failed" }> | null;
+}) {
+  const { failure, successor } = props;
+  if (failure !== null) {
+    return (
+      /*
+       * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
+       * carries positioned elements up to `z-40` and `tile-canvas.tsx`
+       * establishes no `isolate` boundary between them and this shell,
+       * so they share a stacking context with this overlay and anything
+       * at or below `z-40` would otherwise paint OVER the failure card.
+       *
+       * No test on this branch can see that: jsdom has no layout or
+       * paint engine, so a card rendered completely behind a tile
+       * satisfies every assertion in the suite below. Recorded here
+       * because the arms are green either way, and raise this if the
+       * canvas ever grows a higher layer.
+       */
+      <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/70 p-6">
+        <EpicRepointFailureCard presentation={failure} />
+      </div>
+    );
+  }
+  if (successor?.targetHostId !== POOL_HOST_ID) return null;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
+      <span role="status" className="text-ui-sm">
+        {successor.retryAtCapacity
+          ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
+          : `Still connecting to ${POOL_HOST_LABEL}…`}
+      </span>
+      <RepointActions presentation={successor} />
+    </div>
+  );
+}
+
+function useOwnedRestoredDraft(
+  epicId: string,
+  tabId: string,
+  pending: boolean,
+): BoundRestoredChatDraft | null {
+  const restored = use(SelectedRestoredChatDraftContext);
+  const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
+  if (
+    owned === null &&
+    pending &&
+    restored?.tile.epicId === epicId &&
+    restored.tile.viewTabId === tabId
+  ) {
+    setOwned(restored);
+  }
+  return owned;
 }
 
 function EpicShellSessionBody(
@@ -178,9 +271,6 @@ function EpicShellSessionBody(
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
   useCloseRealTabsWhenNotEditable(props.epicId);
-  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
-  );
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -198,13 +288,6 @@ function EpicShellSessionBody(
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
-      {snapshotFetchError === null && !hasActiveHandoff ? (
-        <ChatStreamPrewarm
-          epicId={props.epicId}
-          tabId={props.tabId}
-          snapshotLoaded={snapshotLoaded}
-        />
-      ) : null}
       <CanvasColumn
         top={<ChatMigrationRow />}
         canvas={

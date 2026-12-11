@@ -48,6 +48,11 @@ import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-ad
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { RestoredChatComposerSnapshot } from "@/components/chat/composer/restored-chat-composer";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -470,6 +475,7 @@ import {
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { autoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import {
+  recordLocalChatDraftOwner,
   tagMatchedChatTile,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
@@ -500,6 +506,7 @@ import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatLowerInteractionSurfaces,
+  type ChatLowerRuntimeState,
 } from "./chat-tile-lower-surfaces";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { FallbackRetryRow } from "@/components/chat/fallback/fallback-retry-row";
@@ -2638,10 +2645,44 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     }),
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
+  const confirmsRestoredDraft = useRecordLocalDraftOwner(
+    startupTile,
+    hostId,
+    view.handle,
+    props.isActive,
+  );
+  const restoredDraft = use(SelectedRestoredChatDraftContext);
+  const composerRuntime = useMemo(
+    () =>
+      composerRuntimeForTile({
+        draft: restoredDraft,
+        tile: startupTile,
+        hostId,
+        active: props.isActive,
+        runtime: view.lower.runtime,
+        confirmsRestoredDraft,
+        fatalClose: view.fatalClose,
+        isCopy: view.lower.access.isCopy,
+      }),
+    [
+      restoredDraft,
+      startupTile,
+      hostId,
+      props.isActive,
+      view.lower.runtime,
+      confirmsRestoredDraft,
+      view.fatalClose,
+      view.lower.access.isCopy,
+    ],
+  );
 
   return (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
+        <RestoredChatComposerSnapshot
+          tile={startupTile}
+          loaded={composerWaitSettled(view.snapshotLoaded, view.fatalClose)}
+        />
         <ChatScrollToBlockContext.Provider value={scrollToBlock}>
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
@@ -2767,7 +2808,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                    * their opaque backplates (including the bottom seam seal), so
                    * transcript content cannot show through the actual chrome.
                    */}
-                  {view.snapshotLoaded ? (
+                  {showChatComposer(composerRuntime) ? (
                     <div
                       ref={setLowerSurfacesElement}
                       className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
@@ -2804,7 +2845,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                     viewTabId={view.viewTabId}
                                     chatId={view.node.id}
                                     hostId={hostId}
-                                    runtime={view.lower.runtime}
+                                    runtime={composerRuntime}
                                     access={view.lower.access}
                                     turn={view.lower.turn}
                                     interview={view.lower.interview}
@@ -2889,6 +2930,86 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       </ChatDiffTargetContext.Provider>
     </ChatAttachmentScopeContext.Provider>
   );
+}
+
+function composerRuntimeForTile(input: {
+  readonly draft: BoundRestoredChatDraft | null;
+  readonly tile: StartupChatTile;
+  readonly hostId: string;
+  readonly active: boolean;
+  readonly runtime: ChatLowerRuntimeState;
+  readonly confirmsRestoredDraft: boolean;
+  readonly fatalClose: FatalErrorDetails | null;
+  readonly isCopy: boolean;
+}): ChatLowerRuntimeState {
+  const {
+    draft,
+    tile,
+    hostId,
+    active,
+    runtime,
+    confirmsRestoredDraft,
+    fatalClose,
+    isCopy,
+  } = input;
+  if (confirmsRestoredDraft && !isCopy) {
+    return { ...runtime, confirmsRestoredDraft: true };
+  }
+  return !runtime.snapshotLoaded &&
+    active &&
+    fatalClose === null &&
+    !isCopy &&
+    draft?.hostId === hostId &&
+    draft.tile.epicId === tile.epicId &&
+    draft.tile.chatId === tile.chatId &&
+    draft.tile.viewTabId === tile.viewTabId &&
+    draft.tile.tileInstanceId === tile.tileInstanceId
+    ? { ...runtime, restoredDraft: draft }
+    : runtime;
+}
+
+function showChatComposer(runtime: ChatLowerRuntimeState): boolean {
+  return runtime.snapshotLoaded || Boolean(runtime.restoredDraft);
+}
+
+function composerWaitSettled(loaded: boolean, failure: unknown): boolean {
+  return loaded || failure !== null;
+}
+
+function useRecordLocalDraftOwner(
+  tile: StartupChatTile,
+  hostId: string,
+  handle: ChatSessionStoreHandle,
+  active: boolean,
+): boolean {
+  const host = useHostDirectoryEntry(active ? hostId : null);
+  const ownerUserId = useStore(handle.store, (state) =>
+    state.connectionStatus === "open" &&
+    state.transcriptBaselineEpoch === state.connectionEpoch &&
+    state.snapshotLoaded &&
+    state.fatalClose === null &&
+    state.access?.role === "owner"
+      ? state.access.ownerUserId
+      : null,
+  );
+  const proof =
+    active &&
+    host?.kind === "local" &&
+    handle.servingHostId === hostId &&
+    ownerUserId !== null &&
+    handle.userId === ownerUserId;
+  useEffect(() => {
+    if (!proof || useAuthStore.getState().profile?.userId !== ownerUserId)
+      return;
+    recordLocalChatDraftOwner({
+      ...tile,
+      tabId: tile.viewTabId,
+      instanceId: tile.tileInstanceId,
+      hostId,
+      ownerUserId,
+    });
+  }, [hostId, ownerUserId, proof, tile]);
+  return proof;
 }
 
 // Aggregates the full chat-tile view model (session handle, ui reducer, derived

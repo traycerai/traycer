@@ -22,6 +22,7 @@ import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
+  resumeComposerDraftMirror,
   unbindComposerDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
@@ -37,6 +38,8 @@ interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
   readonly address: ChatDraftAddress;
   readonly hostId: string;
+  readonly awaitingRestoredChat?: boolean;
+  readonly canConfirmRestoredDraft?: boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
@@ -55,9 +58,7 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const setSnapshotInStore = useComposerDraftStore(
-    (state) => state.setSnapshot,
-  );
+  const { awaitingRestoredChat, hostId } = args;
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
@@ -97,9 +98,14 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      setSnapshotInStore(args.address, content, selection);
+      const drafts = useComposerDraftStore.getState();
+      if (awaitingRestoredChat === true) {
+        drafts.setRestoredSnapshot(args.address, hostId, content, selection);
+      } else {
+        drafts.setSnapshot(args.address, content, selection);
+      }
     },
-    [args.address, setSnapshotInStore],
+    [args.address, awaitingRestoredChat, hostId],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -169,11 +175,16 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
 
   useEffect(() => {
-    bindComposerDraftHost(args.address, args.hostId);
+    if (awaitingRestoredChat === true) return;
+    bindComposerDraftHost(address, hostId);
     return () => {
-      unbindComposerDraftHost(args.address, args.hostId);
+      unbindComposerDraftHost(address, hostId);
     };
-  }, [args.address, args.hostId]);
+  }, [address, awaitingRestoredChat, hostId]);
+  useEffect(() => {
+    if (awaitingRestoredChat !== true && args.canConfirmRestoredDraft === true)
+      resumeComposerDraftMirror(address, hostId);
+  }, [address, args.canConfirmRestoredDraft, awaitingRestoredChat, hostId]);
 
   // Kept out of the bind effect above for two reasons: a title arriving late
   // would tear down and re-register the host binding, and the setter is a

@@ -129,6 +129,7 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { ChatComposerEditorSlot } from "./chat-composer-editor-slot";
@@ -193,7 +194,7 @@ const SETTINGS_RESTART_REASONS = ["settings"] as const;
 // handlers imports them from one place.
 export type { ChatComposerSideChatInput };
 
-interface ChatComposerProps {
+export interface ChatComposerProps {
   readonly taskId: string;
   /**
    * When true, this composer is the tile currently active inside
@@ -225,6 +226,8 @@ interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  readonly restoredDraft?: RestoredChatDraft | undefined;
+  readonly confirmsRestoredDraft?: boolean | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -646,6 +649,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isActive,
     sendDisabled,
     sendDisabledHint,
+    restoredDraft,
     mentionRoots,
     runWorkingDirectory,
     fallbackToGlobalMentionRoots,
@@ -700,6 +704,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
+      const maySettle =
+        restoredDraft?.maySettleAttachment ?? restoredDraft?.mayEdit;
+      if (maySettle?.() === false) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -707,7 +714,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         .getState()
         .setSnapshot(draftAddress, next, draft.selection);
     },
-    [draftAddress],
+    [draftAddress, restoredDraft],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -798,6 +805,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
   const chatTitle = useMaybeEpicStore(selectChatTitle, null);
   const epicTitle = useRegisteredEpicTitle(currentEpicId);
+  const restoredDraftHeld = useComposerDraftStore(
+    (state) =>
+      selectComposerDraft(state.drafts, draftAddress)
+        ?.awaitingHostConfirmation === true,
+  );
 
   const {
     initialContent,
@@ -812,6 +824,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   } = useChatComposerDraft({
     address: draftAddress,
     hostId: tabHostId,
+    awaitingRestoredChat: restoredDraft !== undefined,
+    canConfirmRestoredDraft:
+      props.confirmsRestoredDraft === true &&
+      onSubmitMessage !== null &&
+      sendDisabled !== true,
     editorRef,
     editorReadyTick,
     chatTitle,
@@ -826,12 +843,13 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () => ({
       take: () => {
         if (startupTile === null) return null;
+        if (restoredDraft?.mayEdit() === false) return null;
         const text = takeStartupKeys(startupTile, signedInUserId);
         if (text !== null) applyPendingDraft();
         return text;
       },
     }),
-    [applyPendingDraft, signedInUserId, startupTile],
+    [applyPendingDraft, restoredDraft, signedInUserId, startupTile],
   );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
@@ -868,6 +886,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
       if (!focused || resting || prestartSupport !== true) return;
+      if (restoredDraft !== undefined) return;
       if (
         readStagedWorktreeIntent({
           surface: "owner",
@@ -896,6 +915,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     [
       focused,
       resting,
+      restoredDraft,
       currentEpicId,
       prestartSupport,
       tabHostId,
@@ -978,7 +998,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
     defaultAccountReady,
-    sendDisabled,
+    sendDisabled: restoredDraftHeld || sendDisabled,
     sendDisabledHint,
   });
   const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
@@ -1130,12 +1150,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
-  const handleAuthoredDocumentChange = useCallback(
-    () => recordComposerAuthoredEdit(draftAddress),
-    [draftAddress],
-  );
+  const handleAuthoredDocumentChange = useCallback(() => {
+    if (restoredDraft?.mayEdit() === false) return;
+    recordComposerAuthoredEdit(draftAddress);
+  }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
+      if (restoredDraft?.mayEdit() === false) return;
+      if (restoredDraft !== undefined) deferredPrestartChatId.current = taskId;
       authority.noteEdit();
       handleDocumentChange(content, selection);
       // The document is the queue, and mount-time re-entry cannot see a node
@@ -1145,7 +1167,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
       // started is never looked at again this mount - so this costs one scan.
       noteContentImages(content);
     },
-    [authority, handleDocumentChange, noteContentImages],
+    [authority, handleDocumentChange, restoredDraft, noteContentImages, taskId],
+  );
+  const saveEditorSelection = useCallback(
+    (selection: { from: number; to: number }, documentChanged: boolean) => {
+      if (restoredDraft?.mayEdit() === false) return;
+      handleSelectionChange(selection, documentChanged);
+    },
+    [handleSelectionChange, restoredDraft],
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
@@ -1423,7 +1452,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onDocumentChange={handleDocumentChangeNotingEdit}
                         onAuthoredDocumentChange={handleAuthoredDocumentChange}
                         onUserInput={handleUserInput}
-                        onSelectionChange={handleSelectionChange}
+                        onSelectionChange={saveEditorSelection}
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
                         introPlaceholder={introPlaceholder}

@@ -5,12 +5,13 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
 import { subscribeChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   isOwnerlessReferenceTile,
   useAdmittedChatOpenMember,
 } from "@/lib/chats/chat-open-expectations";
 import { useEpicParked } from "@/lib/epics/epic-parking";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatPrewarmSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -24,6 +25,7 @@ export function ChatStreamPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly snapshotLoaded: boolean;
+  readonly taskOpening?: boolean;
 }) {
   // A task already hydrated before this shell mounted has no relay wait to
   // overlap. Keep this decision for the mount so a real prewarm survives the
@@ -43,6 +45,7 @@ function ActiveChatStreamPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly snapshotLoaded: boolean;
+  readonly taskOpening?: boolean;
 }) {
   const visible = usePaneVisible();
   const parked = useEpicParked(props.epicId);
@@ -54,8 +57,13 @@ function ActiveChatStreamPrewarm(props: {
   const selfDeletedIds = useEpicCanvasStore((s) => s.selfDeletedArtifactIds);
   const refs = useMemo(
     () =>
-      selectChatPrewarmRefs(canvas, mobile, pendingCreateIds, selfDeletedIds),
-    [canvas, mobile, pendingCreateIds, selfDeletedIds],
+      selectChatPrewarmRefs(
+        canvas,
+        mobile || props.taskOpening === true,
+        pendingCreateIds,
+        selfDeletedIds,
+      ),
+    [canvas, mobile, props.taskOpening, pendingCreateIds, selfDeletedIds],
   );
   // A tab can become hidden while its state frame is in flight. Keep leases
   // that already started while visible through that brief handoff; releasing
@@ -110,6 +118,7 @@ function ActiveChatStreamPrewarm(props: {
       hostId={ref.hostId}
       instanceId={ref.instanceId}
       snapshotLoaded={props.snapshotLoaded}
+      taskOpening={props.taskOpening === true}
     />
   ));
 }
@@ -120,6 +129,7 @@ function ChatStreamPrewarmLease(props: {
   readonly hostId: string;
   readonly instanceId: string;
   readonly snapshotLoaded: boolean;
+  readonly taskOpening: boolean;
 }) {
   const [startedBeforeSnapshot] = useState(() => !props.snapshotLoaded);
   const [handedOff, setHandedOff] = useState(false);
@@ -149,17 +159,22 @@ function ChatStreamPrewarmLease(props: {
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
   const member = useAdmittedChatOpenMember(props, props.instanceId);
+  const earlyHost = useHostDirectoryEntry(
+    props.taskOpening ? props.hostId : null,
+  );
   // A chat set aside reads nothing, prewarm included.
   const setAside = useSetAsideChat(props.chatId, props.hostId);
   // The real tile selects the owner-qualified pool binding from placement on,
   // confirmed or not. The speculative shared lease has no owner and must not
   // open first, hydrate or fill its resume cache.
-  useChatSessionHandle(
+  useChatPrewarmSessionHandle(
+    props.epicId,
     props.chatId,
     props.hostId,
     startedBeforeSnapshot &&
       !handedOff &&
       !setAside &&
+      (!props.taskOpening || earlyHost?.kind === "local") &&
       member === null &&
       !isOwnerlessReferenceTile(props.instanceId),
   );
