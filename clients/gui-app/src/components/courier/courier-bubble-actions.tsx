@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
+import {
+  MessageSquarePlus,
+  MessagesSquare,
+  MoreHorizontal,
+  Reply,
+} from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { Button } from "@/components/ui/button";
@@ -233,7 +238,13 @@ export function CourierBubbleActions(props: {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
         >
-          <MessagesSquare className="size-3.5" aria-hidden />
+          {/* Touch shows no tooltip, so the icon alone tells opening the
+              thread (its own mark) from starting one. */}
+          {hasThread ? (
+            <MessagesSquare className="size-3.5" aria-hidden />
+          ) : (
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          )}
         </BubbleActionButton>
       ) : null}
       {props.more.kind === "none" ? null : (
