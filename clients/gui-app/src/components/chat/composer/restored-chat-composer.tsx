@@ -1,10 +1,10 @@
 import {
-  createContext,
   use,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ContextType,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -13,6 +13,11 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  ChatOpencodeLineContext,
+  ChatOpencodeLineHeldContext,
+} from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   TombstonedProfileContext,
   type TombstonedProfileResolver,
@@ -50,6 +55,10 @@ import {
   type ComposerDropScopeBinding,
 } from "./composer-drop-scope";
 import { ComposerStartupTileContext } from "./composer-startup-text-context";
+import {
+  RestoredComposerContext,
+  type RestoredComposerOwner,
+} from "./restored-chat-composer-context";
 
 interface ComposerSlotContexts {
   readonly attachments: ChatAttachmentScopeValue | null;
@@ -60,6 +69,9 @@ interface ComposerSlotContexts {
   readonly focusSurface: string | null;
   readonly focusIntent: PaneActivationFocusIntent;
   readonly focusProbe: () => boolean;
+  readonly queuedMessageStages: ContextType<typeof QueuedMessageStagesContext>;
+  readonly opencodeLine: ContextType<typeof ChatOpencodeLineContext>;
+  readonly opencodeLineHeld: ContextType<typeof ChatOpencodeLineHeldContext>;
   readonly paneActivity: PaneSurfaceActivity;
   readonly panePortal: HTMLElement | null;
   readonly tabSelected: boolean;
@@ -78,6 +90,9 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     focusSurface: use(ComposerFocusSurfaceContext),
     focusIntent: use(PaneActivationFocusIntentContext),
     focusProbe: use(PaneFocusProbeContext),
+    queuedMessageStages: use(QueuedMessageStagesContext),
+    opencodeLine: use(ChatOpencodeLineContext),
+    opencodeLineHeld: use(ChatOpencodeLineHeldContext),
     paneActivity: use(PaneSurfaceActivityContext),
     panePortal: use(PanePortalContainerContext),
     tabSelected: use(TabBodySelectedContext),
@@ -87,22 +102,11 @@ function useComposerSlotContexts(): ComposerSlotContexts {
   };
 }
 
-interface LiveSlot {
+export interface LiveRestoredComposerSlot {
   readonly input: ChatComposerProps;
   readonly contexts: ComposerSlotContexts;
 }
 
-interface RestoredComposerOwner {
-  readonly binding: BoundRestoredChatDraft;
-  readonly place: (slot: HTMLElement) => () => void;
-  readonly setFallback: (slot: HTMLDivElement | null) => void;
-  readonly update: (slot: LiveSlot) => void;
-  readonly settled: () => void;
-}
-
-const RestoredComposerContext = createContext<RestoredComposerOwner | null>(
-  null,
-);
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
 
@@ -189,7 +193,7 @@ export function RestoredChatComposerOwner(props: {
 }): ReactNode {
   const { binding, showPending } = props;
   const [placement] = useState(createComposerPlacement);
-  const [live, setLive] = useState<LiveSlot | null>(null);
+  const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
   const [snapshotSettled, setSnapshotSettled] = useState(false);
   const [startedPending] = useState(showPending);
   useLayoutEffect(() => {
@@ -212,8 +216,18 @@ export function RestoredChatComposerOwner(props: {
     [binding, placement],
   );
   const input =
-    live?.input ??
-    (showPending && !snapshotSettled ? pendingComposerInput(binding) : null);
+    live === null
+      ? showPending && !snapshotSettled
+        ? pendingComposerInput(binding)
+        : null
+      : startedPending
+        ? {
+            ...live.input,
+            restoredDraft: binding,
+            sendDisabled: true,
+            onSubmitMessage: null,
+          }
+        : live.input;
   const contexts = live?.contexts ?? inherited;
   return (
     <RestoredComposerContext value={owner}>
@@ -268,7 +282,23 @@ export function RestoredChatComposerOwner(props: {
                                           <PanePortalContainerContext
                                             value={contexts.panePortal}
                                           >
-                                            <ChatComposer {...input} />
+                                            <QueuedMessageStagesContext
+                                              value={
+                                                contexts.queuedMessageStages
+                                              }
+                                            >
+                                              <ChatOpencodeLineContext
+                                                value={contexts.opencodeLine}
+                                              >
+                                                <ChatOpencodeLineHeldContext
+                                                  value={
+                                                    contexts.opencodeLineHeld
+                                                  }
+                                                >
+                                                  <ChatComposer {...input} />
+                                                </ChatOpencodeLineHeldContext>
+                                              </ChatOpencodeLineContext>
+                                            </QueuedMessageStagesContext>
                                           </PanePortalContainerContext>
                                         </EpicSessionContext>
                                       </TombstonedProfileContext>

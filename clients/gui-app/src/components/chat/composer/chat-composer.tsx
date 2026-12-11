@@ -227,7 +227,6 @@ export interface ChatComposerProps {
    */
   readonly sendDisabledHint: string | null | undefined;
   readonly restoredDraft?: RestoredChatDraft | undefined;
-  readonly confirmsRestoredDraft?: boolean | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -704,9 +703,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      const maySettle =
-        restoredDraft?.maySettleAttachment ?? restoredDraft?.mayEdit;
-      if (maySettle?.() === false) return;
+      // The editor's own attachment settlement keeps a pending insertion in
+      // that editor. Its normal unmounted fallback would write a shared row.
+      if (restoredDraft !== undefined) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -805,12 +804,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
   const chatTitle = useMaybeEpicStore(selectChatTitle, null);
   const epicTitle = useRegisteredEpicTitle(currentEpicId);
-  const restoredDraftHeld = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, draftAddress)
-        ?.awaitingHostConfirmation === true,
-  );
-
   const {
     initialContent,
     initialSelection,
@@ -825,10 +818,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     hostId: tabHostId,
     awaitingRestoredChat: restoredDraft !== undefined,
-    canConfirmRestoredDraft:
-      props.confirmsRestoredDraft === true &&
-      onSubmitMessage !== null &&
-      sendDisabled !== true,
     editorRef,
     editorReadyTick,
     chatTitle,
@@ -998,7 +987,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
     defaultAccountReady,
-    sendDisabled: restoredDraftHeld || sendDisabled,
+    sendDisabled,
     sendDisabledHint,
   });
   const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
@@ -1151,15 +1140,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
   const handleAuthoredDocumentChange = useCallback(() => {
-    if (restoredDraft?.mayEdit() === false) return;
+    if (restoredDraft !== undefined) return;
     recordComposerAuthoredEdit(draftAddress);
   }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (restoredDraft?.mayEdit() === false) return;
-      if (restoredDraft !== undefined) deferredPrestartChatId.current = taskId;
-      authority.noteEdit();
-      handleDocumentChange(content, selection);
+      if (restoredDraft !== undefined) {
+        deferredPrestartChatId.current = taskId;
+      } else {
+        authority.noteEdit();
+        handleDocumentChange(content, selection);
+      }
       // The document is the queue, and mount-time re-entry cannot see a node
       // that did not exist at mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters

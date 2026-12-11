@@ -27,7 +27,6 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 
 export interface RestoredChatDraft {
   readonly mayEdit: () => boolean;
-  readonly maySettleAttachment?: () => boolean;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {
@@ -126,7 +125,6 @@ export function useRestoredChatDraft(
       tile: restored.tile,
       hostId: restored.localHostId,
       canRetain,
-      maySettleAttachment: canRetain,
       mayEdit: () => {
         if (!canRetain()) return false;
         const focus = focusedChatTile();

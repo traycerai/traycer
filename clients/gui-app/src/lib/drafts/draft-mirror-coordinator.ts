@@ -107,7 +107,6 @@ import {
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
   composerSubmittedDraftDeleteIsPending,
-  confirmRestoredComposerDraft,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
   pendingSubmittedDraftDelete,
@@ -633,14 +632,6 @@ export function unbindComposerDraftHost(
   if (composerHostByDraftKey.get(key) === hostId) {
     composerHostByDraftKey.delete(key);
   }
-}
-
-export function resumeComposerDraftMirror(
-  address: ChatDraftAddress,
-  hostId: string,
-): void {
-  const draftId = confirmRestoredComposerDraft(address, hostId);
-  if (draftId !== null) routeLocalEdit(draftId);
 }
 
 export function bindInterviewDraftHost(
@@ -1749,11 +1740,7 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
   const composerAddress = findComposerDraftAddressByDraftId(draftId);
   if (composerAddress !== null) {
     const draft = readComposerDraftSnapshot(composerAddress);
-    if (
-      draft.awaitingHostConfirmation === true ||
-      composerSubmittedDraftDeleteIsPending(draftId)
-    )
-      return null;
+    if (composerSubmittedDraftDeleteIsPending(draftId)) return null;
     const write = ordinaryComposerDraftWrite(
       chatComposerWrite(composerAddress, draftId, draft),
       draft.browserAnnotations,
@@ -1797,8 +1784,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
     if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
-    if (draft.draftId === null || composerDraftRowIsForeign(draft, hostId))
-      continue;
+    if (draft.draftId === null) continue;
     out.push({
       generation: draft.generation,
       write: chatComposerWrite(address, draft.draftId, draft),

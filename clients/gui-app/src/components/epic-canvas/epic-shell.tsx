@@ -40,6 +40,7 @@ import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { Button } from "@/components/ui/button";
 import {
   POOL_HOST_ID,
@@ -98,11 +99,15 @@ export function EpicShell(props: EpicShellProps) {
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, epicId),
   );
-  const pendingEditorVisible = active && !snapshotFailed && failure === null;
+  const desktopOwnershipClaimed =
+    presentation?.desktopOwnershipClaimed === true;
+  const pendingEditorVisible =
+    desktopOwnershipClaimed && active && !snapshotFailed && failure === null;
   const ownedDraft = useOwnedRestoredDraft(
     epicId,
     tabId,
     pendingEditorVisible && !snapshotLoaded,
+    desktopOwnershipClaimed,
   );
 
   const surface = (
@@ -246,6 +251,7 @@ function useOwnedRestoredDraft(
   epicId: string,
   tabId: string,
   pending: boolean,
+  desktopOwnershipClaimed: boolean,
 ): BoundRestoredChatDraft | null {
   const restored = use(SelectedRestoredChatDraftContext);
   const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
@@ -257,7 +263,20 @@ function useOwnedRestoredDraft(
   ) {
     setOwned(restored);
   }
-  return owned;
+  const boundOwner = useMemo(() => {
+    if (owned === null) return null;
+    const stillClaimed = () =>
+      getEpicSessionController().readTabSnapshot(epicId, tabId)
+        .desktopOwnershipClaimed;
+    return {
+      ...owned,
+      canRetain: () => stillClaimed() && owned.canRetain(),
+      mayEdit: () => stillClaimed() && owned.mayEdit(),
+    };
+  }, [epicId, owned, tabId]);
+  return desktopOwnershipClaimed && boundOwner?.canRetain() === true
+    ? boundOwner
+    : null;
 }
 
 function EpicShellSessionBody(

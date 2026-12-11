@@ -83,8 +83,6 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 export interface DraftState {
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
-  /** Local input held until an editable composer confirms this host. */
-  readonly awaitingHostConfirmation?: true | undefined;
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
     | undefined;
@@ -175,12 +173,6 @@ interface ComposerDraftStore {
    */
   readonly setSnapshot: (
     address: ChatDraftAddress,
-    content: JsonContent,
-    selection: DraftSelection | null,
-  ) => void;
-  readonly setRestoredSnapshot: (
-    address: ChatDraftAddress,
-    hostId: string,
     content: JsonContent,
     selection: DraftSelection | null,
   ) => void;
@@ -518,10 +510,17 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     (set, get) => ({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
-      setSnapshot: (address, content, selection) =>
-        writeComposerSnapshot(address, content, selection, null),
-      setRestoredSnapshot: (address, hostId, content, selection) =>
-        writeComposerSnapshot(address, content, selection, hostId),
+      setSnapshot: (address, content, selection) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const draftId = touchLocalComposerDraft(key, {
+          content,
+          selection,
+          bumpRevision: true,
+          bumpResetEpoch: false,
+        });
+        notifyDraftLocalEdit(draftId);
+      },
       setSelection: (address, selection, tabHostId) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
@@ -652,9 +651,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // sweep skips a row with no id and the edit listener routes by id, so
         // a detach that left `draftId` null would keep the content local
         // until the user typed again.
-        const previous = ensureDraft(get().drafts, key);
-        if (previous.awaitingHostConfirmation === true) return;
-        const previousId = previous.draftId;
+        const previousId = ensureDraft(get().drafts, key).draftId;
         if (previousId === null) return;
         const draftId = mintDraftId();
         set((state) => {
@@ -1062,8 +1059,6 @@ function parsePersistedComposerDrafts(
       draftId,
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
-      awaitingHostConfirmation:
-        value.awaitingHostConfirmation === true ? true : undefined,
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
@@ -1223,43 +1218,6 @@ export function restoreComposerDraftIdentity(
   notifyDraftLocalEdit(original.draftId);
 }
 
-function writeComposerSnapshot(
-  address: ChatDraftAddress,
-  content: JsonContent,
-  selection: DraftSelection | null,
-  ownerHostId: string | null,
-): void {
-  const key = writableChatDraftKey(address);
-  if (key === null) return;
-  const draftId = touchLocalComposerDraft(key, {
-    content,
-    selection,
-    bumpRevision: true,
-    bumpResetEpoch: false,
-    ownerHostId,
-  });
-  if (ownerHostId === null) notifyDraftLocalEdit(draftId);
-}
-
-export function confirmRestoredComposerDraft(
-  address: ChatDraftAddress,
-  hostId: string,
-): string | null {
-  const key = writableChatDraftKey(address);
-  if (key === null) return null;
-  const store = useComposerDraftStore.getState();
-  const draft = store.drafts[key];
-  if (draft?.awaitingHostConfirmation !== true || draft.ownerHostId !== hostId)
-    return null;
-  useComposerDraftStore.setState({
-    drafts: withRowAt(store.drafts, key, {
-      ...draft,
-      awaitingHostConfirmation: undefined,
-    }),
-  });
-  return draft.draftId;
-}
-
 function touchLocalComposerDraft(
   key: string,
   patch: {
@@ -1267,11 +1225,9 @@ function touchLocalComposerDraft(
     readonly selection: DraftSelection | null;
     readonly bumpRevision: boolean;
     readonly bumpResetEpoch: boolean;
-    readonly ownerHostId?: string | null;
   },
 ): string {
   let draftId = "";
-  const ownerHostId = patch.ownerHostId ?? null;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, key);
     draftId = current.draftId ?? mintSendableComposerDraftId();
@@ -1283,9 +1239,6 @@ function touchLocalComposerDraft(
           content: patch.content,
           selection: patch.selection,
           draftId,
-          ownerHostId: ownerHostId ?? current.ownerHostId,
-          awaitingHostConfirmation:
-            ownerHostId === null ? current.awaitingHostConfirmation : true,
           lastTouchedAt: Date.now(),
           generation: current.generation + 1,
           revision: patch.bumpRevision
@@ -1646,7 +1599,6 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
   const drafts = useComposerDraftStore.getState().drafts;
   for (const [key, draft] of Object.entries(drafts)) {
     if (draft === undefined) continue;
-    if (draft.awaitingHostConfirmation === true) continue;
     const address = chatDraftAddressFromKey(key);
     if (address === null) continue;
     if (draft.generation <= draft.syncedGeneration) continue;

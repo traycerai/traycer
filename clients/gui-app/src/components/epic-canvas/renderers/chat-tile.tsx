@@ -49,10 +49,8 @@ import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { RestoredChatComposerSnapshot } from "@/components/chat/composer/restored-chat-composer";
-import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
+import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -925,6 +923,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
+        <RestoredChatComposerTerminal {...props} />
         <ChatTileSetAside
           chatId={props.node.id}
           testId={`chat-tile-set-aside-${props.node.id}`}
@@ -939,6 +938,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
+        <RestoredChatComposerTerminal {...props} />
         <ChatTilePendingMove
           testId={`chat-tile-pending-move-${props.node.id}`}
         />
@@ -946,6 +946,21 @@ function ChatTileForChat(props: ChatTileProps) {
     );
   }
   return <LiveChatTile {...props} />;
+}
+
+function RestoredChatComposerTerminal(props: ChatTileProps): ReactNode {
+  const epicId = useOpenEpicId();
+  return (
+    <RestoredChatComposerSnapshot
+      loaded
+      tile={{
+        epicId,
+        chatId: props.node.id,
+        viewTabId: props.viewTabId,
+        tileInstanceId: props.node.instanceId,
+      }}
+    />
+  );
 }
 
 /**
@@ -1238,12 +1253,15 @@ function LiveChatTile(props: ChatTileProps) {
       resolvedOwnerUserId: null,
     } as const;
     return (
-      <PublishedChatNotice
-        state={{ kind: "refused", read: { chat: null, outcome } }}
-        ownerLabel={hostLabel ?? ""}
-        chatKind={chatKind}
-        refusal={describeCloudChatRefusal(outcome, chatKind)}
-      />
+      <>
+        <RestoredChatComposerTerminal {...props} />
+        <PublishedChatNotice
+          state={{ kind: "refused", read: { chat: null, outcome } }}
+          ownerLabel={hostLabel ?? ""}
+          chatKind={chatKind}
+          refusal={describeCloudChatRefusal(outcome, chatKind)}
+        />
+      </>
     );
   }
 
@@ -2645,13 +2663,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     }),
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
-  const confirmsRestoredDraft = useRecordLocalDraftOwner(
-    startupTile,
-    hostId,
-    view.handle,
-    props.isActive,
-  );
-  const restoredDraft = use(SelectedRestoredChatDraftContext);
+  useRecordLocalDraftOwner(startupTile, hostId, view.handle, props.isActive);
+  const restoredDraft = use(RestoredComposerContext)?.binding ?? null;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
@@ -2660,7 +2673,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         hostId,
         active: props.isActive,
         runtime: view.lower.runtime,
-        confirmsRestoredDraft,
         fatalClose: view.fatalClose,
         isCopy: view.lower.access.isCopy,
       }),
@@ -2670,7 +2682,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       hostId,
       props.isActive,
       view.lower.runtime,
-      confirmsRestoredDraft,
       view.fatalClose,
       view.lower.access.isCopy,
     ],
@@ -2938,23 +2949,10 @@ function composerRuntimeForTile(input: {
   readonly hostId: string;
   readonly active: boolean;
   readonly runtime: ChatLowerRuntimeState;
-  readonly confirmsRestoredDraft: boolean;
   readonly fatalClose: FatalErrorDetails | null;
   readonly isCopy: boolean;
 }): ChatLowerRuntimeState {
-  const {
-    draft,
-    tile,
-    hostId,
-    active,
-    runtime,
-    confirmsRestoredDraft,
-    fatalClose,
-    isCopy,
-  } = input;
-  if (confirmsRestoredDraft && !isCopy) {
-    return { ...runtime, confirmsRestoredDraft: true };
-  }
+  const { draft, tile, hostId, active, runtime, fatalClose, isCopy } = input;
   return !runtime.snapshotLoaded &&
     active &&
     fatalClose === null &&
@@ -2981,7 +2979,7 @@ function useRecordLocalDraftOwner(
   hostId: string,
   handle: ChatSessionStoreHandle,
   active: boolean,
-): boolean {
+): void {
   const host = useHostDirectoryEntry(active ? hostId : null);
   const ownerUserId = useStore(handle.store, (state) =>
     state.connectionStatus === "open" &&
@@ -3009,7 +3007,6 @@ function useRecordLocalDraftOwner(
       ownerUserId,
     });
   }, [hostId, ownerUserId, proof, tile]);
-  return proof;
 }
 
 // Aggregates the full chat-tile view model (session handle, ui reducer, derived
