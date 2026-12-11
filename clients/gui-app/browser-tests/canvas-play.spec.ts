@@ -203,6 +203,114 @@ test.describe("fullscreen steps through the reading order", () => {
   });
 });
 
+/**
+ * Click a control in board A by the coordinates its scaled frame shows.
+ * Playwright's own click maps a control's frame-local box straight onto the
+ * page, but the fullscreen frame is scaled, so it lands on the wrong point;
+ * the scale is the frame's drawn width over the board's own viewport width.
+ */
+async function clickControlInScaledBoard(
+  page: Page,
+  testId: string,
+): Promise<void> {
+  const frame = page.locator('iframe[title="A"]');
+  const frameBox = await frame.boundingBox();
+  if (frameBox === null) throw new Error("board A has no box");
+  const control = await board(page, "A")
+    .locator(`[data-tid="${testId}"]`)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / control.viewportWidth;
+  await page.mouse.click(
+    frameBox.x + control.x * scale,
+    frameBox.y + control.y * scale,
+  );
+}
+
+test.describe("Escape and arrows around a board's own controls", () => {
+  async function playAFullscreen(page: Page): Promise<void> {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    await expect(canvasSurface(page)).toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  }
+
+  const field = (page: Page) => board(page, "A").locator('[data-tid="field"]');
+  const checkbox = (page: Page) =>
+    board(page, "A").locator('[data-tid="check"]');
+
+  test("an arrow in a text field moves its caret and leaves the board", async ({
+    page,
+  }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "field");
+    await page.keyboard.type("hello");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+
+    // Typing at the caret proves where it stopped, which a selection read
+    // would only restate.
+    await page.keyboard.type("X");
+    await expect(field(page)).toHaveValue("helXlo");
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+  });
+
+  // Escape out of a field must not throw the person out of fullscreen: the
+  // first press only releases the keyboard, so the next arrow steps and the
+  // next Escape leaves.
+  test("Escape in a text field releases it, then an arrow steps and Escape leaves", async ({
+    page,
+  }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "field");
+    await page.keyboard.type("hello");
+    await page.keyboard.press("Escape");
+
+    await expect(field(page)).not.toBeFocused();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    await expect(canvasSurface(page)).toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+
+    await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  });
+
+  test("Escape with no control focused leaves fullscreen", async ({ page }) => {
+    await playAFullscreen(page);
+    await clickWhenBoardOwnsPoint(page, "A");
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  });
+
+  test("a clicked checkbox does not hold the arrows", async ({ page }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "check");
+    await expect(checkbox(page)).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+});
+
 test.describe("per-board Play vs. editing", () => {
   test("Play from one board's button plays that board alone and keeps the editing chrome", async ({
     page,
