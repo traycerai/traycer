@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
@@ -5,12 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  HostRpcError,
-  mayHaveReachedHost,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   CreateEpicRequestV14,
@@ -18,7 +14,6 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -33,13 +28,26 @@ import {
 const bound = vi.hoisted(
   (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
 );
+const toastMocks = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+const pollMocks = vi.hoisted(() => ({ pollEpicExistence: vi.fn() }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => bound.binding,
 }));
 vi.mock("sonner", () => ({
-  toast: { error: () => undefined, success: () => undefined },
+  toast: { error: toastMocks.error, success: toastMocks.success },
 }));
+vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
+  return {
+    ...actual,
+    pollEpicExistence: (...args: Parameters<typeof actual.pollEpicExistence>) => {
+      pollMocks.pollEpicExistence();
+      return actual.pollEpicExistence(...args);
+    },
+  };
+});
 
 const HOST_ID = mockLocalHostEntry.hostId;
 const USER_ID = "user-a";
@@ -126,6 +134,9 @@ let signIn: RealSignInBinding | null = null;
 beforeEach(() => {
   installFreshIndexedDb();
   resetDraftBlobTransportForTests();
+  toastMocks.error.mockReset();
+  toastMocks.success.mockReset();
+  pollMocks.pollEpicExistence.mockReset();
 });
 
 afterEach(() => {
@@ -184,8 +195,8 @@ function createFixture(
   };
 }
 
-describe("an epic create whose sign-in ended after the host asked for the image bytes", () => {
-  it("re-uploads nothing, redispatches nothing, and fails as a send that may have reached the host", async () => {
+describe("an epic create whose sign-in ends before missing-byte redispatch", () => {
+  it("keeps the original refusal, with no upload, retry, notice or poll in account B", async () => {
     signIn = await createRealSignInBinding();
     const held = signIn;
     bound.binding = held.binding;
@@ -199,20 +210,17 @@ describe("an epic create whose sign-in ended after the host asked for the image 
       { wrapper: fixture.wrapper },
     );
 
-    const failure = await result.current
-      .mutateAsync(createVariables(hash))
-      .then(
-        () => null,
-        (error: unknown) => error,
-      );
+    const outcome = await result.current.mutateAsync({
+      request: createVariables(hash),
+      deadline: null,
+    });
 
-    expect(failure).toBeInstanceOf(HostRpcError);
-    if (!(failure instanceof HostRpcError)) return;
+    expect(outcome).toEqual(MISSING_BYTES);
     expect(fixture.calls("drafts.putBlob")).toBe(0);
     expect(fixture.calls("epic.create")).toBe(1);
-    expect(wasRequestNotSent(failure)).toBe(false);
-    expect(mayHaveReachedHost(failure)).toBe(true);
-    expect(hostWriteFailureOutcome(failure, HOST_ID)).toBe("unknown");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-b");
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
   });
 
   it("control: with the sign-in unchanged it re-uploads and redispatches", async () => {
@@ -233,7 +241,10 @@ describe("an epic create whose sign-in ended after the host asked for the image 
       { wrapper: fixture.wrapper },
     );
 
-    await result.current.mutateAsync(createVariables(hash));
+    await result.current.mutateAsync({
+      request: createVariables(hash),
+      deadline: null,
+    });
 
     expect(fixture.calls("drafts.putBlob")).toBe(1);
     expect(fixture.calls("epic.create")).toBe(2);
