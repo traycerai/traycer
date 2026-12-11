@@ -37,6 +37,7 @@ const contentionRead = vi.hoisted(() => ({
   linkError: null as Error | null,
   linkAttempts: 0,
   readError: null as Error | null,
+  persistentReadError: false,
   readAttempts: 0,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -50,7 +51,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         contentionRead.readAttempts += 1;
         if (contentionRead.readError !== null) {
           const error = contentionRead.readError;
-          contentionRead.readError = null;
+          if (!contentionRead.persistentReadError)
+            contentionRead.readError = null;
           return Promise.reject(error);
         }
       }
@@ -270,6 +272,7 @@ describe("acquireCredentialsLock", () => {
     contentionRead.linkError = null;
     contentionRead.linkAttempts = 0;
     contentionRead.readError = null;
+    contentionRead.persistentReadError = false;
     contentionRead.readAttempts = 0;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -375,24 +378,62 @@ describe("acquireCredentialsLock", () => {
     expect(contentionRead.readAttempts).toBe(1);
   });
 
-  it("returns busy at an exhausted deadline without retrying or taking over", async () => {
+  it("returns busy at the positive deadline without taking over", async () => {
     stubPlatform("win32");
     writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
     contentionRead.lockPath = lockPath;
-    contentionRead.linkError = Object.assign(new Error("lock exists"), {
-      code: "EEXIST",
-    });
     contentionRead.readError = Object.assign(new Error("lock read denied"), {
       code: "EPERM",
     });
+    contentionRead.persistentReadError = true;
+    let now = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const wait = observeWaitTimer(500);
+    const pending = acquireCredentialsLock(
+      opts({ waitMs: 500, pollIntervalMs: 500 }),
+    );
+    const waitWasArmed = await Promise.race([
+      wait.armed.then(() => true),
+      pending.then(() => false),
+    ]);
+    expect(waitWasArmed).toBe(true);
+    now = 500;
+    wait.fire();
 
-    const result = await acquireCredentialsLock(opts({ waitMs: 0 }));
+    const result = await pending;
 
     expect(result).toEqual({ acquired: false });
-    expect(contentionRead.linkAttempts).toBe(1);
-    expect(contentionRead.readAttempts).toBe(1);
+    expect(contentionRead.linkAttempts).toBe(2);
+    expect(contentionRead.readAttempts).toBe(2);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
       "held",
+    );
+  });
+
+  it("propagates a Windows EACCES reading a contended lock", async () => {
+    stubPlatform("win32");
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    contentionRead.lockPath = lockPath;
+    const permissionError = Object.assign(new Error("lock read denied"), {
+      code: "EACCES",
+    });
+    contentionRead.readError = permissionError;
+
+    await expect(acquireCredentialsLock(opts({ waitMs: 100 }))).rejects.toBe(
+      permissionError,
+    );
+  });
+
+  it("propagates a Windows EPERM publishing the lock", async () => {
+    stubPlatform("win32");
+    contentionRead.lockPath = lockPath;
+    const permissionError = Object.assign(new Error("lock link denied"), {
+      code: "EPERM",
+    });
+    contentionRead.linkError = permissionError;
+
+    await expect(acquireCredentialsLock(opts({ waitMs: 100 }))).rejects.toBe(
+      permissionError,
     );
   });
 
