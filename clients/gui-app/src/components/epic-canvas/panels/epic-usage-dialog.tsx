@@ -177,6 +177,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
           USAGE_DIALOG_SHEET_CLASSES,
           "max-[28rem]:h-[94dvh]",
         )}
+        data-phone-sheet=""
         data-testid="epic-usage-dialog"
       >
         <UsageDialogFrame
