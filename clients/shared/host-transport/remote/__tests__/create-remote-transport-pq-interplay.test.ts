@@ -60,7 +60,10 @@ import {
   FakeNativeWebSocket,
   holdEveryGateSlot,
 } from "../../../test-fixtures/dial-gate-harness";
-import { createRemoteHostTransport } from "../create-remote-transport";
+import {
+  createRemoteHostTransport,
+  type RemoteHostTransport,
+} from "../create-remote-transport";
 import { RemoteSession } from "../remote-session";
 import * as hostKeyPins from "../../../host-client/host-key-pin";
 import { advanceFeedingHost } from "./reauth-test-support";
@@ -974,6 +977,66 @@ describe("a leg already under way when its session is superseded", () => {
     await advanceUntilSettled(() => hostDialGate.stats().queued === queued + 1);
     return view;
   }
+
+  it("hands an acquire whose sweep started a newer route its held, superseded entry, which ends at its first send", async () => {
+    const gate = await holdTheGate();
+    const base: TransportInput = {
+      ...gated("overtaken", gate.factory),
+      streamRegistry: cursorStreamRegistry,
+    };
+    const queued = await queueLeg(base);
+    // The queued leg's withdrawal tells its stream, whose handler acquires a
+    // newer route for the host: what a sweep sets off.
+    const siblings: RemoteHostTransport<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    >[] = [];
+    let acquiring = false;
+    queued.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange(() => {
+        if (acquiring) return;
+        acquiring = true;
+        siblings.push(openTransport({ ...base, relayAttachUrl: SECOND_ROUTE }));
+      });
+    const grantsBefore = vi.mocked(fetch).mock.calls.length;
+
+    const lost = openTransport({
+      ...base,
+      relayAttachUrl: "wss://third-relay.invalid/attach",
+    });
+
+    // The outer acquire is held, not closed; the sibling is the live entry.
+    expect(lost.session.isClosed()).toBe(false);
+    expect(siblings).toHaveLength(1);
+    expect(siblings[0]?.session.isClosed()).toBe(false);
+    const statuses: string[] = [];
+    lost.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange((status) => statuses.push(status));
+
+    // Its first send is refused: no grant, no socket, and it ends.
+    lost.session.start();
+    await advanceSettling(2);
+
+    expect(lost.session.isClosed()).toBe(true);
+    expect(lost.session.terminalFatal()).toBeNull();
+    expect(statuses.at(-1)).toBe("closed");
+    expect(vi.mocked(fetch).mock.calls.length).toBe(grantsBefore);
+    expect(gate.built).not.toContain("wss://third-relay.invalid/attach");
+    // A fresh acquire of the newer route shares the sibling, still live.
+    const fresh = openTransport({ ...base, relayAttachUrl: SECOND_ROUTE });
+    expect(fresh.session.isClosed()).toBe(false);
+    expect(siblings[0]?.session.isClosed()).toBe(false);
+
+    // Released, nothing is left holding a timer.
+    lost.session.close();
+    fresh.session.close();
+    siblings[0]?.session.close();
+    queued.session.close();
+    await advanceSettling(60);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it.each([
     { sweep: "retireAllRemoteSessions", retire: retireAllRemoteSessions },

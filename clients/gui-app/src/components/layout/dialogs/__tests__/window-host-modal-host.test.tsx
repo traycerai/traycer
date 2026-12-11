@@ -1106,6 +1106,9 @@ describe("<WindowHostModalHost />", () => {
       ...remoteHostEntry("9.9.9", "current"),
       hostId,
       publicKey,
+      // The fake relay's own K, so the computer is dialed over the hybrid
+      // handshake as a keyed one is.
+      pqPublicKey: relay.hostPqPublicKeyWire,
       websocketUrl: "wss://relay.test/attach",
       owner: { kind: "user", id: "user-1" },
     };
@@ -1641,6 +1644,7 @@ describe("<WindowHostModalHost />", () => {
     const entry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry(MINIMUM_HOST_VERSION, "current"),
       publicKey: peer.hostPublicKey,
+      pqPublicKey: peer.hostPqPublicKeyWire,
       websocketUrl: "wss://relay.test/attach",
     };
     const fixture = await createModalHostRuntimeFixture(entry, "normal");
@@ -2835,6 +2839,7 @@ describe("<WindowHostModalHost />", () => {
     const floorEntry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry(MINIMUM_HOST_VERSION, "current"),
       publicKey: peer.hostPublicKey,
+      pqPublicKey: peer.hostPqPublicKeyWire,
       websocketUrl: relayAttachUrl,
     };
     const fixture = await createModalHostRuntimeFixture(floorEntry, "normal");
@@ -2996,6 +3001,7 @@ describe("<WindowHostModalHost />", () => {
         {
           ...remoteHostEntry("1.5.4", "current"),
           publicKey: peer.hostPublicKey,
+          pqPublicKey: peer.hostPqPublicKeyWire,
           websocketUrl: relayAttachUrl,
         },
       ];

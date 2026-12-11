@@ -1233,3 +1233,117 @@ describe("a K fenced by a listener while its row is admitted", () => {
     }
   });
 });
+
+describe("a stored K read by a refresh that goes stale", () => {
+  function staleRead(row: HostListItem, mismatches: HostKeyPinMismatchError[]) {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    return {
+      refresh,
+      reading,
+      release,
+      stale: () => {
+        current = false;
+      },
+    };
+  }
+
+  it("is still held, so a keyless cached row is refused", async () => {
+    const stored = pqKeyWire("stale-read-stored");
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      const read = staleRead(item("host-1", "pk-1", undefined), []);
+      await read.reading.promise;
+      read.stale();
+      read.release.resolve(stored);
+      await read.refresh;
+
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+      expect(signals).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: stored,
+        },
+      ]);
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("is not held, and announced as held, once a conflict fenced the host while the read awaited", async () => {
+    const stored = pqKeyWire("stale-read-fenced-meanwhile");
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      const read = staleRead(item("host-1", "pk-1", undefined), []);
+      await read.reading.promise;
+      read.stale();
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-1",
+        publicKey: "pk-1",
+      });
+      read.release.resolve(stored);
+      await read.refresh;
+
+      expect(signals).toEqual([
+        { kind: "conflict", hostId: "host-1", publicKey: "pk-1" },
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("does not overwrite a different K already held, which the next current refresh fences", async () => {
+    const held = pqKeyWire("stale-read-already-held");
+    const stored = pqKeyWire("stale-read-other-stored");
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+    const mismatches: HostKeyPinMismatchError[] = [];
+    const read = staleRead(item("host-1", "pk-1", held), mismatches);
+    await read.reading.promise;
+    read.stale();
+    read.release.resolve(stored);
+    await read.refresh;
+
+    // The stale path raises no alert and fences nothing.
+    expect(mismatches).toEqual([]);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(false);
+
+    const { store } = memoryStore({ "host-1": "pk-1" }, { "host-1": stored });
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    await expect(
+      applyHostKeyPins([item("host-1", "pk-1", held)]),
+    ).resolves.toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(false);
+  });
+});
