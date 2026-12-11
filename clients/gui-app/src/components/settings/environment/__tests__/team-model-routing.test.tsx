@@ -982,6 +982,7 @@ describe("TeamModelRouting", () => {
 
   it("confirms resetting the saved Team policy before deleting its service row", async () => {
     const deleteReceived = Promise.withResolvers<void>();
+    const deleteCompleted = Promise.withResolvers<void>();
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({
         items: [routing(true, 9)],
@@ -992,6 +993,17 @@ describe("TeamModelRouting", () => {
         return { outcome: "saved", revision: null };
       },
     });
+    const stopObservingDelete = harness.queryClient
+      .getMutationCache()
+      .subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          event.mutation.options.mutationKey?.[0] ===
+            "environment.configuration.items.delete"
+        )
+          deleteCompleted.resolve();
+      });
     render(<TeamModelRouting />, { wrapper: harness.Wrapper });
 
     fireEvent.click(
@@ -1018,6 +1030,8 @@ describe("TeamModelRouting", () => {
         revision: 9,
       },
     ]);
+    await deleteCompleted.promise;
+    stopObservingDelete();
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toHaveLength(0);
@@ -1028,6 +1042,7 @@ describe("TeamModelRouting", () => {
 
   it("creates the selected environment's first valid routing tier without a computer", async () => {
     const putReceived = Promise.withResolvers<void>();
+    const putCompleted = Promise.withResolvers<void>();
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({ items: [] }),
       "environment.host.list": () => ({ hosts: [] }),
@@ -1037,6 +1052,17 @@ describe("TeamModelRouting", () => {
         return { outcome: "saved", revision: 1 };
       },
     });
+    const stopObservingPut = harness.queryClient
+      .getMutationCache()
+      .subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          event.mutation.options.mutationKey?.[0] ===
+            "environment.configuration.items.put"
+        )
+          putCompleted.resolve();
+      });
     render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
 
     await screen.findByTestId("settings-fallback-tier-groups");
@@ -1044,6 +1070,7 @@ describe("TeamModelRouting", () => {
       name: "Add tier",
     });
     expect(addTierButton).toBeTruthy();
+    const saveButton = screen.getByRole("button", { name: "Save" });
     expect(
       screen.getByText(
         "Each computer uses its default model tiers until you save a tier here.",
@@ -1052,21 +1079,22 @@ describe("TeamModelRouting", () => {
     const toggle = screen.getByRole("switch", { name: "Route automatically" });
     expect(toggle).toHaveProperty("ariaChecked", "true");
     expect(screen.queryByText(/Model tiers need a host running/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Restore the default tiers" }),
+      tierGroups().queryByRole("button", { name: "Test a model" }),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Reset model routing" }),
+      tierGroups().queryByRole("button", {
+        name: "Restore the default tiers",
+      }),
+    ).toBeNull();
+    expect(
+      tierGroups().queryByRole("button", { name: "Reset model routing" }),
     ).toBeNull();
     expect(screen.queryByText(/No tiers yet/)).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle).toHaveProperty("ariaChecked", "false");
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(saveButton).toHaveProperty("disabled", true);
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toHaveLength(0);
@@ -1074,11 +1102,8 @@ describe("TeamModelRouting", () => {
     expect(screen.queryByText(/in progress right now/)).toBeNull();
 
     await addFirstValidTier(addTierButton);
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(saveButton).toHaveProperty("disabled", false);
+    fireEvent.click(saveButton);
 
     await putReceived.promise;
     const [request] = harness.paramsOf("environment.configuration.items.put");
@@ -1106,6 +1131,8 @@ describe("TeamModelRouting", () => {
         },
       },
     });
+    await putCompleted.promise;
+    stopObservingPut();
     expect(
       harness.paramsOf("providers.fallbackPolicy.previewTierGroups"),
     ).toHaveLength(0);
