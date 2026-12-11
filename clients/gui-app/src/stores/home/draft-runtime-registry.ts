@@ -198,9 +198,12 @@ export class DraftRuntime {
     try {
       this.flush();
     } catch (error: unknown) {
-      if (this.pending === null) this.pending = pending;
-      else if (this.pending.kind === "selection")
-        this.pending = { ...pending, selection: this.pending.selection };
+      if (!this.closed) {
+        if (this.pending === null) this.pending = pending;
+        else if (this.pending.kind === "selection")
+          this.pending = { ...pending, selection: this.pending.selection };
+        if (this.timer === null) this.scheduleFlush();
+      }
       throw error;
     }
   }
@@ -248,7 +251,7 @@ export class DraftRuntime {
     takesHostSelection: boolean,
   ): void {
     if (this.pending?.kind === "document") {
-      this.flush();
+      this.prepareHostDocument();
       return;
     }
     const current = this.store.getState();
