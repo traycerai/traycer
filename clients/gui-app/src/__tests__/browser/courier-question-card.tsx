@@ -5,6 +5,7 @@ import { CourierQuestionCard } from "@/components/courier/courier-pending-cards"
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * A BOT'S QUESTION CARD, in real Chrome.

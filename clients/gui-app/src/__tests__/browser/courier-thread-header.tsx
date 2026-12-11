@@ -3,6 +3,8 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { setCourierReply } from "@/stores/courier/courier-reply-store";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   EpicSessionContext,
@@ -17,6 +19,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * A THREAD'S HEADER, in real Chrome.
@@ -25,6 +28,7 @@ import "@/index.css";
  * draws it above the conversation. `?name=long` gives the bot a name of about
  * sixty characters, as bots named by their generated title can have; the
  * default is a short one. The thread has messages, so Follow and More show.
+ * `?reply=1` also draws the message box's reply bar, with a quote to cancel.
  */
 const EPIC_ID = "thread-header-epic";
 const HOST_ID = "thread-header-host";
@@ -113,6 +117,14 @@ SESSION.store.setState({
   },
 });
 
+const REPLY = new URLSearchParams(window.location.search).get("reply") === "1";
+if (REPLY) {
+  setCourierReply(
+    { hostId: HOST_ID, chatId: "thread-header-thread" },
+    { author: "Release helper", text: "The rollout plan looks right to me." },
+  );
+}
+
 export function HeaderFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -132,6 +144,11 @@ export function HeaderFixture(): ReactNode {
               instanceId: "thread-header-tile",
             }}
           />
+          {REPLY ? (
+            <div className="p-4">
+              <CourierReplyBar hostId={HOST_ID} chatId="thread-header-thread" />
+            </div>
+          ) : null}
         </div>
       </EpicSessionContext>
     </FixtureProviders>

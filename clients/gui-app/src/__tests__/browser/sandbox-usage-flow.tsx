@@ -53,6 +53,7 @@ import {
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * `?native=1` loads the installed app's rules for a dialog's width, the ones
