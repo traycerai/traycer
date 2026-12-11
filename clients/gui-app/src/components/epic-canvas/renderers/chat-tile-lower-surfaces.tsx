@@ -89,7 +89,7 @@ import {
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";

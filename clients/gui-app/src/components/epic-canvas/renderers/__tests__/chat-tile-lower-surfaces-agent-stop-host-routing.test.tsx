@@ -169,7 +169,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: requireGlobalClient,
   useHostBinding: requireBinding,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => approvalPlacement.current,
 }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({

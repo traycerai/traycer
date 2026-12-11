@@ -118,7 +118,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
     usePersonalHostScope: useHostScope,
   };
 });
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: (_client: unknown, hostId: string | null) =>
     hostId === null
       ? placementFixtures.fallback.current

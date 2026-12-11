@@ -59,7 +59,7 @@ import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-ag
 import {
   useEnvironmentHostReadQuery,
   type EnvironmentHostRead,
-} from "@/hooks/bots/use-environment-host-read-query";
+} from "@/hooks/environment/use-environment-host-read-query";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
