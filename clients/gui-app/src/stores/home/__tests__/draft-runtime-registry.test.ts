@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
-import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
+  landingDocument,
+  OWNER_HOST_ID,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
@@ -10,9 +16,11 @@ import {
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
 import {
   applyLandingDraftDesktopProjection,
+  applyLandingHostDelete,
   applyLandingHostDocument,
   applyLandingHostDocuments,
   collectLandingDirtyWrites,
+  LANDING_DRAFT_PERSIST_KEY,
   resetLandingDraftsForTests,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -31,6 +39,31 @@ function content(text: string): JsonContent {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
+}
+
+function expectPersistedLandingDraft(
+  draftId: string,
+  expectedContent: JsonContent,
+  generation: number,
+  selection: DraftSelection | null,
+): void {
+  const serialized = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  if (serialized === null)
+    throw new Error("expected the landing draft localStorage record");
+  const persisted: unknown = JSON.parse(serialized);
+  expect(persisted).toMatchObject({
+    state: {
+      drafts: [
+        {
+          id: draftId,
+          content: expectedContent,
+          selection,
+          generation,
+          syncedGeneration: 0,
+        },
+      ],
+    },
+  });
 }
 
 function imageContent(hash: string): JsonContent {
@@ -544,6 +577,421 @@ describe("DraftRuntimeRegistry", () => {
     });
     vi.advanceTimersByTime(300);
     expect(setDraftContentSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a published local edit after its landing storage write fails", () => {
+    const draftId = "draft-storage-retry";
+    const durableA = content("durable body A");
+    const localB = content("queued local body B");
+    const localC = content("newer local body C");
+    const retriedSelection = { from: 6, to: 6 };
+    const initial = landingDocument(draftId, 1, "durable body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const localEditNotifications: string[] = [];
+    setDraftLocalEditListener((id) => localEditNotifications.push(id));
+    const storageFailure = new Error("landing localStorage write failed");
+    const originalSetItem = window.localStorage.setItem.bind(
+      window.localStorage,
+    );
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    try {
+      expectPersistedLandingDraft(draftId, durableA, 0, null);
+      runtime.setSnapshot(localB, null);
+      setItemSpy.mockImplementationOnce((key, value) => {
+        if (key === LANDING_DRAFT_PERSIST_KEY) throw storageFailure;
+        originalSetItem(key, value);
+      });
+      const replacement = landingDocument(draftId, 2, "new host body");
+
+      expect(() =>
+        applyLandingHostDocument(replacement, replacement.portable.content),
+      ).toThrow(storageFailure);
+      expect(setItemSpy).toHaveBeenCalledExactlyOnceWith(
+        LANDING_DRAFT_PERSIST_KEY,
+        expect.any(String),
+      );
+      expectPersistedLandingDraft(draftId, durableA, 0, null);
+      const publishedB = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(publishedB).toMatchObject({
+        content: localB,
+        generation: 1,
+        syncedGeneration: 0,
+        hostRevision: 1,
+      });
+      expect(collectLandingDirtyWrites(OWNER_HOST_ID)).toMatchObject([
+        {
+          draft: {
+            id: draftId,
+            content: localB,
+            generation: 1,
+            syncedGeneration: 0,
+          },
+        },
+      ]);
+
+      runtime.setSelection(retriedSelection);
+      runtime.flush();
+
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expectPersistedLandingDraft(draftId, localB, 1, retriedSelection);
+      expect(localEditNotifications).toEqual([draftId]);
+      expect(collectLandingDirtyWrites(OWNER_HOST_ID)).toMatchObject([
+        {
+          draft: {
+            id: draftId,
+            content: localB,
+            generation: 1,
+            syncedGeneration: 0,
+          },
+        },
+      ]);
+
+      runtime.setSnapshot(localC, { from: 3, to: 3 });
+      expect(
+        applyLandingHostDocument(replacement, replacement.portable.content),
+      ).toBe(true);
+
+      expectPersistedLandingDraft(draftId, localC, 2, { from: 3, to: 3 });
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId),
+      ).toMatchObject({ content: localC, generation: 2, syncedGeneration: 0 });
+      expect(localEditNotifications).toEqual([draftId, draftId]);
+    } finally {
+      setItemSpy.mockRestore();
+      resetDraftMirrorCoordinatorForTests();
+    }
+  });
+
+  it("does not retry a failed old runtime body over a newer landing-store edit", () => {
+    const draftId = "draft-storage-retry-newer-store-body";
+    const durableA = content("durable body A");
+    const pendingB = content("pending runtime body B");
+    const newerC = content("newer store body C");
+    const initial = landingDocument(draftId, 1, "durable body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const notifiedBodies: JsonContent[] = [];
+    setDraftLocalEditListener((id) => {
+      if (id !== draftId) return;
+      const row = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === id);
+      if (row !== undefined) notifiedBodies.push(row.content);
+    });
+    const storageFailure = new Error("landing localStorage write failed");
+    const originalSetItem = window.localStorage.setItem.bind(
+      window.localStorage,
+    );
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    try {
+      expectPersistedLandingDraft(draftId, durableA, 0, null);
+      runtime.setSnapshot(pendingB, null);
+      setItemSpy.mockImplementationOnce((key, value) => {
+        if (key === LANDING_DRAFT_PERSIST_KEY) throw storageFailure;
+        originalSetItem(key, value);
+      });
+      const incoming = landingDocument(draftId, 2, "host body");
+
+      expect(() =>
+        applyLandingHostDocument(incoming, incoming.portable.content),
+      ).toThrow(storageFailure);
+      expect(setItemSpy).toHaveBeenCalledExactlyOnceWith(
+        LANDING_DRAFT_PERSIST_KEY,
+        expect.any(String),
+      );
+      expectPersistedLandingDraft(draftId, durableA, 0, null);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId),
+      ).toMatchObject({
+        content: pendingB,
+        generation: 1,
+        syncedGeneration: 0,
+      });
+
+      const notificationCountBeforeC = notifiedBodies.length;
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, newerC, { from: 3, to: 3 });
+      expectPersistedLandingDraft(draftId, newerC, 2, { from: 3, to: 3 });
+      expect(notifiedBodies.slice(notificationCountBeforeC)).toEqual([newerC]);
+      const notificationCountAfterC = notifiedBodies.length;
+
+      setItemSpy.mockRestore();
+      runtime.flush();
+
+      expectPersistedLandingDraft(draftId, newerC, 2, { from: 3, to: 3 });
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId),
+      ).toMatchObject({ content: newerC, generation: 2, syncedGeneration: 0 });
+      expect(notifiedBodies.slice(notificationCountAfterC)).toEqual([]);
+    } finally {
+      setItemSpy.mockRestore();
+      resetDraftMirrorCoordinatorForTests();
+    }
+  });
+
+  it.each([
+    {
+      scenario: "C saves before the outer B persistence fails",
+      refuseNestedCWrite: false,
+      expectedFailedWrites: 1,
+      expectedSuccessfulWritesBeforeRetry: 1,
+      expectedPersistedBeforeRetry: "C",
+      expectedNotificationsBeforeRetry: 1,
+      expectedWritesAfterRetry: 2,
+    },
+    {
+      scenario: "both the nested C and outer B writes fail",
+      refuseNestedCWrite: true,
+      expectedFailedWrites: 2,
+      expectedSuccessfulWritesBeforeRetry: 0,
+      expectedPersistedBeforeRetry: "A",
+      expectedNotificationsBeforeRetry: 0,
+      expectedWritesAfterRetry: 3,
+    },
+  ] as const)(
+    "recovers a reentrant C edit when $scenario",
+    ({
+      refuseNestedCWrite,
+      expectedFailedWrites,
+      expectedSuccessfulWritesBeforeRetry,
+      expectedPersistedBeforeRetry,
+      expectedNotificationsBeforeRetry,
+      expectedWritesAfterRetry,
+    }) => {
+      const draftId = "draft-storage-retry-reentrant-store-edit";
+      const durableA = content("durable body A");
+      const pendingB = content("pending runtime body B");
+      const newerC = content("synchronous store body C");
+      const newerSelection = { from: 3, to: 3 };
+      const initial = landingDocument(draftId, 1, "durable body A");
+      expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+        true,
+      );
+
+      const runtime = draftRuntimeRegistry.attach(draftId);
+      if (runtime === null) throw new Error("expected keyed draft runtime");
+      const notifiedRows: Array<{
+        readonly content: JsonContent;
+        readonly selection: DraftSelection | null;
+        readonly generation: number;
+      }> = [];
+      setDraftLocalEditListener((id) => {
+        if (id !== draftId) return;
+        const row = useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === id);
+        if (row !== undefined)
+          notifiedRows.push({
+            content: row.content,
+            selection: row.selection,
+            generation: row.generation,
+          });
+      });
+      let newerBodyInstalled = false;
+      let installingNewerBody = false;
+      let nestedWriteFailure: unknown;
+      const unsubscribe = useLandingDraftStore.subscribe((state) => {
+        if (newerBodyInstalled) return;
+        const row = state.drafts.find((draft) => draft.id === draftId);
+        if (row?.content !== pendingB) return;
+        newerBodyInstalled = true;
+        installingNewerBody = true;
+        try {
+          state.setDraftContent(draftId, newerC, newerSelection);
+        } catch (error: unknown) {
+          nestedWriteFailure = error;
+        } finally {
+          installingNewerBody = false;
+        }
+      });
+      const storageFailure = new Error("landing localStorage write failed");
+      const originalSetItem = window.localStorage.setItem.bind(
+        window.localStorage,
+      );
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+      let refuseLandingWrites = true;
+      let failedLandingWrites = 0;
+      let successfulLandingWrites = 0;
+      const payloadBodies: Array<"B" | "C" | "other"> = [];
+
+      try {
+        expectPersistedLandingDraft(draftId, durableA, 0, null);
+        runtime.setSnapshot(pendingB, null);
+        setItemSpy.mockImplementation((key, value) => {
+          if (key === LANDING_DRAFT_PERSIST_KEY) {
+            let body: "B" | "C" | "other" = "other";
+            if (value.includes("synchronous store body C")) {
+              body = "C";
+            } else if (value.includes("pending runtime body B")) {
+              body = "B";
+            }
+            payloadBodies.push(body);
+            if (
+              refuseLandingWrites &&
+              (refuseNestedCWrite || !installingNewerBody)
+            ) {
+              failedLandingWrites += 1;
+              throw storageFailure;
+            }
+            successfulLandingWrites += 1;
+          }
+          originalSetItem(key, value);
+        });
+        const incoming = landingDocument(draftId, 2, "host body");
+
+        expect(() =>
+          applyLandingHostDocument(incoming, incoming.portable.content),
+        ).toThrow(storageFailure);
+        expect(newerBodyInstalled).toBe(true);
+        if (refuseNestedCWrite) {
+          expect(nestedWriteFailure).toBe(storageFailure);
+        } else {
+          expect(nestedWriteFailure).toBeUndefined();
+        }
+        expect(failedLandingWrites).toBe(expectedFailedWrites);
+        expect(payloadBodies).toEqual(["C", "C"]);
+        expectPersistedLandingDraft(
+          draftId,
+          expectedPersistedBeforeRetry === "C" ? newerC : durableA,
+          expectedPersistedBeforeRetry === "C" ? 2 : 0,
+          expectedPersistedBeforeRetry === "C" ? newerSelection : null,
+        );
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find((draft) => draft.id === draftId),
+        ).toMatchObject({
+          content: newerC,
+          selection: newerSelection,
+          generation: 2,
+          syncedGeneration: 0,
+        });
+        expect(notifiedRows).toHaveLength(expectedNotificationsBeforeRetry);
+        if (expectedNotificationsBeforeRetry === 1) {
+          expect(notifiedRows).toEqual([
+            {
+              content: newerC,
+              selection: newerSelection,
+              generation: 2,
+            },
+          ]);
+        }
+
+        refuseLandingWrites = false;
+        runtime.flush();
+
+        expectPersistedLandingDraft(draftId, newerC, 2, newerSelection);
+        expect(successfulLandingWrites).toBe(
+          expectedSuccessfulWritesBeforeRetry + Number(refuseNestedCWrite),
+        );
+        expect(payloadBodies).toEqual(
+          Array.from({ length: expectedWritesAfterRetry }, () => "C"),
+        );
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find((draft) => draft.id === draftId),
+        ).toMatchObject({
+          content: newerC,
+          generation: 2,
+          syncedGeneration: 0,
+        });
+        expect(notifiedRows).toEqual([
+          {
+            content: newerC,
+            selection: newerSelection,
+            generation: 2,
+          },
+        ]);
+      } finally {
+        unsubscribe();
+        setItemSpy.mockRestore();
+        resetDraftMirrorCoordinatorForTests();
+      }
+    },
+  );
+
+  it("drops a failed body retry after the host retires its draft", () => {
+    const draftId = "draft-storage-retry-retired";
+    const durableA = content("durable body A");
+    const pendingB = content("pending runtime body B");
+    const initial = landingDocument(draftId, 1, "durable body A");
+    expect(applyLandingHostDocument(initial, initial.portable.content)).toBe(
+      true,
+    );
+
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected keyed draft runtime");
+    const storageFailure = new Error("landing localStorage quota exceeded");
+    const originalSetItem = window.localStorage.setItem.bind(
+      window.localStorage,
+    );
+    let failedBodyWriteAttempts = 0;
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    try {
+      expectPersistedLandingDraft(draftId, durableA, 0, null);
+      runtime.setSnapshot(pendingB, null);
+      setItemSpy.mockImplementation((key, value) => {
+        if (
+          key === LANDING_DRAFT_PERSIST_KEY &&
+          value.includes("pending runtime body B")
+        ) {
+          failedBodyWriteAttempts += 1;
+          throw storageFailure;
+        }
+        originalSetItem(key, value);
+      });
+      const incoming = landingDocument(draftId, 2, "host body");
+      expect(() =>
+        applyLandingHostDocument(incoming, incoming.portable.content),
+      ).toThrow(storageFailure);
+      expect(failedBodyWriteAttempts).toBe(1);
+      runtime.setSelection({ from: 4, to: 4 });
+
+      expect(() => applyLandingHostDelete(draftId)).not.toThrow();
+
+      expect(landingDraftIsRetired(draftId)).toBe(true);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === draftId),
+      ).toBe(false);
+      const serialized = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      if (serialized === null)
+        throw new Error("expected the deleted landing projection");
+      const persisted: unknown = JSON.parse(serialized);
+      expect(persisted).toMatchObject({ state: { drafts: [] } });
+      expect(failedBodyWriteAttempts).toBe(1);
+      expect(
+        setItemSpy.mock.calls.filter(
+          ([key]) => key === LANDING_DRAFT_PERSIST_KEY,
+        ),
+      ).toHaveLength(2);
+    } finally {
+      setItemSpy.mockRestore();
+      resetDraftMirrorCoordinatorForTests();
+    }
   });
 
   it("does not preflight a pending edit for an older host revision", () => {

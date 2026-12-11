@@ -421,26 +421,36 @@ function pendingAfterLocalDraftChange(
   return { ...pending, revision: after.revision };
 }
 
-function acceptedHostDraftProjection(
-  before: NewConversationModalDraftPatch,
+function isAcceptedHostDraftTransition(
+  before: NewConversationModalDraftPatch | undefined,
   after: NewConversationModalDraftPatch,
-  initialContent: JsonContent,
+): after is NewConversationModalDraftPatch & {
+  readonly draftId: string;
+  readonly content: JsonContent;
+} {
+  return (
+    after.draftId !== null &&
+    after.content !== null &&
+    after.generation === (before?.generation ?? 0) &&
+    after.generation <= after.syncedGeneration &&
+    after.revision !== (before?.revision ?? 0)
+  );
+}
+
+function acceptedHostDraftProjection(
+  before: NewConversationModalDraftPatch | undefined,
+  after: NewConversationModalDraftPatch,
+  fallbackContent: () => JsonContent,
   pending: PendingHostDraftProjection | null,
 ): PendingHostDraftProjection | null {
-  if (
-    after.draftId === null ||
-    after.content === null ||
-    after.generation !== before.generation ||
-    after.generation > after.syncedGeneration ||
-    after.revision === before.revision
-  )
-    return null;
-  const bodyChanged = !sameDraftHostContent(
-    before.content ?? initialContent,
-    after.content,
-  );
+  if (!isAcceptedHostDraftTransition(before, after)) return null;
+  const previousContent =
+    before === undefined || before.draftId === null
+      ? fallbackContent()
+      : (before.content ?? fallbackContent());
+  const bodyChanged = !sameDraftHostContent(previousContent, after.content);
   const selectionChanged = !sameDraftSelection(
-    before.selection,
+    before?.selection ?? null,
     after.selection,
   );
   if (!bodyChanged && !selectionChanged && pending === null) return null;
@@ -1739,21 +1749,26 @@ function ComputerNewConversationModalBody(
           return;
         }
         if (before?.draftId !== after?.draftId) hostDraftChanged.current = null;
+        if (after === undefined) return;
         if (
-          before?.draftId === null ||
-          before?.draftId === undefined ||
-          after?.draftId !== before.draftId
+          before !== undefined &&
+          before.draftId !== null &&
+          after.draftId !== before.draftId
         )
           return;
-        hostDraftChanged.current = pendingAfterLocalDraftChange(
-          hostDraftChanged.current,
-          before,
-          after,
-        );
+        if (before !== undefined)
+          hostDraftChanged.current = pendingAfterLocalDraftChange(
+            hostDraftChanged.current,
+            before,
+            after,
+          );
         const projection = acceptedHostDraftProjection(
           before,
           after,
-          initialContent,
+          () =>
+            before?.draftId === null || before === undefined
+              ? (editorRef.current?.getJSON() ?? initialContent)
+              : initialContent,
           hostDraftChanged.current,
         );
         if (projection === null) return;

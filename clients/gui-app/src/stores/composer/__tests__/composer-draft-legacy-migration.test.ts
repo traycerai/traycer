@@ -1012,7 +1012,10 @@ describe("a retired draft with no draft id", () => {
         .getState()
         .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
 
-      expect(savedRow(ADDRESS_X)?.draftId ?? null).toBeNull();
+      expect(savedRow(ADDRESS_X)).toMatchObject({
+        draftId: null,
+        selection: { from: 1, to: 1 },
+      });
       refusal.mockRestore();
 
       await rehydrate();

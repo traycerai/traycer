@@ -27,6 +27,7 @@ import {
 } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
+  applyNewChatHostDelete,
   newChatDraftRememberSynced,
   setNewConversationAnnotations,
   useNewConversationModalStore,
@@ -242,6 +243,63 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
 });
 
 describe("new-conversation modal mounted editor host updates", () => {
+  it("replaces a deleted draft's editor body when the next host draft is empty", async () => {
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await mountModal();
+    const editor = screen.getByTestId("composer-editor");
+    const emptyBody = editorDocument();
+    await applyIncomingDraftDocument(
+      newChatDocument(1, typed("deleted body"), DEFAULT_NEW_CHAT_DRAFT_ID),
+    );
+    expect(editorDocument()).toEqual(typed("deleted body"));
+
+    act(() => applyNewChatHostDelete(DEFAULT_NEW_CHAT_DRAFT_ID));
+    const nextId = "next-mounted-new-chat-draft";
+    await applyIncomingDraftDocument(newChatDocument(1, emptyBody, nextId));
+    expect(editorDocument()).toEqual(emptyBody);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    await userEvent.type(editor, "new text");
+    const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      (item) => item.write.draftId === nextId,
+    )?.write;
+    if (write?.kind !== "new-chat") throw new Error("expected new-chat write");
+    expect(write.portable.content).toEqual(editorDocument());
+    expect(JSON.stringify(write.portable.content)).toContain("new text");
+    expect(JSON.stringify(write.portable.content)).not.toContain(
+      "deleted body",
+    );
+  });
+
+  it("projects a first host draft after a selection-only action", async () => {
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await mountModal();
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      editorOf(editor).commands.selectAll();
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ draftId: null, generation: 0 });
+
+    const hostContent = typed("first host body");
+    await applyIncomingDraftDocument(
+      newChatDocument(1, hostContent, DEFAULT_NEW_CHAT_DRAFT_ID),
+    );
+    expect(editorDocument()).toEqual(hostContent);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    await userEvent.type(editor, " typed");
+    const write = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      (item) => item.write.draftId === DEFAULT_NEW_CHAT_DRAFT_ID,
+    )?.write;
+    if (write?.kind !== "new-chat") throw new Error("expected new-chat write");
+    expect(write.portable.content).toEqual(editorDocument());
+    expect(JSON.stringify(write.portable.content)).toContain(
+      "first host body typed",
+    );
+  });
+
   it("applies the host caret when only its workspace changes", async () => {
     const body = typed("same body");
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);

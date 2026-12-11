@@ -553,6 +553,46 @@ const landingDraftStorage: StateStorage = {
     window.localStorage.removeItem(name);
   },
 };
+
+// A failed localStorage write can leave the new body in memory without the
+// matching mirror notification. The pending runtime write holds this key.
+const failedLandingDraftWrites = new WeakMap<JsonContent, Set<string>>();
+
+function retryFailedLandingDraftWrite(
+  draft: LandingDraftTab,
+  content: JsonContent,
+  selection: DraftSelection | null,
+  failedWrites: Set<string>,
+): void {
+  const { id } = draft;
+  if (landingDraftIsRetired(id)) {
+    failedWrites.delete(id);
+    return;
+  }
+  if (draft.content !== content) {
+    // A newer body has replaced this write. If it also failed, retry that body;
+    // otherwise its own successful write already won.
+    if (failedLandingDraftWrites.get(draft.content)?.has(id))
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, draft.content, draft.selection);
+    failedWrites.delete(id);
+    return;
+  }
+  if (!sameDraftSelection(draft.selection, selection))
+    useLandingDraftStore.getState().setDraftSelection(id, selection);
+  else useLandingDraftStore.setState((state) => state);
+  failedWrites.delete(id);
+  const current = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === id);
+  if (
+    current?.content === content &&
+    current.generation > current.syncedGeneration
+  )
+    notifyDraftLocalEdit(id);
+}
+
 function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
   localPersistenceEnabled = enabled;
 }
@@ -1679,7 +1719,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       setDraftContent: (id, content, selection) => {
         const draft = get().drafts.find((d) => d.id === id);
-        if (!draft) return;
+        const failedWrites = failedLandingDraftWrites.get(content);
+        if (!draft) {
+          failedWrites?.delete(id);
+          return;
+        }
+        if (failedWrites?.has(id)) {
+          retryFailedLandingDraftWrite(draft, content, selection, failedWrites);
+          return;
+        }
         // The in-memory draft content is CANONICAL: it is both the source the
         // serializers read AND the source `openDraft` re-seeds the keyed remount
         // from, so it must keep a paste's still-pending b64 node verbatim — an
@@ -1695,19 +1743,33 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           return;
         }
         const edit = landingContentEdit(draft);
-        set((state) => ({
-          drafts: state.drafts.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  content,
-                  selection,
-                  lastTouchedAt: Date.now(),
-                  ...edit,
-                }
-              : d,
-          ),
-        }));
+        try {
+          set((state) => ({
+            drafts: state.drafts.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    content,
+                    selection,
+                    lastTouchedAt: Date.now(),
+                    ...edit,
+                  }
+                : d,
+            ),
+          }));
+        } catch (error: unknown) {
+          const published = get().drafts.find((row) => row.id === id);
+          if (
+            published !== undefined &&
+            published.generation > draft.generation
+          ) {
+            const failed =
+              failedLandingDraftWrites.get(content) ?? new Set<string>();
+            failed.add(id);
+            failedLandingDraftWrites.set(content, failed);
+          }
+          throw error;
+        }
         notifyDraftLocalEdit(id);
       },
 
