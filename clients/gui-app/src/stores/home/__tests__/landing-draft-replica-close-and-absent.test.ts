@@ -6,6 +6,7 @@ import {
   applyLandingHostDocument,
   collectLandingDirtyWrites,
   deleteLandingDraftOnHost,
+  dropLandingAbsentFromList,
   dropForeignLandingMirrorsAbsent,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -50,7 +51,6 @@ function baseDraft(
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
     closed: false,
     returnedSandbox: null,
     accountFollowsDefault: false,
@@ -61,12 +61,22 @@ function baseDraft(
 
 describe("landing draft store: closeDraft origin behavior", () => {
   beforeEach(() => {
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
     resetLandingDraftRetirementsForTests();
   });
 
   afterEach(() => {
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
     resetLandingDraftRetirementsForTests();
     setDraftLocalEditListener(null);
     setDraftLocalFlushListener(null);
@@ -455,6 +465,57 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
     expect(ids).toContain("listed-admit-not-consulted");
     expect(ids).toContain("dirty-admit-not-consulted");
     expect(ids).toContain("same-host-admit-not-consulted");
+  });
+});
+
+describe("landing draft store: dropLandingAbsentFromList", () => {
+  beforeEach(() => {
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+    resetLandingDraftRetirementsForTests();
+  });
+
+  afterEach(() => {
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+    resetLandingDraftRetirementsForTests();
+  });
+
+  it("drops a clean own mirror omitted from its host listing and keeps a listed one", () => {
+    const absent = baseDraft("absent-own", {
+      adoption: { state: "adopted", hostId: "host-a" },
+      ownerHostId: "host-a",
+      origin: "own",
+      generation: 2,
+      syncedGeneration: 2,
+    });
+    const listed = baseDraft("listed-own", {
+      adoption: { state: "adopted", hostId: "host-a" },
+      ownerHostId: "host-a",
+      origin: "own",
+      generation: 2,
+      syncedGeneration: 2,
+    });
+    useLandingDraftStore.setState({
+      drafts: [absent, listed],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+
+    dropLandingAbsentFromList("host-a", new Set(["listed-own"]));
+
+    expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+      "listed-own",
+    ]);
   });
 });
 
