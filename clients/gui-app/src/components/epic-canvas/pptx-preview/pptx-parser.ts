@@ -62,9 +62,25 @@ const DEFAULT_FONT_SIZE_PX = 18 * (96 / 72);
 const MAX_GROUP_DEPTH = 16;
 const YIELD_INTERVAL_MS = 8;
 export const MAX_PPTX_TOTAL_ELEMENTS = 10_000;
+const MAX_PPTX_TOTAL_TEXT_NODES = 50_000;
 
 interface ElementBudget {
   count: number;
+  textNodes: number;
+}
+
+function chargeElementBudget(budget: ElementBudget, units: number): void {
+  budget.count += units;
+  if (budget.count > MAX_PPTX_TOTAL_ELEMENTS) {
+    throw new Error("Presentation exceeds the maximum element count");
+  }
+}
+
+function chargeTextNodeBudget(budget: ElementBudget, units: number): void {
+  budget.textNodes += units;
+  if (budget.textNodes > MAX_PPTX_TOTAL_TEXT_NODES) {
+    throw new Error("Presentation exceeds the maximum element count");
+  }
 }
 
 const DEFAULT_INSET_LR_PX = 91_440 / EMU_PER_PIXEL; // 0.1 in
@@ -989,11 +1005,13 @@ function collectParagraphRuns(
     if (child.localName === "r") {
       const text = firstChild(child, "t")?.textContent ?? "";
       if (text.length > 0) {
+        chargeTextNodeBudget(env.ctx.elementBudget, 1);
         runs.push(
           buildResolvedRun(text, firstChild(child, "rPr"), defRPrChain, env),
         );
       }
     } else if (child.localName === "br") {
+      chargeTextNodeBudget(env.ctx.elementBudget, 1);
       runs.push(
         buildResolvedRun("\n", firstChild(child, "rPr"), defRPrChain, env),
       );
@@ -1004,6 +1022,7 @@ function collectParagraphRuns(
           ? String(env.ctx.authoredSlideNumber)
           : rawText;
       if (text.length > 0) {
+        chargeTextNodeBudget(env.ctx.elementBudget, 1);
         runs.push(
           buildResolvedRun(text, firstChild(child, "rPr"), defRPrChain, env),
         );
@@ -1104,7 +1123,10 @@ function parseTextBody(input: TextBodyInput): PptxTextBody | null {
 
   return {
     ...resolveBodyProps(firstChild(txBody, "bodyPr"), layoutPh, masterPh),
-    paragraphs: pElements.map((pEl) => parseParagraphElement(pEl, env)),
+    paragraphs: pElements.map((pEl) => {
+      chargeTextNodeBudget(ctx.elementBudget, 1);
+      return parseParagraphElement(pEl, env);
+    }),
   };
 }
 
@@ -1426,9 +1448,11 @@ function parseTableElement(
   };
   const rows: PptxTableRow[] = [];
   for (const tr of childrenByName(tbl, "tr")) {
+    chargeElementBudget(ctx.elementBudget, 1);
     const heightPx = emuToPx(intAttr(tr, "h") ?? 370_840);
     const cells: PptxTableCell[] = [];
     for (const tc of childrenByName(tr, "tc")) {
+      chargeElementBudget(ctx.elementBudget, 1);
       const tcPr = firstChild(tc, "tcPr");
       const fill: PptxFill = (tcPr !== null
         ? parseFillFromParent(tcPr, colorCtx, ctx.rels, ctx.partPath)
@@ -1574,10 +1598,7 @@ function parseTreeChildren(
         break;
     }
     if (parsed !== null) {
-      ctx.elementBudget.count += 1;
-      if (ctx.elementBudget.count > MAX_PPTX_TOTAL_ELEMENTS) {
-        throw new Error("Presentation exceeds the maximum element count");
-      }
+      chargeElementBudget(ctx.elementBudget, 1);
       elements.push(parsed);
     }
   }
@@ -1994,7 +2015,7 @@ export async function parsePptxPresentation(
   const firstSlideNum =
     firstSlideNumRaw !== null && firstSlideNumRaw >= 0 ? firstSlideNumRaw : 1;
   const defaultTextStyle = firstChild(presRoot, "defaultTextStyle");
-  const elementBudget: ElementBudget = { count: 0 };
+  const elementBudget: ElementBudget = { count: 0, textNodes: 0 };
   const slides: PptxSlide[] = [];
   let lastYield = performance.now();
 

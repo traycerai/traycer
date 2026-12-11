@@ -252,6 +252,25 @@ describe("presentation structure", () => {
       }),
     ).rejects.toThrow("Presentation exceeds the maximum element count");
   });
+
+  it("counts nested master table cells against the presentation-wide output budget", async () => {
+    const rowXml = `<a:tr h="370840">${Array.from(
+      { length: 20 },
+      () =>
+        `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${paragraphXml("", runXml("x", ""))}</a:txBody><a:tcPr/></a:tc>`,
+    ).join("")}</a:tr>`;
+    const masterTable = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="50" name="BigTable"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid>${Array.from({ length: 20 }, () => '<a:gridCol w="95250"/>').join("")}</a:tblGrid>${rowXml.repeat(25)}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+    // Each slide inherits 1 table + 25 rows + 500 cells = 526 elements, so 20 slides > 10,000.
+    const slideCount = Math.ceil((MAX_PPTX_TOTAL_ELEMENTS + 1) / 526);
+
+    await expect(
+      parseDeck({
+        ...BASE_DECK,
+        masterShapes: masterTable,
+        slides: Array.from({ length: slideCount }, () => BASE_SLIDE),
+      }),
+    ).rejects.toThrow("Presentation exceeds the maximum element count");
+  });
 });
 
 describe("colours", () => {

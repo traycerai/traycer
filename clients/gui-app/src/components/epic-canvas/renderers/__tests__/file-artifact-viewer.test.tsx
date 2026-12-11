@@ -392,7 +392,10 @@ describe("<FileArtifactViewer />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
-    await waitFor(() => expect(failingReadSpan).toHaveBeenCalled());
+    expect(
+      await screen.findByText("Couldn't save this file. Please retry."),
+    ).toBeTruthy();
+    expect(failingReadSpan).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
   });
