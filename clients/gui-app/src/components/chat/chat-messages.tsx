@@ -4594,17 +4594,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     visible,
   ]);
 
-  const scrollToTimelineLocation = useCallback(
-    (location: ChatTimelineNavigationLocation): Promise<void> =>
-      chatTimelineRef.current?.scrollToIndex({
-        index: location.index,
-        animated: location.animated,
-        viewPosition: 0,
-        viewOffset: location.viewOffset,
-      }) ?? Promise.resolve(),
-    [],
-  );
-
   // Explicit navigation (find/minimap/deep-link/restoration) is programmatic,
   // not a gesture. It declares a free-scrolling destination before moving;
   // a landing at the strict bottom resumes follow through the latch's ordinary
@@ -4626,14 +4615,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // first would let that command land with nobody owning it.
   const issueFreeTimelineNavigation = useCallback(
     (
-      location: ChatTimelineNavigationLocation,
+      location:
+        | ChatTimelineNavigationLocation
+        | {
+            readonly index: 0;
+            readonly viewOffset: number;
+            readonly animated: boolean;
+          },
       afterSettle: (() => void) | null,
       onCancelled: (() => void) | null,
     ): void => {
       activeNavigationSettleCleanupRef.current?.cancel();
       const generationAtIssue = anchorUserScrollGenerationRef.current;
       const list = chatTimelineRef.current;
-      if (!list) {
+      const currentIndex = (): number | undefined => {
+        // The fold and scroll-to-top actions target the first row by position.
+        if (!("rowKey" in location)) return location.index;
+        const index = rowIndexByKeyRef.current.get(location.rowKey);
+        return index !== undefined &&
+          listRowsRef.current[index]?.key === location.rowKey
+          ? index
+          : undefined;
+      };
+      const initialIndex = currentIndex();
+      if (!list || initialIndex === undefined) {
         onCancelled?.();
         return;
       }
@@ -4641,7 +4646,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const imperativeScrollGeneration = beginImperativeScrollOperation(
         location.animated,
       );
-      let pendingScroll = scrollToTimelineLocation(location);
+      const issue = (index: number, animated: boolean): Promise<void> =>
+        list.scrollToIndex({
+          index,
+          animated,
+          viewPosition: 0,
+          viewOffset: location.viewOffset,
+        });
+      let pendingScroll = issue(initialIndex, location.animated);
       const releaseSettle = claimNavigationSettle(() => pendingScroll);
       let lastSettleTimedOut = false;
       let cancelled = false;
@@ -4676,27 +4688,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // the generation and is caught above.
         shouldYieldToReader: () => false,
         isStillSettling: () => false,
-        validate: () =>
-          !lastSettleTimedOut &&
-          chatTimelineNavigationSettledAtLocation(
-            {
-              positionAtIndex: (index) =>
-                list.getState().positionAtIndex(index),
-              scroll: scrollNode.scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            },
-            scrollNode.scrollHeight - scrollNode.clientHeight,
-            location,
-            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-          ),
+        validate: () => {
+          const index = currentIndex();
+          return (
+            index !== undefined &&
+            !lastSettleTimedOut &&
+            chatTimelineNavigationSettledAtLocation(
+              {
+                positionAtIndex: (index) =>
+                  list.getState().positionAtIndex(index),
+                scroll: scrollNode.scrollTop,
+                topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+              },
+              scrollNode.scrollHeight - scrollNode.clientHeight,
+              { index, viewOffset: location.viewOffset },
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+            )
+          );
+        },
         reissue: () => {
           finishImperativeScrollOperation(imperativeScrollGeneration);
-          pendingScroll = list.scrollToIndex({
-            index: location.index,
-            animated: false,
-            viewPosition: 0,
-            viewOffset: location.viewOffset,
-          });
+          const index = currentIndex();
+          pendingScroll =
+            index === undefined ? Promise.resolve() : issue(index, false);
         },
         onSettledValid: () => {
           finishFreeNavigation();
@@ -4753,7 +4767,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       beginImperativeScrollOperation,
       claimNavigationSettle,
       finishImperativeScrollOperation,
-      scrollToTimelineLocation,
     ],
   );
 
@@ -4843,7 +4856,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             scroll: scrollNode.scrollTop,
             topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
           },
-          { index, viewOffset: targetViewOffset(), animated: false },
+          { index, viewOffset: targetViewOffset() },
           CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
         );
       };
@@ -5134,7 +5147,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               scroll: scrollNode.scrollTop,
               topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
             },
-            { index, viewOffset: viewOffset(), animated: false },
+            { index, viewOffset: viewOffset() },
             CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
           )
         ) {
