@@ -304,6 +304,9 @@ export function teardownOwnerDisplayName(ownerLabel: string): string {
   if (
     trimmed.length === 0 ||
     trimmed === displayTitle("", "agent") ||
+    // A bot's and a thread's untitled names, which are no names either.
+    trimmed === displayTitle("", "bot") ||
+    trimmed === displayTitle("", "thread") ||
     trimmed === "Untitled chat" // Fallback supplied by older clients.
   ) {
     return "This agent";

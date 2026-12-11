@@ -20,7 +20,7 @@ export interface MessageSessionHarness {
   openAsOwner(): void;
   acknowledgeSend(clientActionId: string): void;
   startDelivery(messageId: string): void;
-  rejectSend(clientActionId: string, reason: string): void;
+  rejectSend(clientActionId: string, reason: string, code: string | null): void;
 }
 
 export function createMessageSessionHarness(input: {
@@ -138,7 +138,7 @@ export function createMessageSessionHarness(input: {
         token: null,
       });
     },
-    rejectSend: (clientActionId, reason) => {
+    rejectSend: (clientActionId, reason, code) => {
       live().onActionAck({
         kind: "actionAck",
         hasBinaryPayload: false,
@@ -148,7 +148,7 @@ export function createMessageSessionHarness(input: {
         action: "send",
         status: "rejected",
         reason,
-        code: null,
+        code,
         backgroundStopTaskIds: [],
         token: null,
       });

@@ -15,7 +15,7 @@ import type {
   EnvironmentMembersResponseV12,
 } from "@traycer/protocol/host/environment/contracts";
 import type { TeamRole } from "@/components/settings/members/types";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,

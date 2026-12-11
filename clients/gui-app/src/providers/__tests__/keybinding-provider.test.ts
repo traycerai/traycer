@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import {
   dispatchAction,
   findActionForChord,
@@ -34,6 +35,16 @@ import type {
   NavigateNestedFocus,
   PrepareNestedFocusTarget,
 } from "@/lib/epic-nested-focus-navigation";
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: vi.fn(),
+  }),
+);
 
 interface NavigateCall {
   readonly kind: "home" | "settings" | "epic" | "section" | "back" | "forward";
@@ -135,9 +146,6 @@ function buildRouter(initialPath: string): MockRouter {
       } else if (intent.kind === "sample-workspace") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/sample-workspace";
-      } else if (intent.kind === "tracy") {
-        calls.push({ kind: "home", epicId: null, sectionId: null });
-        pathname = intent.botId === null ? "/bot" : `/bot/${intent.botId}`;
       } else {
         calls.push({
           kind: "section",
@@ -201,11 +209,12 @@ describe("dispatchAction", () => {
     });
   });
 
-  it("epic.new navigates home", () => {
+  it("epic.new starts a new task, as the task list's New task does", () => {
     const { router, calls } = buildRouter("/epics/e1");
     const fired = dispatchAction("epic.new", router);
     expect(fired).toBe(true);
-    expect(calls[0].kind).toBe("home");
+    expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({ replace: false });
+    expect(calls).toHaveLength(0);
   });
 
   it("app.settings.open navigates to settings", () => {

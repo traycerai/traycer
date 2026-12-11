@@ -7,7 +7,6 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   draftMirrorRequestLifetime,
-  draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
@@ -92,7 +91,6 @@ import {
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
   landingRowIsForeign,
-  rememberLandingBlobsOnHost,
   reopenLandingDraftView,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
@@ -855,12 +853,10 @@ const sink: DraftMirrorSink = {
   async prepareWrite(hostId, write, signal) {
     const client = sessionClients.get(hostId);
     if (client === undefined) return write;
-    const confirmed = await putDraftBlobsForWrite(hostId, client, write, {
+    await putDraftBlobsForWrite(hostId, client, write, {
       ownerUserId: currentDraftBlobOwnerId(),
       lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
     });
-    if (draftMirrorWriteIsCurrent(signal))
-      rememberLandingBlobsOnHost(write.draftId, confirmed);
     return write;
   },
   dropAbsentFromList(hostId, listedIds) {
@@ -1263,7 +1259,6 @@ async function prefetchDocumentBlobs(
     return "abandoned";
   }
   if (!stillCurrent()) return "abandoned";
-  rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
   if (document.kind === "stash-entry") {
     // `"abandoned"` for a conversion that installed nothing: the caller must
     // not go on to report the document as applied, and a stash row has no
@@ -2411,19 +2406,13 @@ export async function adoptUnadoptedLandingDraftsForHost(
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
-  const uploads: Promise<void>[] = [];
+  const uploads: Promise<ReadonlyArray<string>>[] = [];
   for (const draft of collectUnadoptedLandingDrafts()) {
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (client === undefined) continue;
     const hashes = blobHashesFromContent(draft.content);
-    uploads.push(
-      putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()).then(
-        (confirmed) => {
-          rememberLandingBlobsOnHost(draft.id, confirmed);
-        },
-      ),
-    );
+    uploads.push(putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()));
   }
   await Promise.all(uploads);
 }

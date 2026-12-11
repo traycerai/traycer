@@ -1,4 +1,3 @@
-import { modLabel } from "@/lib/keybindings/platform";
 import {
   alwaysAvailable,
   isAgentRolesRowAvailable,
@@ -8,14 +7,6 @@ import {
   isMobileSwipeRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
-
-/**
- * The composer's steering chord, and the only General copy that is
- * platform-derived. The row's label and description are built from it here, so
- * the result a search shows and the row it lands on print the same chord; the
- * panel imports it too, for the switch's accessible name.
- */
-export const MOD_ENTER_LABEL = `${modLabel()}+Enter`;
 
 export const GENERAL = defineSettingsSection("general", {
   page: {
@@ -61,24 +52,6 @@ export const GENERAL = defineSettingsSection("general", {
       "Selecting assistant text shows a quote button that inserts the selection into the composer.",
     availableWhen: alwaysAvailable,
     keywords: ["quote", "select", "highlight", "cite", "reply"],
-  },
-  steerOnModEnter: {
-    kind: "row",
-    group: "chatComposer",
-    search: { anchor: "general-steer-on-mod-enter" },
-    label: `Steer with ${MOD_ENTER_LABEL}`,
-    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing.`,
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "steer",
-      "steering",
-      "interrupt",
-      "queue",
-      "same turn",
-      "cmd",
-      "ctrl",
-      "shortcut",
-    ],
   },
   // One group for everything about running agents. Each of its rows used to
   // have a heading and a card of its own (Running agents, When you quit
@@ -197,24 +170,6 @@ export const GENERAL = defineSettingsSection("general", {
       "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.",
     availableWhen: alwaysAvailable,
     keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
-  },
-  bots: {
-    kind: "group",
-    search: { anchor: "general-bots" },
-    label: "Bots",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["bot", "bots", "tracy", "channel"],
-  },
-  showTracy: {
-    kind: "row",
-    group: "bots",
-    search: { anchor: "general-show-tracy" },
-    label: "Show Tracy",
-    description: "Keep Tracy next to Home. When off, open Tracy from Home.",
-    availableWhen: alwaysAvailable,
-    keywords: ["tracy", "bot", "tab strip", "home", "pin", "sidebar"],
   },
   dangerZone: {
     kind: "group",

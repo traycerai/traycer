@@ -163,6 +163,17 @@ export function paneTabIds(
   return paneTabRefs(state, target).map((ref) => ref.id);
 }
 
+/** Each pane left to right: its role and the content ids of its tabs. */
+export function paneLayout(state: EpicCanvasState): ReadonlyArray<{
+  readonly role: TilePane["role"];
+  readonly tabs: ReadonlyArray<string>;
+}> {
+  return collectPanes(state.root).map((pane) => ({
+    role: pane.role,
+    tabs: paneTabIds(state, pane),
+  }));
+}
+
 /** All instanceIds reachable from the tree, in pane+strip order. */
 export function reachableInstanceIds(
   state: EpicCanvasState,

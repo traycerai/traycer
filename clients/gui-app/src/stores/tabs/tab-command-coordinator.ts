@@ -44,8 +44,6 @@ import {
 } from "@/stores/tabs/store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { HOME_TAB_REF } from "@/stores/tabs/kinds/home";
-import { isTracySurfaceOpen } from "@/stores/tabs/kinds/tracy";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
   createEmptySplit,
   createLayoutItem,
@@ -375,7 +373,6 @@ function sourceHasRef(ref: TabRef): boolean {
       .getState()
       .drafts.some((draft) => draft.id === ref.id && isOpenLandingDraft(draft));
   }
-  if (ref.kind === "tracy") return isTracySurfaceOpen();
   // Home owns no source record and no strip item, so it is never a placement
   // this reconciles - `resolveHomeActivation` is its only entry point.
   if (ref.kind === "home") return false;
@@ -657,10 +654,6 @@ export class TabCommandCoordinator {
         next.omittedDrafts === previous.omittedDrafts
       )
         return;
-      this.onSourceStoreChange();
-    });
-    useTracySurfaceStore.subscribe((next, previous) => {
-      if (next.open === previous.open) return;
       this.onSourceStoreChange();
     });
   }
@@ -1388,10 +1381,6 @@ export class TabCommandCoordinator {
       return this.activationForRef(layout, ref, () => {
         useLandingDraftStore.getState().setActiveDraft(ref.id);
       });
-    }
-    if (ref.kind === "tracy") {
-      if (!isTracySurfaceOpen()) return null;
-      return this.activationForRef(layout, ref, () => undefined);
     }
     if (ref.kind === "sample-workspace")
       return this.activationForRef(layout, ref, () => undefined);
@@ -2130,12 +2119,6 @@ export class TabCommandCoordinator {
           .closeDraft(
             reason === "close" ? ref.id : { detachedDraftId: ref.id },
           );
-      });
-      return;
-    }
-    if (ref.kind === "tracy") {
-      this.applyExpectedSourceMutation(() => {
-        useTracySurfaceStore.getState().closeSurface();
       });
     }
   }

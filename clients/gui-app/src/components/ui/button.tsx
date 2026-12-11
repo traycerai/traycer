@@ -79,8 +79,9 @@ const buttonVariants = cva(
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
-        // would occlude them.
-        "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        // would occlude them. A row naming what is open beside it
+        // (`aria-current`) takes the on state too.
+        "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE} aria-[current=true]:border-foreground/20 aria-[current=true]:bg-foreground/8 aria-[current=true]:text-foreground dark:aria-[current=true]:bg-foreground/15`,
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         // Same two weights as `outline` above, and for the same reason: the
@@ -100,6 +101,11 @@ const buttonVariants = cva(
         // quiet label had no way to say itself, and five call sites wrote
         // `variant="outline" className="text-muted-foreground"` instead.
         "muted-outline": `border-border bg-background text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        // One of a row of look-alike choices (the mascot colours): `outline`
+        // whose pressed one also draws its border in the accent, because the
+        // ON fill alone does not single one tile out of seven that differ
+        // only in a small glyph's colour.
+        swatch: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-pressed:border-primary dark:border-input dark:bg-input/30 dark:hover:bg-input/50 dark:aria-pressed:border-primary ${ON_STATE}`,
         // The two quiet destructive shapes, distinct from `destructive`
         // below, which carries a resting tint. `destructive-ghost` announces
         // the danger at rest (Delete, Remove, next to what it destroys);
@@ -144,6 +150,11 @@ const buttonVariants = cva(
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.
         link: "text-primary underline-offset-4 hover:underline active:underline",
+        // `link` in the info role, for a link whose words are a status (a
+        // bot's "Working with 2 agents"): `--primary` as text falls under
+        // 4.5:1 on a card in several presets, the info foreground in none.
+        "info-link":
+          "text-info-foreground underline-offset-4 hover:underline active:underline",
       },
       size: {
         default:
@@ -153,6 +164,9 @@ const buttonVariants = cva(
         // trimmed, so a three-option control and its row's label share one
         // line in the layout inspector.
         segment: "h-6 gap-1 rounded-sm px-1.5 text-ui-xs",
+        // A filter chip in a short row of them, at body weight: one choice of
+        // a toggle group over the list beneath it.
+        pill: "h-6 gap-1 rounded-full px-2.5 text-ui-xs font-normal",
         sm: "h-7 gap-1 rounded-sm px-2.5 text-ui-sm in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         // No box at all: a control that sits INSIDE a line of text (a `link`
@@ -207,6 +221,14 @@ const buttonVariants = cva(
         // fixed height.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // `card-row` drawn as a chip under a message: the thread a bot's
+        // conversation opened from it, two short lines in a tighter box.
+        "thread-chip":
+          "h-auto min-w-0 justify-start gap-3 rounded-lg px-3 py-2 text-left",
+        // One lettered choice among the flat rows of a question card: no box
+        // of its own, as tall as its letter key needs, wrapping a long choice.
+        "option-row":
+          "h-auto min-h-10 min-w-0 justify-start gap-3 p-1.5 text-left text-ui font-normal whitespace-normal",
         // The route chip's box: `RouteChip`'s geometry (`ui/route-chip.tsx`),
         // so a trigger chip and a static one line up on the same route line.
         // It WRAPS rather than truncating - the part of a destination that

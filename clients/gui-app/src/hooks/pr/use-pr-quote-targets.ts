@@ -7,6 +7,8 @@ import {
   usePrDetailTargetId,
   usePrDetailViewStore,
 } from "@/stores/epics/pr-detail-view-store";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useTaskChatCensus } from "@/lib/bots-in-tasks/use-task-chat-census";
 
 export interface PrQuoteTargetSelection {
   readonly target: PrQuoteTarget | null;
@@ -32,17 +34,18 @@ export function usePrQuoteTargets(args: {
   readonly owners: readonly PrOwnerRef[];
 }): PrQuoteTargetSelection {
   const chats = useEpicChatRecords();
+  const census = useTaskChatCensus();
   const storedTargetId = usePrDetailTargetId(args.viewKey);
   const setTargetId = usePrDetailViewStore((state) => state.setTargetId);
 
   const targets = useMemo<readonly PrQuoteTarget[]>(() => {
     const entries: PrQuoteTarget[] = chats.map((chat) => ({
       id: chat.id,
-      title: displayTitle(chat.title, "chat"),
+      title: displayTitle(chat.title, chatTitleKind(chat, census)),
       updatedAt: chat.updatedAt,
     }));
     return entries.sort((left, right) => right.updatedAt - left.updatedAt);
-  }, [chats]);
+  }, [chats, census]);
 
   const target = useMemo<PrQuoteTarget | null>(() => {
     if (storedTargetId !== null) {

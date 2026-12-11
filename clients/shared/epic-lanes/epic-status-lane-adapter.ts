@@ -350,6 +350,14 @@ export function createEpicStatusLaneAdapter(
               frame.deletion.attribution.deletedByTraycerUserId,
           });
         }
+        // Every snapshot, with or without a generation: it empties the chat
+        // migration's result, and the restatement that follows sets it again.
+        // A host with no migration state for this lane sends no generation,
+        // and then no result applies under this snapshot.
+        emit({
+          kind: "chat-migration-snapshot",
+          generation: frame.chatMigrationGeneration ?? null,
+        });
       },
       onTransition: (
         frame: EpicStatusTransitionFrame,
@@ -440,6 +448,16 @@ export function createEpicStatusLaneAdapter(
               kind: "migration",
               migration: { status: "not-allowed" },
             });
+            return;
+          }
+          case "chatMigrationResult": {
+            const {
+              kind: _kind,
+              authorityEpoch: _authorityEpoch,
+              hasBinaryPayload: _hasBinaryPayload,
+              ...result
+            } = frame;
+            emit({ kind: "chat-migration-result", frame: result });
             return;
           }
         }

@@ -1,45 +1,19 @@
 /**
- * WHICH PLANE a sidebar reparent drop is committed to.
+ * WHAT a sidebar reparent drop commits.
  *
- * A chat drop is `epic.reparentChat` when the owner's record plane will address
- * the row, and a silent cancel when it will not. An artifact drop is a
- * write-command enqueue. These tests pin those answers.
+ * Only an artifact moves: its drop is a `reparent-artifact` write command on
+ * the queue, which owns ordering, idempotency and the rejected/superseded
+ * lifecycle. A chat is never nested, nor moved to the top level, by a drag,
+ * so its drop commits nothing at all.
  *
  * The registry module is the seam: the commit reads the live epic session
  * imperatively through it, so stubbing it is what lets a drop be committed
  * without an app shell.
  */
-import { shownWritePress } from "@/hooks/__tests__/shown-write-press";
-import { toast } from "sonner";
-import { PressLegs } from "@/hooks/use-write-press";
-import { pressSignIn } from "@/lib/auth/press-sign-in";
-import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
-import { hostQueryKeys } from "@/lib/query-keys";
-import {
-  EMPTY_RECORD_STAND_INS,
-  type TreeNode,
-  type TreeSlice,
-} from "@/stores/epics/open-epic/types";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TreeNode, TreeSlice } from "@/stores/epics/open-epic/types";
 import { appLogger } from "@/lib/logger";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  MockHostMessenger,
-  type MockHandlerMap,
-  type MockMethodHandler,
-} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const seam = vi.hoisted(() => {
   // Typed through a helper rather than an `as TreeSlice` on the literal: the
@@ -51,115 +25,25 @@ const seam = vi.hoisted(() => {
     childrenByParent: {},
     nodeById: {},
   });
-  // A real annotated local, not an `as Record` on the literal below: the
-  // typed lint's `--fix` strips that assertion (the same reason `emptyTree`
-  // above is a helper rather than an inline cast), which silently widened
-  // this back to an empty-object literal with no string index.
-  const hostIdByNodeId: Record<string, string | undefined> = {};
   return {
     emptyTree,
+    tree: emptyTree(),
     reparentArtifact: vi.fn<(id: string, parentId: string | null) => boolean>(
       () => true,
     ),
-    request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
-    /** Ids the host serves as chat RECORDS (`epic.listChatRecords`). */
-    recordIds: [] as string[],
-    tree: emptyTree(),
-    /** null models a session with no serving client. */
-    hasClient: true,
-    /**
-     * The optimistic overlay's begin/retire pair (Phase 1.1). Only the
-     * registry-backed agent branch calls these - artifacts move through the
-     * write-command queue, untouched by the overlay.
-     */
     beginReparentMutation: vi.fn<
-      (
-        nodeId: string,
-        parentId: string | null,
-      ) => string | null | Promise<string | null>
+      (nodeId: string, parentId: string | null) => string | null
     >(() => "req-1"),
-    retirePendingMutation: vi.fn<
-      (requestId: string, outcome: "landed" | "failed") => boolean
-    >(() => true),
+    request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
     /**
-     * Chats the record plane STATED are doc-homed. Everything in
-     * `recordIds` that is dropped as a chat projects `docResident: false`; an
-     * id listed here projects `true`, which is what makes the chat arm of the
-     * addressability gate reachable.
-     */
-    docHomedChatIds: [] as readonly string[],
-    /**
-     * The write-command queue, absent from this fake since it landed. Three
-     * ARTIFACT tests in this file were failing on `enqueueWriteCommand is not a
-     * function` before the chat gate existed - a stale fake, not a defect in
-     * the code under test.
-     *
-     * Resolves rather than returning bare `null`: the artifact branch in
-     * `root-dnd-commits.ts` now chains `.catch(...)` directly off this call's
-     * return value (the unhandled-rejection fix), and a synchronous `null`
-     * has no `.catch` to call - another stale-fake gap, not a defect in the
-     * code under test.
+     * Resolves rather than returning bare `null`: the commit chains `.catch`
+     * directly off this call's return value.
      */
     enqueueWriteCommand: vi.fn<(intent: unknown) => unknown>(() =>
       Promise.resolve(null),
     ),
-    /**
-     * Per-node owner host override, read into the chat rows below. Empty by
-     * default, so a test that leaves it unset projects `hostId: undefined` and
-     * falls back to the session host.
-     */
-    hostIdByNodeId,
-    /**
-     * The binding the commit is handed - `null` unless a test needs a
-     * cross-host resolve. Typed as `resolveNamedHostClient`'s own parameter
-     * (a `Pick` of `HostRuntimeBinding`, not the full interface): that pure
-     * resolver reads only `.hostClient`, so this is the honest declaration of
-     * what it depends on, not a narrowed stand-in for a type it does not use.
-     */
-    hostBinding: null as Pick<
-      HostRuntimeBinding<HostRpcRegistry>,
-      "hostClient"
-    > | null,
   };
 });
-
-/**
- * A real `HostClient` backed by an in-memory `MockHostMessenger`, wrapped as
- * the `Pick<HostRuntimeBinding, "hostClient">` `resolveNamedHostClient` (the
- * REAL production function, not a mock) actually takes - so a cross-host
- * reparent lands on a real transport endpoint, not a spied helper call.
- * Mirrors `use-switcher-rename.test.tsx`'s `buildCommandRequester`.
- */
-function buildNamedHostRuntimeBinding(
-  hostId: string,
-  handlers: MockHandlerMap<HostRpcRegistry>,
-): Pick<HostRuntimeBinding<HostRpcRegistry>, "hostClient"> {
-  const entry: HostDirectoryEntry = {
-    hostId,
-    label: hostId,
-    kind: "local",
-    websocketUrl: "ws://127.0.0.1:0",
-    version: "1.5.0",
-    transportDialability: "dialable",
-  };
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (candidateHostId) =>
-      candidateHostId === entry.hostId ? entry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${hostId}`,
-      handlers,
-    }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  return { hostClient: spine };
-}
-
-const handle = vi.hoisted(() => ({ marker: "handle" }));
 
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   getOpenEpicRegistry: () => ({
@@ -169,46 +53,15 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
       store: {
         getState: () => ({
           tree: seam.tree,
-          // `docResident` is the fact `routeChatWrite` consults on a host that
-          // HAS a record plane; on a host without one the gate never reaches it.
-          chats: {
-            byId: Object.fromEntries<{
-              id: string;
-              docResident: boolean | null;
-              hostId: string | undefined;
-            }>([
-              ...seam.recordIds.map(
-                (id) =>
-                  [
-                    id,
-                    { id, docResident: false, hostId: seam.hostIdByNodeId[id] },
-                  ] as const,
-              ),
-              ...seam.docHomedChatIds.map(
-                (id) =>
-                  [
-                    id,
-                    { id, docResident: true, hostId: seam.hostIdByNodeId[id] },
-                  ] as const,
-              ),
-            ]),
-            allIds: [...seam.recordIds, ...seam.docHomedChatIds],
-          },
-          recordStandIns: EMPTY_RECORD_STAND_INS,
           reparentArtifact: seam.reparentArtifact,
           beginReparentMutation: seam.beginReparentMutation,
-          retirePendingMutation: seam.retirePendingMutation,
           enqueueWriteCommand: seam.enqueueWriteCommand,
           submitWriteCommand: forwardWriteSubmission(seam.enqueueWriteCommand),
         }),
       },
-      ...handle,
     }),
   }),
-  getEpicSessionHandleHostClient: () =>
-    seam.hasClient ? { request: seam.request } : null,
-  // The host the session is stamped with - what the post-RPC invalidation
-  // scopes the record query to.
+  getEpicSessionHandleHostClient: () => ({ request: seam.request }),
   getEpicSessionHandleHostId: () => "host-1",
 }));
 
@@ -231,353 +84,40 @@ function node(
   };
 }
 
-/** A two-row tree: `child` at root, `parent` at root, same family. */
 function treeOf(nodes: readonly TreeNode[]): TreeSlice {
   return {
-    rootIds: nodes.map((n) => n.id),
+    rootIds: nodes.filter((n) => n.parentId === null).map((n) => n.id),
     childrenByParent: {},
     nodeById: Object.fromEntries(nodes.map((n) => [n.id, n] as const)),
   };
 }
 
-const queryClient = new QueryClient();
-
-async function drop(
-  sourceNodeId: string,
-  newParentId: string | null,
-): Promise<void> {
-  await commitSidebarReparentDrop({
-    press: shownWritePress(),
+function dropArtifact(): void {
+  commitSidebarReparentDrop({
     epicId: "epic-1",
-    sourceNodeId,
-    newParentId,
-    panelId: "chats",
+    sourceNodeId: "spec-1",
+    newParentId: "spec-parent",
+    panelId: "artifacts",
     viewTabId: "tab-1",
-    queryClient,
-    hostBinding: seam.hostBinding,
   });
 }
 
 beforeEach(() => {
-  seam.reparentArtifact.mockClear();
-  seam.reparentArtifact.mockReturnValue(true);
-  seam.request.mockClear();
-  seam.request.mockResolvedValue({ updated: true });
-  seam.recordIds = [];
-  seam.docHomedChatIds = [];
-  seam.enqueueWriteCommand.mockClear();
-  // The chat arm of the gate reads THIS host's negotiated record-plane
-  // coverage, which is process-wide module state. Cleared per test so one
-  // test's host cannot decide another's: with nothing recorded the host reads
-  // as floor-era, which is the permissive arm.
-  resetNegotiatedManifests();
-  seam.hasClient = true;
   seam.tree = seam.emptyTree();
+  seam.reparentArtifact.mockClear();
   seam.beginReparentMutation.mockClear();
-  seam.beginReparentMutation.mockReturnValue("req-1");
-  seam.retirePendingMutation.mockClear();
-  seam.retirePendingMutation.mockReturnValue(true);
-  seam.hostIdByNodeId = {};
-  seam.hostBinding = null;
+  seam.request.mockClear();
+  seam.enqueueWriteCommand.mockClear();
 });
 
-afterEach(() => {
-  useSelectionAuthorityStore.getState().reset();
-});
-
-describe("commitSidebarReparentDrop routes by which plane owns the pointer", () => {
-  it("does not stage or dispatch a forced drop on the pool when a registry owner is unavailable", async () => {
-    mountTestSelectionAuthority({ hosts: [] });
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1"];
-
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
-    expect(seam.request).not.toHaveBeenCalled();
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-  });
-
-  it("retires the overlay and sends no RPC when the owner's lease drops during the commit", async () => {
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "host-1",
-          kind: "remote",
-          teamOwned: true,
-          route: "relay" as const,
-        },
-      ],
-      readyComputers: ["host-1"],
-    });
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1"];
-    seam.beginReparentMutation.mockImplementationOnce(() => {
-      authority.goCold("host-1");
-      return "overlay-under-test";
-    });
-
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.retirePendingMutation).toHaveBeenCalledExactlyOnceWith(
-      "overlay-under-test",
-      "failed",
-    );
-    expect(seam.request).not.toHaveBeenCalled();
-  });
-
-  it("sends no RPC, retires the overlay as failed and says nothing when the sign-in ends during the overlay's round trip", async () => {
-    const signIn = await createRealSignInBinding();
-    try {
-      seam.tree = treeOf([
-        node("tui-1", "chat", null),
-        node("tui-parent", "chat", null),
-      ]);
-      seam.recordIds = ["tui-1", "tui-parent"];
-      seam.beginReparentMutation.mockImplementationOnce(async () => {
-        await signIn.switchTo("user-b");
-        return "overlay-under-test";
-      });
-      const retired = Promise.withResolvers<void>();
-      seam.retirePendingMutation.mockImplementationOnce(() => {
-        retired.resolve();
-        return true;
-      });
-      const failureToast = vi.spyOn(toast, "error");
-
-      await commitSidebarReparentDrop({
-        press: {
-          signIn: pressSignIn(signIn.auth),
-          notice: { shows: () => false, hold: (dismiss) => dismiss() },
-          legs: new PressLegs(),
-        },
-        epicId: "epic-1",
-        sourceNodeId: "tui-1",
-        newParentId: "tui-parent",
-        panelId: "chats",
-        viewTabId: "tab-1",
-        queryClient,
-        hostBinding: seam.hostBinding,
-      });
-
-      await retired.promise;
-
-      expect(seam.retirePendingMutation).toHaveBeenCalledExactlyOnceWith(
-        "overlay-under-test",
-        "failed",
-      );
-      expect(seam.request).not.toHaveBeenCalled();
-      expect(failureToast).not.toHaveBeenCalled();
-    } finally {
-      signIn.dispose();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it.each([false, true])(
-    "sends a ready registry-backed chat through epic.reparentChat with pool=%s",
-    async (onPool) => {
-      if (onPool) {
-        mountTestSelectionAuthority({
-          hosts: [
-            {
-              hostId: "host-1",
-              kind: "remote",
-              teamOwned: true,
-              route: "relay" as const,
-            },
-          ],
-          readyComputers: ["host-1"],
-        });
-      }
-      seam.tree = treeOf([
-        node("tui-1", "chat", null),
-        node("tui-parent", "chat", null),
-      ]);
-      seam.recordIds = ["tui-1", "tui-parent"];
-      seam.request.mockResolvedValueOnce({ updated: true });
-      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-
-      await drop("tui-1", "tui-parent");
-
-      // The optimistic overlay stamps BEFORE the RPC fires, so the row moves at
-      // drop time rather than waiting on the round trip.
-      expect(seam.beginReparentMutation).toHaveBeenCalledWith(
-        "tui-1",
-        "tui-parent",
-      );
-      expect(
-        seam.beginReparentMutation.mock.invocationCallOrder[0],
-      ).toBeLessThan(seam.request.mock.invocationCallOrder[0]);
-
-      expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-        epicId: "epic-1",
-        chatId: "tui-1",
-        newParentId: "tui-parent",
-      });
-      expect(seam.reparentArtifact).not.toHaveBeenCalled();
-      // On success the moved node's record query is re-asked on the session's
-      // host, so a drop does not sit under its old parent until the 20s poll
-      // when the push stream is down or negotiated below @1.1.
-      await vi.waitFor(() => {
-        expect(invalidate).toHaveBeenCalledWith({
-          queryKey: hostQueryKeys.methodScope("host-1", "epic.listChatRecords"),
-        });
-      });
-      // The RPC's ack retires the stamp as LANDED, not deleted - the overlay
-      // stays applied until the invalidated record refetch actually lands the
-      // moved pointer.
-      expect(seam.retirePendingMutation).toHaveBeenCalledWith(
-        "req-1",
-        "landed",
-      );
-      invalidate.mockRestore();
-    },
-  );
-
-  it("retires the overlay stamp as FAILED when epic.reparentChat rejects", async () => {
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    seam.request.mockRejectedValueOnce(new Error("host refused the move"));
-
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.beginReparentMutation).toHaveBeenCalledWith(
-      "tui-1",
-      "tui-parent",
-    );
-    await vi.waitFor(() => {
-      expect(seam.retirePendingMutation).toHaveBeenCalledWith(
-        "req-1",
-        "failed",
-      );
-    });
-  });
-
-  it("sends a doc-homed chat through epic.reparentChat on a FLOOR-ERA host", async () => {
-    // No handshake recorded, so this host has no chat record plane at all -
-    // and `epic.reparentChat` is on `RELEASED_FLOOR_METHOD_NAMES`, so it exists
-    // there and resolves a doc chat through the host's own storage seam.
-    //
-    // Ablation: gate the chat arm on `docResident` ALONE and this drop stops
-    // being sent - every chat reparent on every floor-era host silently
-    // disabled, which is why the predicate reads the host's coverage first.
-    seam.tree = treeOf([
-      node("chat-doc", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.docHomedChatIds = ["chat-doc"];
-
-    await drop("chat-doc", "chat-parent");
-
-    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-      epicId: "epic-1",
-      chatId: "chat-doc",
-      newParentId: "chat-parent",
-    });
-  });
-
-  it("REFUSES a doc-homed chat on a host that serves the chat record plane", async () => {
-    // The plane exists and states this row lives in the doc, so the writer
-    // cannot address it: `epic.reparentChat` would name no registry row and
-    // fail HOST-SIDE, after the row rendered fine. Nothing is sent, and
-    // nothing is written to the doc either - on a host with a record plane the
-    // doc is not the authority, so a local write would lose to record-wins on
-    // the next answer and read as an affordance that works while changing
-    // nothing.
-    recordNegotiatedHostMethods("host-1", [
-      "epic.listChatRecords",
-      "epic.reparentChat",
-    ]);
-    seam.tree = treeOf([
-      node("chat-doc", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.docHomedChatIds = ["chat-doc"];
-
-    await drop("chat-doc", "chat-parent");
-
-    expect(seam.request).not.toHaveBeenCalled();
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    // No optimistic stamp either: an overlay patch for a mutation that is never
-    // sent is a row that moves and then snaps back on the next answer.
-    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
-  });
-
-  it("still sends a STORE-homed chat on a host that serves the record plane", async () => {
-    // The other half of the same host: the plane stated this row is in the
-    // store, so it is addressable. Without this, the test above would pass just
-    // as well against a gate that refused every chat on a record-plane host.
-    recordNegotiatedHostMethods("host-1", [
-      "epic.listChatRecords",
-      "epic.reparentChat",
-    ]);
-    seam.tree = treeOf([
-      node("chat-store", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.recordIds = ["chat-store"];
-
-    await drop("chat-store", "chat-parent");
-
-    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-      epicId: "epic-1",
-      chatId: "chat-store",
-      newParentId: "chat-parent",
-    });
-  });
-
-  it("sends a chat through epic.reparentChat when the record list is empty", async () => {
-    // An empty record list still addresses the chat through epic.reparentChat.
-    seam.tree = treeOf([
-      node("chat-1", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.recordIds = [];
-
-    await drop("chat-1", "chat-parent");
-
-    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-      epicId: "epic-1",
-      chatId: "chat-1",
-      newParentId: "chat-parent",
-    });
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-  });
-
-  it("enqueues an artifact drop as a write command, with no direct doc write", async () => {
-    // RETARGETED, not patched. The artifact reparent moved off the
-    // dual-write (a local `reparentArtifact` Y write PLUS an
-    // `epic.reparentArtifact` RPC) onto the write-command queue, which owns
-    // ordering, idempotency and the rejected/superseded lifecycle. The
-    // assertion follows the seam: the command must carry the same intent the
-    // direct pair used to express, and the direct Y write must NOT still
-    // happen beside it - a doc write racing a queued command is exactly the
-    // double-apply the queue exists to prevent.
+describe("commitSidebarReparentDrop", () => {
+  it("enqueues an artifact drop as a write command, with no direct doc write", () => {
     seam.tree = treeOf([
       node("spec-1", "spec", null),
       node("spec-parent", "spec", null),
     ]);
 
-    await commitSidebarReparentDrop({
-      press: shownWritePress(),
-      epicId: "epic-1",
-      sourceNodeId: "spec-1",
-      newParentId: "spec-parent",
-      panelId: "artifacts",
-      viewTabId: "tab-1",
-      queryClient,
-      hostBinding: seam.hostBinding,
-    });
+    dropArtifact();
 
     expect(seam.enqueueWriteCommand).toHaveBeenCalledTimes(1);
     expect(seam.enqueueWriteCommand).toHaveBeenCalledWith({
@@ -585,230 +125,76 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
       artifactId: "spec-1",
       parentId: "spec-parent",
     });
-    // The queue is the only writer now. A surviving direct write would apply
-    // the move twice - once locally, once when the command commits.
+    // The queue is the only writer. A direct write beside it would apply the
+    // move twice - once locally, once when the command commits.
     expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    // And the RPC is the queue's to send, not this file's.
     expect(seam.request).not.toHaveBeenCalled();
   });
 
-  it("still enqueues an artifact drop when the session has no client", async () => {
-    // Unlike a record-backed agent (silent cancel), an artifact drop is always
-    // accepted locally: the queue holds it and sends it when a transport comes
-    // back, which is the whole point of an offline-tolerant write path. Before
-    // this branch asserted the doc write survived a missing client; the
-    // command queue is now what survives it.
+  it.each([
+    {
+      name: "a chat onto another chat",
+      nodes: [node("chat-1", "chat", null), node("chat-2", "chat", null)],
+      source: "chat-1",
+      parent: "chat-2",
+    },
+    {
+      name: "a nested chat to the top level",
+      nodes: [node("chat-2", "chat", null), node("chat-1", "chat", "chat-2")],
+      source: "chat-1",
+      parent: null,
+    },
+  ])("commits nothing for $name", ({ nodes, source, parent }) => {
+    seam.tree = treeOf(nodes);
+
+    commitSidebarReparentDrop({
+      epicId: "epic-1",
+      sourceNodeId: source,
+      newParentId: parent,
+      panelId: "chats",
+      viewTabId: "tab-1",
+    });
+
+    expect(seam.request).not.toHaveBeenCalled();
+    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
+    expect(seam.reparentArtifact).not.toHaveBeenCalled();
+    expect(seam.enqueueWriteCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe("commitSidebarReparentDrop never lets a queue failure escape as an unhandled rejection", () => {
+  it("an artifact enqueue rejection is logged, a teardown answer is not, and neither is ever unhandled", async () => {
     seam.tree = treeOf([
       node("spec-1", "spec", null),
       node("spec-parent", "spec", null),
     ]);
-    seam.hasClient = false;
+    const capture = captureUnhandledRejections();
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
 
-    await commitSidebarReparentDrop({
-      press: shownWritePress(),
-      epicId: "epic-1",
-      sourceNodeId: "spec-1",
-      newParentId: "spec-parent",
-      panelId: "artifacts",
-      viewTabId: "tab-1",
-      queryClient,
-      hostBinding: seam.hostBinding,
-    });
+    try {
+      // A generic worker/bridge fault: logged.
+      seam.enqueueWriteCommand.mockRejectedValueOnce(
+        new Error("worker bridge fault"),
+      );
+      dropArtifact();
+      await drainRejections();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
 
-    expect(seam.enqueueWriteCommand).toHaveBeenCalledWith({
-      kind: "reparent-artifact",
-      artifactId: "spec-1",
-      parentId: "spec-parent",
-    });
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    expect(seam.request).not.toHaveBeenCalled();
-  });
+      errorSpy.mockClear();
 
-  it("does not fall back to a doc write when a record-backed chat has no client", async () => {
-    // A session with no serving client is a silent cancel, not a licence to
-    // write the doc: the pointer for this row lives on the host, so a Y write
-    // would be a no-op the user reads as a move.
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    seam.hasClient = false;
+      // TEARDOWN is not a rejection on this path and so not a log:
+      // `callOrNullOnTeardown` in the store maps `BridgeDisposedError` to a
+      // `null` answer before it reaches here.
+      seam.enqueueWriteCommand.mockResolvedValueOnce(null);
+      dropArtifact();
+      await drainRejections();
+      expect(errorSpy).not.toHaveBeenCalled();
 
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.request).not.toHaveBeenCalled();
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    // The no-client check runs before the overlay is even stamped - a silent
-    // cancel must not leave a phantom pending mutation behind.
-    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
-    expect(seam.retirePendingMutation).not.toHaveBeenCalled();
-  });
-});
-
-/**
- * A registry-backed agent's parent pointer lives on its OWNER host's record
- * plane, which is not necessarily the SESSION host the sidebar is projected
- * from - a cross-host clone can be dragged from a session viewing it as a
- * foreign row. The commit must resolve a client NAMED for the owner host
- * (`resolveNamedHostClient(hostBinding, ownerHostId)`) rather than blindly
- * reusing the session's own client, which would send `epic.reparentChat` to
- * the wrong machine.
- */
-describe("commitSidebarReparentDrop resolves the OWNER host's client for a cross-host row", () => {
-  it("sends epic.reparentChat on the NAMED owner-host's real transport, never the session client, when the row's own host differs from the session", async () => {
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    // The session (`getEpicSessionHandleHostId`) is stubbed to "host-1"; this
-    // row's own owner is a DIFFERENT host.
-    seam.hostIdByNodeId = { "tui-1": "host-2" };
-    const reparentChat = vi.fn<
-      MockMethodHandler<HostRpcRegistry, "epic.reparentChat">
-    >(() => Promise.resolve({ updated: true }));
-    seam.hostBinding = buildNamedHostRuntimeBinding("host-2", {
-      "epic.reparentChat": reparentChat,
-    });
-
-    await drop("tui-1", "tui-parent");
-
-    expect(reparentChat).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      chatId: "tui-1",
-      newParentId: "tui-parent",
-    });
-    // The session's OWN client must never see this request - it does not own
-    // the dragged row.
-    expect(seam.request).not.toHaveBeenCalled();
-  });
-
-  it("invalidates records for BOTH the owner host and the session host on success", async () => {
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    seam.hostIdByNodeId = { "tui-1": "host-2" };
-    seam.hostBinding = buildNamedHostRuntimeBinding("host-2", {
-      "epic.reparentChat": () => Promise.resolve({ updated: true }),
-    });
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-
-    await drop("tui-1", "tui-parent");
-    await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledWith({
-        queryKey: hostQueryKeys.methodScope("host-2", "epic.listChatRecords"),
-      });
-    });
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope("host-1", "epic.listChatRecords"),
-    });
-    invalidate.mockRestore();
-  });
-
-  it("is a silent cancel when there is no host runtime binding to resolve the owner host through", async () => {
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    seam.hostIdByNodeId = { "tui-1": "host-2" };
-    // `resolveNamedHostClient` answers null for exactly one reason: no
-    // `HostRuntimeBinding` at all (the app shell has not mounted one yet).
-    // `beforeEach` already defaults `hostBinding` to `null`; restated here for
-    // this test's own clarity.
-    seam.hostBinding = null;
-
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.request).not.toHaveBeenCalled();
-    expect(seam.reparentArtifact).not.toHaveBeenCalled();
-    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
-  });
-
-  it("still uses the SESSION client when the row's own host matches the session host (no named binding touched)", async () => {
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    // Same host as `getEpicSessionHandleHostId`'s stub ("host-1") - an
-    // explicit same-host row, not just the "hostId absent" default the rest
-    // of this file's tests rely on. `hostBinding` is left `null` (the
-    // `beforeEach` default) and must never be touched for this row.
-    seam.hostIdByNodeId = { "tui-1": "host-1" };
-    seam.request.mockResolvedValueOnce({ updated: true });
-
-    await drop("tui-1", "tui-parent");
-
-    expect(seam.request).toHaveBeenCalledWith("epic.reparentChat", {
-      epicId: "epic-1",
-      chatId: "tui-1",
-      newParentId: "tui-parent",
-    });
-  });
-});
-
-/**
- * A doc-homed chat's addressability must be judged against the RPC's actual
- * OWNER host, not the viewer/session host the sidebar is projected from.
- */
-describe("commitSidebarReparentDrop judges a doc-homed chat's addressability against the OWNER host, not the viewer", () => {
-  it("owner floor-era ALLOWS the send even though the viewer/session host serves a modern record plane", async () => {
-    seam.tree = treeOf([
-      node("chat-doc", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.docHomedChatIds = ["chat-doc"];
-    // Owner is host-2; session ("getEpicSessionHandleHostId"'s stub) is
-    // host-1.
-    seam.hostIdByNodeId = { "chat-doc": "host-2" };
-    recordNegotiatedHostMethods("host-1", [
-      "epic.listChatRecords",
-      "epic.reparentChat",
-    ]);
-    const reparentChat = vi.fn<
-      MockMethodHandler<HostRpcRegistry, "epic.reparentChat">
-    >(() => Promise.resolve({ updated: true }));
-    seam.hostBinding = buildNamedHostRuntimeBinding("host-2", {
-      "epic.reparentChat": reparentChat,
-    });
-
-    await drop("chat-doc", "chat-parent");
-
-    expect(reparentChat).toHaveBeenCalledWith({
-      epicId: "epic-1",
-      chatId: "chat-doc",
-      newParentId: "chat-parent",
-    });
-    expect(seam.request).not.toHaveBeenCalled();
-  });
-
-  it("owner registry-serving REFUSES the send even though the viewer/session host is floor-era", async () => {
-    seam.tree = treeOf([
-      node("chat-doc", "chat", null),
-      node("chat-parent", "chat", null),
-    ]);
-    seam.docHomedChatIds = ["chat-doc"];
-    seam.hostIdByNodeId = { "chat-doc": "host-2" };
-    recordNegotiatedHostMethods("host-2", [
-      "epic.listChatRecords",
-      "epic.reparentChat",
-    ]);
-    const reparentChat = vi.fn<
-      MockMethodHandler<HostRpcRegistry, "epic.reparentChat">
-    >(() => Promise.resolve({ updated: true }));
-    seam.hostBinding = buildNamedHostRuntimeBinding("host-2", {
-      "epic.reparentChat": reparentChat,
-    });
-
-    await drop("chat-doc", "chat-parent");
-
-    expect(reparentChat).not.toHaveBeenCalled();
-    expect(seam.request).not.toHaveBeenCalled();
-    expect(seam.beginReparentMutation).not.toHaveBeenCalled();
+      expect(capture.seen).toEqual([]);
+    } finally {
+      capture.stop();
+      errorSpy.mockRestore();
+    }
   });
 });
 
@@ -842,110 +228,3 @@ async function drainRejections(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
-
-describe("commitSidebarReparentDrop never lets a queue failure escape as an unhandled rejection", () => {
-  it("an artifact enqueue rejection is logged, a teardown answer is not, and neither is ever unhandled", async () => {
-    // The artifact-family branch: `enqueueWriteCommand(...)` is fire-and-
-    // forget from this file's own return value, so its `.catch` is the only
-    // thing standing between a rejection and an unhandled one.
-    seam.tree = treeOf([
-      node("spec-1", "spec", null),
-      node("spec-parent", "spec", null),
-    ]);
-    const capture = captureUnhandledRejections();
-    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
-
-    try {
-      // A generic worker/bridge fault: logged.
-      seam.enqueueWriteCommand.mockRejectedValueOnce(
-        new Error("worker bridge fault"),
-      );
-      await commitSidebarReparentDrop({
-        press: shownWritePress(),
-        epicId: "epic-1",
-        sourceNodeId: "spec-1",
-        newParentId: "spec-parent",
-        panelId: "artifacts",
-        viewTabId: "tab-1",
-        queryClient,
-        hostBinding: seam.hostBinding,
-      });
-      await drainRejections();
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-
-      errorSpy.mockClear();
-
-      // TEARDOWN, which is deliberately NOT a rejection on this path and so
-      // deliberately not a log. `callOrNullOnTeardown` in the store maps
-      // `BridgeDisposedError` to a `null` answer before it ever reaches here
-      // - a torn-down session refused the command, it did not fault - so the
-      // shape to pin is a resolved `null`, not a thrown cancellation. (A
-      // `EpicSessionEndedError` arm would be unreachable: only
-      // `waitForWriteCommand` raises that.)
-      seam.enqueueWriteCommand.mockResolvedValueOnce(null);
-      await commitSidebarReparentDrop({
-        press: shownWritePress(),
-        epicId: "epic-1",
-        sourceNodeId: "spec-1",
-        newParentId: "spec-parent",
-        panelId: "artifacts",
-        viewTabId: "tab-1",
-        queryClient,
-        hostBinding: seam.hostBinding,
-      });
-      await drainRejections();
-      expect(errorSpy).not.toHaveBeenCalled();
-
-      // Neither rejection ever escaped as an unhandled rejection - the
-      // defect this fix closes. Before it, the artifact branch's
-      // `enqueueWriteCommand(...)` call had no `.catch` at all.
-      expect(capture.seen).toEqual([]);
-    } finally {
-      capture.stop();
-      errorSpy.mockRestore();
-    }
-  });
-
-  it("a reparent-mutation retirement rejection is logged, an inert teardown answer is not, and neither is ever unhandled", async () => {
-    // The registry-rpc branch's `retire` closure: only reached for a
-    // registry-backed row (a chat the host serves a record for),
-    // after `epic.reparentChat` answers.
-    seam.tree = treeOf([
-      node("tui-1", "chat", null),
-      node("tui-parent", "chat", null),
-    ]);
-    seam.recordIds = ["tui-1", "tui-parent"];
-    const capture = captureUnhandledRejections();
-    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
-
-    try {
-      seam.request.mockResolvedValueOnce({ updated: true });
-      seam.retirePendingMutation.mockRejectedValueOnce(
-        new Error("retirement bridge fault"),
-      );
-      await drop("tui-1", "tui-parent");
-      await drainRejections();
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-
-      errorSpy.mockClear();
-
-      // The teardown shape again, and again not a rejection: `applyMutation`
-      // answers a disposed session with the shared INERT result, which this
-      // member reads back as `false`. Nothing to log.
-      seam.request.mockResolvedValueOnce({ updated: true });
-      seam.retirePendingMutation.mockResolvedValueOnce(false);
-      await drop("tui-1", "tui-parent");
-      await drainRejections();
-      expect(errorSpy).not.toHaveBeenCalled();
-
-      // Before the fix, `retire` awaited `retirePendingMutation` with no
-      // try/catch at all, so BOTH rejections above would have escaped as
-      // unhandled - one of them from inside a `.then` whose own `.catch`
-      // this closure sits behind.
-      expect(capture.seen).toEqual([]);
-    } finally {
-      capture.stop();
-      errorSpy.mockRestore();
-    }
-  });
-});

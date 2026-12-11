@@ -61,6 +61,9 @@ import {
   groupArtifactFolderChanges,
   type ArtifactFolderBundle,
 } from "@/lib/chat/artifact-folder-bundles";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 interface ChatAccumulatedChangesPanelProps {
   readonly restore: ChatRestoreContextValue;
@@ -105,7 +108,11 @@ export function ChatAccumulatedChangesPanel(
   const attached = useChatDockSectionAttached("filesChanged");
   const [open, setOpen] = useState(false);
   const [confirmUndoAll, setConfirmUndoAll] = useState(false);
-  const gate = useMemo(() => revertGate(restore), [restore]);
+  const chatKind = useTileChatTitleKind();
+  const gate = useMemo(
+    () => revertGate(restore, chatKind),
+    [chatKind, restore],
+  );
   // CONTENT-BEARING rows only. A `hasContents: false` summary has no
   // before/after to fetch - `fetchableAccumulatedChanges` drops it and the
   // durable tile has no inline contents for it either - so including it here
@@ -401,6 +408,7 @@ function UndoAllDialog(props: UndoAllDialogProps) {
 }
 
 function UndoAllDialogContent(props: UndoAllDialogProps) {
+  const chatKind = useTileChatTitleKind();
   const [revertArtifacts, setRevertArtifacts] = useState(true);
   return (
     <Dialog
@@ -417,7 +425,7 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
           <DialogTitle>Undo all changes?</DialogTitle>
           <DialogDescription>
             This reverts every changed file to the snapshot from the first time
-            it was edited by this agent.
+            it was edited by this {chatNoun(chatKind)}.
           </DialogDescription>
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
@@ -830,12 +838,19 @@ function rowClickHandlers(
   return opener.cumulative(change.filePath);
 }
 
-function revertGate(restore: ChatRestoreContextValue): RevertGate {
+function revertGate(
+  restore: ChatRestoreContextValue,
+  chatKind: ChatTitleKind,
+): RevertGate {
   if (restore.accessRole !== "owner") {
     return {
       enabled: false,
-      tooltip: "Only the agent owner can revert files.",
+      tooltip: `Only the ${chatNoun(chatKind)} owner can revert files.`,
     };
+  }
+  const readOnlyNotice = restore.readOnlyNotice ?? null;
+  if (readOnlyNotice !== null) {
+    return { enabled: false, tooltip: readOnlyNotice };
   }
   if (restore.activeTurnStatus !== null) {
     return {

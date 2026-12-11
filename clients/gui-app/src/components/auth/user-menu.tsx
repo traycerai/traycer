@@ -4,7 +4,7 @@ import {
   POOL_HOST_LABEL,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,

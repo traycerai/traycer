@@ -150,6 +150,7 @@ function BareStrip(props: { readonly input: StripTabItemInput }) {
   return createElement(StripTabContextMenu, {
     item,
     input: props.input,
+    leadingItems: null,
     children: child,
   });
 }

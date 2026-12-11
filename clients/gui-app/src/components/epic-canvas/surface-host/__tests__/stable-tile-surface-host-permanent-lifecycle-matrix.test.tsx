@@ -40,6 +40,7 @@ import {
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -136,7 +137,10 @@ vi.mock(
   () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: true }),
 );
 
-vi.mock("@dnd-kit/core", () => ({
+// The canvas's modules extend dnd-kit's sensors when they load, so the
+// module keeps its real exports and only the hooks are replaced.
+vi.mock("@dnd-kit/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@dnd-kit/core")>()),
   useDraggable: () => ({
     setNodeRef: () => undefined,
     listeners: undefined,
@@ -145,7 +149,10 @@ vi.mock("@dnd-kit/core", () => ({
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: () => null,
 }));
 
@@ -680,6 +687,10 @@ beforeEach(() => {
   installLegendListViewportMetrics();
   installLegendListTestClock();
   window.localStorage.clear();
+  // A task's top-level chat is a bot, drawn as a conversation unless this
+  // device shows it in Detailed view. The matrix covers the full transcript,
+  // whose rows its geometry and saved positions describe.
+  for (const chat of ALL_CHATS) setCourierDetailedView(chat.id, true);
   useAuthStore.setState({
     status: "signed-in",
     profile: {

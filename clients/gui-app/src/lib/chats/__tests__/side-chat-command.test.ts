@@ -237,7 +237,7 @@ describe("splitLeadingSideChatCommand", () => {
 
 describe("sideChatSlashCommands", () => {
   it("returns the btw and side rows stamped with the composer's harness", () => {
-    const rows = sideChatSlashCommands("claude");
+    const rows = sideChatSlashCommands("claude", "agent");
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.name)).toEqual(["btw", "side"]);
     for (const row of rows) {
@@ -245,6 +245,31 @@ describe("sideChatSlashCommands", () => {
       expect(row.kind).toBe("slash-command");
       expect(row.harnessId).toBe("claude");
     }
+  });
+});
+
+describe("sideChatSlashCommands names the chat by its kind", () => {
+  it("says 'this bot' and 'this thread' in the description and the usage line", () => {
+    const [btw, side] = sideChatSlashCommands("claude", "bot");
+    expect(btw.description).toBe(
+      "Ask a side question in a forked copy of this bot, without interrupting it",
+    );
+    expect(side.description).toBe(
+      "Same as /btw - ask a side question in a forked copy of this bot, without interrupting it",
+    );
+    expect(btw.preview).toEqual({
+      kind: "text",
+      primary: `${btw.description} <question>`,
+      secondary: null,
+      mono: false,
+    });
+    const [threadBtw] = sideChatSlashCommands("claude", "thread");
+    expect(threadBtw.description).toContain("copy of this thread,");
+  });
+
+  it("reads an unsettled chat as an agent", () => {
+    const [btw] = sideChatSlashCommands("claude", "chat");
+    expect(btw.description).toContain("copy of this agent,");
   });
 });
 

@@ -46,7 +46,11 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { HoverCard, HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCard,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import {
   Tooltip,
   TooltipContent,
@@ -2188,7 +2192,7 @@ function ServerToolsPanel(props: {
         ) : (
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             {/* One list: moving tool to tool hands the schema card over. */}
-            <HoverCardGroup>
+            <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
               {server.tools.map((tool) => (
                 <ToolChip
                   key={tool.name}

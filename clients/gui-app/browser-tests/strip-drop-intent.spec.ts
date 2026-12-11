@@ -175,7 +175,7 @@ test.describe("the vertical strip", () => {
     expect(strip.items[0]).toEqual(["fixture-alpha", "fixture-delta"]);
   });
 
-  test("keeps a block's header above its rows and its fill around them, for a task dragged in from above", async ({
+  test("keeps a block's label above its rows and its fill around them, for a task dragged in from above", async ({
     page,
   }) => {
     await openSidebar(page);
@@ -196,7 +196,7 @@ test.describe("the vertical strip", () => {
     await nextFrames(page, 40);
 
     const header = await page
-      .locator('[data-testid^="side-tab-group-header-"]')
+      .getByTestId("side-tab-group-label-fixture-group")
       .boundingBox();
     const fill = await page.getByTestId("side-tab-group-fill").boundingBox();
     const firstRow = await page
@@ -213,9 +213,9 @@ test.describe("the vertical strip", () => {
     ) {
       throw new Error("no layout");
     }
-    // No row slides over the header it should have carried along...
+    // No row slides over the label it should have carried along...
     expect(header.y + header.height).toBeLessThanOrEqual(firstRow.y + 0.5);
-    // ...and the fill is one block around the header, the rows and the room the
+    // ...and the fill is one block around the label, the rows and the room the
     // drop opens.
     expect(fill.y).toBeLessThanOrEqual(header.y + 0.5);
     expect(fill.y + fill.height).toBeGreaterThanOrEqual(
@@ -236,6 +236,27 @@ test.describe("the vertical strip", () => {
     const delta = await centreOf(page.getByTestId("tab-epic-fixture-delta"));
     const alpha = await centreOf(page.getByTestId("tab-epic-fixture-alpha"));
     const bottom = alpha.y + 120;
+    // The overlay stays inside the lane it is dragged in, the task list's
+    // category: its centre stops half a row above the lane's last row's
+    // bottom, which this sweep passes.
+    const laneEnd = await page.evaluate(() => {
+      const lane = document
+        .querySelector('[data-testid="tab-epic-fixture-delta"]')
+        ?.closest("[data-strip-lane]")
+        ?.getAttribute("data-strip-lane");
+      const rows = [
+        ...document.querySelectorAll(`[data-strip-lane="${lane ?? ""}"]`),
+      ];
+      return Math.max(...rows.map((row) => row.getBoundingClientRect().bottom));
+    });
+    const rowHeight = (
+      await page.getByTestId("tab-epic-fixture-delta").boundingBox()
+    )?.height;
+    if (rowHeight === undefined) throw new Error("no layout");
+    const lowest = laneEnd - rowHeight / 2;
+    expect(lowest, "the sweep has to reach the lane's end").toBeLessThan(
+      bottom,
+    );
     const down = Array.from(
       { length: Math.floor((bottom - delta.y) / 10) },
       (_, i) => delta.y + 10 * (i + 1),
@@ -251,7 +272,7 @@ test.describe("the vertical strip", () => {
       // the near three quarters of the rows drawn either side of its gap, in
       // both directions.
       const { overlay, before, after } = await restedGap(page);
-      expect(overlay).toBeCloseTo(y, 0);
+      expect(overlay).toBeCloseTo(Math.min(y, lowest), 0);
       if (before !== null) {
         expect(overlay).toBeGreaterThanOrEqual(
           before.centre - before.height / 4 - 1,

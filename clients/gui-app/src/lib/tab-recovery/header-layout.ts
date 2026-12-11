@@ -22,7 +22,6 @@ import type { TabRef } from "@/stores/tabs/types";
 const persistedKinds = {
   epic: "epic",
   draft: "draft",
-  tracy: "tracy",
   history: "history",
   // Listed so the mapping stays exhaustive over `TabRef["kind"]` - NOT because
   // Home is ever journaled. Home is a per-window pinned singleton with no close
@@ -55,6 +54,9 @@ const sideSchema = z.discriminatedUnion("kind", [
     label: z.string(),
   }),
 ]);
+// A split this build cannot read (a side naming a kind it no longer opens) is
+// dropped on its own: the tab comes back whole, with its customization and
+// group, rather than losing every field beside the split.
 export const closedHeaderPlacementSchema = z.object({
   split: z
     .object({
@@ -66,7 +68,8 @@ export const closedHeaderPlacementSchema = z.object({
       routeBackingSide: z.enum(["left", "right"]),
       leftRatio: z.number().gt(0).lt(1),
     })
-    .optional(),
+    .optional()
+    .catch(undefined),
   customization: tabCustomizationSchema.optional(),
   group: tabGroupSchema.optional(),
 });

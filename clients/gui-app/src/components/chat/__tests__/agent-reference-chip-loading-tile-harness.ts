@@ -677,7 +677,15 @@ export async function mountHiddenTile(input: {
     await waitFor(() => expect(readOwner()).toBeNull());
   }
   view.rerender(app(true));
-  const chip = await screen.findByRole("button", { name: TITLE });
+  // The agent's chip, not another control that names the same chat (the
+  // task's own row for it, on this branch).
+  const chip = await waitFor(() => {
+    const found = screen
+      .getAllByRole("button", { name: TITLE })
+      .find((element) => element.hasAttribute("data-agent-reference"));
+    if (found === undefined) throw new Error("the agent's chip is not drawn");
+    return found;
+  });
   return { chip, handle, stream, chatStreams };
 }
 

@@ -2,6 +2,8 @@ import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import type { UnanswerableInterviewView } from "@/components/epic-canvas/renderers/chat-tile-types";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Recorded as the durable `interview.errored` reason, so it becomes the settled
@@ -41,11 +43,12 @@ export function UnanswerableInterviewNotice({
   isBusy,
   onDismiss,
 }: UnanswerableInterviewNoticeProps) {
+  const noun = chatNoun(useTileChatTitleKind());
   const count = interviews.length;
   const plural = count > 1;
   const headline = plural
-    ? `This agent is waiting on ${count} questions that can no longer be shown.`
-    : "This agent is waiting on a question that can no longer be shown.";
+    ? `This ${noun} is waiting on ${count} questions that can no longer be shown.`
+    : `This ${noun} is waiting on a question that can no longer be shown.`;
   const detail = plural
     ? "Sending is blocked until they are resolved. Dismissing them records the questions as unanswered and unblocks the composer."
     : "Sending is blocked until it is resolved. Dismissing it records the question as unanswered and unblocks the composer.";

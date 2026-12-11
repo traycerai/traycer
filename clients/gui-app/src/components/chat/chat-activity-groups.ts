@@ -16,7 +16,6 @@ import type {
   SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
-import { isBotSendToolName } from "@/lib/bots/bot-send-tool";
 import {
   deriveActivityGroupRenderId,
   derivePromotedSubagentRenderId,
@@ -480,11 +479,6 @@ function shouldPromoteToolSegment(
   // is read for the rest of its life, so it never folds into "Used N tools".
   if (segment.sandbox !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
-  // A bot's reply, question or announcement is what its
-  // session said to people: a send, drawn as its own card. Keyed on the name,
-  // which the call has for its whole life, so a send whose input is still
-  // streaming or that failed stands on its own as well.
-  if (isBotSendToolName(segment.toolName)) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

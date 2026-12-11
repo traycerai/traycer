@@ -71,6 +71,7 @@ function listRowsFor(
 ): ReadonlyArray<TranscriptListRow> {
   return transcriptListRows({
     splitLongTurns: true,
+    oldHistory: null,
     window,
     rendered: [assistantModel("r-1", assistantContent)],
   });

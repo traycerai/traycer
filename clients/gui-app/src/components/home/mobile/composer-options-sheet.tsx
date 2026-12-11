@@ -92,7 +92,7 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
         className={cn(resolvedTheme === "dark" && "dark", "max-h-[85dvh]")}
       >
         <DrawerHeader>
-          <DrawerTitle>Task options</DrawerTitle>
+          <DrawerTitle>Permissions</DrawerTitle>
         </DrawerHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-safe-bottom-gutter">
           <div role="radiogroup" aria-label="Permissions">

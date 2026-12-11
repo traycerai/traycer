@@ -15,7 +15,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import {
   notifyManager,
@@ -38,14 +37,6 @@ import type {
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
-import { TracyTranscriptOriginScope } from "@/components/bots/tracy-transcript-origin-scope";
-import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import {
-  ChatBotPresentationContext,
-  type ChatBotPresentation,
-} from "@/components/chat/chat-bot-presentation-context";
-import { ChatMessage } from "@/components/chat/chat-message";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TabActivationIntent } from "@/lib/tab-navigation";
@@ -76,7 +67,6 @@ import {
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -98,13 +88,6 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import * as chatOpenExpectations from "@/lib/chats/chat-open-expectations";
 import {
-  BOT_ID,
-  EXCERPT,
-  THREAD_ID,
-  holdThreads,
-  threadSummary,
-} from "@/components/chat/__tests__/thread-reference-chip-support";
-import {
   AGENT_ID,
   HOST_ID,
   LISTED_CHAT,
@@ -125,7 +108,6 @@ import {
   referencedAgent,
   resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const SIBLING_HOST_ID = "host-sibling";
 const TASK_ID = "6f1c2a9e-4b7d-4e21-9c3a-1d2e3f4a5b6c";
@@ -442,32 +424,6 @@ describe("a task id in a message", () => {
       kind: "open-epic",
       epicId: TASK_ID,
       name: "Ship the release",
-      tracyOrigin: null,
-    });
-  });
-
-  it("hands the controller the transcript's bot when the chip is drawn inside a Tracy transcript", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <TracyTranscriptOriginScope botId="bot-1">
-        <TextSegment
-          findUnitId={null}
-          markdown={`In flight: ${TASK_ID} today.`}
-          isStreaming={false}
-          nextStepActions={null}
-        />
-      </TracyTranscriptOriginScope>,
-      { wrapper: Providers },
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Ship the release" }),
-    );
-
-    expect(mocks.activateTabIntent.mock.calls[0]?.[1]).toMatchObject({
-      kind: "open-epic",
-      epicId: TASK_ID,
-      tracyOrigin: { botId: "bot-1" },
     });
   });
 
@@ -1206,90 +1162,6 @@ describe("a task id prefix in a message", () => {
   });
 });
 
-describe("a task id in a bot's row", () => {
-  const PRESENTATION: ChatBotPresentation = {
-    botTitle: "Tracy",
-    threadLine: null,
-    openThread: null,
-    openAnnouncementThread: null,
-    threadAnchorKinds: [],
-    chooseOption: null,
-    reply: null,
-    questions: null,
-    failedRequest: null,
-    failedRecovery: null,
-    replyReceipt: null,
-    requestReceipt: null,
-  };
-
-  function botRow(markdown: string): ChatMessageModel {
-    return {
-      ...makeMessage(1, "assistant"),
-      segments: [
-        { id: "message-1:text", kind: "text", markdown, isStreaming: false },
-      ],
-    };
-  }
-
-  it("draws `**<id>** Title: detail` as the chip followed by the text, with no bold id", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${TASK_ID}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
-      { wrapper: Providers },
-    );
-
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = await within(row).findByRole("button", {
-      name: "Ship the release",
-    });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
-    );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(TASK_ID);
-  });
-
-  it("draws `**<prefix>** Title: detail` as the chip followed by the text, with no bold prefix", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    holdTasksInList([listTaskLight(TASK_ID, "Ship the release")]);
-    const prefix = TASK_ID.slice(0, 8);
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${prefix}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
-      { wrapper: Providers },
-    );
-
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = within(row).getByRole("button", { name: "Ship the release" });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
-    );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(prefix);
-    await lookupsCompleted();
-    expect(lookedUpIds()).toEqual([]);
-  });
-});
-
 describe("a bare agent public id in a message", () => {
   const STORED_PUBLIC_ID = AGENT_ID;
   const BELOW_EXPECTATION_MINOR = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
@@ -1475,29 +1347,6 @@ describe("a bare agent public id in a message", () => {
       expect(
         await screen.findByRole("button", { name: "Ship the release" }),
       ).toBeTruthy();
-      await lookupsCompleted();
-      expect(askedTexts(mocks.request)).toEqual([]);
-    });
-
-    it("stays the thread's chip, and no lookup is sent, for a thread the window holds", async () => {
-      const selection = mountTestSelectionAuthority({
-        hosts: [
-          { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
-        ],
-        savedPick: HOST_ID,
-        readyComputers: [HOST_ID],
-      });
-      expect(selection.snapshot().effectiveHostId).toBe(HOST_ID);
-      holdThreads(queryClient, [threadSummary(THREAD_ID, EXCERPT)], {
-        botId: BOT_ID,
-        hostId: HOST_ID,
-      });
-      answerReference(referencedAgent({ publicId: THREAD_ID }), {});
-      const container = renderAsked(`Delivered to ${THREAD_ID}.`);
-
-      expect(
-        container.querySelector(`[data-thread-reference="${THREAD_ID}"]`),
-      ).not.toBeNull();
       await lookupsCompleted();
       expect(askedTexts(mocks.request)).toEqual([]);
     });

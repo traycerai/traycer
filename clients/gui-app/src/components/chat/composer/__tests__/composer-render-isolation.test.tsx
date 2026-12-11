@@ -13,6 +13,7 @@ import { EditorView } from "@tiptap/pm/view";
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { composerInlineChipClassNames } from "@/components/chat/composer/nodes/composer-inline-chip-classnames";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { legacyAttachmentGroupContent } from "@/lib/composer/__tests__/legacy-attachment-group-fixtures";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import {
@@ -676,7 +677,7 @@ describe("ComposerPromptEditor render isolation", () => {
       <Harness
         profileRender={NOOP_PROFILE}
         handleRef={handleRef}
-        initialContent={legacyImageContent("abcdef")}
+        initialContent={legacyAttachmentGroupContent("abcdef")}
         initialSelection={{ from: 7, to: 7 }}
         stabilizeImageAttachmentCaret={false}
       />,
@@ -869,22 +870,6 @@ const NOOP_PROFILE: ProfilerOnRenderCallback = () => undefined;
 
 function emptyContent(): JsonContent {
   return { type: "doc", content: [{ type: "paragraph" }] };
-}
-
-function legacyImageContent(text: string): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "attachmentGroup",
-        content: [imageNode("img-legacy")],
-      },
-      {
-        type: "paragraph",
-        content: [{ type: "text", text }],
-      },
-    ],
-  };
 }
 
 function duplicateImageContent(): JsonContent {

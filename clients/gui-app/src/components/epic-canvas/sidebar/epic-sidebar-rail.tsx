@@ -14,7 +14,11 @@ import {
   useDroppable,
   type DraggableSyntheticListeners,
 } from "@dnd-kit/core";
-import { HoverCard, HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCard,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { Button } from "@/components/ui/button";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/canvas-attributes";
@@ -404,7 +408,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   return (
     // One clock for the rail's labels: the first waits, the neighbour's
     // replaces it at once.
-    <HoverCardGroup>
+    <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
       {/*
         One context menu for the WHOLE rail rather than one per icon. Right-
         clicking an icon opens it, and so does right-clicking the empty rail -

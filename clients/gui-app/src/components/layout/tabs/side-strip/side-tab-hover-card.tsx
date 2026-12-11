@@ -20,6 +20,7 @@ import {
 } from "@/components/notifications/notification-indicator-icon";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { UnknownActivityGlyph } from "@/components/notifications/unknown-activity-glyph";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /**
  * The state line's words: short, since they sit under the task's own title.
@@ -193,7 +194,10 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
           />
           {/* Fades at the edge, as the strip's titles do. */}
           <span className="header-tab-title-text min-w-0 flex-1 text-foreground">
-            {displayTitle(agent.title ?? "", "agent")}
+            {displayTitle(
+              agent.title ?? "",
+              chatTitleKindForTask(props.epicId, agent.agentId),
+            )}
           </span>
         </li>
       ))}

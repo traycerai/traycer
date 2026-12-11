@@ -96,6 +96,7 @@ function rowsOf(messages: ReadonlyArray<ChatMessageModel>) {
     window: null,
     rendered: messages,
     splitLongTurns: true,
+    oldHistory: null,
   });
 }
 

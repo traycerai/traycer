@@ -22,6 +22,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
+import { useBrowserListModel } from "./use-browser-list-model";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -49,12 +50,30 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 export const BROWSERS_PANEL_ID = "browsers";
 const FOLLOW_TASK_HOST_VALUE = "browser-follow-task-host";
 
+/** The Browsers header's add control. */
+export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
+  return (
+    <BrowserCreatePicker
+      epicId={props.epicId}
+      tabId={props.tabId}
+      onOpened={null}
+      testId="epic-browsers-panel-add"
+      trigger="icon"
+    />
+  );
+}
+
+/** The Browsers header's other controls: search, and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  // Search waits for something to search. The filter stays: it also holds
+  // where links from this task open, which matters before the first browser.
+  const hasBrowsers =
+    useBrowserListModel(props.epicId, "", null).rows.length > 0;
   return (
     <>
-      {searchOpen ? null : (
+      {searchOpen || !hasBrowsers ? null : (
         <Button
           type="button"
           variant="muted"
@@ -66,13 +85,6 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           <Search className="size-4" aria-hidden />
         </Button>
       )}
-      <BrowserCreatePicker
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onOpened={null}
-        testId="epic-browsers-panel-add"
-        trigger="icon"
-      />
       <BrowserOfflineFilter
         epicId={props.epicId}
         tabId={props.tabId}
