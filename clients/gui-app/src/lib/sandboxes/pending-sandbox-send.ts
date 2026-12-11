@@ -70,13 +70,7 @@ import {
   prepareDesktopSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
-import {
-  desktopUndeliveredSends,
-  markMintedUndeliveredSend,
-  takeMintedUndeliveredSend,
-} from "@/lib/persist/undelivered-sends-port";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   isNewConversationDraftOccupied,
   newChatDraftTakeSource,
@@ -340,13 +334,6 @@ export function handPendingSandboxSend(
     return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
-  // Both records are keyed by the new id: a window that has not listed the
-  // stores lately may still create them.
-  const minted = [
-    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
-    recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
-  ];
-  for (const key of minted) markMintedUndeliveredSend(key);
   const ownership = reservePendingSandboxSendOwnership(id);
   markPendingSandboxSendHanded(id);
   const store = useStagedSandboxStore.getState();
@@ -368,7 +355,6 @@ export function handPendingSandboxSend(
     } catch {
       // Memory reloads from main after a failed write.
     }
-    for (const key of minted) takeMintedUndeliveredSend(key);
     forgetPendingSandboxSendHanded(id);
     ownership.release();
     return null;
