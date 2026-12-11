@@ -73,6 +73,64 @@ describe("credential-free connector install list", () => {
 });
 
 describe("credential-free combined environment connector response", () => {
+  it("accepts both GitHub managed-elsewhere event states", () => {
+    for (const status of ["connected", "disconnected"] as const) {
+      const response = {
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: { kind: "managed_elsewhere", status, installs: [] },
+          },
+        ],
+      };
+      expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+        response,
+      );
+    }
+  });
+
+  it("preserves managed-elsewhere kind in tolerant reads and rejects other shapes", () => {
+    const managed = {
+      kind: "managed_elsewhere",
+      status: "connected",
+      installs: [],
+    } as const;
+    const additiveResponse = {
+      futurePage: true,
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: null,
+          events: { ...managed, futureEventsFact: true },
+          futureConnectorFact: true,
+        },
+      ],
+    };
+    expect(
+      environmentConnectorsResponseReaderSchema.parse(additiveResponse),
+    ).toEqual({
+      connectors: [{ catalogueId: "github", tools: null, events: managed }],
+    });
+
+    for (const events of [
+      { ...managed, installs: [install] },
+      { ...managed, status: "awaiting_approval" },
+      { ...managed, kind: "unknown" },
+    ]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [{ catalogueId: "github", tools: null, events }],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [{ catalogueId: "slack", tools: null, events: managed }],
+      }).success,
+    ).toBe(false);
+  });
+
   it("preserves catalogue ids and offered tools and event status", () => {
     const response = {
       connectors: [
