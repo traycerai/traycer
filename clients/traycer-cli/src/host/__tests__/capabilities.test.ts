@@ -174,6 +174,7 @@ describe("`traycer host capabilities` as a subprocess", () => {
       capabilities: [
         "service-label",
         "host-start-adoption-v2",
+        "host-start-retry",
         "maintenance-lease-v1",
         "maintenance-lease-v2",
         "lifecycle-policy-v1",
