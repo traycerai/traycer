@@ -8424,6 +8424,40 @@ describe("RemoteSession evidence classification (redesign P1.3 invariant 5)", ()
     },
     TEST_BUDGET_MS,
   );
+
+  it(
+    "an attach whose host identity stops being admitted after its first message is built opens no socket and reports nothing, and the next attach dials",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      let checks = 0;
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        identityAdmitted: () => (checks += 1) > 1,
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(checks).toBe(2);
+        expect(relay.attachGrants).toEqual(["grant-jws"]);
+        expect(
+          recorder.calls.filter(
+            (call) =>
+              call.method === "reportDialIndeterminate" ||
+              call.method === "reportDialRefusal" ||
+              call.method === "reportDialTimeout" ||
+              call.method === "reportDialHostAbsent",
+          ),
+        ).toEqual([]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 });
 
 describe("RemoteSession evidence retraction on terminal-fatal (redesign P1.3)", () => {

@@ -2784,7 +2784,7 @@ describe("createRemoteHostTransport session superseded while held", () => {
       await vi.waitFor(
         () =>
           expect(warnings.join("\n")).toContain(
-            "withheld the attach: host identity unavailable",
+            "withheld an attach: host identity unavailable",
           ),
         WAIT,
       );

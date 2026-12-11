@@ -628,6 +628,13 @@ export interface RemoteSessionOptions<
   readonly hostStaticPqPublicKey?: Uint8Array | null;
   /** The owning cache can distinguish a held observer from its own passive listeners. */
   readonly hasObserver?: () => boolean;
+  /**
+   * The owner's check that this session's host identity may still be dialed,
+   * asked again between building the handshake's first message and opening
+   * the socket: `false` withholds that attach, as a grant source's own
+   * refusal does. Absent where nothing can retire the identity mid-dial.
+   */
+  readonly identityAdmitted?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -738,6 +745,7 @@ type SessionDial =
       readonly hostStaticPublicKey: Uint8Array;
       readonly hostStaticPqPublicKey: Uint8Array | null;
       readonly grantProvider: AttemptGrantProvider;
+      readonly identityAdmitted: () => boolean;
       readonly auth: RemoteSessionAuth;
     }
   | {
@@ -1595,6 +1603,8 @@ export class RemoteSession<
    * zero before it says whether the streams wait.
    */
   private immediateRedial: ImmediateRedial | null = null;
+  /** The detail of the withheld attach last logged; `null` once a grant is issued. */
+  private withheldDetail: string | null = null;
   /**
    * How the last leg that CARRIED the session ended; sent as `prev`. Written
    * only through {@link recordReplacedLeg}, which is where the rule lives.
@@ -1709,6 +1719,7 @@ export class RemoteSession<
             hostStaticPublicKey: options.hostStaticPublicKey,
             hostStaticPqPublicKey,
             grantProvider: options.grantProvider,
+            identityAdmitted: options.identityAdmitted ?? (() => true),
             auth: options.auth,
           };
     this.evidence =
@@ -3013,6 +3024,7 @@ export class RemoteSession<
       this.onGrantNotIssued(generation, provision);
       return;
     }
+    this.withheldDetail = null;
     const grant = provision.grant;
     const grantExpiresAt = attachGrantExpiresAt(grant, grantRequestedAt);
 
@@ -3022,6 +3034,14 @@ export class RemoteSession<
     );
     if (generation !== this.connectGeneration || this.isClosed()) {
       noise.wipe();
+      return;
+    }
+    if (!dial.identityAdmitted()) {
+      noise.wipe();
+      this.onGrantNotIssued(generation, {
+        kind: "withheld",
+        detail: "host identity unavailable",
+      });
       return;
     }
 
@@ -3050,8 +3070,8 @@ export class RemoteSession<
   }
 
   /**
-   * A mint that produced no grant: authn refused, none is available now, or
-   * the client withheld the attach.
+   * An attach that ends before anything is dialed: authn refused the mint,
+   * no grant is available now, or the client withheld it.
    */
   private onGrantNotIssued(
     generation: number,
@@ -3106,30 +3126,52 @@ export class RemoteSession<
     } else {
       this.markStreamsReconnecting(retryCause);
     }
+    if (provision.kind === "withheld") {
+      this.retryWithheldAttach(provision.detail);
+      return;
+    }
     const retryInMs = this.scheduleReconnectForFailedGeneration(
       generation,
       "backoff",
       "failed-dial",
     );
-    this.dialFailures.recordFailure(
-      provision.kind === "unavailable"
-        ? {
-            cause: `could not mint an attach grant: ${provision.detail}`,
-            // The per-attempt text goes in the CONTEXT, never the cause: a
-            // server body routinely carries a request id or timestamp, and a
-            // socket-level throw carries the address THIS attempt resolved,
-            // so a cause built from either would differ on every attempt and
-            // defeat this log's throttle entirely. It arrives already
-            // attributed to its source — see `AttachGrantFailure` — so it is
-            // passed through, not re-worded.
-            context: provision.context,
-            retryInMs,
-          }
-        : {
-            cause: `withheld the attach: ${provision.detail}`,
-            context: "",
-            retryInMs,
-          },
+    this.dialFailures.recordFailure({
+      cause: `could not mint an attach grant: ${provision.detail}`,
+      // The per-attempt text goes in the CONTEXT, never the cause: a server
+      // body routinely carries a request id or timestamp, and a socket-level
+      // throw carries the address THIS attempt resolved, so a cause built
+      // from either would differ on every attempt and defeat this log's
+      // throttle entirely. It arrives already attributed to its source — see
+      // `AttachGrantFailure` — so it is passed through, not re-worded.
+      context: provision.context,
+      retryInMs,
+    });
+  }
+
+  /**
+   * The wait after a withheld attach: the first rung's delay every time, and
+   * one log line for a run of them. Nothing was dialed, so neither the
+   * reconnect ladder, which paces dials at a host, nor the dial-failure log
+   * moves.
+   */
+  private retryWithheldAttach(detail: string): void {
+    if (this.phase === "closed") {
+      return;
+    }
+    if (this.backoffTimer !== null) {
+      clearTimeout(this.backoffTimer);
+    }
+    this.backoffCollapsed = false;
+    this.backoffFollowsAdmittedLoss = false;
+    const now = Date.now();
+    this.armBackoffTimer(now, RECONNECT_INITIAL_BACKOFF_MS, now);
+    this.notifyBackoffEntered();
+    if (this.withheldDetail === detail) {
+      return;
+    }
+    this.withheldDetail = detail;
+    console.warn(
+      `[remote-session] remote session (host ${this.options.hostId}) withheld an attach: ${detail} - retrying in ${RECONNECT_INITIAL_BACKOFF_MS}ms`,
     );
   }
 
@@ -3172,6 +3214,7 @@ export class RemoteSession<
         return;
       }
       if (provision.kind === "ok") {
+        this.withheldDetail = null;
         this.dialClaim(
           connection,
           attachBaseUrl,

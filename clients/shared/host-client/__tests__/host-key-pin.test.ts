@@ -14,6 +14,7 @@ import {
   acceptHostPqKeyForPendingDial,
   applyHostPqKeySignal,
   observeHostPqKeySignals,
+  snapshotHostPqKeySignals,
   type HostPqKeySignal,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
@@ -873,6 +874,83 @@ describe("post-quantum key signals between processes", () => {
       expect(acceptHostPqKeyForDial("host-1", "pk-1", elsewhere)).toBe(false);
     } finally {
       stopObserving();
+    }
+  });
+
+  it("a snapshot applied in a fresh process admits and refuses exactly as this one does", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const held = pqKeyWire("snapshot-held");
+    const fenced = pqKeyWire("snapshot-fenced");
+    const rows = [
+      item("host-1", "pk-1", undefined),
+      item("host-1", "pk-1", held),
+      item("host-3", "pk-3", undefined),
+    ];
+    const admissionsOf = async (
+      apply: (hosts: readonly HostListItem[]) => Promise<HostListItem[]>,
+      accept: (
+        hostId: string,
+        publicKey: string,
+        pqPublicKey: string | null,
+      ) => boolean,
+    ) => ({
+      rows: (await apply(rows)).map((row) => [
+        row.hostId,
+        row.pqPublicKey ?? null,
+      ]),
+      dials: [
+        accept("host-1", "pk-1", null),
+        accept("host-1", "pk-1", held),
+        accept("host-2", "pk-2", fenced),
+        accept("host-2", "pk-2", null),
+      ],
+    });
+    try {
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+      expect(acceptHostPqKeyForDial("host-2", "pk-2", fenced)).toBe(true);
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "host-2",
+        publicKey: "pk-2",
+        pqPublicKey: pqKeyWire("held-elsewhere"),
+      });
+
+      const snapshot = snapshotHostPqKeySignals();
+      expect(snapshot).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: held,
+        },
+        {
+          kind: "held",
+          hostId: "host-2",
+          publicKey: "pk-2",
+          pqPublicKey: fenced,
+        },
+        { kind: "conflict", hostId: "host-2", publicKey: "pk-2" },
+      ]);
+      const here = await admissionsOf(applyHostKeyPins, acceptHostPqKeyForDial);
+      expect(here).toEqual({
+        rows: [
+          ["host-1", held],
+          ["host-3", null],
+        ],
+        dials: [false, true, false, false],
+      });
+
+      vi.resetModules();
+      const fresh = await import("../host-key-pin");
+      for (const signal of snapshot) fresh.applyHostPqKeySignal(signal);
+      expect(
+        await admissionsOf(
+          fresh.applyHostKeyPins,
+          fresh.acceptHostPqKeyForDial,
+        ),
+      ).toEqual(here);
+    } finally {
+      warn.mockRestore();
     }
   });
 });

@@ -298,9 +298,9 @@ export function resetRemoteSessionReadinessListenersForTest(): void {
 const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
-// A displaced held keyless entry is no longer leasable, but must remain
-// visible to key-observation retirement until its last holder releases it.
-const displacedKeylessEntries = new Map<CacheEntry, string>();
+// A displaced held relay entry is no longer leasable, but its holders can
+// still send on it, so key retirement must reach it until its last release.
+const displacedEntries = new Map<CacheEntry, string>();
 
 /** Only extends the ordinary linger of a matching, already parked socket. */
 export function refreshReturnParks(
@@ -470,10 +470,9 @@ export function acquireRemoteSession<
       if (
         entry.refCount > 0 &&
         entry.identity.openAuth !== "pool-bearer" &&
-        entry.identity.hostPqPublicKey === null &&
         !entry.session.isClosed()
       ) {
-        displacedKeylessEntries.set(entry, key);
+        displacedEntries.set(entry, key);
       }
       entry.disposeReadinessWiring();
       entriesByKey.delete(key);
@@ -601,7 +600,7 @@ export function acquireRemoteSession<
       // that removes a held entry). Nothing will ever hand this entry out
       // again and no sweep or timer can see it, so the last holder closes
       // it here. Idempotent when the session was already closed.
-      displacedKeylessEntries.delete(entry);
+      displacedEntries.delete(entry);
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
@@ -847,9 +846,16 @@ function closeSupersededIdentities(
   currentKey: string,
 ): void {
   const snapshot = [...entriesByKey];
+  // Until this host's first stored-K read settles, no K offered under its S
+  // has been compared with the store, so none of them retires or supersedes
+  // another: the K that settles retires the losers (the key-signal observer).
+  const keysAwaitRead =
+    identity.openAuth !== "pool-bearer" &&
+    firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
   const keyChanges = snapshot.filter(([key, entry]) => {
     const suite = entry.session.noiseSuite();
     return (
+      !keysAwaitRead &&
       key !== currentKey &&
       identity.hostPqPublicKey !== null &&
       identity.openAuth !== "pool-bearer" &&
@@ -892,7 +898,14 @@ function closeSupersededIdentities(
             identity.hostId,
             identity.hostPublicKey,
             identity.hostPqPublicKey,
-          )) &&
+          ) ||
+        (keysAwaitRead &&
+          entry.identity.openAuth !== "pool-bearer" &&
+          sameHostStaticKey(
+            identity.hostId,
+            entry.identity.hostPublicKey,
+            identity.hostPublicKey,
+          ))) &&
       entry.identity.relayAttachUrl === identity.relayAttachUrl &&
       entry.identity.authEpoch === identity.authEpoch &&
       entry.identity.openAuth === identity.openAuth
@@ -919,6 +932,9 @@ function closeSupersededIdentities(
       // rather than the skip above so the verdict does not ride on the epoch
       // label alone: even if two contexts' epoch labels ever read equal, the
       // user mismatch still retires the entry.
+      //
+      // While the first stored-K read is pending, it may also differ in K
+      // alone; see `keysAwaitRead`.
       continue;
     }
     // The MARK alone changes this host's answer: a superseded entry stops
@@ -942,7 +958,7 @@ function closeSupersededIdentities(
 
 function retireEntries(retired: Array<[string, CacheEntry]>): void {
   for (const [key, entry] of retired) {
-    displacedKeylessEntries.delete(entry);
+    displacedEntries.delete(entry);
     entry.superseded = true;
     entry.keyRetired = true;
     if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
@@ -974,9 +990,10 @@ observeHostPqKeySignals((signal) => {
   retireEntries(
     [
       ...entriesByKey,
-      ...[...displacedKeylessEntries].map(
-        ([entry, key]): [string, CacheEntry] => [key, entry],
-      ),
+      ...[...displacedEntries].map(([entry, key]): [string, CacheEntry] => [
+        key,
+        entry,
+      ]),
     ].filter(
       ([, entry]) =>
         entry.identity.openAuth !== "pool-bearer" &&

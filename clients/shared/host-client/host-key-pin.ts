@@ -105,8 +105,15 @@ interface InstalledPinning {
 }
 
 let installed: InstalledPinning | null = null;
-const heldPqKeys = new Map<string, string>();
-const conflictingPqKeys = new Set<string>();
+// By `identityKey`; each value is the signal that announced it.
+const heldPqKeys = new Map<
+  string,
+  Extract<HostPqKeySignal, { readonly kind: "held" }>
+>();
+const conflictingPqKeys = new Map<
+  string,
+  Extract<HostPqKeySignal, { readonly kind: "conflict" }>
+>();
 const rejectedStaticKeys = new Set<string>();
 interface FirstPqRead {
   readonly read: Promise<string | null>;
@@ -188,7 +195,7 @@ function persistPqKey(
           finish();
           return;
         }
-        const held = heldPqKeys.get(identity);
+        const held = heldPqKeys.get(identity)?.pqPublicKey;
         if (stored !== null) {
           decodeHostPqPublicKey(stored);
           if (held !== undefined && held !== stored) {
@@ -216,7 +223,7 @@ function persistPqKey(
           return;
         }
       }
-      const key = heldPqKeys.get(identity) ?? pqPublicKey;
+      const key = heldPqKeys.get(identity)?.pqPublicKey ?? pqPublicKey;
       if (key === null) {
         finish();
         return;
@@ -335,8 +342,26 @@ export function observeHostPqKeySignals(
 function fenceHostPqKeyConflict(hostId: string, publicKey: string): void {
   const identity = identityKey(hostId, publicKey);
   if (conflictingPqKeys.has(identity)) return;
-  conflictingPqKeys.add(identity);
-  emitHostPqKeySignal({ kind: "conflict", hostId, publicKey });
+  const signal = { kind: "conflict", hostId, publicKey } as const;
+  conflictingPqKeys.set(identity, signal);
+  // No K is pinned for a fenced host, so a pending write or read retry stops.
+  const attempt = pqPinAttempts.get(identity);
+  if (attempt !== undefined) {
+    attempt.cancelled = true;
+    if (attempt.timer !== null) clearTimeout(attempt.timer);
+    pqPinAttempts.delete(identity);
+  }
+  emitHostPqKeySignal(signal);
+}
+
+/**
+ * Every K this process holds, then every host it has fenced, as the signals
+ * that announced them. A process that starts later applies them in this order
+ * with {@link applyHostPqKeySignal} before its first dial, and then admits and
+ * refuses exactly as this one does.
+ */
+export function snapshotHostPqKeySignals(): readonly HostPqKeySignal[] {
+  return [...heldPqKeys.values(), ...conflictingPqKeys.values()];
 }
 
 /**
@@ -358,7 +383,7 @@ export function applyHostPqKeySignal(signal: HostPqKeySignal): void {
   }
   const identity = identityKey(signal.hostId, signal.publicKey);
   if (conflictingPqKeys.has(identity)) return;
-  const held = heldPqKeys.get(identity);
+  const held = heldPqKeys.get(identity)?.pqPublicKey;
   if (held !== undefined && held !== signal.pqPublicKey) {
     fenceHostPqKeyConflict(signal.hostId, signal.publicKey);
     return;
@@ -394,12 +419,13 @@ export function sameHostStaticKey(
   return identityKey(hostId, first) === identityKey(hostId, second);
 }
 
+/** Every caller has checked that no other K is held for this identity. */
 function holdPqKey(hostId: string, publicKey: string, key: string): void {
   const identity = identityKey(hostId, publicKey);
-  const first = !heldPqKeys.has(identity);
-  heldPqKeys.set(identity, key);
-  if (first)
-    emitHostPqKeySignal({ kind: "held", hostId, publicKey, pqPublicKey: key });
+  if (heldPqKeys.has(identity)) return;
+  const signal = { kind: "held", hostId, publicKey, pqPublicKey: key } as const;
+  heldPqKeys.set(identity, signal);
+  emitHostPqKeySignal(signal);
 }
 
 /** A stable, process-admitted identity; unusable offers stay distinct from keyless ones. */
@@ -483,7 +509,7 @@ function acceptPqKey(
     (!allowPendingRead && pqReadsInFlight.has(identity))
   )
     return false;
-  const held = heldPqKeys.get(identity);
+  const held = heldPqKeys.get(identity)?.pqPublicKey;
   if (pqPublicKey === null) return held === undefined;
   try {
     decodeHostPqPublicKey(pqPublicKey);
@@ -493,7 +519,7 @@ function acceptPqKey(
   if (held !== undefined && held !== pqPublicKey) return false;
   if (allowPendingRead && pqReadsInFlight.has(identity)) return true;
   holdPqKey(hostId, publicKey, pqPublicKey);
-  return heldPqKeys.get(identity) === pqPublicKey;
+  return heldPqKeys.get(identity)?.pqPublicKey === pqPublicKey;
 }
 
 /** The first durable comparison, shared by all dials for this identity. */
@@ -560,6 +586,10 @@ export async function applyHostKeyPinsGuarded(
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
+    // A fenced host is refused here as at the dial gate, whatever K the row
+    // offers; its alert was raised when the fence tripped. Asked again after
+    // every store await below.
+    if (conflictingPqKeys.has(identity)) continue;
     // Install the shared fence before awaiting the classical store: a dial
     // using a previously cached row can arrive while that read is pending.
     let firstRead: FirstPqRead | null = null;
@@ -631,6 +661,10 @@ export async function applyHostKeyPinsGuarded(
           notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         }
       }
+      if (conflictingPqKeys.has(identity)) {
+        finishFirstRead();
+        continue;
+      }
       if (
         classical !== null &&
         !sameHostStaticKey(host.hostId, classical, host.publicKey)
@@ -674,7 +708,8 @@ export async function applyHostKeyPinsGuarded(
     // Re-read after the store awaits, then claim synchronously: a concurrent
     // first sight cannot replace a key held by this process.
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
-    const memoryHeld = heldPqKeys.get(identity);
+    if (conflictingPqKeys.has(identity)) continue;
+    const memoryHeld = heldPqKeys.get(identity)?.pqPublicKey;
     if (
       memoryHeld !== undefined &&
       durable !== null &&
