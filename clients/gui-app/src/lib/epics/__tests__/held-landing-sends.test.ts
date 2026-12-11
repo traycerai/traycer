@@ -72,6 +72,22 @@ const DRAFT = "draft-1";
 const DEADLINE_MS = 90_000;
 const SETTLE_RETRY_MS = 5_000;
 
+function deferred<Value>(): {
+  readonly promise: Promise<Value>;
+  readonly resolve: (value: Value) => void;
+} {
+  const state: { resolve: (value: Value) => void } = {
+    resolve: () => undefined,
+  };
+  const promise = new Promise<Value>((resolve) => {
+    state.resolve = resolve;
+  });
+  return {
+    promise,
+    resolve: (value) => state.resolve(value),
+  };
+}
+
 /**
  * Web Locks across the test's windows, which share this one global as the
  * windows of one app share an origin: one holder per name, the rest queued
@@ -151,10 +167,13 @@ class FakeHost {
   readonly upsertAttempts = new Set<string>();
   beforeUpsert: Promise<void> | null = null;
   readonly deleteAttempts: string[] = [];
+  readonly retractAttempts: string[] = [];
   onDeleteAttempt: ((draftId: string) => void) | null = null;
+  onRetractFailure: (() => void) | null = null;
   listCalls = 0;
   deleteBlocked = false;
   beforeDelete: Promise<void> | null = null;
+  beforeRetract: Promise<void> | null = null;
   readonly deleteErrors = new Map<string, string>();
 
   mirrorClient(userId: string, modules: MirrorHostModules) {
@@ -206,6 +225,20 @@ class FakeHost {
         return { deleted: this.rows.delete(draftId) };
       },
     );
+    messenger.setHandlerAtVersion(
+      "drafts.retract",
+      { major: 1, minor: 0 },
+      async ({ draftId }) => {
+        this.retractAttempts.push(draftId);
+        this.onDeleteAttempt?.(draftId);
+        await this.beforeRetract;
+        if (this.deleteBlocked) {
+          this.onRetractFailure?.();
+          throw new Error("retract blocked");
+        }
+        return { retracted: this.rows.delete(draftId) };
+      },
+    );
     const entry = { ...mockLocalHostEntry, hostId: HOST };
     const root = new modules.client.HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -227,8 +260,9 @@ class FakeHost {
             }),
       );
     setOwner(userId);
+    const requester = root.createRequester(entry);
     return {
-      requester: root.createRequester(entry),
+      requester,
       setOwner,
       dispose: () => root.dispose(),
     };
@@ -315,7 +349,8 @@ interface SendWindow {
   readonly bindMirror: () => void;
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
-  readonly driveWithoutMirror: () => void;
+  readonly driveWithRetractRoute: () => void;
+  readonly driveWithoutMirror: () => () => void;
 }
 
 const stops: (() => void)[] = [];
@@ -411,6 +446,22 @@ async function openWindow(
     window.windowStartedAt === undefined
       ? {}
       : { windowStartedAt: window.windowStartedAt };
+  const startDeleteDriver = (includeStartup: boolean): (() => void) => {
+    if (window.userId === null || window.userId === undefined)
+      throw new Error("sign in before routing deletes");
+    const client = window.host.mirrorClient(window.userId, mirrorModules);
+    const stop = held.startHeldLandingSends({
+      clientFor,
+      ...subscriptions,
+      ...(includeStartup ? startup : {}),
+      deleteClientFor: (hostId) =>
+        hostId === HOST && window.hostClient?.ready !== false
+          ? client.requester
+          : null,
+    });
+    stops.push(client.dispose, stop);
+    return stop;
+  };
   return {
     id: window.id,
     held,
@@ -438,22 +489,10 @@ async function openWindow(
         held.startHeldLandingSends({ clientFor, ...subscriptions, ...startup }),
       );
     },
-    driveWithoutMirror: () => {
-      if (window.userId === null || window.userId === undefined)
-        throw new Error("sign in before routing deletes");
-      const client = window.host.mirrorClient(window.userId, mirrorModules);
-      stops.push(
-        client.dispose,
-        held.startHeldLandingSends({
-          clientFor,
-          ...subscriptions,
-          deleteClientFor: (hostId) =>
-            hostId === HOST && window.hostClient?.ready !== false
-              ? client.requester
-              : null,
-        }),
-      );
+    driveWithRetractRoute: () => {
+      startDeleteDriver(true);
     },
+    driveWithoutMirror: () => startDeleteDriver(false),
   };
 }
 
@@ -2250,7 +2289,7 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it("retires a delete route only when the sending account's complete fleet omits it", async () => {
+  it("retracts an absent owner's delivered draft through the signed-in placement host before confirming", async () => {
     const main = await startMain(null);
     const host = new FakeHost();
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -2300,31 +2339,83 @@ describe("a landing Send on the desktop", () => {
       await kernel.start();
     };
     const missing = "unregistered-host";
+    const { setLandingPlacementHostReader } =
+      await import("@/lib/drafts/draft-local-edits");
+    setLandingPlacementHostReader(null);
+    stops.push(() => setLandingPlacementHostReader(null));
+    const retractReleases: (() => void)[] = [];
+    stops.push(() => {
+      for (const release of retractReleases) release();
+    });
     await applyIncoming(sender, adoptedOffer(DRAFT, missing));
+    host.rows.set(DRAFT, adoptedOffer(DRAFT, missing));
     const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
     if (send.kind !== "send") throw new Error(send.reason);
     await send.send.settle("landed");
-    sender.driveWithoutMirror();
+    const stopDriver = sender.driveWithoutMirror();
     await vi.waitFor(() =>
       expect(main.view().deliveries).toMatchObject([
         { draftId: DRAFT, final: true, deleteTarget: { hostId: missing } },
       ]),
     );
-
-    for (const fleetMembership of [
+    setLandingPlacementHostReader(() => HOST);
+    for (const membership of [
       { accountId: ALICE, complete: false, hostIds: [HOST] },
       { accountId: BOB, complete: true, hostIds: [HOST] },
       { accountId: ALICE, complete: true, hostIds: [HOST, missing] },
     ]) {
-      await publishFleet(fleetMembership);
+      await publishFleet(membership);
       await elapse(0);
+      expect(host.deleteAttempts).toEqual([]);
+      expect(host.retractAttempts).toEqual([]);
       expect(main.view().deliveries).toHaveLength(1);
     }
-    const retired = main.view().retiredDraftIds;
-    await publishFleet({ accountId: ALICE, complete: true, hostIds: [HOST] });
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-    expect(main.view().retiredDraftIds).toEqual(retired);
+
+    setLandingPlacementHostReader(null);
+    await publishFleet({ accountId: ALICE, complete: true, hostIds: [] });
+    await elapse(0);
     expect(host.deleteAttempts).toEqual([]);
+    expect(host.retractAttempts).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(1);
+
+    setLandingPlacementHostReader(() => HOST);
+    host.deleteBlocked = true;
+    const firstRetractAnswer = deferred<void>();
+    retractReleases.push(() => firstRetractAnswer.resolve(undefined));
+    host.beforeRetract = firstRetractAnswer.promise;
+    const retractFailure = deferred<void>();
+    host.onRetractFailure = () => retractFailure.resolve(undefined);
+    stopDriver();
+    await publishFleet({ accountId: ALICE, complete: true, hostIds: [HOST] });
+    const stopRouteDriver = sender.driveWithoutMirror();
+    await vi.waitFor(() => expect(host.retractAttempts).toEqual([DRAFT]));
+    firstRetractAnswer.resolve(undefined);
+    await retractFailure.promise;
+    host.onRetractFailure = null;
+    expect(main.view().deliveries).toHaveLength(1);
+    expect(host.rows.has(DRAFT)).toBe(true);
+
+    host.deleteBlocked = false;
+    host.beforeRetract = null;
+    const retractAnswer = deferred<void>();
+    retractReleases.push(() => retractAnswer.resolve(undefined));
+    host.beforeRetract = retractAnswer.promise;
+    await elapse(SETTLE_RETRY_MS);
+    await vi.waitFor(() =>
+      expect(host.retractAttempts).toEqual([DRAFT, DRAFT]),
+    );
+    expect(host.rows.has(DRAFT)).toBe(true);
+    expect(main.view().deliveries).toMatchObject([
+      {
+        draftId: DRAFT,
+        final: true,
+        deleteTarget: { hostId: missing, accountId: ALICE },
+      },
+    ]);
+    retractAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(host.retractAttempts).toEqual([DRAFT, DRAFT]);
+    expect(host.rows.has(DRAFT)).toBe(false);
     const saved: unknown = JSON.parse(
       await readFile(join(main.directory, "landing-sends.json"), "utf8"),
     );
@@ -2336,6 +2427,39 @@ describe("a landing Send on the desktop", () => {
         },
       },
     });
+
+    stopRouteDriver();
+    const localDraftId = "plain-local-absent";
+    const localRetractAnswer = deferred<void>();
+    retractReleases.push(() => localRetractAnswer.resolve(undefined));
+    host.beforeRetract = localRetractAnswer.promise;
+    await applyIncoming(sender, adoptedOffer(localDraftId, HOST));
+    const localSend = await pressSend(sender, "epic-a", ALICE, localDraftId);
+    if (localSend.kind !== "send") throw new Error(localSend.reason);
+    await localSend.send.settle("landed");
+    sender.driveWithoutMirror();
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([
+        {
+          draftId: localDraftId,
+          final: true,
+          deleteTarget: { hostId: HOST, accountId: ALICE },
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(host.deleteAttempts).toEqual([localDraftId]));
+    await vi.waitFor(() =>
+      expect(host.retractAttempts).toContain(localDraftId),
+    );
+    expect(main.view().deliveries).toMatchObject([
+      {
+        draftId: localDraftId,
+        final: true,
+        deleteTarget: { hostId: HOST, accountId: ALICE },
+      },
+    ]);
+    localRetractAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
   });
 
   it.each(["no mirror write", "mirror write after Send"] as const)(
@@ -2418,7 +2542,7 @@ describe("a landing Send on the desktop", () => {
     "client late",
     "index late",
   ] as const)(
-    "confirms three saved deliveries whose host rows are gone (%s)",
+    "confirms three saved deliveries after the same-account retract answer (%s)",
     async (routing) => {
       const ids = ["c64b05c8", "1db3501c", "790eab69"];
       const host = new FakeHost();
@@ -2448,12 +2572,14 @@ describe("a landing Send on the desktop", () => {
         host,
         ...(hostClient === undefined ? {} : { hostClient }),
       });
+      const { setLandingPlacementHostReader } =
+        await import("@/lib/drafts/draft-local-edits");
+      setLandingPlacementHostReader(() => HOST);
+      stops.push(() => setLandingPlacementHostReader(null));
       if (routing === "with a mirror") {
         after.bindMirror();
-        after.drive();
-      } else {
-        after.driveWithoutMirror();
       }
+      after.driveWithRetractRoute();
       if (hostClient !== undefined) {
         await vi.waitFor(() =>
           expect(relaunched.view().deliveries.every(({ final }) => final)).toBe(
@@ -2473,6 +2599,7 @@ describe("a landing Send on the desktop", () => {
       }
       await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
       expect(host.deleteAttempts).toEqual(ids);
+      expect(host.retractAttempts).toEqual(ids);
       expect(relaunched.view().retiredDraftIds).toEqual(ids);
       const saved = await readFile(
         join(relaunched.directory, "landing-sends.json"),
@@ -3455,8 +3582,12 @@ describe("a landing Send on the desktop", () => {
       userId: ALICE,
       host,
     });
+    const { setLandingPlacementHostReader } =
+      await import("@/lib/drafts/draft-local-edits");
+    setLandingPlacementHostReader(() => HOST);
+    stops.push(() => setLandingPlacementHostReader(null));
     other.bindMirror();
-    other.drive();
+    other.driveWithRetractRoute();
     await vi.waitFor(() =>
       expect(relaunched.view().retiredDraftIds).toEqual([DRAFT]),
     );

@@ -50,7 +50,10 @@ import {
   stampLandingSend,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   importedPendingStillSaved,
@@ -76,6 +79,8 @@ import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
+import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -334,9 +339,36 @@ function attemptDeliveryDelete(
     fleetConfirmsHostAbsent(fleetMembership, deleteTarget.hostId);
   if (!hostAbsent && deps.deleteClientFor !== undefined && client === null)
     return null;
+  const retract = async () => {
+    if (
+      sendingAccount(deleteTarget) !== "signed-in" ||
+      !authorizesCloudCapability(useAuthStore.getState().status)
+    )
+      return "failed" as const;
+    const servingHostId = servingPeerHostIdOf(
+      useSelectionAuthorityStore.getState().servingPeer,
+    );
+    for (const hostId of [landingPlacementHostId(), servingHostId]) {
+      if (hostId === null) continue;
+      const servingClient = deps.deleteClientFor?.(hostId) ?? null;
+      if (servingClient?.getRequestContextUserId() !== deleteTarget.accountId)
+        continue;
+      return deleteDeliveredLandingDraft(
+        { ...deleteTarget, hostId, retract: true },
+        draftId,
+        servingClient,
+      );
+    }
+    return "failed" as const;
+  };
   const deletion = hostAbsent
-    ? Promise.resolve("absent" as const)
-    : deleteDeliveredLandingDraft(deleteTarget, draftId, client);
+    ? retract()
+    : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
+        (outcome) =>
+          outcome === "absent" && deleteTarget.retract !== true
+            ? retract()
+            : outcome,
+      );
   return deletion.then((outcome) => {
     if (
       (outcome === "deleted" || outcome === "absent") &&
