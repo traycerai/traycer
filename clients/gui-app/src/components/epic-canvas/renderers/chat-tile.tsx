@@ -3467,8 +3467,10 @@ function useChatTileSessionViewModel(
     ],
   );
   // In a bot's or a thread's chat shown as its conversation, the person's
-  // waiting messages are sent messages in the transcript, not queue rows; the
-  // panel keeps the rest. The Detailed view lists them in the panel as ever.
+  // waiting messages are sent messages in the transcript, not queue rows, and
+  // an agent's message waiting to run is drawn nowhere, as the transcript drops
+  // it once it runs; the panel keeps the rest. The Detailed view lists them all
+  // in the panel as ever.
   // The same message moves between the two as the view switches: both draw
   // it from its one queue item.
   const steerByDefault = useCourierChatSkin(node.id);
