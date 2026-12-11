@@ -244,7 +244,9 @@ function placeInCanvasPage(
     "bg-canvas text-foreground",
     hole.closest(".canvas-token-scope") !== null && "canvas-token-scope",
   );
-  clip.style.cssText = "position:fixed;display:none";
+  // It takes the keyboard in its page for the canvas (`focusCanvasPageBox`).
+  clip.style.cssText = "position:fixed;display:none;outline:none";
+  clip.tabIndex = -1;
   const content = page.createElement("div");
   content.style.cssText = "position:absolute;left:0;top:0";
   clip.append(content);
