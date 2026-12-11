@@ -915,9 +915,10 @@ async function settle(
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(input);
+    const row = await readRow(input, deadline);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
+    if (deps.now() >= deadline) break;
     await deps.sleep(POLL_INTERVAL_MS);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1007,9 +1008,10 @@ async function settleSettings(
  */
 async function readRow(
   input: SandboxSettlement,
+  deadline: number,
 ): Promise<SandboxSummary | null | undefined> {
   const { started, surfaceKey } = input;
-  const response = await readCurrentList(input);
+  const response = await readCurrentList(input, deadline);
   if (response === undefined) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
@@ -1045,6 +1047,7 @@ async function readRow(
 /** A joined older omission needs one new list before it can prove absence. */
 async function readCurrentList(
   input: SandboxSettlement,
+  deadline: number,
 ): Promise<SandboxListResponse | undefined> {
   const { deps, started, surfaceKey, clientRequestId } = input;
   const options = {
@@ -1054,7 +1057,8 @@ async function readCurrentList(
   const response = await deps.queryClient.fetchQuery(options).catch(() => null);
   if (response === null || listIsCurrent(response, started))
     return response ?? undefined;
-  if (!stillCurrent(surfaceKey, clientRequestId)) return undefined;
+  if (!stillCurrent(surfaceKey, clientRequestId) || deps.now() >= deadline)
+    return undefined;
   // A clock rollback must not make the discarded answer look fresh to Query.
   const fresh = await deps.queryClient
     .fetchQuery({
@@ -1070,13 +1074,12 @@ function listIsCurrent(
   response: SandboxListResponse,
   started: StartedSandbox,
 ): boolean {
-  if (
-    started.missingRowAfter === null ||
-    response.sandboxes.some((item) => item.id === started.sandboxId)
-  )
-    return true;
+  if (started.missingRowAfter === null) return true;
   const sequence = sandboxListReadSequence(response);
-  return sequence !== null && sequence > started.missingRowAfter;
+  return (
+    (sequence !== null && sequence > started.missingRowAfter) ||
+    response.sandboxes.some((item) => item.id === started.sandboxId)
+  );
 }
 
 type SettleVerdict =

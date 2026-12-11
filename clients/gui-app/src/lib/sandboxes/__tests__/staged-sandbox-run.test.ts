@@ -163,6 +163,24 @@ function stageOf() {
   return stage;
 }
 
+function retainStartedAttempt(budgetMs: number): string {
+  const store = useStagedSandboxStore.getState();
+  store.stage(surfaceKey, PERSONAL_NEW);
+  store.begin(surfaceKey, false, 900_000, false);
+  store.report(surfaceKey, {
+    createdSandboxId: SANDBOX_ID,
+    createdHostId: NEW_HOST_ID,
+    step: "booting",
+    sendTaken: true,
+    createAttempt: { budgetMs, startedAt: 1_000_000 },
+  });
+  const clientRequestId = readStagedSandbox(surfaceKey)?.clientRequestId;
+  if (clientRequestId === null || clientRequestId === undefined)
+    throw new Error("retained attempt has no key");
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  return clientRequestId;
+}
+
 beforeEach(() => {
   surfaceCount += 1;
   surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
@@ -1010,16 +1028,6 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     return reads;
   }
 
-  function retainNewStage(): void {
-    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    useStagedSandboxStore.getState().report(surfaceKey, {
-      createdSandboxId: SANDBOX_ID,
-      createdHostId: NEW_HOST_ID,
-      step: "booting",
-      createAttempt: { budgetMs: 480_000, startedAt: 900_000 },
-    });
-  }
-
   it.each([
     {
       label: "stays in one millisecond",
@@ -1134,7 +1142,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
   it("resumes a retained attempt, ignores its old omission, then reports gone from a fresh omitted list", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
     onTestFinished(() => clock.mockRestore());
-    retainNewStage();
+    const clientRequestId = retainStartedAttempt(480_000);
 
     const oldResponse = { sandboxes: [] };
     const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
@@ -1169,9 +1177,11 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     ]);
     expect(freshRead).toBe("fresh-list");
     expect(stageOf().failure).toBeNull();
+    expect(stageOf().clientRequestId).toBe(clientRequestId);
+    expect(stageOf().step).toBe("booting");
     expect(stageOf().createAttempt).toEqual({
       budgetMs: 480_000,
-      startedAt: 900_000,
+      startedAt: 1_000_000,
     });
 
     freshListAnswer.resolve(missing());
@@ -1181,9 +1191,50 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     expect(listCalls).toBe(2);
     expect(auth.requests).toEqual([]);
     expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+    expect(stageOf().clientRequestId).toBe(clientRequestId);
+    expect(stageOf().step).toBe("booting");
     expect(stageOf().createAttempt).toEqual({
       budgetMs: 480_000,
-      startedAt: 900_000,
+      startedAt: 1_000_000,
+    });
+  });
+
+  it("times out a resumed attempt when its joined old omission resolves after the retained deadline", async () => {
+    const clientRequestId = retainStartedAttempt(2_000);
+    const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const oldListRequested = Promise.withResolvers<void>();
+    const { auth, deps: initialDeps, clock } = harness({}, true);
+    const deps = appQueryDeps(initialDeps);
+    let listCalls = 0;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        oldListRequested.resolve();
+        return oldListAnswer.promise;
+      }
+      return Promise.resolve(missing());
+    });
+    const oldList = deps.queryClient.prefetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    await oldListRequested.promise;
+    const setupReads = watchListFetches(deps, auth, 1);
+
+    const running = resumeRetained(deps);
+    await setupReads[0]?.promise;
+    expect(listCalls).toBe(1);
+    clock.now = 1_002_001;
+    oldListAnswer.resolve(missing());
+    await running;
+    await oldList;
+
+    expect(listCalls).toBe(1);
+    expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
+    expect(stageOf().clientRequestId).toBe(clientRequestId);
+    expect(stageOf().step).toBe("booting");
+    expect(stageOf().createAttempt).toEqual({
+      budgetMs: 2_000,
+      startedAt: 1_000_000,
     });
   });
 
@@ -2755,22 +2806,8 @@ describe("settleVerdict", () => {
 });
 
 describe("retained create attempt", () => {
-  function retained() {
-    const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, PERSONAL_NEW);
-    store.begin(surfaceKey, false, 900_000, false);
-    store.report(surfaceKey, {
-      createdSandboxId: SANDBOX_ID,
-      createdHostId: NEW_HOST_ID,
-      step: "booting",
-      sendTaken: true,
-      createAttempt: { budgetMs: 480_000, startedAt: 1_000_000 },
-    });
-    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
-  }
-
   it("waits for a known created row through catalogue outage under the retained bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     useStagedSandboxStore.getState().setTarget(surfaceKey, TEAM_NEW);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
@@ -2796,7 +2833,7 @@ describe("retained create attempt", () => {
   });
 
   it("an idempotent resend without a known row retains its bound without rereading inventory", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     useStagedSandboxStore
       .getState()
       .report(surfaceKey, { createdSandboxId: null, createdHostId: null });
@@ -2831,7 +2868,7 @@ describe("retained create attempt", () => {
     const ownership = holdPendingSandboxSendOwnership(sendId);
     onTestFinished(ownership.release);
     await ownership.ready;
-    retained();
+    retainStartedAttempt(480_000);
     const storage = createPendingStageStorage();
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
     const serialized = storage.getItem(name);
@@ -2864,7 +2901,7 @@ describe("retained create attempt", () => {
   });
 
   it("Keep waiting resets only the driver origin while retaining the original create bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
       true,
@@ -2883,7 +2920,7 @@ describe("retained create attempt", () => {
   });
 
   it("a fresh retry discards the old attempt and reads the new bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
       true,
