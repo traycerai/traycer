@@ -1,3 +1,4 @@
+import type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import {
@@ -116,9 +117,8 @@ export interface PlatformBridgeSurface {
   hostKeyPin: {
     /** Fires when main refused a host whose static key changed (H11). */
     onMismatch(handler: Listener<HostKeyPinMismatch>): Disposable;
-    onPqConflict(
-      handler: Listener<{ hostId: string; publicKey: string }>,
-    ): Disposable;
+    onPqSignal(handler: Listener<HostPqKeySignal>): Disposable;
+    snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -318,8 +318,10 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     hostKeyPin: {
       onMismatch: (handler) =>
         subscribe(RunnerHostEvent.hostKeyPinMismatch, handler),
-      onPqConflict: (handler) =>
-        subscribe(RunnerHostEvent.hostPqKeyConflict, handler),
+      onPqSignal: (handler) =>
+        subscribe(RunnerHostEvent.hostPqKeySignal, handler),
+      snapshotPqSignals: () =>
+        invokeRunnerHost(RunnerHostInvoke.hostPqKeySignalsSnapshot),
     },
     display: {
       list: () =>
