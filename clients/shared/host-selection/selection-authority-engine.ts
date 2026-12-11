@@ -3372,7 +3372,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.leaseFor(hostId, leases)?.dead?.reason !== "incompatible";
     const watched: string[] = [];
     const target = selection.targetHostId;
-    if (target !== null && watchable(target)) watched.push(target);
+    if (
+      target !== null &&
+      this.hostOwnershipAllowsAppWideSelection(target) &&
+      watchable(target)
+    )
+      watched.push(target);
     if (serving?.kind === "computer") return watched;
     for (const { hostId } of this.fleet.hosts) {
       if (
