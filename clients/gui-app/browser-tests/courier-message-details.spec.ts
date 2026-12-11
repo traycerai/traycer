@@ -3,8 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The "i" on a bubble opens a card of the message's details above the line
-// under the bubble. The card must sit wholly inside the screen, on the bot's
-// bubble at the left edge and on the person's at the right; opening it must
+// under the bubble. The card must keep a gutter from every screen edge, on the
+// bot's bubble at the left edge and on the person's at the right, and the bot's
+// "Open in Detailed view" must stay inside it; opening the card must
 // not move the line it hangs from, its text must be selectable, and Escape
 // must close it and give focus back to the button. All of it is layout or
 // input, so a real browser.
@@ -12,6 +13,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.MESSAGE_DETAILS_SHOTS_DIR;
 const LINE = '[data-testid="courier-bubble-line"]';
 const CARD = '[data-testid="courier-message-details"]';
+/** The room a card keeps from each screen edge. */
+const EDGE_GUTTER_PX = 8;
 
 interface Profile {
   readonly name: string;
@@ -91,7 +94,7 @@ for (const profile of PROFILES) {
     });
 
     for (const bubble of ["bot", "person"] as const) {
-      test(`the open card on the ${bubble}'s bubble is wholly inside the screen`, async ({
+      test(`the open card on the ${bubble}'s bubble keeps its gutter from every screen edge`, async ({
         page,
       }) => {
         const card = await openCard(page, profile, bubble);
@@ -102,12 +105,33 @@ for (const profile of PROFILES) {
         }
 
         const found = await box(card);
-        expect(found.x).toBeGreaterThanOrEqual(0);
-        expect(found.y).toBeGreaterThanOrEqual(0);
-        expect(found.x + found.width).toBeLessThanOrEqual(profile.width);
-        expect(found.y + found.height).toBeLessThanOrEqual(profile.height);
+        expect(found.x).toBeGreaterThanOrEqual(EDGE_GUTTER_PX);
+        expect(found.y).toBeGreaterThanOrEqual(EDGE_GUTTER_PX);
+        expect(found.x + found.width).toBeLessThanOrEqual(
+          profile.width - EDGE_GUTTER_PX,
+        );
+        expect(found.y + found.height).toBeLessThanOrEqual(
+          profile.height - EDGE_GUTTER_PX,
+        );
       });
     }
+
+    test("Open in Detailed view stays visible inside the bot's card", async ({
+      page,
+    }) => {
+      const card = await openCard(page, profile, "bot");
+
+      const open = card.getByRole("button", { name: "Open in Detailed view" });
+      await expect(open).toBeVisible();
+      const inner = await box(open);
+      const outer = await box(card);
+      expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+      expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+      expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+      expect(inner.y + inner.height).toBeLessThanOrEqual(
+        outer.y + outer.height,
+      );
+    });
 
     test("opening the card does not move the bubble's line", async ({
       page,
