@@ -48,6 +48,7 @@ import {
   createFakeEnvironmentCloudTransport,
   jsonEnvironmentAnswer,
 } from "../../../../../__tests__/create-fake-runner-host";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
   ChatStatusReadOnlyContext,
@@ -185,6 +186,7 @@ let queryClient: QueryClient;
 let auth: FakeSandboxBinding["auth"];
 
 beforeEach(() => {
+  dropLibraryStylesheets();
   // Only the date: elapsed times are exact, and Testing Library's waits run.
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   const binding = createFakeSandboxBinding();

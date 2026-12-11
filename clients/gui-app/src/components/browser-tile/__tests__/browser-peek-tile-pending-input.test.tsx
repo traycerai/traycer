@@ -23,13 +23,16 @@ import {
   type HostLine,
 } from "./browser-peek-tile-connecting-fixture";
 import { act, fireEvent } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { recordHandoffToken } from "@/lib/browser-view/sessions/screencast-handoff-tokens";
 import { UNAIMED_WHEEL } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import {
   CURRENT_SCREENCAST_LINE,
   emitDialogOpened,
 } from "./browser-peek-tile-stream-fixture";
+
+beforeEach(dropLibraryStylesheets);
 
 /**
  * The page is still loading when the stream opens, so the host's first report
