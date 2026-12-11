@@ -949,6 +949,7 @@ function ComputerLandingComposer(
         snapshot.content,
         snapshot.selection,
         pending.bodyChanged || recoveryRevision !== undefined,
+        false,
       )
     )
       return;

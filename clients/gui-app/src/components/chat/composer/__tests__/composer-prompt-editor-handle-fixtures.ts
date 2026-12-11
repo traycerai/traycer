@@ -46,8 +46,9 @@ export interface FakeComposerPromptEditorHandleResult {
   readonly projectHostDraft: Mock<
     (
       content: JsonContent,
-      selection: FakeEditorSelection | null,
+      selection: FakeEditorSelection | null | undefined,
       bodyChanged: boolean,
+      resetHistory: boolean,
     ) => boolean
   >;
   readonly resetContent: Mock<ContentMutator>;
@@ -99,8 +100,12 @@ export function createFakeComposerPromptEditorHandle(
     applyContent(next, nextSelection, "sync");
   });
   const projectHostDraft: FakeComposerPromptEditorHandleResult["projectHostDraft"] =
-    vi.fn((next, nextSelection, _bodyChanged) => {
-      applyContent(next, nextSelection, "host");
+    vi.fn((next, nextSelection, _bodyChanged, _resetHistory) => {
+      applyContent(
+        next,
+        nextSelection === undefined ? selection : nextSelection,
+        "host",
+      );
       return true;
     });
   const resetContent: Mock<ContentMutator> = vi.fn((next, nextSelection) => {

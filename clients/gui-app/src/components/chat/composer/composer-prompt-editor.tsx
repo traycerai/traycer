@@ -213,11 +213,15 @@ export interface ComposerPromptEditorHandle {
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
-  /** Apply an accepted host draft without focusing, callbacks, or an undo step. */
+  /** Apply an accepted host draft silently; undefined selection retains the live selection. */
   readonly projectHostDraft: (
     content: JsonContent,
-    selection: { readonly from: number; readonly to: number } | null,
+    selection:
+      | { readonly from: number; readonly to: number }
+      | null
+      | undefined,
     bodyChanged: boolean,
+    resetHistory: boolean,
   ) => boolean;
   /**
    * As {@link syncContent}, and the undo history starts again from this
@@ -968,8 +972,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const projectHostDraft = useCallback(
     (
       content: JsonContent,
-      selection: { readonly from: number; readonly to: number } | null,
+      selection:
+        | { readonly from: number; readonly to: number }
+        | null
+        | undefined,
       bodyChanged: boolean,
+      resetHistory: boolean,
     ) => {
       if (editor === null || editor.isDestroyed) return false;
       const needsLegacySelectionMapping =
@@ -978,12 +986,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         content.content?.[0]?.type === "attachmentGroup";
       const normalized =
         bodyChanged || needsLegacySelectionMapping
-          ? normalizeComposerContentWithSelection(content, selection)
+          ? normalizeComposerContentWithSelection(content, selection ?? null)
           : null;
       const targetSelection =
-        normalized === null ? selection : normalized.selection;
-      if (bodyChanged) bumpComposerDraftGeneration(editor);
-      caretPlacedRef.current = true;
+        selection === undefined || normalized === null
+          ? selection
+          : normalized.selection;
+      if (bodyChanged || resetHistory) bumpComposerDraftGeneration(editor);
+      if (bodyChanged || targetSelection !== undefined)
+        caretPlacedRef.current = true;
       let applied = false;
       withEditorGuard(projectingContentRef, () =>
         withEditorGuard(applyingContentRef, () => {
@@ -1000,10 +1011,22 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
               tr.setSelection(Selection.atEnd(tr.doc));
               return true;
             });
-          } else {
+          } else if (
+            targetSelection !== undefined &&
+            (bodyChanged ||
+              !resetHistory ||
+              editor.state.selection.from !== targetSelection.from ||
+              editor.state.selection.to !== targetSelection.to)
+          ) {
             chain.setTextSelection(targetSelection);
           }
           applied = chain.run();
+          if (applied && resetHistory) {
+            const { doc, selection: appliedSelection, plugins } = editor.state;
+            editor.view.updateState(
+              EditorState.create({ doc, selection: appliedSelection, plugins }),
+            );
+          }
         }),
       );
       return applied;

@@ -44,10 +44,13 @@ import {
   stagedExistingTarget,
 } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { listDraftsOnHost } from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { setMobileApp } from "@/lib/mobile-app";
 import {
   applyIncomingDraftDocument,
   bindNewChatDraftHost,
   collectDraftMirrorDirtyWrites,
+  releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { NewConversationModalBody } from "../new-conversation-modal";
@@ -185,6 +188,7 @@ async function waitForDropToLand(): Promise<void> {
 beforeEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useNewConversationModalStore.getState().resetForTests();
+  setMobileApp(false);
   testState.placementHostId = "host-a";
   testState.localHostId = "host-a";
   testState.client = putOnlyRequester(testState.putBlob);
@@ -201,6 +205,7 @@ afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
   useNewConversationModalStore.getState().resetForTests();
+  setMobileApp(false);
 });
 
 describe("new-conversation modal: a file dropped while a sandbox is staged", () => {
@@ -243,6 +248,71 @@ describe("new-conversation modal: a file dropped while a sandbox is staged", () 
 });
 
 describe("new-conversation modal mounted editor host updates", () => {
+  it("writes the listed replacement from its accepted editor body", async () => {
+    const staleDraftId = "mounted-new-chat-stale-a";
+    const replacementDraftId = "mounted-new-chat-live-b";
+    const staleBody = typed("stale A body");
+    const replacementBody = typed("live B body");
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await listDraftsOnHost(
+      [newChatDocument(1, staleBody, staleDraftId)],
+      [],
+      SESSION_HOST_ID,
+    );
+    await mountModal();
+
+    const editor = screen.getByTestId("composer-editor");
+    expect(editorDocument()).toEqual(staleBody);
+    act(() => {
+      editorOf(editor).commands.selectAll();
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: staleDraftId,
+      content: staleBody,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    releaseDraftMirrorSession(SESSION_HOST_ID);
+    await listDraftsOnHost(
+      [newChatDocument(2, replacementBody, replacementDraftId)],
+      [staleDraftId],
+      SESSION_HOST_ID,
+    );
+    expect(editorDocument()).toEqual(replacementBody);
+    expect({
+      from: editorOf(editor).state.selection.from,
+      to: editorOf(editor).state.selection.to,
+    }).toEqual({ from: 1, to: 1 });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementDraftId,
+      content: replacementBody,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    await userEvent.type(editor, " typed");
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === replacementDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the replacement new-chat mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    expect(JSON.stringify(nextWrite.write.portable.content)).toContain(
+      "live B body",
+    );
+    expect(JSON.stringify(nextWrite.write.portable.content)).toContain("typed");
+    expect(JSON.stringify(nextWrite.write.portable.content)).not.toContain(
+      "stale A body",
+    );
+  });
+
   it("replaces a deleted draft's editor body when the next host draft is empty", async () => {
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
     await mountModal();
@@ -508,6 +578,7 @@ describe("new-conversation modal mounted editor host updates", () => {
     const originalDraftId = "modal-readiness-original";
     const nextDraftId = "modal-readiness-next";
     const originalBody = typed("original body");
+    const nextBody = typed("next draft body");
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
     await applyIncomingDraftDocument(
       newChatDocument(1, originalBody, originalDraftId),
@@ -525,9 +596,7 @@ describe("new-conversation modal mounted editor host updates", () => {
       newChatDocument(2, typed("pending host body"), originalDraftId),
     );
     expect(editorDocument()).toEqual(originalBody);
-    await applyIncomingDraftDocument(
-      newChatDocument(1, typed("next draft body"), nextDraftId),
-    );
+    await applyIncomingDraftDocument(newChatDocument(1, nextBody, nextDraftId));
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
         ?.draftId,
@@ -536,7 +605,329 @@ describe("new-conversation modal mounted editor host updates", () => {
     isReady.mockReturnValue(true);
     act(() => ready());
 
-    expect(JSON.stringify(editorDocument())).not.toContain("pending host body");
+    expect(editorDocument()).toEqual(nextBody);
+    const mountedEditor = screen.getByTestId("composer-editor");
+    expect({
+      from: editorOf(mountedEditor).state.selection.from,
+      to: editorOf(mountedEditor).state.selection.to,
+    }).toEqual({ from: 1, to: 1 });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.selection,
+    ).toEqual({ from: 1, to: 1 });
+    const editorGenerationAfterReplacement = editor.draftGeneration();
+    act(() => ready());
+    expect(editorDocument()).toEqual(nextBody);
+    expect(editor.draftGeneration()).toBe(editorGenerationAfterReplacement);
+
+    await userEvent.type(mountedEditor, " typed");
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === nextDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the replacement new-chat mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    expect(JSON.stringify(nextWrite.write.portable.content)).toContain(
+      "next draft body typed",
+    );
+    expect(JSON.stringify(nextWrite.write.portable.content)).not.toContain(
+      "pending host body",
+    );
+    expect(JSON.stringify(nextWrite.write.portable.content)).not.toContain(
+      "original body",
+    );
     isReady.mockRestore();
+  });
+
+  it("does not restore a previous draft through Undo after a cross-id host replacement", async () => {
+    const originalDraftId = "undo-cross-id-original";
+    const replacementDraftId = "undo-cross-id-replacement";
+    const originalBody = typed("original draft body");
+    const editedOriginalBody = typed("original draft body edited");
+    const replacementBody = editedOriginalBody;
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument(
+      newChatDocument(1, originalBody, originalDraftId),
+    );
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editorHandle = testState.editorRef?.current;
+    if (editorHandle === null || editorHandle === undefined)
+      throw new Error("the modal's editor is not mounted");
+    act(() => editorHandle.focusAtEnd("hold-view"));
+    await userEvent.type(mountedEditor, " edited");
+    expect(editorDocument()).toEqual(editedOriginalBody);
+    act(() => {
+      expect(editorOf(mountedEditor).commands.undo()).toBe(true);
+    });
+    expect(editorDocument()).toEqual(originalBody);
+    act(() => {
+      expect(editorOf(mountedEditor).commands.redo()).toBe(true);
+    });
+    expect(editorDocument()).toEqual(editedOriginalBody);
+    const replacementSelection = {
+      from: editorOf(mountedEditor).state.selection.from,
+      to: editorOf(mountedEditor).state.selection.to,
+    };
+    const originalPatch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+    if (originalPatch === undefined)
+      throw new Error("expected the locally edited draft");
+    const originalWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === originalDraftId,
+    );
+    if (originalWrite === undefined || originalWrite.write.kind !== "new-chat")
+      throw new Error("expected the edited original mirror write");
+    expect(originalWrite.write.portable.content).toEqual(editedOriginalBody);
+    act(() =>
+      newChatDraftRememberSynced(
+        originalDraftId,
+        originalWrite.write.revision + 1,
+        originalPatch.generation,
+      ),
+    );
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.syncedGeneration,
+    ).toBe(originalPatch.generation);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    const replacementDocument = newChatDocument(
+      1,
+      replacementBody,
+      replacementDraftId,
+    );
+    await applyIncomingDraftDocument({
+      ...replacementDocument,
+      portable: {
+        ...replacementDocument.portable,
+        selection: replacementSelection,
+      },
+    });
+    expect(editorDocument()).toEqual(replacementBody);
+    expect({
+      from: editorOf(mountedEditor).state.selection.from,
+      to: editorOf(mountedEditor).state.selection.to,
+    }).toEqual(replacementSelection);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementDraftId,
+      content: replacementBody,
+      selection: replacementSelection,
+      generation: originalPatch.generation,
+      syncedGeneration: originalPatch.generation,
+    });
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+
+    act(() => {
+      editorOf(mountedEditor).commands.undo();
+    });
+    expect(editorDocument()).toEqual(replacementBody);
+    expect({
+      from: editorOf(mountedEditor).state.selection.from,
+      to: editorOf(mountedEditor).state.selection.to,
+    }).toEqual(replacementSelection);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementDraftId,
+      content: replacementBody,
+      selection: replacementSelection,
+      generation: originalPatch.generation,
+      syncedGeneration: originalPatch.generation,
+    });
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+  });
+
+  it("keeps a live mobile caret through equal-body null-selection replacement", async () => {
+    const body = typed("mobile draft body");
+    const firstId = "mobile-null-selection-a";
+    const nextId = "mobile-null-selection-b";
+    const firstDocument = newChatDocument(1, body, firstId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...firstDocument,
+      portable: { ...firstDocument.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.selection,
+    ).toBeNull();
+    expect({
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    }).toEqual({ from: 1, to: 1 });
+    const editorHadFocusBeforeReplacement = editor.view.hasFocus();
+    const liveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+
+    const nextDocument = newChatDocument(1, body, nextId);
+    await applyIncomingDraftDocument({
+      ...nextDocument,
+      portable: { ...nextDocument.portable, selection: null },
+    });
+    expect(editorDocument()).toEqual(body);
+    expect({
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    }).toEqual(liveCaret);
+    expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeReplacement);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: nextId,
+      content: body,
+      selection: null,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const expectedBody = typed("Xmobile draft body");
+    expect(editorDocument()).toEqual(expectedBody);
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === nextId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the mobile replacement mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    expect(nextWrite.write.portable.content).toEqual(expectedBody);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toHaveLength(1);
+  });
+
+  it("keeps the live beginning caret when readiness resumes on the newest equal-body null-selection draft", async () => {
+    const body = typed("coalesced mobile body");
+    const draftA = "mobile-ready-a";
+    const draftB = "mobile-ready-b";
+    const draftC = "mobile-ready-c";
+    const documentA = newChatDocument(1, body, draftA);
+    const documentB = newChatDocument(1, body, draftB);
+    const documentC = newChatDocument(1, body, draftC);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...documentA,
+      portable: { ...documentA.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    const editorHandle = testState.editorRef?.current;
+    const ready = testState.handleEditorReady;
+    if (editorHandle === null || editorHandle === undefined || ready === null)
+      throw new Error("expected the mounted editor and ready callback");
+    expect(editorDocument()).toEqual(body);
+    expect(editor.state.selection.from).toBe(1);
+    const editorHadFocusBeforeReplacement = editor.view.hasFocus();
+    const liveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+    const generationBeforeReplacement = editorHandle.draftGeneration();
+    const isReady = vi.spyOn(editorHandle, "isReady").mockReturnValue(false);
+
+    await applyIncomingDraftDocument({
+      ...documentB,
+      portable: { ...documentB.portable, selection: null },
+    });
+    await applyIncomingDraftDocument({
+      ...documentC,
+      portable: { ...documentC.portable, selection: null },
+    });
+    expect(editorDocument()).toEqual(body);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: draftC,
+      content: body,
+      selection: null,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+
+    isReady.mockReturnValue(true);
+    act(() => ready());
+    expect(editorDocument()).toEqual(body);
+    expect(editorHandle.draftGeneration()).toBe(
+      generationBeforeReplacement + 1,
+    );
+    expect({
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    }).toEqual(liveCaret);
+    expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeReplacement);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.draftId,
+    ).toBe(draftC);
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const expectedBody = typed("Xcoalesced mobile body");
+    expect(editorDocument()).toEqual(expectedBody);
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === draftC,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the newest new-chat mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    expect(nextWrite.write.portable.content).toEqual(expectedBody);
+    expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toHaveLength(1);
+    isReady.mockRestore();
+  });
+
+  it("applies a deleted draft's first equal-body host selection when it has no saved caret", async () => {
+    const body = typed("deleted draft body");
+    const deletedId = "deleted-selection-a";
+    const replacementId = "deleted-selection-b";
+    const deletedDocument = newChatDocument(1, body, deletedId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    setMobileApp(true);
+    await applyIncomingDraftDocument(deletedDocument);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    expect(editorDocument()).toEqual(body);
+    expect(editor.state.selection.from).toBe(1);
+    const editorHadFocusBeforeDelete = editor.view.hasFocus();
+    const oldCaret = editor.state.selection.from;
+    act(() => applyNewChatHostDelete(deletedId));
+    expect(editorDocument()).toEqual(body);
+    expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeDelete);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+
+    const replacementDocument = newChatDocument(1, body, replacementId);
+    await applyIncomingDraftDocument({
+      ...replacementDocument,
+      portable: { ...replacementDocument.portable, selection: null },
+    });
+    expect(editorDocument()).toEqual(body);
+    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
+    expect(editor.state.selection.to).toBe(editor.state.doc.content.size - 1);
+    expect(editor.state.selection.from).not.toBe(oldCaret);
+    expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeDelete);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementId,
+      content: body,
+      selection: null,
+      generation: 0,
+      syncedGeneration: 0,
+    });
   });
 });

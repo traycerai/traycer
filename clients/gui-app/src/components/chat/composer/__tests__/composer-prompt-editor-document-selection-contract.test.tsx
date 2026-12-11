@@ -9,6 +9,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import { Selection, TextSelection } from "@tiptap/pm/state";
 import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
 import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -393,6 +394,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
           textDoc("accepted host body"),
           { from: 2, to: 2 },
           true,
+          false,
         ),
       ).toBe(true);
     });
@@ -442,6 +444,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
           textDoc("same host body"),
           { from: 4, to: 4 },
           false,
+          false,
         ),
       ).toBe(true);
     });
@@ -449,6 +452,97 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     expect(handle.draftGeneration()).toBe(generation);
     expect(editorOf(dom).state.selection.from).toBe(4);
     expect(editorOf(dom).state.selection.to).toBe(4);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("preserves a backward selection when resetting history for the same host body", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const content = textDoc("same host body");
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={content}
+        initialSelection={null}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const editor = editorOf(mountedInput(view.container));
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.setSelection(
+          TextSelection.create(editor.state.doc, 7, 3),
+        ),
+      );
+    });
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+    const generation = handle.draftGeneration();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(content, { from: 3, to: 7 }, false, true),
+      ).toBe(true);
+    });
+
+    expect(editor.state.selection.anchor).toBe(7);
+    expect(editor.state.selection.head).toBe(3);
+    expect(handle.draftGeneration()).toBe(generation + 1);
+    expect(handle.getJSON()).toEqual(content);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("retains the caret for a history-only reset but applies an accepted null selection", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const content = textDoc("same host body");
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={content}
+        initialSelection={{ from: 1, to: 1 }}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const editor = editorOf(mountedInput(view.container));
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+
+    act(() => {
+      expect(handle.projectHostDraft(content, undefined, false, true)).toBe(
+        true,
+      );
+    });
+    expect(editor.state.selection.from).toBe(1);
+    expect(editor.state.selection.to).toBe(1);
+
+    act(() => {
+      expect(handle.projectHostDraft(content, null, false, true)).toBe(true);
+    });
+    expect(editor.state.selection.from).toBe(
+      Selection.atEnd(editor.state.doc).from,
+    );
+    expect(editor.state.selection.empty).toBe(true);
     expect(onDocumentChange).not.toHaveBeenCalled();
     expect(onSelectionChange).not.toHaveBeenCalled();
   });
@@ -482,7 +576,12 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     act(() => {
       expect(
-        handle.projectHostDraft(initialContent, { from: 4, to: 4 }, false),
+        handle.projectHostDraft(
+          initialContent,
+          { from: 4, to: 4 },
+          false,
+          false,
+        ),
       ).toBe(true);
     });
 
@@ -527,7 +626,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     act(() => {
       expect(
-        handle.projectHostDraft(changedList, { from: 4, to: 4 }, true),
+        handle.projectHostDraft(changedList, { from: 4, to: 4 }, true, false),
       ).toBe(true);
     });
     const projectedContent = handle.getJSON();
