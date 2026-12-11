@@ -70,6 +70,7 @@ import {
   type LandingDraftRetirements,
 } from "./landing-draft-retirements";
 import type {
+  LandingHandoffClaim,
   UndeliveredSendsClearFence,
   UndeliveredSendsFs,
   UndeliveredSendsStore,
@@ -189,9 +190,8 @@ interface HeldChatSend {
   readonly outcome: "pending" | "confirmed" | "refused";
 }
 
-type ClaimedHandoff = {
+type ClaimedHandoff = LandingHandoffClaim & {
   readonly accountId: string;
-  readonly value: string;
 };
 
 interface LandingSendsState {
@@ -550,7 +550,9 @@ export class LandingSendStore {
    */
   private undeliveredSends: Pick<
     UndeliveredSendsStore,
-    "hasPromotedLandingClaim" | "failLandingHandoffAtDeadline"
+    | "hasPromotedLandingClaim"
+    | "prepareLandingDeadlineFailure"
+    | "landingClaimSourceChanged"
   > | null = null;
 
   bindUndeliveredSends(store: UndeliveredSendsStore): void {
@@ -3052,22 +3054,29 @@ export class LandingSendStore {
     if (this.pendingRetirements.has(request.draftId))
       return unchanged({ kind: "unavailable", reason: "retirement not saved" });
     const handoffKey = landingHandoffKey(stamp);
-    if (
+    const failure =
       request.outcome !== "given-up" &&
-      !state.clearedStampIds.has(request.draftId) &&
-      this.undeliveredSends?.failLandingHandoffAtDeadline(
-        handoffKey,
-        stamp,
-        windowId,
-      ) === false
-    )
-      return unchanged({ kind: "unavailable", reason: "handoff not saved" });
+      !state.clearedStampIds.has(request.draftId)
+        ? this.undeliveredSends?.prepareLandingDeadlineFailure(
+            handoffKey,
+            stamp,
+          )
+        : undefined;
+    if (failure === null)
+      return unchanged({ kind: "unavailable", reason: "handoff is unread" });
     const stamps = new Map(state.stamps);
     stamps.delete(request.draftId);
     const clearedStampIds = new Set(state.clearedStampIds);
     const cleared = clearedStampIds.delete(request.draftId);
     const claimedHandoffs = new Map(state.claimedHandoffs);
     if (request.outcome === "given-up") claimedHandoffs.delete(handoffKey);
+    if (failure?.value != null) {
+      claimedHandoffs.set(handoffKey, {
+        accountId: stamp.accountId,
+        value: failure.value,
+        deadlineFailed: true,
+      });
+    }
     if (
       !this.commit(
         { ...state, stamps, clearedStampIds, claimedHandoffs },
@@ -3075,6 +3084,8 @@ export class LandingSendStore {
       )
     )
       return unchanged({ kind: "unavailable", reason: "not saved" });
+    if (failure?.value != null)
+      this.undeliveredSends?.landingClaimSourceChanged();
     return {
       response: {
         kind: cleared ? "stale" : "settled",
@@ -3439,7 +3450,8 @@ export class LandingSendStore {
   ): boolean {
     const claimedHandoffs = new Map(
       [...proposed.claimedHandoffs].filter(
-        ([key]) => this.undeliveredSends?.hasPromotedLandingClaim(key) !== true,
+        ([key, claim]) =>
+          this.undeliveredSends?.hasPromotedLandingClaim(key, claim) !== true,
       ),
     );
     if (claimedHandoffs.size !== proposed.claimedHandoffs.size)
@@ -3820,6 +3832,9 @@ function parseFile(
         claimedHandoffs.set(key, {
           accountId: entry.accountId,
           value: handoff.data.value,
+          ...(entry.deadlineFailed === true
+            ? { deadlineFailed: true as const }
+            : {}),
         });
     }
   }
