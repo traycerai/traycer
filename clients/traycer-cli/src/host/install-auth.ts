@@ -1446,6 +1446,7 @@ async function giveInstalledHostToTeam(
         planHash,
         keyChoices: [],
         personal: null,
+        savesExecutables: false,
       },
       async () => undefined,
     );

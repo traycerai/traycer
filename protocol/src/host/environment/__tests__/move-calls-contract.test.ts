@@ -760,3 +760,113 @@ describe("move request personal field", () => {
     }
   });
 });
+
+describe("the executables a Move saves into Personal", () => {
+  const target = { kind: "personal" as const, environmentId: "personal" };
+
+  it("accepts savesExecutables on the plan and stage requests, and reads its absence as not saving", () => {
+    for (const savesExecutables of [true, false]) {
+      expect(
+        environmentMovePlanV20.requestSchema.parse({
+          target,
+          personal: PERSONAL,
+          savesExecutables,
+        }),
+      ).toMatchObject({ savesExecutables });
+      expect(
+        environmentMoveStageV10.requestSchema.parse({
+          target,
+          keyChoices: [],
+          personal: PERSONAL,
+          savesExecutables,
+        }),
+      ).toMatchObject({ savesExecutables });
+    }
+    expect(
+      environmentMovePlanV20.requestSchema.parse({
+        target,
+        personal: PERSONAL,
+      }).savesExecutables,
+    ).toBeUndefined();
+    expect(
+      environmentMoveStageV10.requestSchema.parse({
+        target,
+        keyChoices: [],
+        personal: PERSONAL,
+      }).savesExecutables,
+    ).toBeUndefined();
+  });
+
+  it("keeps a moving server's switches, and strips a field it does not know, as an older app strips these", () => {
+    const server = {
+      kind: "mcp_server" as const,
+      name: "docs",
+      server: { transport: "stdio" as const, command: "npx", args: [] },
+    };
+    const switches = {
+      toolToggles: { codex: { search: false } },
+      offFor: ["claude"],
+    };
+
+    expect(
+      environmentMoveStageV10.responseSchema.parse({
+        ...stageAnswer("personal"),
+        executables: [{ ...server, ...switches, laterField: true }],
+      }),
+    ).toMatchObject({ executables: [{ ...server, ...switches }] });
+    expect(
+      environmentMoveStageV10.responseSchema.parse({
+        ...stageAnswer("personal"),
+        executables: [{ ...server, laterField: true }],
+      }),
+    ).toHaveProperty("executables", [server]);
+  });
+
+  it("parses the stage answer with and without the moving executables, and keeps their values", () => {
+    const without = stageAnswer("personal");
+    expect(
+      environmentMoveStageV10.responseSchema.parse(without),
+    ).not.toHaveProperty("executables");
+
+    const executables = [
+      {
+        kind: "mcp_server" as const,
+        name: "docs",
+        server: {
+          transport: "stdio" as const,
+          command: "npx",
+          args: ["-y", "docs-server"],
+        },
+      },
+      {
+        kind: "mcp_server" as const,
+        name: "linear",
+        server: { transport: "http" as const, url: "https://mcp.linear.app" },
+      },
+      {
+        kind: "shell" as const,
+        key: "shell" as const,
+        value: { path: "/bin/zsh", args: ["-l"] },
+      },
+      {
+        kind: "variable" as const,
+        key: "PATH",
+        value: { value: "/opt/bin" },
+      },
+      {
+        kind: "env_override" as const,
+        key: "claude-code:NODE_OPTIONS",
+        value: { value: "--max-old-space-size=4096" },
+      },
+    ];
+    expect(
+      environmentMoveStageV10.responseSchema.parse({ ...without, executables }),
+    ).toMatchObject({ executables });
+    expect(
+      environmentMoveStageV10.responseSchema.safeParse({
+        ...without,
+        executables: [{ kind: "skill", key: "x", value: {} }],
+      }).success,
+    ).toBe(false);
+  });
+});
