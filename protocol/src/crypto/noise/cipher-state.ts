@@ -39,6 +39,8 @@ export class CipherState {
   private key: Uint8Array | null;
   private keyPromise: Promise<CryptoKey> | null = null;
   private nonce = 0n;
+  /** Counts key installations, so a rekey can tell its key was replaced. */
+  private installation = 0;
 
   constructor(key: Uint8Array | null) {
     this.key = key;
@@ -46,12 +48,17 @@ export class CipherState {
 
   /** (Re)initialise with a key and reset the nonce to zero (Noise InitializeKey). */
   initializeKey(key: Uint8Array): void {
+    let next = key;
     if (this.key !== null && this.key !== key) {
+      // A new key that shares bytes with the old one is copied out first, or
+      // clearing the old key would clear it too.
+      if (sharesBytes(this.key, key)) next = Uint8Array.from(key);
       this.key.fill(0);
     }
-    this.key = key;
+    this.key = next;
     this.keyPromise = null;
     this.nonce = 0n;
+    this.installation += 1;
   }
 
   hasKey(): boolean {
@@ -192,6 +199,7 @@ export class CipherState {
     if (previous === null) {
       throw new NoiseNonceError("cannot rekey a cipher without a key");
     }
+    const installation = this.installation;
     const cryptoKey = await this.cryptoKeyFor();
     const sealed = await aesGcmEncrypt(
       cryptoKey,
@@ -201,14 +209,16 @@ export class CipherState {
     );
     const next = sealed.slice(0, KEY_LEN);
     sealed.fill(0);
-    // A wipe or re-initialisation during the seal owns the key now.
-    if (this.key !== previous) {
+    // A wipe or re-initialisation during the seal owns the key now, even one
+    // that installed the same buffer again.
+    if (this.installation !== installation) {
       next.fill(0);
       throw new NoiseNonceError("cipher key was replaced during rekey");
     }
     previous.fill(0);
     this.key = next;
     this.keyPromise = null;
+    this.installation += 1;
   }
 
   /** Zero the retained key material. The cached CryptoKey is also dropped. */
@@ -218,7 +228,17 @@ export class CipherState {
     }
     this.key = null;
     this.keyPromise = null;
+    this.installation += 1;
   }
+}
+
+/** Whether two views reach any of the same bytes. */
+function sharesBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return (
+    a.buffer === b.buffer &&
+    a.byteOffset < b.byteOffset + b.byteLength &&
+    b.byteOffset < a.byteOffset + a.byteLength
+  );
 }
 
 /** Reject a nonce that is negative or has reached the reserved ceiling. */

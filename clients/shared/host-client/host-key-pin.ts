@@ -519,7 +519,11 @@ function acceptPqKey(
   if (held !== undefined && held !== pqPublicKey) return false;
   if (allowPendingRead && pqReadsInFlight.has(identity)) return true;
   holdPqKey(hostId, publicKey, pqPublicKey);
-  return heldPqKeys.get(identity)?.pqPublicKey === pqPublicKey;
+  // Asked again after the `held` signal: a listener may fence the host.
+  return (
+    !conflictingPqKeys.has(identity) &&
+    heldPqKeys.get(identity)?.pqPublicKey === pqPublicKey
+  );
 }
 
 /**
@@ -668,11 +672,22 @@ export async function applyHostKeyPinsGuarded(
       notices.push(() => pinning.onMismatch(mismatch));
     };
     if (pinning !== null) {
-      let classical: string | null;
-      // An unreadable pin cannot prove this host is safe to admit.
+      let classical: string | null = null;
+      let unreadable: { readonly cause: unknown } | null = null;
       try {
         classical = await pinning.store.read(host.hostId);
       } catch (cause) {
+        unreadable = { cause };
+      }
+      // A refresh that went stale while the store answered changes no pin
+      // state, a rejection included: only a current one speaks for the row.
+      if (!isCurrent()) {
+        finishFirstRead();
+        return { hosts: [...hosts], notify: () => undefined };
+      }
+      // An unreadable pin cannot prove this host is safe to admit.
+      if (unreadable !== null) {
+        const { cause } = unreadable;
         notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         rejectedStaticKeys.add(identity);
         finishFirstRead();
@@ -683,15 +698,15 @@ export async function applyHostKeyPinsGuarded(
         continue;
       }
       if (classical === null) {
-        if (!isCurrent()) {
-          finishFirstRead();
-          return { hosts: [...hosts], notify: () => undefined };
-        }
         // A failed first write is reported and retried; nothing was pinned.
         try {
           classical = await pinning.store.pin(host.hostId, host.publicKey);
         } catch (cause) {
           notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        }
+        if (!isCurrent()) {
+          finishFirstRead();
+          return { hosts: [...hosts], notify: () => undefined };
         }
       }
       if (conflictingPqKeys.has(identity)) {

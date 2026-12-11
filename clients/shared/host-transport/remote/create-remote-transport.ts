@@ -264,25 +264,48 @@ export interface RemoteHostTransport<
   readonly streamClient: RemoteStreamClient<RpcRegistry, StreamRegistry>;
 }
 
-async function waitForFirstPqRead(
+/**
+ * The live waiters of each first stored-K read. One reaction per read wakes
+ * them all; a waiter that times out or is aborted leaves the set, so a read
+ * that stays pending holds no attempt that has given up on it.
+ */
+const firstReadWaiters = new WeakMap<
+  Promise<void>,
+  Set<(completed: boolean) => void>
+>();
+
+function waitForFirstPqRead(
   pending: Promise<void> | null,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  if (pending === null) return true;
-  if (signal?.aborted === true) return false;
+  if (pending === null) return Promise.resolve(true);
+  if (signal?.aborted === true) return Promise.resolve(false);
+  let waiters = firstReadWaiters.get(pending);
+  if (waiters === undefined) {
+    const created = new Set<(completed: boolean) => void>();
+    firstReadWaiters.set(pending, created);
+    const wake = (completed: boolean): void => {
+      firstReadWaiters.delete(pending);
+      for (const waiter of [...created]) waiter(completed);
+    };
+    void pending.then(
+      () => wake(true),
+      () => wake(false),
+    );
+    waiters = created;
+  }
+  const live = waiters;
   return new Promise<boolean>((resolve) => {
     const finish = (result: boolean): void => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", aborted);
+      live.delete(finish);
       resolve(result);
     };
     const aborted = (): void => finish(false);
     const timer = setTimeout(() => finish(false), RELAY_DIAL_TIMEOUT_MS);
     signal?.addEventListener("abort", aborted, { once: true });
-    void pending.then(
-      () => finish(true),
-      () => finish(false),
-    );
+    live.add(finish);
   });
 }
 
@@ -520,7 +543,7 @@ export function createRemoteHostTransport<
           // A save that settles with no announce for this host is pushed here,
           // as an announce is: the push at the mint may have carried a sign-in
           // the session no longer sends.
-          if (latest === own) created.notifyBearerRotated();
+          if (latest === own && stillAsked()) created.notifyBearerRotated();
           return outcome;
         };
         // authn refused the sign-in: refresh, unless the dial sequence this
@@ -587,17 +610,22 @@ export function createRemoteHostTransport<
           const stillAsked = (): boolean =>
             !sessionClosed && attempt.current() && identityAdmitted();
           // Every refusal by `stillAsked` is the client's own: the host was
-          // not dialed, so it is no evidence about the host.
-          const withheld: AttachGrantWithheld = {
-            kind: "withheld",
-            detail: "host identity unavailable",
+          // not dialed, so it is no evidence about the host. A superseded
+          // session is neither renewed nor redialed, never: the first attach
+          // it is refused, a re-auth's or a redial's, ends it, so its holder
+          // releases it and builds on the identity that replaced it. Its work
+          // in flight has drained until then.
+          const withhold = (): AttachGrantWithheld => {
+            if (!sessionClosed && attempt.current() && !identityCurrent())
+              created.close();
+            return { kind: "withheld", detail: "host identity unavailable" };
           };
-          if (!readCompleted || !stillAsked()) return withheld;
+          if (!readCompleted || !stillAsked()) return withhold();
           if (options.beforeGrant !== undefined) {
             const allowed = await options
               .beforeGrant(stillAsked)
               .catch(() => false);
-            if (!stillAsked()) return withheld;
+            if (!stillAsked()) return withhold();
             if (!allowed)
               return {
                 kind: "unavailable",
@@ -621,7 +649,7 @@ export function createRemoteHostTransport<
               detail: "no host-token era for this person",
               context: "",
             };
-          if (!stillAsked()) return withheld;
+          if (!stillAsked()) return withhold();
           const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
             options.sendGrant === undefined &&
             outcome?.kind === "sign-in-rejected" &&
@@ -651,7 +679,7 @@ export function createRemoteHostTransport<
                     sequence,
                   ).then(recoverRefusal);
           }
-          if (!stillAsked()) return withheld;
+          if (!stillAsked()) return withhold();
           if (minted === null)
             return {
               kind: "unavailable",

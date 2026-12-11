@@ -669,7 +669,9 @@ function requireResponderPq(config: NoiseHandshakeConfig): Uint8Array | null {
       assertXWingPublicKey(responderPq);
     });
   }
-  return responderPq.slice();
+  // A copy, not a view (a Buffer's `slice` is one): the transcript and the
+  // encapsulation both read the bytes validated here.
+  return Uint8Array.from(responderPq);
 }
 
 /** Zero this party's one-time private keys: X25519 `e` and, for a hybrid initiator, ML-KEM `e1`. */

@@ -2733,17 +2733,14 @@ describe("createRemoteHostTransport session superseded while held", () => {
     vi.restoreAllMocks();
   });
 
-  it("asks for no grant once another relay route supersedes the row it holds, and reports no dial outcome", async () => {
+  it("ends a held session whose attach is withheld once another relay route supersedes it, and the route that replaced it dials", async () => {
     const hostId = "host-superseded-while-held";
     const userId = `user-${hostId}`;
     const fetchMock = vi.fn<typeof fetch>(
       () => new Promise<Response>(() => undefined),
     );
     vi.stubGlobal("fetch", fetchMock);
-    const warnings: string[] = [];
-    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
-      warnings.push(args.map(String).join(" "));
-    });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const outcomes: string[] = [];
     const evidence: TransportEvidenceReporter = {
       ...NO_TRANSPORT_EVIDENCE,
@@ -2792,24 +2789,30 @@ describe("createRemoteHostTransport session superseded while held", () => {
       });
     const held = build("wss://relay-a.invalid/attach");
     if (held === null) throw new Error("expected a built remote transport");
+    const closed = Promise.withResolvers<void>();
+    held.session.onClosed(() => closed.resolve());
+    let successor: RemoteHostTransport<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    > | null = null;
     try {
       held.session.start();
       await preflightStarted.promise;
-      expect(build("wss://relay-b.invalid/attach")).not.toBeNull();
+      successor = build("wss://relay-b.invalid/attach");
+      expect(successor).not.toBeNull();
       preflight.resolve(true);
 
-      await vi.waitFor(
-        () =>
-          expect(warnings.join("\n")).toContain(
-            "withheld an attach: host identity unavailable",
-          ),
-        WAIT,
-      );
+      await closed.promise;
+      expect(held.session.terminalFatal()).toBeNull();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(outcomes).toEqual([]);
-      expect(held.session.isClosed()).toBe(false);
+
+      successor?.session.start();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), WAIT);
+      expect(outcomes).toEqual([]);
     } finally {
       closeAndRetire(held.session);
+      if (successor !== null) closeAndRetire(successor.session);
     }
   });
 });
