@@ -47,18 +47,21 @@ export function CourierMessageDetailsButton(props: {
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
   return (
     <Popover>
-      <TooltipWrapper
-        label={LABEL}
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <PopoverTrigger asChild>
+      {/* The popover's trigger outside the tooltip's, so the button carries
+          the popover's `data-state`: the bubble's line stays open (and on a
+          phone keeps its height) while the card is, by that attribute. */}
+      <PopoverTrigger asChild>
+        <TooltipWrapper
+          label={LABEL}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
           <Button type="button" variant="ghost" size={size} aria-label={LABEL}>
             <Info className="size-3.5" aria-hidden />
           </Button>
-        </PopoverTrigger>
-      </TooltipWrapper>
+        </TooltipWrapper>
+      </PopoverTrigger>
       <PopoverContent
         appearance="tooltip"
         align="start"
