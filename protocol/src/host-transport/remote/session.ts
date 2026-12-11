@@ -3479,7 +3479,7 @@ export class RemoteSession<
       this.handleConnectionLost(
         generation,
         "handshake-send-failed",
-        "host-transport-plane",
+        "not-host-evidence",
       );
     });
   }

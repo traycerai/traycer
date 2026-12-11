@@ -44,6 +44,7 @@ import {
   RetryableTransportError,
 } from "../rpc-types";
 import type { AttachGrantProvider } from "../grant";
+import { NoiseChannel } from "../noise-channel";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 
 /**
@@ -573,11 +574,24 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const resumed = Promise.withResolvers<void>();
+      const writeSettled = Promise.withResolvers<void>();
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown): void => {
         unhandled.push(reason);
       };
       process.on("unhandledRejection", onUnhandled);
+      const write = NoiseChannel.prototype.writeInitiatorMessage;
+      vi.spyOn(
+        NoiseChannel.prototype,
+        "writeInitiatorMessage",
+      ).mockImplementation(function (this: NoiseChannel) {
+        const pending = write.call(this);
+        void pending.then(
+          () => writeSettled.resolve(),
+          () => writeSettled.resolve(),
+        );
+        return pending;
+      });
       const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
       vi.spyOn(crypto.subtle, "encrypt").mockImplementationOnce(
         async (algorithm, key, data) => {
@@ -598,11 +612,13 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
         if (generation === "closed") session.close();
         release.resolve();
         await resumed.promise;
+        await writeSettled.promise;
         if (generation === "current") {
           await vi.waitFor(() =>
-            expect(spies.reportDialRefusal).toHaveBeenCalledTimes(1),
+            expect(spies.reportDialIndeterminate).toHaveBeenCalledTimes(1),
           );
           expect(relay.sockets[0]?.closeCalls).toBe(1);
+          expect(spies.reportDialRefusal).not.toHaveBeenCalled();
         } else {
           await vi.advanceTimersByTimeAsync(0);
           expect(session.isClosed()).toBe(true);
