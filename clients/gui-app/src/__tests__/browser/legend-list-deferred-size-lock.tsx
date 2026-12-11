@@ -101,7 +101,8 @@ declare global {
     __contentCommit?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
-    __armLockedWiden?: () => void;
+    __releaseLockedWiden?: () => void;
+    __armLockedWiden?: (layoutFirst: boolean) => void;
     __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
@@ -239,6 +240,21 @@ function scrollerNode(): HTMLElement | null {
 
 // The list keeps its internal state in a ref one of the scroll node's
 // ancestors holds.
+function calculateWithoutAnchorCompensation(
+  state: Record<string, unknown>,
+  layoutFirst: boolean,
+): void {
+  if (!layoutFirst) return;
+  const calculate = state.triggerCalculateItemsInView;
+  if (typeof calculate !== "function")
+    throw new Error("missing layout recalculation");
+  const run = calculate as (params: {
+    doMVCP: boolean;
+    forceFullItemPositions: boolean;
+  }) => void;
+  run({ doMVCP: false, forceFullItemPositions: true });
+}
+
 function listState(node: HTMLElement): Record<string, unknown> | null {
   const fiberKey = Object.keys(node).find((key) =>
     key.startsWith("__reactFiber$"),
@@ -368,6 +384,7 @@ export function Harness() {
     structural: false,
   });
   const armLockedWiden = useRef(false);
+  const layoutBeforeLockedWiden = useRef(false);
   const listRef = useRef<LegendListRef>(null);
   const nextId = useRef(INITIAL_ROWS.length);
   const plan = useRef<ArmPlan | null>(null);
@@ -539,9 +556,17 @@ export function Harness() {
         ? last.label
         : null;
     };
-    window.__armLockedWiden = () => {
+    window.__armLockedWiden = (layoutFirst) => {
+      layoutBeforeLockedWiden.current = layoutFirst;
       armLockedWiden.current = true;
       delete window.__lockedWidenObserved;
+    };
+    window.__releaseLockedWiden = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      if (state === null)
+        throw new Error("missing list while releasing width lock");
+      state.mvcpAnchorLock = undefined;
     };
     window.__edgeNode = () => {
       const node = scrollerNode();
@@ -715,6 +740,10 @@ export function Harness() {
           // measured row itself still spans the viewport edge.
           state.edgeAnchor = { ...anchor, node: anchor.node.cloneNode(true) };
           armLockedWiden.current = false;
+          calculateWithoutAnchorCompensation(
+            state,
+            layoutBeforeLockedWiden.current,
+          );
         }
         const armed = plan.current;
         if (
