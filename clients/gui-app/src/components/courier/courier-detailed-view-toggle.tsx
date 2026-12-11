@@ -2,6 +2,9 @@ import { Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -13,7 +16,9 @@ import {
  * the full transcript, and is remembered for the chat on this device, so two
  * chats side by side each carry their own. In Detailed view it is a labelled
  * pill, so the person can see which view they are in and how to leave it. A
- * child agent's chat has no conversation, so no eye.
+ * child agent's chat has no conversation, so no eye. Nor does the chat the
+ * phone's header is for: its menu holds the same switch, and the eye would
+ * sit over the person's own bubbles at the right edge.
  */
 export function CourierDetailedViewToggle(props: {
   readonly chatId: string;
@@ -22,7 +27,8 @@ export function CourierDetailedViewToggle(props: {
   const { chatId } = props;
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  if (!courierChat || !props.hasMessages) return null;
+  const headerSwitches = useHeaderSwitchesDetailedView(chatId);
+  if (!courierChat || !props.hasMessages || headerSwitches) return null;
   if (detailed) {
     return (
       <Button
@@ -65,4 +71,13 @@ export function CourierDetailedViewToggle(props: {
       </Button>
     </TooltipWrapper>
   );
+}
+
+/** Whether the phone's header is drawn for this chat's tile, whose menu switches its view. */
+function useHeaderSwitchesDetailedView(chatId: string): boolean {
+  const headerActive = useMobileHeaderActive();
+  const engaged = useEngagedMobileTileStore((state) =>
+    [...state.byTabId.values()].some((tile) => tileChatId(tile) === chatId),
+  );
+  return headerActive && engaged;
 }
