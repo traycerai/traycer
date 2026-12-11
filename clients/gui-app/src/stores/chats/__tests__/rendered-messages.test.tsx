@@ -8475,3 +8475,142 @@ describe("useRenderedMessages: object artifact creation cards", () => {
     });
   });
 });
+
+describe("useRenderedMessages: a bot's messages and reactions", () => {
+  type AssistantRecord = Extract<Message, { role: "assistant" }>;
+  type RecordBlock = AssistantRecord["blocks"][number];
+
+  /** A tool call block; `to` names the receiver of a send, `reaction` a stamped reaction. */
+  function toolBlock(
+    blockId: string,
+    timestamp: number,
+    extra: {
+      readonly to?: string;
+      readonly reaction?: { messageId: string; emoji: "👍" | "✅" | null };
+    },
+  ): RecordBlock {
+    const toolName =
+      extra.reaction === undefined
+        ? "mcp__traycer_a2a__traycer_send_message"
+        : "mcp__traycer_a2a__traycer_react";
+    return {
+      type: "tool_call",
+      blockId,
+      toolName,
+      ...toolCallInputFields(toolName, {}),
+      error: null,
+      agentMessageSend:
+        extra.to === undefined
+          ? null
+          : {
+              receiverAgentId: extra.to,
+              message: "Hello",
+              responseId: `${blockId}-response`,
+              expectReply: false,
+            },
+      managedCommand: null,
+      sandbox: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      stopped: false,
+      status: "completed",
+      timestamp,
+      startedAt: timestamp,
+      endedAt: timestamp,
+      imageResults: [],
+      ...(extra.reaction === undefined
+        ? {}
+        : { personReaction: extra.reaction }),
+    };
+  }
+
+  function record(
+    messageId: string,
+    timestamp: number,
+    blocks: ReadonlyArray<RecordBlock>,
+  ): AssistantRecord {
+    return {
+      ...assistantMessage("turn-1", timestamp),
+      messageId,
+      blocks: [...blocks],
+    };
+  }
+
+  it("maps each send to the person to the record that held it, for a turn folded from two records", () => {
+    const first = record("record-first", 2000, [
+      toolBlock("send-a", 2001, { to: "person" }),
+      toolBlock("other-tool", 2002, { to: "agent-2" }),
+    ]);
+    const second = record("record-second", 2400, [
+      toolBlock("send-b", 2401, { to: "person" }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [first, second] });
+
+    expect(result.current).toHaveLength(1);
+    const row = result.current[0];
+    expect(row.persistentMessageId).toBe("record-second");
+    // Only the sends to the person are mapped: the send to another agent is not.
+    expect([...(row.sendRecordIds ?? [])]).toEqual([
+      ["send-a", "record-first"],
+    ]);
+    expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
+  });
+
+  it("maps a send in each of three records to its own record", () => {
+    const records = [
+      record("record-1", 2000, [toolBlock("send-1", 2001, { to: "person" })]),
+      record("record-2", 2200, [toolBlock("send-2", 2201, { to: "person" })]),
+      record("record-3", 2400, [toolBlock("send-3", 2401, { to: "person" })]),
+    ];
+
+    const { result } = renderRenderedMessages({ messages: records });
+
+    // The last record's sends are the row's own `persistentMessageId`, so
+    // only the earlier ones are mapped.
+    expect([...(result.current[0]?.sendRecordIds ?? [])]).toEqual([
+      ["send-1", "record-1"],
+      ["send-2", "record-2"],
+    ]);
+  });
+
+  it("gives a single-record turn no sendRecordIds", () => {
+    const only = record("record-only", 2000, [
+      toolBlock("send-a", 2001, { to: "person" }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [only] });
+
+    expect(result.current[0]?.sendRecordIds).toBeUndefined();
+  });
+
+  it("carries a tool block's personReaction onto the tool segment, a clear included", () => {
+    const reacts = record("record-react", 2000, [
+      toolBlock("react-1", 2001, {
+        reaction: { messageId: "m-1", emoji: "👍" },
+      }),
+      toolBlock("react-2", 2002, {
+        reaction: { messageId: "m-1", emoji: null },
+      }),
+      toolBlock("plain", 2003, { to: "person" }),
+    ]);
+
+    const { result } = renderRenderedMessages({ messages: [reacts] });
+
+    const tools = (result.current[0]?.segments ?? []).flatMap((segment) =>
+      segment.kind === "tool" ? [segment] : [],
+    );
+    expect(tools.map((tool) => tool.personReaction)).toEqual([
+      { messageId: "m-1", emoji: "👍" },
+      { messageId: "m-1", emoji: null },
+      undefined,
+    ]);
+  });
+});

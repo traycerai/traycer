@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedItem,
   ChatQueueState,
@@ -532,6 +533,78 @@ describe("splitWaitingPersonSends", () => {
       "message-1",
       "message-2",
       "message-3",
+    ]);
+  });
+});
+
+describe("splitWaitingPersonSends: a person's reaction", () => {
+  function reactionItem(
+    messageId: string,
+    status: "pending" | "paused" | "fallback",
+  ): ChatQueuedItem {
+    return promptWith(messageId, {
+      status,
+      message: {
+        kind: "user",
+        content: personReactionContent({
+          onMessageId: "record-1",
+          onBlockId: "block-1",
+          emoji: "👍",
+        }),
+        browserAnnotations: [],
+      },
+    });
+  }
+
+  it("goes to the transcript, not the panel, while it waits for the turn", () => {
+    const reaction = reactionItem("reaction-waiting", "pending");
+    const typed = promptWith("typed-paused", { status: "paused" });
+
+    const split = splitWaitingPersonSends(queue([reaction, typed]), true);
+
+    expect(split.waiting).toEqual([reaction]);
+    expect(split.panel.items).toEqual([typed]);
+  });
+
+  it("goes to the transcript even when the queue is paused", () => {
+    const paused = reactionItem("reaction-paused", "paused");
+
+    const split = splitWaitingPersonSends(queue([paused]), true);
+
+    expect(split.waiting).toEqual([paused]);
+    expect(split.panel.items).toEqual([]);
+  });
+
+  it("leaves a paused typed prompt in the panel, as before", () => {
+    const typed = promptWith("typed-paused", { status: "paused" });
+    const input = queue([typed]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.waiting).toEqual([]);
+    expect(split.panel).toBe(input);
+  });
+
+  it("keeps the whole queue in the panel in any other chat", () => {
+    const input = queue([reactionItem("reaction-paused", "paused")]);
+
+    const split = splitWaitingPersonSends(input, false);
+
+    expect(split.panel).toBe(input);
+    expect(split.waiting).toEqual([]);
+  });
+
+  it("keeps the order the queue had among the waiting sends", () => {
+    const first = promptWith("typed-1", { status: "pending" });
+    const second = reactionItem("reaction-2", "paused");
+    const third = reactionItem("reaction-3", "fallback");
+
+    const split = splitWaitingPersonSends(queue([first, second, third]), true);
+
+    expect(split.waiting.map((item) => item.messageId)).toEqual([
+      "typed-1",
+      "reaction-2",
+      "reaction-3",
     ]);
   });
 });
