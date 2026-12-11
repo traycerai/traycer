@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { CanvasTool } from "./canvas-model";
+import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 
 const NAVIGATION_TOOLS = [
   { tool: "select", label: "Select", key: "V", icon: MousePointer2 },
@@ -43,7 +44,8 @@ const ZOOM_PRESETS = [0.25, 0.5, 1, 2] as const;
 
 export interface CanvasZoomModel {
   readonly ready: boolean;
-  readonly percent: number;
+  /** The viewport the reader sees, which a zoom gesture moves every frame. */
+  readonly seen: CanvasSeenViewport;
   readonly canZoomIn: boolean;
   readonly canZoomOut: boolean;
   readonly onZoomIn: () => void;
@@ -118,6 +120,9 @@ function ZoomMenu(props: {
   readonly zoom: CanvasZoomModel;
 }) {
   const { zoom } = props;
+  const percent = useSyncExternalStore(zoom.seen.subscribe, () =>
+    Math.round(zoom.seen.current().zoom * 100),
+  );
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -125,9 +130,9 @@ function ZoomMenu(props: {
           variant="ghost"
           size="sm"
           disabled={!zoom.ready}
-          aria-label={`${zoom.percent}%, zoom`}
+          aria-label={`${percent}%, zoom`}
         >
-          <span className="tabular-nums">{zoom.percent}%</span>
+          <span className="tabular-nums">{percent}%</span>
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>

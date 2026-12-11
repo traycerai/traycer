@@ -182,10 +182,14 @@ function CanvasBoardButtons({
 }
 
 /**
- * The plain caption above a board. Counter-scaled against the viewport zoom so
- * it reads at the same size near normal zoom, with the scale bounded so it
- * occupies at most 100 canvas pixels above its board. It remains
- * the board's drag handle.
+ * The plain caption above a board. Counter-scaled against the zoom the reader
+ * sees so it reads at the same size near normal zoom, with the scale bounded
+ * so it occupies at most 100 canvas pixels above its board. It remains the
+ * board's drag handle.
+ *
+ * That zoom is React Flow's, except through a zoom gesture, which stretches
+ * the boards past it until the gesture ends: the stretch is divided back out
+ * through `--canvas-unstretch`, so the caption keeps its size meanwhile.
  */
 function CanvasBoardHeader({
   path,
@@ -199,7 +203,7 @@ function CanvasBoardHeader({
   readonly actions: CanvasNodeActions;
 }) {
   const zoom = useStore((state) => state.transform[2]);
-  const captionScale = Math.min(100 / BOARD_HEADER_HEIGHT, 1 / zoom);
+  const seenZoom = `${zoom} / var(--canvas-unstretch, 1)`;
   const [renaming, setRenaming] = useState(false);
   return (
     <div
@@ -207,8 +211,8 @@ function CanvasBoardHeader({
       className="absolute bottom-full left-0 flex origin-bottom-left cursor-grab items-center gap-1 pb-0.5 text-muted-foreground"
       style={{
         height: BOARD_HEADER_HEIGHT,
-        width: `${100 / captionScale}%`,
-        transform: `scale(${captionScale})`,
+        width: `calc(100% * max(${BOARD_HEADER_HEIGHT / 100}, ${seenZoom}))`,
+        transform: `scale(min(${100 / BOARD_HEADER_HEIGHT}, 1 / (${seenZoom})))`,
       }}
     >
       <div className="min-w-10 flex-1">

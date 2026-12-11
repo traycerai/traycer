@@ -64,6 +64,11 @@ export interface CanvasWheelCamera {
  * canvas, and every board at a new scale, on every one, which a phone runs
  * out of memory doing. Those viewports are taken here instead and end the
  * same way.
+ *
+ * What keeps its size on screen, such as a board's title or a comment pin,
+ * divides the stretch back out through `--canvas-unstretch`, which the
+ * layers carry while they are stretched. What is drawn outside the layers,
+ * such as the dots behind the canvas and the zoom readout, follows `onSeen`.
  */
 export function useCanvasWheelCamera({
   flow,
@@ -72,6 +77,7 @@ export function useCanvasWheelCamera({
   suspended,
   onMove,
   onSettle,
+  onSeen,
 }: {
   readonly flow: ReactFlowInstance<CanvasFlowNode> | null;
   readonly stageRef: RefObject<HTMLDivElement | null>;
@@ -87,6 +93,11 @@ export function useCanvasWheelCamera({
   readonly onMove: (viewport: Viewport) => void;
   /** The gesture has been quiet long enough to pick the live boards again. */
   readonly onSettle: (viewport: Viewport) => void;
+  /**
+   * Each viewport the reader is shown: every frame of a zoom gesture, and
+   * every viewport React Flow draws.
+   */
+  readonly onSeen: (viewport: Viewport) => void;
 }): CanvasWheelCamera {
   const steps = useRef<CanvasWheelStep[]>([]);
   const frame = useRef<number | null>(null);
@@ -106,22 +117,27 @@ export function useCanvasWheelCamera({
   const paintLayer = useCallback((): void => {
     if (shown.current === null || held.current === null) return;
     const transform = viewportLayerTransform(shown.current, held.current);
+    const unstretch = String(shown.current.zoom / held.current.zoom);
     for (const layer of zoomLayers()) {
       layer.style.transformOrigin = "0 0";
       // Keeps the layer's own pixels while it scales, instead of drawing
       // them again at every step.
       layer.style.willChange = "transform";
       layer.style.transform = transform;
+      layer.style.setProperty("--canvas-unstretch", unstretch);
     }
-  }, [zoomLayers]);
+    onSeen(held.current);
+  }, [zoomLayers, onSeen]);
   const releaseLayer = useCallback((): void => {
     held.current = null;
     for (const layer of zoomLayers()) {
       layer.style.transform = "";
       layer.style.willChange = "";
       layer.style.transformOrigin = "";
+      layer.style.removeProperty("--canvas-unstretch");
     }
-  }, [zoomLayers]);
+    if (shown.current !== null) onSeen(shown.current);
+  }, [zoomLayers, onSeen]);
 
   const applyQueued = useCallback((): void => {
     if (frame.current !== null) window.cancelAnimationFrame(frame.current);
@@ -286,7 +302,10 @@ export function useCanvasWheelCamera({
       // the wheel's own move catching up: something else moved the camera.
       if (settleTimer.current === null && !zooming.current)
         camera.current = null;
-      if (held.current === null) return;
+      if (held.current === null) {
+        onSeen(viewport);
+        return;
+      }
       // A zoom still in progress keeps its picture over the new drawing.
       // Once React Flow has been handed the viewport, whatever it draws next
       // is the picture, even if it is not the viewport the layer held: a
@@ -295,7 +314,7 @@ export function useCanvasWheelCamera({
       if (zooming.current) paintLayer();
       else releaseLayer();
     },
-    [paintLayer, releaseLayer],
+    [paintLayer, releaseLayer, onSeen],
   );
   return { push, follow, cancel, settling, onShown };
 }

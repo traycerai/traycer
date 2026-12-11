@@ -401,7 +401,7 @@ test.describe("the stage around a zoom gesture", () => {
     // gesture's redraw land between the wheel and the read on a loaded runner.
     const held = await page.evaluate(async () => {
       const flow = document.querySelector('[aria-label="Canvas workspace"]');
-      const grid = document.querySelector('[data-testid="rf__background"]');
+      const grid = document.querySelector('[data-testid="canvas-dot-grid"]');
       if (flow === null || grid === null)
         throw new Error("the canvas is not mounted");
       const box = (element: Element) => {

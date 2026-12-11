@@ -262,7 +262,9 @@ export function CanvasCommentPointPins(props: {
             data-comment-pin={thread.threadId}
             aria-label={`Open comment ${entry.number}`}
             className={cn(
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // `--canvas-unstretch` keeps the pin its size through a zoom
+              // gesture, which stretches the layer it is in.
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
               activeThreadId === thread.threadId &&
                 "ring-2 ring-ring ring-offset-2",
             )}

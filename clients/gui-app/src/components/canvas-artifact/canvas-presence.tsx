@@ -118,10 +118,12 @@ export function CanvasCursors({
       {cursors.map((cursor) => (
         <div
           key={cursor.key}
-          className="absolute flex items-start gap-1 text-(--canvas-cursor-color)"
+          className="absolute flex origin-top-left items-start gap-1 text-(--canvas-cursor-color)"
           style={
             {
-              transform: `translate(${cursor.x * viewport.zoom + viewport.x}px, ${cursor.y * viewport.zoom + viewport.y}px)`,
+              // `--canvas-unstretch` keeps the cursor its size through a zoom
+              // gesture, which stretches the layer it is in.
+              transform: `translate(${cursor.x * viewport.zoom + viewport.x}px, ${cursor.y * viewport.zoom + viewport.y}px) scale(var(--canvas-unstretch, 1))`,
               "--canvas-cursor-color": cursor.user.color,
             } as CSSProperties
           }
