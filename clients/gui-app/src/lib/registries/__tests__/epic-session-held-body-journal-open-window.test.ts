@@ -103,9 +103,8 @@ describe("a restore into a task already open", () => {
       userId: FIRST_ACCOUNT,
       seedGate: gate.promise,
     });
-    await waitFor(() =>
-      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
-    );
+    await held.firstCaptured;
+    expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0);
 
     // Another window has the task open with unsent words and closes it.
     const recordsBefore = (await journalKeys()).length;

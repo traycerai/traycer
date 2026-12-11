@@ -5,6 +5,8 @@
  * contains it is held: a delay can be one a test library sets for itself.
  */
 export interface CapturedTimeouts {
+  /** Resolves when the first matching timer has been registered. */
+  readonly firstCaptured: Promise<void>;
   /** Waits of `delay` set and neither run nor cleared. */
   readonly pending: (delay: number) => number;
   /** Ends every pending wait of `delay`; answers how many ran. */
@@ -33,6 +35,7 @@ export function captureTimeouts(
   const realClear: unknown = window.clearTimeout;
   if (typeof realSet !== "function" || typeof realClear !== "function")
     throw new Error("expected the window's timers");
+  const first = Promise.withResolvers<void>();
   const held = new Map<number, Captured>();
   let nextId = -1;
   const holds = (handler: unknown, timeout: unknown): boolean =>
@@ -58,6 +61,7 @@ export function captureTimeouts(
             Reflect.apply(handler, undefined, rest);
           },
         });
+        first.resolve();
         return id;
       }
       return Reflect.apply(realSet, window, [handler, timeout, ...rest]);
@@ -72,6 +76,7 @@ export function captureTimeouts(
     },
   });
   return {
+    firstCaptured: first.promise,
     pending: (delay) =>
       Array.from(held.values()).filter((timer) => timer.delay === delay).length,
     fire: (delay) => {
