@@ -4,10 +4,11 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  useSearch,
+  useRouterState,
 } from "@tanstack/react-router";
+import { useState } from "react";
 import { act, render, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useAmbientHistorySearchState,
   useRouteHistorySearchState,
@@ -19,7 +20,10 @@ import {
 } from "@/lib/persistent-history";
 import {
   DEFAULT_HISTORY_SEARCH,
+  HISTORY_SEARCH_DEBOUNCE_MS,
+  isHistoryPath,
   parseHistorySearch,
+  type HistorySearchPatch,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 
@@ -29,9 +33,14 @@ const TARGET_ROUTE = "/epics/target-epic/tab-2";
 let windowCounter = 0;
 
 /**
- * Mounts `useRouteHistorySearchState` on the `/epics` route of a REAL router
- * over persistent history, starting at `PRIOR_ROUTE`. `latest()` is the hook's
- * most recent return value; `renders()` counts the route component's renders.
+ * Mounts `useRouteHistorySearchState` in the ROOT component of a REAL router
+ * over persistent history, so it stays mounted (like `HistorySurface` inside
+ * the keep-alive tab host) after navigating off `/epics`, retaining the last
+ * `/epics` search. Starts at `PRIOR_ROUTE`, then navigates to `/epics`.
+ *
+ * `/epics` has `loaderDeps` on its search and a `loader` spy, so `loader`
+ * counts route-loader runs; `holdNextLoader()` pauses the next loader run once
+ * entered until `release()` is called.
  */
 async function mountRouteSearch() {
   windowCounter += 1;
@@ -41,20 +50,44 @@ async function mountRouteSearch() {
   );
   let controller: HistorySearchController | null = null;
   let renderCount = 0;
+  let loaderGate: Promise<void> | null = null;
+  let onLoaderEnter: (() => void) | null = null;
+  const loader = vi.fn<() => void>();
 
-  function EpicsSearchProbe() {
-    const routeSearch = parseHistorySearch(useSearch({ strict: false }));
-    controller = useRouteHistorySearchState(routeSearch);
+  function HistorySearchHost() {
+    const routeSearch = useRouterState({
+      select: (s) =>
+        isHistoryPath(s.location.pathname)
+          ? parseHistorySearch(s.location.search)
+          : undefined,
+      structuralSharing: true,
+    });
+    const [lastRouteSearch, setLastRouteSearch] = useState(
+      routeSearch ?? DEFAULT_HISTORY_SEARCH,
+    );
+    if (routeSearch !== undefined && routeSearch !== lastRouteSearch) {
+      setLastRouteSearch(routeSearch);
+    }
+    controller = useRouteHistorySearchState(routeSearch ?? lastRouteSearch);
     renderCount += 1;
-    return null;
+    return <Outlet />;
   }
 
-  const rootRoute = createRootRoute({ component: Outlet });
+  const rootRoute = createRootRoute({ component: HistorySearchHost });
   const epicsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/epics",
     validateSearch: (search: Record<string, unknown>) => search,
-    component: EpicsSearchProbe,
+    loaderDeps: ({ search }) => ({ search }),
+    loader: async () => {
+      loader();
+      const entered = onLoaderEnter;
+      onLoaderEnter = null;
+      entered?.();
+      const held = loaderGate;
+      loaderGate = null;
+      if (held !== null) await held;
+    },
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -71,28 +104,66 @@ async function mountRouteSearch() {
   await router.load();
   render(<RouterProvider router={router} />);
   await act(async () => {
-    await router.navigate({ to: "/epics" });
+    await router.navigate({ href: "/epics" });
   });
 
   const latest = (): HistorySearchController => {
     if (controller === null) throw new Error("hook not mounted");
     return controller;
   };
-  // `update` / `clear` are fire-and-forget; the navigation they start settles
-  // through the router's own load promise.
-  const run = async (action: () => void): Promise<void> => {
+  const type = (query: string): void => {
+    act(() => {
+      latest().update({ query });
+    });
+  };
+  // Lets a navigation the hook already started settle through the router's
+  // own load promise.
+  const settle = async (): Promise<void> => {
     await act(async () => {
-      action();
       await router.latestLoadPromise;
     });
+  };
+  const commit = async (patch: HistorySearchPatch): Promise<void> => {
+    act(() => {
+      latest().update(patch);
+    });
+    await settle();
+  };
+  const advance = async (ms: number): Promise<void> => {
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+      await router.latestLoadPromise;
+    });
+  };
+  const holdNextLoader = (): {
+    readonly entered: Promise<void>;
+    readonly release: () => void;
+  } => {
+    let release = (): void => {};
+    loaderGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      onLoaderEnter = resolve;
+    });
+    return { entered, release };
   };
   return {
     router,
     persistent,
+    loader,
     latest,
-    run,
+    type,
+    settle,
+    commit,
+    advance,
+    holdNextLoader,
     renders: () => renderCount,
   };
+}
+
+function committedQuery(search: Record<string, unknown>): string {
+  return parseHistorySearch(search).query;
 }
 
 describe("history search state hooks", () => {
@@ -139,95 +210,333 @@ describe("history search state hooks", () => {
   });
 
   describe("route surfaces over persistent history", () => {
-    it("keystrokes, filters and sort replace the /epics entry in place", async () => {
-      const { router, persistent, latest, run } = await mountRouteSearch();
-      expect(persistent.getEntries()).toEqual([PRIOR_ROUTE, "/epics"]);
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
-      await run(() => {
-        latest().update({ query: "c" });
-      });
-      await run(() => {
-        latest().update({ query: "co" });
-      });
-      await run(() => {
-        latest().update({ query: "contribution" });
-      });
-      await run(() => {
-        latest().update({
-          ownershipScopes: ["shared"],
-          sort: "title-asc",
-          sortExplicit: true,
-        });
-      });
-      await act(async () => {
-        await router.navigate({ href: TARGET_ROUTE });
-      });
+    it("debounces typing into one replace navigation and one loader run", async () => {
+      const { router, persistent, loader, latest, type, advance } =
+        await mountRouteSearch();
+      const loaderCallsAfterMount = loader.mock.calls.length;
+      const expectUntouched = (): void => {
+        expect(router.state.location.search).toEqual({});
+        expect(persistent.getEntries()).toEqual([PRIOR_ROUTE, "/epics"]);
+        expect(loader).toHaveBeenCalledTimes(loaderCallsAfterMount);
+      };
 
+      type("c");
+      expect(latest().search).toMatchObject({ query: "c", sort: "relevance" });
+      expectUntouched();
+      await advance(100);
+      type("co");
+      expect(latest().search).toMatchObject({ query: "co", sort: "relevance" });
+      expectUntouched();
+      await advance(100);
+      type("contribution");
+      expect(latest().search).toMatchObject({
+        query: "contribution",
+        sort: "relevance",
+      });
+      expectUntouched();
+
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS);
+
+      expect(loader).toHaveBeenCalledTimes(loaderCallsAfterMount + 1);
+      expect(router.state.location.search).toMatchObject({
+        historyQuery: "contribution",
+      });
       expect(persistent.getEntries()).toEqual([
         PRIOR_ROUTE,
         expect.stringContaining("historyQuery=contribution"),
-        TARGET_ROUTE,
       ]);
 
+      await act(async () => {
+        await router.navigate({ href: TARGET_ROUTE });
+      });
       await act(async () => {
         router.history.back();
         await router.latestLoadPromise;
       });
       expect(router.state.location.pathname).toBe("/epics");
+      expect(committedQuery(router.state.location.search)).toBe("contribution");
+
+      await act(async () => {
+        router.history.back();
+        await router.latestLoadPromise;
+      });
+      expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+    });
+
+    describe("clearing", () => {
+      it("update({ query: '' }) drops a pending draft without navigating", async () => {
+        const { router, persistent, loader, latest, type, advance } =
+          await mountRouteSearch();
+        const loaderCallsAfterMount = loader.mock.calls.length;
+
+        type("temp");
+        act(() => {
+          latest().update({ query: "" });
+        });
+
+        expect(latest().search.query).toBe("");
+        await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+        expect(latest().search.query).toBe("");
+        expect(router.state.location.search).toEqual({});
+        expect(persistent.getEntries()).toEqual([PRIOR_ROUTE, "/epics"]);
+        expect(loader).toHaveBeenCalledTimes(loaderCallsAfterMount);
+      });
+
+      it("update({ query: '' }) clears a committed query at once and keeps filters", async () => {
+        const { router, latest, commit, settle, advance } =
+          await mountRouteSearch();
+        await commit({ query: "old", ownershipScopes: ["shared"] });
+
+        act(() => {
+          latest().update({ query: "" });
+        });
+        expect(latest().search.query).toBe("");
+        await settle();
+
+        expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+          query: "",
+          ownershipScopes: ["shared"],
+        });
+        expect(router.state.location.search).not.toHaveProperty("historyQuery");
+        await advance(HISTORY_SEARCH_DEBOUNCE_MS);
+        expect(latest().search.query).toBe("");
+      });
+
+      it("clear() replaces a pending draft and committed search in place", async () => {
+        const { router, persistent, latest, type, commit, settle, advance } =
+          await mountRouteSearch();
+        await commit({ query: "old", ownershipScopes: ["shared"] });
+        type("old2");
+
+        act(() => {
+          latest().clear();
+        });
+        expect(latest().search.query).toBe("");
+        await settle();
+
+        expect(router.state.location.search).toEqual({});
+        expect(persistent.getEntries()).toEqual([PRIOR_ROUTE, "/epics"]);
+        await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+        expect(latest().search).toEqual(DEFAULT_HISTORY_SEARCH);
+        expect(router.state.location.search).toEqual({});
+
+        await act(async () => {
+          router.history.back();
+          await router.latestLoadPromise;
+        });
+        expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+      });
+    });
+
+    it("a non-query patch folds the pending query into one immediate navigation", async () => {
+      const { router, persistent, loader, type, commit, advance } =
+        await mountRouteSearch();
+      const loaderCallsAfterMount = loader.mock.calls.length;
+
+      type("contribution");
+      await commit({
+        ownershipScopes: ["shared"],
+        sort: "title-asc",
+        sortExplicit: true,
+      });
+
       expect(parseHistorySearch(router.state.location.search)).toMatchObject({
         query: "contribution",
         ownershipScopes: ["shared"],
         sort: "title-asc",
       });
+      expect(persistent.getEntries()).toHaveLength(2);
+      expect(loader).toHaveBeenCalledTimes(loaderCallsAfterMount + 1);
 
-      await act(async () => {
-        router.history.back();
-        await router.latestLoadPromise;
-      });
-      expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(persistent.getEntries()).toHaveLength(2);
+      expect(loader).toHaveBeenCalledTimes(loaderCallsAfterMount + 1);
     });
 
-    it("clear drops the search params in place without growing history", async () => {
-      const { router, persistent, latest, run } = await mountRouteSearch();
-      await run(() => {
-        latest().update({
-          query: "contribution",
-          ownershipScopes: ["shared"],
+    it("an external URL change adopts its query and cancels the stale timer", async () => {
+      const { router, latest, type, advance } = await mountRouteSearch();
+
+      type("draft");
+      await act(async () => {
+        await router.navigate({ href: "/epics?historyQuery=external" });
+      });
+
+      expect(latest().search.query).toBe("external");
+      expect(useHistorySearchStore.getState().search.query).toBe("external");
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(latest().search.query).toBe("external");
+      expect(committedQuery(router.state.location.search)).toBe("external");
+    });
+
+    it("an external /epics filter navigation cancels a pending draft before its loader finishes", async () => {
+      const { router, loader, latest, type, holdNextLoader } =
+        await mountRouteSearch();
+
+      type("draft");
+      const held = holdNextLoader();
+      let navigationPromise: Promise<void> | null = null;
+      await act(async () => {
+        navigationPromise = router.navigate({
+          href: "/epics?historyOwnership=shared",
         });
+        await held.entered;
       });
+      const loaderCallsWhileHeld = loader.mock.calls.length;
 
-      await run(() => {
-        latest().clear();
+      // Advance past the debounce while the external route is still loading;
+      // cancellation must have happened in `onBeforeNavigate`, not on render.
+      act(() => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS * 2);
       });
-
-      expect(persistent.getEntries()).toEqual([PRIOR_ROUTE, "/epics"]);
-      expect(latest().search).toEqual(DEFAULT_HISTORY_SEARCH);
+      expect(loader).toHaveBeenCalledTimes(loaderCallsWhileHeld);
+      expect(latest().search.query).toBe("");
 
       await act(async () => {
-        router.history.back();
-        await router.latestLoadPromise;
+        held.release();
+        await navigationPromise;
       });
-      expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
+      expect(latest().search).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
     });
 
-    it("mirrors route search verbatim into the ambient store as it changes", async () => {
-      const { latest, run } = await mountRouteSearch();
+    it("an external /epics?historySort=recent navigation cancels a pending draft", async () => {
+      const { router, latest, type, advance } = await mountRouteSearch();
 
-      await run(() => {
-        latest().update({ query: "deep-linked", ownershipScopes: ["mine"] });
+      type("draft");
+      await act(async () => {
+        await router.navigate({ href: "/epics?historySort=recent" });
       });
+
+      expect(latest().search).toMatchObject({
+        query: "",
+        sort: "recent",
+        sortExplicit: true,
+      });
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(latest().search).toMatchObject({
+        query: "",
+        sort: "recent",
+        sortExplicit: true,
+      });
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+    });
+
+    it("Back to an earlier /epics entry cancels an uncommitted draft matching an in-flight write", async () => {
+      const { router, latest, type, advance, holdNextLoader } =
+        await mountRouteSearch();
+
+      await act(async () => {
+        await router.navigate({ href: "/epics?historyQuery=ab" });
+      });
+      // Separate the two `/epics` entries so persistent-history adjacent-duplicate
+      // collapse does not merge the in-flight `replace` into the earlier entry.
+      await act(async () => {
+        await router.navigate({ href: TARGET_ROUTE });
+      });
+      await act(async () => {
+        await router.navigate({ href: "/epics" });
+      });
+
+      type("ab");
+      const held = holdNextLoader();
+      await act(async () => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS);
+        await held.entered;
+      });
+      type("abc");
+      expect(latest().search.query).toBe("abc");
+
+      await act(async () => {
+        router.history.go(-2);
+        held.release();
+        await router.latestLoadPromise;
+      });
+      expect(latest().search.query).toBe("ab");
+
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(committedQuery(router.state.location.search)).toBe("ab");
+      expect(latest().search.query).toBe("ab");
+    });
+
+    it("typing during an in-flight debounced navigation is not clobbered", async () => {
+      const { router, latest, type, advance, holdNextLoader } =
+        await mountRouteSearch();
+
+      type("ab");
+      const held = holdNextLoader();
+      await act(async () => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS);
+        await held.entered;
+      });
+      type("abc");
+      expect(latest().search.query).toBe("abc");
+
+      await act(async () => {
+        held.release();
+        await router.latestLoadPromise;
+      });
+      expect(committedQuery(router.state.location.search)).toBe("ab");
+      expect(latest().search.query).toBe("abc");
+
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS);
+      expect(committedQuery(router.state.location.search)).toBe("abc");
+      expect(latest().search.query).toBe("abc");
+    });
+
+    it("navigating off /epics cancels a pending debounce", async () => {
+      const { router, persistent, type, advance } = await mountRouteSearch();
+
+      type("pending");
+      await act(async () => {
+        await router.navigate({ href: TARGET_ROUTE });
+      });
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+
+      expect(router.state.location.pathname).toBe(TARGET_ROUTE);
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+      expect(persistent.getEntries()).toEqual([
+        PRIOR_ROUTE,
+        "/epics",
+        TARGET_ROUTE,
+      ]);
+    });
+
+    it("mirrors committed route search verbatim into the ambient store", async () => {
+      const { latest, type, commit, settle, advance } =
+        await mountRouteSearch();
+
+      type("deep");
+      expect(useHistorySearchStore.getState().search.query).toBe("");
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS);
+      expect(useHistorySearchStore.getState().search.query).toBe("deep");
+
+      await commit({ ownershipScopes: ["mine"] });
       expect(useHistorySearchStore.getState().search).toMatchObject({
-        query: "deep-linked",
+        query: "deep",
         ownershipScopes: ["mine"],
       });
 
-      await run(() => {
-        latest().update({ query: "narrowed", ownershipScopes: [] });
+      act(() => {
+        latest().clear();
       });
-      expect(useHistorySearchStore.getState().search).toMatchObject({
-        query: "narrowed",
-        ownershipScopes: [],
-      });
+      await settle();
+      expect(useHistorySearchStore.getState().search).toEqual(
+        DEFAULT_HISTORY_SEARCH,
+      );
     });
 
     it("does not re-render on ambient store changes", async () => {
