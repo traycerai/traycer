@@ -1,10 +1,10 @@
 import type { LegacyFamilyApplier } from "../desktop-state-service";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import {
   DraftImageStore,
   type DraftImageRootPoll,
@@ -70,7 +70,7 @@ async function imageStoreOver(
   return store;
 }
 
-/** A window's first open, with nothing in its Local Storage to import. */
+/** A window's first open after main has loaded its persisted records. */
 async function openWindow(state: DesktopStateService): Promise<void> {
   await state.open({
     requestId: "open",
@@ -78,56 +78,65 @@ async function openWindow(state: DesktopStateService): Promise<void> {
   });
 }
 
-/** A bot box draft whose document holds `hash`, written as a window writes it. */
-async function writeBotDraftNaming(
-  state: DesktopStateService,
-  hash: string,
-): Promise<void> {
-  const box = JSON.stringify({
-    text: "",
-    content: {
-      type: "doc",
-      content: [{ type: "imageAttachment", attrs: { hash, partition: "w1" } }],
-    },
-    seedId: 0,
-    replyTo: null,
-  });
-  await state.setItem({
-    requestId: "type",
-    id: { key: BOT_BOX_DRAFTS_ROUTE_KEY, accountId: null },
-    edit: {
-      version: 1,
-      fields: [],
-      operation: {
-        kind: "bot-box-write",
-        account: "account-a",
-        forgetBots: [],
-        boxes: [
-          {
-            botId: "bot-1",
-            key: "anchor-1",
-            next: box,
-            when: { kind: "always" },
+/** A bot-box record in the versioned file format the startup reader loads. */
+async function seedBotBoxDraft(hash: string): Promise<void> {
+  const route = DESKTOP_STATE_ROUTES.find(
+    ({ key }) => key === BOT_BOX_DRAFTS_ROUTE_KEY,
+  );
+  if (route === undefined) throw new Error("bot-box draft route is missing");
+  await mkdir(stateDirectory, { recursive: true });
+  const body = {
+    version: 1,
+    state: {
+      accounts: {
+        "account-a": {
+          threadBoxes: {
+            "bot-1": {
+              "anchor-1": JSON.stringify({
+                text: "",
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "imageAttachment",
+                      attrs: { hash, partition: "w1" },
+                    },
+                  ],
+                },
+                seedId: 0,
+                replyTo: null,
+              }),
+            },
           },
-        ],
+        },
       },
     },
-  });
-  await state.flush();
+  };
+  await writeFile(
+    join(stateDirectory, `${route.file}.json`),
+    `${JSON.stringify(
+      {
+        formatVersion: 1,
+        generation: 1,
+        body,
+      },
+      null,
+      2,
+    )}\n`,
+  );
 }
 
 describe("draft images the draft records name", () => {
   it("keeps an image only a draft record names, and collects one nothing names", async () => {
     const named = image("named by a bot draft");
     const orphan = image("named by nothing");
+    await seedBotBoxDraft(named.hash);
     const state = service(nodeDesktopStateFs);
     await state.load();
     await openWindow(state);
     const images = await imageStoreOver(state);
     await images.put(named.hash, named.bytes, 0);
     await images.put(orphan.hash, orphan.bytes, 0);
-    await writeBotDraftNaming(state, named.hash);
-
     expect(await images.collect(noWindowRoots)).toEqual({
       kind: "collected",
       hashes: [orphan.hash],
@@ -139,13 +148,12 @@ describe("draft images the draft records name", () => {
 
   it("collects nothing while the draft records cannot be read", async () => {
     const named = image("named by a bot draft");
+    await seedBotBoxDraft(named.hash);
     const seeded = service(nodeDesktopStateFs);
     await seeded.load();
     await openWindow(seeded);
     const images = await imageStoreOver(seeded);
     await images.put(named.hash, named.bytes, 0);
-    await writeBotDraftNaming(seeded, named.hash);
-
     // The next launch cannot read the import ledger, so it holds every record.
     const control = new FsControl();
     control.readFileError = (path) => {

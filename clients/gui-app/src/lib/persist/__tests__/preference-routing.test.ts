@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DEVICE_PREFERENCE_KEYS,
