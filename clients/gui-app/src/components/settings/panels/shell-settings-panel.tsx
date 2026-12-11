@@ -56,6 +56,8 @@ import { useBridgeShellConfigController } from "@/components/settings/panels/she
 import { useRpcShellConfigController } from "@/components/settings/panels/shell/use-rpc-shell-config-controller";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { HostRuntimeContext } from "@/lib/host";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -66,7 +68,37 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
+import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
+import { useConfigurationVariablesQuery } from "@/hooks/environment/team/use-variables-query";
+import { configurationShellValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
+import { VariablesIntroduction } from "@/components/settings/environment/configuration-introduction";
+import { ConfigurationOsPicker } from "@/components/settings/environment/configuration-os-picker";
+import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
+import {
+  configurationWriteIssue,
+  type ConfigurationWriteIssue,
+} from "@/components/settings/environment/configuration-write-issue";
+import { ConfigurationVariableEditor } from "@/components/settings/environment/configuration-variable-editor";
+import { ConfigurationReadFailed } from "@/components/settings/environment/team-read-failed";
+import {
+  useConfigurationItemWrites,
+  sameConfigurationItemAddress,
+  configurationItemDraft,
+  failureInScope,
+  pendingWriteInScope,
+  shellWriteScope,
+  type ConfigurationItemWrites,
+  type ConfigurationItemWrite,
+} from "@/components/settings/environment/configuration-item-writes";
+import {
+  ConfigurationItemWriteStatus,
+  ConfigurationItemWriteError,
+  ConfigurationPendingWriteStatus,
+} from "@/components/settings/environment/configuration-item-write-status";
 
 const PANEL_DESCRIPTION =
   "How Traycer launches terminals, the host, and provider harnesses. New terminals pick up shell changes immediately; variable changes apply on restart.";
@@ -166,7 +198,7 @@ export function ShellSettingsPanel() {
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
   return source.kind === "pool" ? (
-    <TeamVariablesAndShells key={configurationKey} />
+    <ServiceShellSettingsPanel key={configurationKey} />
   ) : (
     <HostShellSettingsPanel key={configurationKey} />
   );
@@ -534,6 +566,7 @@ function ShellSettingsPanelBody(props: {
     <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>
       {props.notice}
       <TerminalShellGroup
+        kind="computer"
         compact={compact}
         config={config}
         configError={controller.configError}
@@ -616,26 +649,50 @@ function ShellConfigUnavailable(props: {
   );
 }
 
-function TerminalShellGroup(props: {
-  readonly compact: boolean;
-  readonly config: ShellConfigSnapshot | undefined;
-  readonly configError: Error | null;
-  readonly onRetryConfig: () => void;
-  readonly shells: readonly ConfigDetectedShell[];
-  readonly onRefreshShells: () => void;
-  readonly shellsRefreshing: boolean;
-  readonly probeSource: ShellProbeSource;
+type ServiceShellEditor = {
+  readonly kind: "service";
+  readonly path: string;
+  readonly args: readonly string[];
   readonly pending: boolean;
-  readonly saveTarget: ShellSaveTarget | null;
-  readonly savedTarget: ShellSaveTarget | null;
-  readonly onSavePath: (path: string) => void;
-  readonly onAddShell: (path: string) => void;
-  readonly onRemoveShell: (path: string) => void;
-  readonly onUseSystemDefault: () => void;
+  readonly canEdit: boolean;
+  readonly hasItem: boolean;
+  readonly changed: boolean;
+  readonly saving: boolean;
+  readonly status: ReactNode;
+  readonly onPath: (path: string) => void;
   readonly onAddFlag: (flag: string) => void;
   readonly onRemoveFlag: (index: number) => void;
-  readonly onRevertFlags: () => void;
-}) {
+  readonly onRemove: () => void;
+  readonly onCancel: () => void;
+  readonly onSave: () => void;
+};
+
+function TerminalShellGroup(
+  props:
+    | ServiceShellEditor
+    | {
+        readonly kind: "computer";
+        readonly compact: boolean;
+        readonly config: ShellConfigSnapshot | undefined;
+        readonly configError: Error | null;
+        readonly onRetryConfig: () => void;
+        readonly shells: readonly ConfigDetectedShell[];
+        readonly onRefreshShells: () => void;
+        readonly shellsRefreshing: boolean;
+        readonly probeSource: ShellProbeSource;
+        readonly pending: boolean;
+        readonly saveTarget: ShellSaveTarget | null;
+        readonly savedTarget: ShellSaveTarget | null;
+        readonly onSavePath: (path: string) => void;
+        readonly onAddShell: (path: string) => void;
+        readonly onRemoveShell: (path: string) => void;
+        readonly onUseSystemDefault: () => void;
+        readonly onAddFlag: (flag: string) => void;
+        readonly onRemoveFlag: (index: number) => void;
+        readonly onRevertFlags: () => void;
+      },
+) {
+  if (props.kind === "service") return <ServiceShellFields {...props} />;
   const { config } = props;
   const wslCaption = resolveWslCaption(config, props.shells);
   const showWslCaption = wslCaption !== null;
@@ -669,30 +726,25 @@ function TerminalShellGroup(props: {
             <div className={props.compact ? "p-3" : "p-5"}>
               <EffectiveCommandPreview path={config.path} args={config.args} />
             </div>
-            <div
-              className={cn(
-                "flex flex-wrap justify-between gap-4 border-t border-border/40",
-                // The WSL caption stacks under the picker in its own column,
-                // so the row top-aligns only while it is shown.
-                showWslCaption ? "items-start" : "items-center",
-                SETTINGS_ROW_STACK.container,
-                props.compact ? "px-4 py-2.5" : "px-5 py-4",
-              )}
-            >
-              <div
-                className={cn(
-                  "min-w-0 flex-1 space-y-1",
-                  SETTINGS_ROW_STACK.label,
-                )}
-              >
-                <div className="text-ui-sm font-medium text-foreground">
-                  Shell program
-                </div>
-                <p className="text-ui-xs text-muted-foreground">
-                  Pick a shell, or add any program on this computer.
-                </p>
-              </div>
-              <div className="flex max-w-full flex-col items-end gap-1.5 max-md:items-start">
+            <ShellProgramAndFlags
+              kind="computer"
+              compact={props.compact}
+              showWslCaption={showWslCaption}
+              args={config.args}
+              pending={props.pending}
+              onAddFlag={props.onAddFlag}
+              onRemoveFlag={props.onRemoveFlag}
+              programLabel={
+                <>
+                  <div className="text-ui-sm font-medium text-foreground">
+                    Shell program
+                  </div>
+                  <p className="text-ui-xs text-muted-foreground">
+                    Pick a shell, or add any program on this computer.
+                  </p>
+                </>
+              }
+              program={
                 <div className="flex max-w-full items-center gap-2">
                   <ShellProgramCombobox
                     value={config.path}
@@ -715,66 +767,129 @@ function TerminalShellGroup(props: {
                     testId="settings-shell-program-saving-spinner"
                   />
                 </div>
-                <WslCaptionSlot caption={wslCaption} />
-              </div>
-            </div>
-            <div
-              className={cn(
-                "flex flex-wrap items-start justify-between gap-4 border-t border-border/40",
-                SETTINGS_ROW_STACK.container,
-                props.compact ? "px-4 py-2.5" : "px-5 py-4",
-              )}
-            >
-              <div
-                className={cn(
-                  "min-w-0 flex-1 space-y-1",
-                  SETTINGS_ROW_STACK.label,
-                )}
-              >
-                <div className="text-ui-sm font-medium text-foreground">
-                  {`Startup flags for ${programName(config.path)}`}
-                </div>
-                <p className="text-ui-xs text-muted-foreground">
-                  {isLoginShellFamily(config.path)
-                    ? "“-i -l” loads your full shell profile (PATH, aliases)."
-                    : `Passed to ${programName(config.path)} each time a terminal opens.`}
-                </p>
-              </div>
-              <div
-                className={cn(
-                  "flex max-w-full flex-wrap items-center justify-end gap-2",
-                  SETTINGS_ROW_STACK.control,
-                )}
-              >
-                <ShellFlagChips
-                  args={config.args}
-                  disabled={props.pending}
-                  onAdd={props.onAddFlag}
-                  onRemove={props.onRemoveFlag}
-                />
-                <button
-                  type="button"
-                  disabled={
-                    props.pending ||
-                    !flagsDeviateFromDefault(config.path, config.args)
-                  }
-                  onClick={props.onRevertFlags}
-                  className="inline-flex items-center gap-1 text-ui-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
-                >
-                  <RotateCcw className="size-3" />
-                  Restore default flags
-                </button>
-                <TransientSaveIndicator
-                  pending={props.pending ? props.saveTarget === "flags" : false}
-                  saved={props.savedTarget === "flags"}
-                  testId="settings-shell-flags-saving-spinner"
-                />
-              </div>
-            </div>
+              }
+              programAfter={<WslCaptionSlot caption={wslCaption} />}
+              flagsLabel={
+                <>
+                  <div className="text-ui-sm font-medium text-foreground">{`Startup flags for ${programName(config.path)}`}</div>
+                  <p className="text-ui-xs text-muted-foreground">
+                    {isLoginShellFamily(config.path)
+                      ? "“-i -l” loads your full shell profile (PATH, aliases)."
+                      : `Passed to ${programName(config.path)} each time a terminal opens.`}
+                  </p>
+                </>
+              }
+              flagsAfter={
+                <>
+                  <button
+                    type="button"
+                    disabled={
+                      props.pending ||
+                      !flagsDeviateFromDefault(config.path, config.args)
+                    }
+                    onClick={props.onRevertFlags}
+                    className="inline-flex items-center gap-1 text-ui-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                  >
+                    <RotateCcw className="size-3" />
+                    Restore default flags
+                  </button>
+                  <TransientSaveIndicator
+                    pending={
+                      props.pending ? props.saveTarget === "flags" : false
+                    }
+                    saved={props.savedTarget === "flags"}
+                    testId="settings-shell-flags-saving-spinner"
+                  />
+                </>
+              }
+            />
           </div>
         )}
       </>
     </SettingsGroup>
+  );
+}
+
+/** The program and flags are one form; each source supplies its own program control. */
+function ShellProgramAndFlags(props: {
+  readonly kind: "computer" | "service";
+  readonly compact: boolean;
+  readonly showWslCaption: boolean;
+  readonly args: readonly string[];
+  readonly pending: boolean;
+  readonly onAddFlag: (flag: string) => void;
+  readonly onRemoveFlag: (index: number) => void;
+  readonly programLabel: ReactNode;
+  readonly program: ReactNode;
+  readonly programAfter: ReactNode;
+  readonly flagsLabel: ReactNode;
+  readonly flagsAfter: ReactNode;
+}): ReactNode {
+  const computer = props.kind === "computer";
+  return (
+    <>
+      <div
+        className={cn(
+          computer
+            ? "flex flex-wrap justify-between gap-4 border-t border-border/40"
+            : "contents",
+          computer && (props.showWslCaption ? "items-start" : "items-center"),
+          computer && SETTINGS_ROW_STACK.container,
+          computer && (props.compact ? "px-4 py-2.5" : "px-5 py-4"),
+        )}
+      >
+        {computer ? (
+          <div
+            className={cn("min-w-0 flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
+          >
+            {props.programLabel}
+          </div>
+        ) : null}
+        <div
+          className={
+            computer
+              ? "flex max-w-full flex-col items-end gap-1.5 max-md:items-start"
+              : "contents"
+          }
+        >
+          {props.program}
+          {props.programAfter}
+        </div>
+      </div>
+      <div
+        className={cn(
+          computer
+            ? "flex flex-wrap items-start justify-between gap-4 border-t border-border/40"
+            : "contents",
+          computer && SETTINGS_ROW_STACK.container,
+          computer && (props.compact ? "px-4 py-2.5" : "px-5 py-4"),
+        )}
+      >
+        {computer ? (
+          <div
+            className={cn("min-w-0 flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
+          >
+            {props.flagsLabel}
+          </div>
+        ) : null}
+        <div
+          className={cn(
+            computer
+              ? "flex max-w-full flex-wrap items-center justify-end gap-2"
+              : "contents",
+            computer && SETTINGS_ROW_STACK.control,
+          )}
+        >
+          <ShellFlagChips
+            args={props.args}
+            disabled={props.pending}
+            onAdd={props.onAddFlag}
+            onRemove={props.onRemoveFlag}
+          />
+          {props.flagsAfter}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -967,8 +1082,8 @@ function HostEnvironmentGroup(props: {
   const configurationKey = useConfigurationKey();
   // A variable's only note is Pending: no computer keeps its own value.
   const rowNotes = new Map<string, ReactNode>();
-  for (const [key] of usePersonalRowNotes(VARIABLE_NOTES))
-    rowNotes.set(key, "Pending");
+  const personalNotes = usePersonalRowNotes(VARIABLE_NOTES);
+  for (const [key] of personalNotes) rowNotes.set(key, "Pending");
   const personal = useEnvironmentPick().kind === "personal";
   return (
     <SettingsGroup
@@ -1069,5 +1184,250 @@ function ShellCardSkeleton() {
       <div className="h-20 animate-pulse rounded-md bg-foreground/10" />
       <div className="h-9 animate-pulse rounded-md bg-foreground/10" />
     </div>
+  );
+}
+
+function ServiceShellSettingsPanel(): ReactNode {
+  const query = useConfigurationVariablesQuery();
+  const read = useBoundedRead(query);
+  const items = query.data;
+  const [os, setOs] = useState<EnvironmentOs>("any");
+  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const outcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
+    setIssue(configurationWriteIssue(result));
+  const writes = useConfigurationItemWrites(query, outcome);
+  const shell =
+    items?.find(
+      (item) => item.kind === "shell" && item.key === "shell" && item.os === os,
+    ) ?? null;
+  return (
+    <SettingsPanelShell
+      title="Variables & shells"
+      description={<VariablesIntroduction />}
+      bodyClassName="flex flex-col gap-4 overflow-visible rounded-none border-none bg-transparent"
+    >
+      <ConfigurationOsPicker value={os} onChange={setOs} />
+      <ConfigurationWriteFeedback issue={issue} />
+      {read.failed ? (
+        <ConfigurationReadFailed
+          page="variables and shells"
+          onRetry={read.retry}
+        />
+      ) : null}
+      {read.pending ? <MutedAgentSpinner /> : null}
+      {items === undefined ? null : (
+        <>
+          <h2 className="text-ui-sm font-medium">Variables</h2>
+          <ConfigurationVariableEditor
+            items={items}
+            kind="variable"
+            os={os}
+            providerId={null}
+            writes={writes}
+            renderDetails={() => null}
+          />
+          <h2 className="text-ui-sm font-medium">Shell</h2>
+          <ServiceShellAdapter
+            key={`${os}:${shell?.revision ?? "new"}:${acceptedShell(writes, os) !== null}:${shellDraft(writes, os) !== null}`}
+            item={shell}
+            os={os}
+            writes={writes}
+          />
+        </>
+      )}
+    </SettingsPanelShell>
+  );
+}
+
+interface ShellValue {
+  readonly path: string;
+  readonly args: string[];
+}
+
+/**
+ * The shell the editor shows: an accepted write's value (none after an
+ * accepted remove), else the stored item's.
+ */
+function shownShell(
+  item: ConfigurationItem | null,
+  accepted: ConfigurationItemWrite | null,
+): ShellValue {
+  if (accepted?.action === "remove") return { path: "", args: [] };
+  if (accepted !== null)
+    return configurationShellValueSchema.parse(accepted.value);
+  return item === null
+    ? { path: "", args: [] }
+    : configurationShellValueSchema.parse(item.value);
+}
+
+function acceptedShell(
+  writes: ConfigurationItemWrites,
+  os: EnvironmentOs,
+): ConfigurationItemWrite | null {
+  const pending = writes.pending;
+  if (
+    pending === null ||
+    pending.accepted === null ||
+    !sameConfigurationItemAddress(pending.write, {
+      kind: "shell",
+      key: "shell",
+      os,
+    })
+  )
+    return null;
+  return pending.write;
+}
+
+function shellDraft(
+  writes: ConfigurationItemWrites,
+  os: EnvironmentOs,
+): ConfigurationItemWrite | null {
+  return configurationItemDraft(writes, { kind: "shell", key: "shell", os });
+}
+
+function ServiceShellAdapter(props: {
+  readonly item: ConfigurationItem | null;
+  readonly os: EnvironmentOs;
+  readonly writes: ConfigurationItemWrites;
+}): ReactNode {
+  const canEdit = useCanEditConfiguration();
+  const scope = shellWriteScope(props.os);
+  const pending = pendingWriteInScope(props.writes, scope);
+  const saved = shownShell(props.item, acceptedShell(props.writes, props.os));
+  const draft = shellDraft(props.writes, props.os);
+  const initial =
+    draft === null ? saved : configurationShellValueSchema.parse(draft.value);
+  const [path, setPath] = useState(initial.path);
+  const [args, setArgs] = useState(initial.args);
+  const update = (next: ShellValue): void => {
+    setPath(next.path);
+    setArgs(next.args);
+    if (draft !== null)
+      props.writes.updateDraft({
+        ...draft,
+        value: { path: next.path, args: next.args },
+      });
+  };
+  const write = (action: "put" | "remove"): void => {
+    void props.writes.write({
+      kind: "shell",
+      key: "shell",
+      os: props.os,
+      action,
+      value: action === "put" ? { path, args } : { path: "", args: [] },
+      original: props.item,
+    });
+  };
+  return (
+    <TerminalShellGroup
+      kind="service"
+      path={path}
+      args={args}
+      pending={props.writes.pending !== null}
+      canEdit={canEdit}
+      hasItem={props.item !== null}
+      changed={
+        path !== saved.path ||
+        JSON.stringify(args) !== JSON.stringify(saved.args)
+      }
+      saving={pending?.accepted === null}
+      status={
+        <>
+          <ConfigurationPendingWriteStatus
+            write={pending?.accepted === null ? pending.write : null}
+          />
+          <ConfigurationItemWriteStatus writes={props.writes} scope={scope} />
+          <ConfigurationItemWriteError
+            failure={failureInScope(props.writes, scope)}
+          />
+        </>
+      }
+      onPath={(next) => update({ path: next, args })}
+      onAddFlag={(flag) => update({ path, args: [...args, flag] })}
+      onRemoveFlag={(index) =>
+        update({ path, args: args.filter((_, i) => i !== index) })
+      }
+      onRemove={() => write("remove")}
+      onCancel={() => {
+        if (draft !== null) props.writes.discardDraft(draft);
+        setPath(saved.path);
+        setArgs(saved.args);
+      }}
+      onSave={() => write("put")}
+    />
+  );
+}
+
+function ServiceShellFields(props: ServiceShellEditor): ReactNode {
+  return (
+    <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
+      {props.canEdit ? (
+        <>
+          <ShellProgramAndFlags
+            kind="service"
+            compact={false}
+            showWslCaption={false}
+            args={props.args}
+            pending={props.pending}
+            onAddFlag={props.onAddFlag}
+            onRemoveFlag={props.onRemoveFlag}
+            programLabel={null}
+            program={
+              <Input
+                aria-label="Shell path"
+                placeholder="/bin/zsh"
+                value={props.path}
+                disabled={props.pending}
+                onChange={(event) => props.onPath(event.target.value)}
+              />
+            }
+            programAfter={null}
+            flagsLabel={null}
+            flagsAfter={null}
+          />
+          {props.hasItem ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={props.pending}
+              onClick={props.onRemove}
+            >
+              Remove
+            </Button>
+          ) : null}
+        </>
+      ) : (
+        <p className="wrap-anywhere font-mono text-ui-sm">
+          {props.hasItem
+            ? [props.path, ...props.args].join(" ")
+            : "No shell set."}
+        </p>
+      )}
+      {props.status}
+      {props.canEdit ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={props.pending}
+            onClick={props.onCancel}
+          >
+            Reset
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={
+              !props.changed || props.path.trim().length === 0 || props.pending
+            }
+            onClick={props.onSave}
+          >
+            Save{props.saving ? <MutedAgentSpinner /> : null}
+          </Button>
+        </div>
+      ) : null}
+    </section>
   );
 }

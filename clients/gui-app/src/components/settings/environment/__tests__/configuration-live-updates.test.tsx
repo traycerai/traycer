@@ -54,7 +54,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
-import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
+import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { SECRETS_EMPTY_TEXT } from "@/lib/sandboxes/secrets-page-copy";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -354,7 +354,7 @@ function mountVariables(
           : { kind: "personal" }
       }
     >
-      <TeamVariablesAndShells />
+      <ShellSettingsPanel />
     </ConfigurationSourceBoundary>,
     { wrapper: harness.Wrapper },
   );
@@ -543,7 +543,7 @@ describe("a Variables page whose host predates revision support", () => {
         section={null}
         target={{ kind: "team", environmentId: "env-a" }}
       >
-        <TeamVariablesAndShells />
+        <ShellSettingsPanel />
       </ConfigurationSourceBoundary>,
       { wrapper: harness.Wrapper },
     );
@@ -742,16 +742,13 @@ describe("a Variables page while its own write is in flight", () => {
     const answer = holdWrite(world);
 
     fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
-    const draft = screen.getByRole("region", { name: "New variable" });
-    fireEvent.change(within(draft).getByLabelText("New variable name"), {
+    fireEvent.change(screen.getByLabelText("New variable name"), {
       target: { value: "NEW_VAR" },
     });
-    fireEvent.change(within(draft).getByLabelText("New variable value"), {
+    fireEvent.change(screen.getByLabelText("New variable value"), {
       target: { value: "one" },
     });
-    fireEvent.click(
-      within(draft).getByRole("button", { name: "Apply variable" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
 
     // In flight: the draft is kept as typed, disabled, and says Adding.
     await vi.waitFor(() => {
@@ -759,16 +756,9 @@ describe("a Variables page while its own write is in flight", () => {
         harness.paramsOf("environment.configuration.items.put"),
       ).toHaveLength(1);
     });
-    const pendingDraft = (): HTMLElement =>
-      screen.getByRole("region", { name: "New variable" });
-    expect(within(pendingDraft()).getByRole("status").textContent).toContain(
-      "NEW_VAR · Adding",
-    );
+    expect(screen.getByText(/NEW_VAR · Adding/)).toBeTruthy();
     for (const field of ["New variable name", "New variable value"]) {
-      expect(within(pendingDraft()).getByLabelText(field)).toHaveProperty(
-        "disabled",
-        true,
-      );
+      expect(screen.getByLabelText(field)).toHaveProperty("disabled", true);
     }
     expect(screen.queryByText("No variables.")).toBeNull();
 
@@ -781,10 +771,8 @@ describe("a Variables page while its own write is in flight", () => {
       "Saved, but latest settings haven't refreshed.",
     );
     expect(within(status).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "New variable" })).toBeNull();
-    expect(
-      within(screen.getByRole("region", { name: "NEW_VAR" })).getByText("one"),
-    ).toBeTruthy();
+    expect(screen.queryByLabelText("New variable name")).toBeNull();
+    expect(screen.getByText("one")).toBeTruthy();
     expect(screen.queryByText("No variables.")).toBeNull();
 
     // Another read observes it: a real row replaces the accepted line.
@@ -797,7 +785,7 @@ describe("a Variables page while its own write is in flight", () => {
     await vi.waitFor(() => {
       expect(screen.queryByText(/Adding/)).toBeNull();
     });
-    expect(screen.queryByRole("region", { name: "New variable" })).toBeNull();
+    expect(screen.queryByLabelText("New variable name")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Add a variable" }),
     ).toHaveProperty("disabled", false);
@@ -831,8 +819,12 @@ describe("a Variables page while its own write is in flight", () => {
     const user = userEvent.setup();
     await screen.findByRole("textbox", { name: "Value for OLD_VAR" });
     const answer = holdWrite(world);
-    const row = (): HTMLElement =>
-      screen.getByRole("region", { name: "OLD_VAR" });
+    const row = (): HTMLElement => {
+      const field = screen.getByRole("textbox", { name: "Value for OLD_VAR" });
+      const listItem = field.closest("li");
+      if (listItem === null) throw new Error("Variable row has no list item");
+      return listItem;
+    };
 
     await user.click(
       within(row()).getByRole("button", { name: "Remove OLD_VAR" }),
