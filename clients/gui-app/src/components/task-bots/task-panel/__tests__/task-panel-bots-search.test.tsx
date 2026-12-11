@@ -1,94 +1,66 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
-import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type {
+  MockHandlerMap,
+  MockMethodHandler,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  summarizeTaskBots,
-  type TaskBotSummary,
-  type TaskChatRow,
-} from "../task-bots-model";
-import type { TaskBotsSearch } from "../use-task-bots-search";
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type {
+  ChatSearchMessageMatch,
+  ChatSearchResponse,
+} from "@traycer/protocol/host/chat-search/schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import {
-  TaskBotsSearchField,
-  TaskBotsSearchResults,
-} from "../task-panel-bots-search";
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
-  useChatTranscriptJumpStore,
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
   chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
-
-const openBotTab = vi.hoisted(() => vi.fn());
-const search = vi.hoisted(() => ({ current: null as TaskBotsSearch | null }));
-vi.mock("../use-task-bots-search", () => ({
-  useTaskBotsSearch: () => {
-    if (search.current === null) throw new Error("missing search fixture");
-    return search.current;
-  },
-}));
-vi.mock("../task-panel-open", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../task-panel-open")>()),
-  openBotTab,
-}));
-vi.mock("../task-panel-parts", () => ({
-  PanelGroupHeading: ({ label }: { readonly label: string }) => (
-    <h2>{label}</h2>
-  ),
-}));
-vi.mock("../use-thread-display-title", () => ({
-  useThreadDisplayTitle: ({ thread }: { readonly thread: TaskChatRow }) =>
-    thread.title,
-}));
-vi.mock("../use-open-cloud-task-chat", () => ({
-  useOpenCloudTaskChat: () => vi.fn(),
-  useTeammateChatLine: () => "Teammate",
-}));
-vi.mock("@/hooks/chats/use-open-task-chat-search-hit", () => ({
-  useOpenTaskChatSearchHit: () => vi.fn(),
-}));
-vi.mock("@/lib/bots-in-tasks/use-chat-powers", () => ({
-  useChatPowers: () => "full",
-}));
-vi.mock("@/hooks/ui/use-virtual-keyboard-inset", () => ({
-  useVirtualKeyboardInset: () => 0,
-}));
-vi.mock("@/lib/mobile-app", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/mobile-app")>()),
-  isMobileApp: () => false,
-}));
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { useOpenTaskBots } from "../use-task-bots";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
 const EPIC_ID = "task-search-component";
-const HOST_ID = "session-host";
+const HOST_ID = mockLocalHostEntry.hostId;
+const OWNER_ID = "task-search-owner";
+const BOT_ID = "task-search-bot";
 
-function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
-  return {
-    id,
-    title: id,
-    parentId: null,
-    threadOf: null,
-    chatKind: null,
-    appearance: undefined,
-    createdAt: 1,
-    updatedAt: 1,
-    archivedAt: null,
-    ownedByViewer: true,
-    hostId: HOST_ID,
-    userId: "user-1",
-    pendingMove: false,
-    ...overrides,
-  };
-}
+let queryClient: QueryClient;
+let searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
+let client: HostClient<HostRpcRegistry>;
+let tabId = "";
 
-function bot(id: string, title: string): TaskChatRow {
-  return chat(id, { title, chatKind: "bot" });
-}
-
-function message(chatId: string): ChatSearchMessageMatch {
+function messageMatch(chatId: string): ChatSearchMessageMatch {
   return {
     epicId: EPIC_ID,
-    ownerUserId: "user-1",
+    ownerUserId: OWNER_ID,
     chatId,
-    title: `Title ${chatId}`,
+    title: "Needle helper",
     lifecycleState: "active",
     updatedAt: 1,
     matchCount: 1,
@@ -104,196 +76,239 @@ function message(chatId: string): ChatSearchMessageMatch {
   };
 }
 
-function resultState(input: {
-  readonly chats?: TaskChatRow[];
-  readonly messages?: TaskBotsSearch["messages"];
-  readonly unsupported?: boolean;
-}): TaskBotsSearch {
-  const chats = input.chats ?? [bot("bot", "Searchable helper")];
-  const bots = summarizeTaskBots({
-    chats,
-    artifactIds: [],
-    activity: EMPTY_EPIC_AGENT_ACTIVITY,
-    needsYou: new Map(),
-    failures: new Map(),
-  });
-  const rawMessages =
-    input.messages?.kind === "ready" ? input.messages.messages : [];
-  // Use the production model so result placement and title rows remain connected.
-  const built = taskSearchResultsForFixture(chats, bots, rawMessages);
-  return {
-    results: built,
-    messages: input.messages ?? { kind: "absent" },
-    messagesUnsupported: input.unsupported ?? false,
-    client: null,
-  };
+function warmTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Needle helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST_ID);
+  handle.store.setState({ snapshotLoaded: true });
+  tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 }
 
-function taskSearchResultsForFixture(
-  chats: TaskChatRow[],
-  bots: ReadonlyArray<TaskBotSummary>,
-  messages: ReadonlyArray<ChatSearchMessageMatch>,
-) {
-  return taskSearchResults({
-    query: "search",
-    chats,
-    artifactIds: [],
-    bots,
-    teammates: [],
-    showArchived: false,
-    messages,
-  });
-}
-
-import { taskSearchResults } from "../task-bots-search-model";
-
-function Results(): React.ReactNode {
+function Panel(): ReactNode {
+  const bots = useOpenTaskBots(EPIC_ID);
   return (
-    <TaskBotsSearchResults
+    <TaskPanelBotsTab
       epicId={EPIC_ID}
+      tabId={tabId}
       sessionHostId={HOST_ID}
-      query="search"
-      bots={summarizeTaskBots({
-        chats: [bot("bot", "Searchable helper")],
-        artifactIds: [],
-        activity: EMPTY_EPIC_AGENT_ACTIVITY,
-        needsYou: new Map(),
-        failures: new Map(),
-      })}
-      showArchived={false}
+      bots={bots}
+      frontBotId={null}
     />
   );
 }
 
-function ready(messages: ChatSearchMessageMatch[]): TaskBotsSearch["messages"] {
-  return {
-    kind: "ready",
-    messages,
-    expansionBase: {
-      query: "search",
-      scope: { kind: "current-task", epicId: EPIC_ID },
-      tiers: null,
-      roleFilter: "any",
-      dateRange: null,
-      harness: null,
-      mode: "ranked",
-    },
-    showMore: null,
-    loadingMore: false,
-    loadMoreError: null,
-  };
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicSessionHostClientContext.Provider value={client}>
+            {props.children}
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function renderPanel(): void {
+  render(<Panel />, { wrapper: Providers });
+}
+
+function searchInput(): HTMLInputElement {
+  const input = screen.getByTestId("task-panel-bots-search-input");
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error("the search field is not an input");
+  }
+  return input;
+}
+
+function setMessageMatches(
+  messages: ReadonlyArray<ChatSearchMessageMatch>,
+): void {
+  searchHandler = () => ({
+    chatMatches: [],
+    chatNextCursor: null,
+    messageMatches: [...messages],
+    messageNextCursor: null,
+    indexState: "complete",
+  });
 }
 
 beforeEach(() => {
-  search.current = resultState({});
-  openBotTab.mockReset();
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  warmTask();
+  const handlers: MockHandlerMap<HostRpcRegistry> = {
+    "chat.search": (params) => searchHandler(params),
+  };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "task-bots-search",
+    handlers,
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  client = spine.createRequester(mockLocalHostEntry);
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.search": { major: 1, minor: 0 },
+  });
+  setMessageMatches([]);
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
-afterEach(cleanup);
 
-describe("TaskBotsSearchField", () => {
-  it("clears the query on Escape and marks the key handled", async () => {
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  resetNegotiatedManifests();
+});
+
+describe("TaskPanelBotsTab task search", () => {
+  it("shows the Bots list while blank, replaces it with title matches, and restores it when cleared", async () => {
     const user = userEvent.setup();
-    const onValueChange = vi.fn();
-    render(
-      <TaskBotsSearchField value="search" onValueChange={onValueChange} />,
+    renderPanel();
+    expect(screen.getByText("Bots", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
+      "Needle helper",
     );
-    const input = screen.getByTestId("task-panel-bots-search-input");
-    const event = new KeyboardEvent("keydown", {
-      key: "Escape",
-      bubbles: true,
-      cancelable: true,
-    });
-    input.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(onValueChange).toHaveBeenCalledWith("");
-    await user.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(onValueChange).toHaveBeenCalledTimes(2);
 
-    cleanup();
-    render(<TaskBotsSearchField value="" onValueChange={onValueChange} />);
+    const input = searchInput();
+    await user.type(input, "Needle");
+    expect(await screen.findByText("Results", { exact: true })).toBeTruthy();
+    expect(screen.queryByText("Bots", { exact: true })).toBeNull();
+    expect(
+      screen.getByTestId("task-panel-bots-search-result").textContent,
+    ).toContain("Needle helper");
+
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(await screen.findByText("Bots", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
+      "Needle helper",
+    );
+  });
+
+  it("clears and handles Escape only when the field is nonblank", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const input = searchInput();
+    await user.type(input, "needle");
+    await user.keyboard("{Escape}");
+    expect(input.value).toBe("");
+    expect(await screen.findByText("Bots", { exact: true })).toBeTruthy();
+
     const emptyEscape = new KeyboardEvent("keydown", {
       key: "Escape",
       bubbles: true,
       cancelable: true,
     });
-    screen
-      .getByTestId("task-panel-bots-search-input")
-      .dispatchEvent(emptyEscape);
+    input.dispatchEvent(emptyEscape);
     expect(emptyEscape.defaultPrevented).toBe(false);
-    expect(onValueChange).toHaveBeenCalledTimes(2);
   });
-});
 
-describe("TaskBotsSearchResults", () => {
-  it("starts empty, then shows title results and opens a bot tab", async () => {
+  it("opens a message hit and stores its transcript jump under the session host and chat", async () => {
     const user = userEvent.setup();
-    search.current = resultState({ chats: [bot("bot", "Quiet helper")] });
-    const { rerender } = render(<Results />);
-    expect(
-      screen.queryByRole("button", { name: /Searchable helper/ }),
-    ).toBeNull();
-    search.current = resultState({ chats: [bot("bot", "Searchable helper")] });
-    // useTaskBotsSearch reads the new state on rerender.
-    rerender(<Results />);
-    const row = await screen.findByRole("button", {
-      name: /Searchable helper/,
-    });
-    await user.click(row);
-    expect(openBotTab).toHaveBeenCalledWith(
-      EPIC_ID,
-      expect.objectContaining({ id: "bot" }),
-      HOST_ID,
+    setMessageMatches([messageMatch(BOT_ID)]);
+    renderPanel();
+    await user.type(searchInput(), "passage");
+    await user.click(
+      await screen.findByTestId("task-panel-bots-search-message"),
     );
-  });
-
-  it("jumps to the best message on the task session host", async () => {
-    const user = userEvent.setup();
-    search.current = resultState({ messages: ready([message("bot")]) });
-    render(<Results />);
-    await user.click(screen.getByTestId("task-panel-bots-search-message"));
+    const canvasStore = useEpicCanvasStore.getState();
+    const openedTabId = canvasStore.resolveTabIdForEpic(EPIC_ID);
+    expect(openedTabId).not.toBeNull();
+    const canvas = canvasStore.canvasByTabId[openedTabId ?? ""];
+    expect(canvas).toBeDefined();
+    const botsPane = collectPanes(canvas?.root ?? null).find(
+      (pane) => pane.role === "bots",
+    );
+    expect(botsPane).toBeDefined();
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).some(
+        (tile) => tile?.id === BOT_ID,
+      ),
+    ).toBe(true);
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, "bot")
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
       ]?.target,
-    ).toEqual({ kind: "message", messageId: "bot-message" });
+    ).toEqual({ kind: "message", messageId: `${BOT_ID}-message` });
   });
 
-  it.each([
-    ["pending", { kind: "loading" }],
-    ["empty", ready([])],
-    ["error", { kind: "error", message: "Host unavailable" }],
-  ] as const)(
-    "retains title matches while message search is %s",
-    (state, messages) => {
-      search.current = resultState({ messages });
-      render(<Results />);
-      expect(screen.getByText("Searchable helper")).toBeTruthy();
-      if (state === "pending")
-        expect(
-          screen.getByTestId("task-panel-bots-search-loading"),
-        ).toBeTruthy();
-      if (state === "empty")
-        expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
-      if (state === "error")
-        expect(screen.getByRole("alert").textContent).toBe("Host unavailable");
-    },
-  );
-
-  it("shows unsupported message search while retaining title matches", () => {
-    search.current = resultState({ unsupported: true });
-    render(<Results />);
-    expect(screen.getByText("Searchable helper")).toBeTruthy();
+  it("shows the loading row while the host handler is pending", async () => {
+    const user = userEvent.setup();
+    searchHandler = () => new Promise<ChatSearchResponse>(() => undefined);
+    renderPanel();
+    await user.type(searchInput(), "pending");
     expect(
-      screen.getByTestId("task-panel-bots-search-unsupported"),
+      await screen.findByTestId("task-panel-bots-search-loading"),
     ).toBeTruthy();
   });
 
-  it("shows both settled empty messages when neither titles nor messages match", () => {
-    search.current = resultState({ chats: [], messages: ready([]) });
-    render(<Results />);
+  it("shows both empty messages when titles and message search have no matches", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "absent");
+    // The second line comes once the host has answered with nothing.
+    await screen.findByText("…and no messages match.");
     expect(screen.getByTestId("task-panel-bots-search-empty").textContent).toBe(
       "No agents match your search.…and no messages match.",
     );
+  });
+
+  it("renders a chat search handler error in an alert", async () => {
+    const user = userEvent.setup();
+    // A refusal the search does not retry, so the first answer is the one shown.
+    searchHandler = () => {
+      throw new HostRpcError({
+        code: "E_INVALID_ARGUMENT",
+        message: "Host unavailable",
+        requestId: "task-bots-search",
+        method: "chat.search",
+        fatalDetails: null,
+      });
+    };
+    renderPanel();
+    await user.type(searchInput(), "failure");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Host unavailable",
+    );
+  });
+
+  it("shows unsupported message search while keeping title results", async () => {
+    const user = userEvent.setup();
+    resetNegotiatedManifests();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 6 },
+    });
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    expect(
+      await screen.findByTestId("task-panel-bots-search-unsupported"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("task-panel-bots-search-result").textContent,
+    ).toContain("Needle helper");
   });
 });

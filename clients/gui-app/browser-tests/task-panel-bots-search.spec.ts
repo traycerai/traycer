@@ -1,28 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-declare global {
-  interface Window {
-    __taskPanelProbe?: {
-      readonly ready: true;
-      readonly getSearchRequestCount: () => number;
-      readonly getSearchHostReadiness: () => {
-        readonly hostReachable: boolean;
-        readonly methodUnsupported: boolean;
-      };
-    };
-  }
-}
-
 async function openBots(page: Page, drawer: boolean): Promise<void> {
-  await page.goto(`${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}`);
-  await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
+  await page.goto(
+    `${fixture("task-panel-tabs")}?thread=1&drawer=${drawer ? "1" : "0"}`,
+  );
   await expect(page.getByTestId("task-panel-bots-search-input")).toBeVisible();
   await nextFrames(page, 4);
-}
-
-async function typeSearch(page: Page, query: string): Promise<void> {
-  await page.keyboard.type(query);
 }
 
 test.describe("Bots panel task search on desktop", () => {
@@ -48,7 +32,7 @@ test.describe("Bots panel task search on desktop", () => {
       );
     }
     expect(reachedSearch).toBe(true);
-    await typeSearch(page, "review");
+    await page.keyboard.type("review");
     await expect(
       page
         .getByTestId("task-panel-bots-search-result")
@@ -62,19 +46,7 @@ test.describe("Bots panel task search on desktop", () => {
 
     await input.fill("");
     await input.focus();
-    await typeSearch(page, "needle");
-    const readiness = await page.evaluate(() =>
-      window.__taskPanelProbe?.getSearchHostReadiness(),
-    );
-    expect(readiness).toEqual({
-      hostReachable: true,
-      methodUnsupported: false,
-    });
-    await page.waitForFunction(
-      () => (window.__taskPanelProbe?.getSearchRequestCount() ?? 0) > 0,
-      undefined,
-      { timeout: 15_000 },
-    );
+    await page.keyboard.type("needle");
     const hit = page.getByTestId("task-panel-bots-search-message");
     await expect(hit).toBeVisible();
     await expect(hit.locator("mark")).toHaveText("needle");
@@ -110,19 +82,7 @@ test.describe("Bots panel task search in the phone drawer", () => {
     if (inputBox === null) throw new Error("search input has no layout box");
     expect(inputBox.height).toBeGreaterThanOrEqual(43.5);
     await input.focus();
-    await typeSearch(page, "needle");
-    const readiness = await page.evaluate(() =>
-      window.__taskPanelProbe?.getSearchHostReadiness(),
-    );
-    expect(readiness).toEqual({
-      hostReachable: true,
-      methodUnsupported: false,
-    });
-    await page.waitForFunction(
-      () => (window.__taskPanelProbe?.getSearchRequestCount() ?? 0) > 0,
-      undefined,
-      { timeout: 15_000 },
-    );
+    await page.keyboard.type("needle");
     const result = page.getByTestId("task-panel-bots-search-result").last();
     const message = page.getByTestId("task-panel-bots-search-message");
     await expect(message).toBeVisible();
