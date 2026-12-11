@@ -82,7 +82,7 @@ for (const viewport of [
       expect(await surfaceSeen(page)).toBe(0);
     });
 
-    test("conversation view: an agent's paused message keeps its queue row, to resume or cancel it", async ({
+    test("conversation view: an agent's paused message keeps its queue row, to resume it", async ({
       page,
     }) => {
       await open(page, "?courier");
@@ -90,6 +90,8 @@ for (const viewport of [
       await agentSends(page, "paused");
 
       await expect(page.getByTestId("queued-message-row")).toHaveCount(1);
+      // The control that is why the row is kept: Resume, for the held message.
+      await expect(page.getByTestId("resume-queue-button")).toBeVisible();
     });
 
     test("the Detailed view lists an agent's message as a queue row", async ({

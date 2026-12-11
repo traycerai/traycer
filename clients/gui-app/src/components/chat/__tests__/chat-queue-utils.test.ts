@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import type {
   ChatQueuedItem,
   ChatQueueState,
@@ -372,7 +373,7 @@ describe("splitWaitingPersonSends", () => {
     sender: {
       type: "agent",
       harnessId: "claude",
-      agentId: "traycer-notice",
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
       displayName: "Traycer",
       reply: { expectsReply: false },
       inReplyTo: null,
