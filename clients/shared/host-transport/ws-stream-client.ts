@@ -3758,7 +3758,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         // Planned before the teardown drops the dialed host.
         this.planNext("owner-sign-in-next");
         this.teardownSocket(1000, "owner-sign-in");
-        this.redialWithSignInNow();
+        // The invitation changes authentication, not the host's capabilities.
+        this.redialWithSignInNow(true);
         return;
       }
       this.declineProbe(reason);
@@ -3800,14 +3801,14 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         const refusedHostId = this.openFrameHostId;
         this.grantReprobed = true;
         this.teardownSocket(1000, "local-grant-refused");
-        this.resetConnection();
+        this.resetConnection(false);
         localAuth.invalidateHost(refusedHostId, details);
         return;
       }
       if (details.code === SESSION_GRANT_REQUIRED && !this.usesSessionGrant) {
         localAuth.noteSessionGrantRequired(this.openFrameHostId);
         this.teardownSocket(1000, "session-grant-required");
-        this.resetConnection();
+        this.resetConnection(false);
         this.connect();
         return;
       }
@@ -3909,7 +3910,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       const refusedBy = this.socketOwner;
       this.planNext("sign-in-next");
       this.teardownSocket(1000, "released-host-sign-on");
-      this.redialWithSignInNow();
+      this.redialWithSignInNow(false);
       if (refusedBy !== null) this.config.releasedWayTaken?.(refusedBy);
       return;
     }
@@ -4000,7 +4001,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.teardownSocket(1000, "sign-in-adopted");
       this.slowClientReconnectStreak = 0;
       this.lastCloseWasSlowClient = false;
-      this.resetForReconnect(null);
+      this.resetForReconnect(null, false);
       this.scheduleReconnect();
       return;
     }
@@ -4162,7 +4163,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // there is a next attempt at all. This is the refused attempt's only
     // `reconnecting`; an outcome that enters backoff tells
     // {@link onBackoffEntered}.
-    this.resetForReconnect(null);
+    this.resetForReconnect(null, false);
 
     void this.revalidateThenReconnect(
       recover,
@@ -4626,7 +4627,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.slowClientReconnectStreak = 0;
     }
     this.lastCloseWasSlowClient = false;
-    this.resetForReconnect(retryCause);
+    this.resetForReconnect(retryCause, false);
     this.enterBackoff();
   }
 
@@ -4702,8 +4703,11 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * that decides whether to reconnect or go terminal. `retryCause` goes out on
    * the transition (see {@link dropAndReconnect}).
    */
-  private resetForReconnect(retryCause: FatalErrorDetails | null): void {
-    this.resetConnection();
+  private resetForReconnect(
+    retryCause: FatalErrorDetails | null,
+    preserveManifest: boolean,
+  ): void {
+    this.resetConnection(preserveManifest);
     this.transitionTo("reconnecting", null, retryCause);
   }
 
@@ -4734,14 +4738,14 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   /** Redials at once, with no timer, to hand over the sign-in this dial just planned. */
-  private redialWithSignInNow(): void {
-    this.resetForReconnect(null);
+  private redialWithSignInNow(preserveManifest: boolean): void {
+    this.resetForReconnect(null, preserveManifest);
     this.connect();
   }
 
-  private resetConnection(): void {
+  private resetConnection(preserveManifest: boolean): void {
     this.negotiatedSchemaVersion = null;
-    this.config.onTransportReconnect(this.config.method);
+    if (!preserveManifest) this.config.onTransportReconnect(this.config.method);
     this.clearHeartbeat();
     if (this.openAckTimer !== null) {
       clearTimeout(this.openAckTimer);

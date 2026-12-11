@@ -1,0 +1,171 @@
+import { useEffect } from "react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { StubStreamWebSocket } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
+import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
+import { acquireSharedGlobalResourceStream } from "../shared-global-resource-stream";
+
+afterEach(cleanup);
+
+it("settles resource and capability-gated chat subscriptions after owner sign-in", async () => {
+  const sockets: StubStreamWebSocket[] = [];
+  const signedIn = new MutableBearerLease("sign-in", "user-a");
+  const client = new WsStreamClient({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    registry: hostStreamRpcRegistry,
+    endpoint: () => mockLocalHostEntry,
+    hostId: mockLocalHostEntry.hostId,
+    bearer: () => null,
+    userId: "user-a",
+    releasedSignOn: {
+      signIn: () => signedIn,
+      recovery: null,
+      hostTokenUnobtainable: () => true,
+      ownerSignInEligible: () => true,
+      heldTokenRefused: () => false,
+      forgetHeldRefusal: () => undefined,
+      mayPresentSignIn: () => true,
+      hosts: createReleasedHostMemory(),
+    },
+    auth: null,
+    clock: null,
+    hostCredentialMint: null,
+    onHostCredentialState: null,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    webSocketFactory: {
+      create: () => {
+        const socket = new StubStreamWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    },
+    dialTimeoutMs: 1000,
+    openAckTimeoutMs: 1000,
+    pingIntervalMs: 25000,
+    pongTimeoutMs: 50000,
+    initialBackoffMs: 10,
+    maxBackoffMs: 1000,
+  });
+  const resourceStatus = vi.fn();
+  function Resource(): null {
+    useEffect(() => {
+      const lease = acquireSharedGlobalResourceStream(
+        client,
+        mockLocalHostEntry.hostId,
+        {
+          onSnapshot: vi.fn(),
+          onUpdate: vi.fn(),
+          onConnectionStatus: resourceStatus,
+          onScopeSupport: vi.fn(),
+        },
+      );
+      return () => lease.close();
+    }, []);
+    return null;
+  }
+  const view = render(
+    <StreamRuntimeContext.Provider
+      value={{
+        wsStreamClient: client,
+        hostId: mockLocalHostEntry.hostId,
+        retain: null,
+      }}
+    >
+      <Resource />
+      <ChatRecordsStreamMount />
+    </StreamRuntimeContext.Provider>,
+  );
+  try {
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        sockets[i].fireOpen();
+        await vi.waitFor(() =>
+          expect(sockets[i].textSent.length).toBeGreaterThan(0),
+        );
+        const open = JSON.parse(sockets[i].textSent[0]) as Record<
+          string,
+          unknown
+        >;
+        expect(open.token).toBe(NO_HOST_TOKEN_PROBE);
+        sockets[i].fireText({
+          kind: "fatalError",
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "refused",
+            doorReason: "owner_sign_in",
+            retryable: false,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+      });
+    }
+    await waitFor(() => expect(sockets).toHaveLength(4));
+    await act(async () => {
+      sockets[2].fireOpen();
+      await vi.waitFor(() =>
+        expect(sockets[2].textSent.length).toBeGreaterThan(0),
+      );
+      const open = JSON.parse(sockets[2].textSent[0]) as Record<
+        string,
+        unknown
+      >;
+      expect(open.token).toBe("sign-in");
+      sockets[2].fireText({ kind: "openAck", manifest: open.manifest });
+    });
+    expect(resourceStatus).toHaveBeenCalledWith("open", null);
+    expect(client.getMethodSupport("host.chatRecords.subscribe")).toBe(
+      "supported",
+    );
+    await waitFor(() => expect(sockets).toHaveLength(5));
+    await act(async () => {
+      sockets[4].fireOpen();
+      await vi.waitFor(() =>
+        expect(sockets[4].textSent.length).toBeGreaterThan(0),
+      );
+      const open = JSON.parse(sockets[4].textSent[0]) as Record<
+        string,
+        unknown
+      >;
+      expect(open.token).toBe(NO_HOST_TOKEN_PROBE);
+      sockets[4].fireText({
+        kind: "fatalError",
+        details: {
+          code: "UNAUTHORIZED",
+          reason: "refused",
+          doorReason: "owner_sign_in",
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+    await waitFor(() => expect(sockets).toHaveLength(6));
+    await act(async () => {
+      sockets[5].fireOpen();
+      await vi.waitFor(() =>
+        expect(sockets[5].textSent.length).toBeGreaterThan(0),
+      );
+      const open = JSON.parse(sockets[5].textSent[0]) as Record<
+        string,
+        unknown
+      >;
+      expect(open.token).toBe("sign-in");
+      sockets[5].fireText({ kind: "openAck", manifest: open.manifest });
+    });
+    expect(sockets).toHaveLength(6);
+  } finally {
+    view.unmount();
+    client.close("test finished");
+  }
+});
