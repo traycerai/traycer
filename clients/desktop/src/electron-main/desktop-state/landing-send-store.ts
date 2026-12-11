@@ -554,9 +554,12 @@ export class LandingSendStore {
     | "prepareLandingDeadlineFailure"
     | "landingClaimSourceChanged"
   > | null = null;
+  private claimSourceReady = false;
 
   bindUndeliveredSends(store: UndeliveredSendsStore): void {
     this.undeliveredSends = store;
+    this.claimSourceReady = this.claimedHandoffsForRead() !== null;
+    store.landingClaimSourceChanged();
   }
 
   private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
@@ -3634,6 +3637,11 @@ export class LandingSendStore {
   }
 
   private emit(): void {
+    const claimSourceReady = this.claimedHandoffsForRead() !== null;
+    if (claimSourceReady !== this.claimSourceReady) {
+      this.claimSourceReady = claimSourceReady;
+      this.undeliveredSends?.landingClaimSourceChanged();
+    }
     for (const listener of [...this.changeListeners]) listener();
   }
 }

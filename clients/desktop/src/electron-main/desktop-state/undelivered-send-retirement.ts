@@ -216,3 +216,22 @@ export function failedLandingHandoff(
     updatedAt: now,
   });
 }
+
+export function sameLandingHandoffAttempt(
+  left: string,
+  right: string,
+): boolean {
+  const original = readSendEntry(left);
+  const current = readSendEntry(right);
+  return (
+    original !== null &&
+    current !== null &&
+    original.userId === current.userId &&
+    original.epicId === current.epicId &&
+    original.hostId === current.hostId &&
+    original.chatId === current.chatId &&
+    original.clientActionId === current.clientActionId &&
+    original.messageId === current.messageId &&
+    original.createdAt === current.createdAt
+  );
+}

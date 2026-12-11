@@ -47,6 +47,7 @@ import {
   markImportedInitialChatDeadline,
   normalizeLegacySendHeaders,
   orphanedSendKeys,
+  sameLandingHandoffAttempt,
   sendEntryOwnedBy,
 } from "./undelivered-send-retirement";
 
@@ -722,7 +723,7 @@ export class UndeliveredSendsStore {
       stored !== undefined &&
       (claim.deadlineFailed !== true ||
         stored === claim.value ||
-        stored === UNDELIVERED_SEND_TOMBSTONE)
+        !sameLandingHandoffAttempt(claim.value, stored))
     );
   }
 
@@ -765,7 +766,7 @@ export class UndeliveredSendsStore {
       if (
         (stored === undefined ||
           (claim.deadlineFailed === true &&
-            stored !== UNDELIVERED_SEND_TOMBSTONE)) &&
+            sameLandingHandoffAttempt(claim.value, stored))) &&
         !this.retiredEntry(key, claim.value)
       )
         merged.set(key, claim.value);

@@ -194,17 +194,7 @@ export function registerLandingSendsIpc(
       },
     );
   }
-  let claimSourceReady = store.claimedHandoffsForRead() !== null;
-  bridge.disposeFns.push(
-    store.onChange(() => {
-      fanOutView();
-      const ready = store.claimedHandoffsForRead() !== null;
-      if (ready !== claimSourceReady) {
-        claimSourceReady = ready;
-        undelivered?.landingClaimSourceChanged();
-      }
-    }),
-  );
+  bridge.disposeFns.push(store.onChange(fanOutView));
   let publishedRetirementRevision = store.retirementSnapshot().revision;
   bridge.disposeFns.push(
     store.onRetirementChange(() => {

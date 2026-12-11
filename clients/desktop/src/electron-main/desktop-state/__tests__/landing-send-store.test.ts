@@ -2169,6 +2169,7 @@ it("retires the stamp and fails the handoff together after a complete read", asy
   restartedUndelivered.bindLandingClaims(() =>
     unreadLanding.claimedHandoffsForRead(),
   );
+  unreadLanding.bindUndeliveredSends(restartedUndelivered);
   restartedUndelivered.load();
   try {
     expect(
@@ -2177,37 +2178,118 @@ it("retires the stamp and fails the handoff together after a complete read", asy
         { windowId: "window-b" },
       ).response.kind,
     ).toBe("unavailable");
-    unreadLanding.dispose();
     landingFs.denied = false;
-    const recoveredLanding = loadClaimStore(service, clock, logger, landingFs);
-    try {
-      expect(
-        recoveredLanding.claimedHandoffs().get(claim.handoff.key),
-      ).toMatchObject({
-        deadlineFailed: true,
-        value: expect.stringContaining('"status":"failed"'),
-      });
-      restartedUndelivered.bindLandingClaims(() =>
-        recoveredLanding.claimedHandoffsForRead(),
-      );
-      recoveredLanding.bindUndeliveredSends(restartedUndelivered);
-      restartedUndelivered.landingClaimSourceChanged();
-      clock.advance(24 * 60 * 60 * 1_000);
-      expect(
-        await readFile(join(directory, "undelivered-sends.json"), "utf8"),
-      ).toContain(UNDELIVERED_SEND_TOMBSTONE);
-      expect(
-        restartedUndelivered.call(
-          { kind: "get", key: claim.handoff.key },
-          { windowId: "window-b" },
-        ).response,
-      ).toMatchObject({ kind: "value", value: UNDELIVERED_SEND_TOMBSTONE });
-      expect(recoveredLanding.view()?.stamps[claim.draftId]).toBeUndefined();
-    } finally {
-      recoveredLanding.dispose();
-    }
+    unreadLanding.load();
+    expect(
+      unreadLanding.claimedHandoffs().get(claim.handoff.key),
+    ).toMatchObject({
+      deadlineFailed: true,
+      value: expect.stringContaining('"status":"failed"'),
+    });
+    clock.advance(24 * 60 * 60 * 1_000);
+    expect(
+      await readFile(join(directory, "undelivered-sends.json"), "utf8"),
+    ).toContain(UNDELIVERED_SEND_TOMBSTONE);
+    expect(
+      restartedUndelivered.call(
+        { kind: "get", key: claim.handoff.key },
+        { windowId: "window-b" },
+      ).response,
+    ).toMatchObject({ kind: "value", value: UNDELIVERED_SEND_TOMBSTONE });
+    expect(unreadLanding.view()?.stamps[claim.draftId]).toBeUndefined();
   } finally {
     unreadLanding.dispose();
     restartedUndelivered.dispose();
+  }
+});
+
+it("keeps a later chat at the same task's handoff key across old deadline expiry", async () => {
+  const clock = new FakeClock(1_000);
+  const logger = new LinesLogger();
+  service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  await service.load();
+  const landing = loadClaimStore(
+    service,
+    clock,
+    logger,
+    nodeUndeliveredSendsFs,
+  );
+  const undelivered = new UndeliveredSendsStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger: service,
+  });
+  undelivered.bindLandingClaims(() => landing.claimedHandoffsForRead());
+  landing.bindUndeliveredSends(undelivered);
+  undelivered.load();
+  const original = makeClaim("draft-first-chat", "epic-shared-key");
+  const caller = { windowId: "window-b" };
+  const read = () =>
+    undelivered.call({ kind: "get", key: original.handoff.key }, caller)
+      .response;
+  try {
+    expect(
+      landing.claim(
+        original,
+        "window-a",
+        copiesForClaim(original),
+        (key, value, revision) =>
+          undelivered.admitLandingClaim(key, value, revision),
+      ).kind,
+    ).toBe("claimed");
+    expect(
+      landing.call(
+        {
+          kind: "settle",
+          draftId: original.draftId,
+          epicId: original.stamp.epicId,
+          sentAt: original.stamp.sentAt,
+          outcome: "deadline-absent",
+        },
+        "window-a",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("settled");
+    const failed = read();
+    expect(failed).toMatchObject({
+      kind: "value",
+      value: expect.stringContaining('"status":"failed"'),
+    });
+    if (failed.kind !== "value") throw new Error("deadline handoff is unread");
+    const replacement = original.handoff.value
+      .replace("chat-epic-shared-key", "later-chat")
+      .replace("action-epic-shared-key", "later-action")
+      .replace("message-epic-shared-key", "later-message");
+    expect(
+      undelivered.call(
+        {
+          kind: "write",
+          clearRevision: failed.revision,
+          writes: [
+            {
+              kind: "put",
+              key: original.handoff.key,
+              value: replacement,
+              expected: failed.value,
+            },
+          ],
+        },
+        caller,
+      ).response,
+    ).toMatchObject({ kind: "written", outcomes: ["written"] });
+    expect(read()).toMatchObject({ kind: "value", value: replacement });
+    clock.advance(24 * 60 * 60 * 1_000);
+    expect(read()).toMatchObject({ kind: "value", value: replacement });
+  } finally {
+    landing.dispose();
+    undelivered.dispose();
   }
 });
