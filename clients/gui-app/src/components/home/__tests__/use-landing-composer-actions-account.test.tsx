@@ -901,17 +901,22 @@ describe("home Send across an account change", () => {
     expect(held.syncKinds).not.toContain("list");
   });
 
-  it("does not create when Clear lands after a durable claim but before its ACK", async () => {
+  it("checks main when Clear lands before the ACK and its notice is held", async () => {
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
     });
     host.signIn("user-a");
     const preload = await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
     const held = holdDurableLandingClaimAck(preload.landingSends);
-    const { send, settled } = mountLanding(host);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
 
     send(editorHandleForPrompt(PROMPT));
+    await ownerRead.started;
     const request = await held.claimed;
+    ownerRead.resolve();
+    await waitFor(() => expect(host.queryClient.isFetching()).toBe(0));
     expect(host.sent()).toEqual([]);
     expect(desktopSends?.store.claimedHandoffs().has(request.handoff.key)).toBe(
       true,
@@ -919,14 +924,18 @@ describe("home Send across an account change", () => {
 
     if (desktopSends === null)
       throw new Error("desktop landing sends main is not installed");
+    desktopSends.hold("account-switch");
     await desktopSends.service.clear({ requestId: "clear-before-claim-ack" });
     expect(desktopSends.store.claimedHandoffs().has(request.handoff.key)).toBe(
       false,
     );
-    held.acknowledge();
-    await waitFor(() => expect(settled).toHaveBeenCalledWith(false));
+    await act(async () => {
+      held.acknowledge();
+      await completion;
+    });
 
     expect(host.sent()).toEqual([]);
+    expect(held.syncKinds).toContain("check-claim");
     expect(held.syncKinds).not.toContain("stamp");
     expect(held.syncKinds).not.toContain("list");
   });

@@ -2,7 +2,7 @@ import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   LandingSendClaim,
   LandingSendsRequest,
@@ -1942,9 +1942,7 @@ it("promotes a claimed handoff on its next ordinary write and then retires the c
     nodeUndeliveredSendsFs,
   );
   undelivered.bindLandingClaims(() => landing.claimedHandoffs());
-  landing.bindPromotedHandoffs((key) =>
-    undelivered.hasPromotedLandingClaim(key),
-  );
+  landing.bindUndeliveredSends(undelivered);
   const claim = makeClaim("draft-claim", "epic-claim");
   try {
     expect(
@@ -2019,7 +2017,7 @@ it("promotes a claimed handoff on its next ordinary write and then retires the c
   }
 });
 
-it("keeps a deadline claim until CAS and cannot revive its expired promotion after an unread restart", async () => {
+it("keeps the stamp through a failed deadline CAS and cannot revive an expired handoff after restart", async () => {
   const clock = new FakeClock(1_000);
   const logger = new LinesLogger();
   const options = {
@@ -2031,26 +2029,28 @@ it("keeps a deadline claim until CAS and cannot revive its expired promotion aft
   };
   service = new DesktopStateService(options);
   await service.load();
+  const ordinaryFs = new DeniedReadFs();
+  const claimFs = new DeniedReadFs();
   const undelivered = new UndeliveredSendsStore({
     directory,
-    fs: nodeUndeliveredSendsFs,
+    fs: ordinaryFs,
     clock,
     logger,
     ledger: service,
   });
   undelivered.load();
-  const landing = loadClaimStore(
-    service,
-    clock,
-    logger,
-    nodeUndeliveredSendsFs,
-  );
+  const landing = loadClaimStore(service, clock, logger, claimFs);
   undelivered.bindLandingClaims(() => landing.claimedHandoffs());
-  landing.bindPromotedHandoffs((key) =>
-    undelivered.hasPromotedLandingClaim(key),
-  );
+  landing.bindUndeliveredSends(undelivered);
   const claim = makeClaim("draft-deadline", "epic-deadline");
-  const failedValue = claimHandoffValue(claim.stamp, "failed", clock.now());
+  const settlement = {
+    kind: "settle",
+    draftId: claim.draftId,
+    epicId: claim.stamp.epicId,
+    sentAt: claim.stamp.sentAt,
+    outcome: "deadline-given-up",
+  } as const;
+  const settle = () => landing.call(settlement, "window-a", NO_COPIES).response;
   try {
     expect(
       landing.claim(
@@ -2061,41 +2061,18 @@ it("keeps a deadline claim until CAS and cannot revive its expired promotion aft
           undelivered.admitLandingClaim(key, value, revision),
       ),
     ).toMatchObject({ kind: "claimed" });
-    expect(
-      landing.call(
-        {
-          kind: "settle",
-          draftId: claim.draftId,
-          epicId: claim.stamp.epicId,
-          sentAt: claim.stamp.sentAt,
-          outcome: "deadline-given-up",
-        },
-        "window-a",
-        NO_COPIES,
-      ).response.kind,
-    ).toBe("settled");
-    expect(landing.claimedHandoffs().get(claim.handoff.key)).toEqual({
-      accountId: claim.stamp.accountId,
-      value: claim.handoff.value,
-    });
+    ordinaryFs.deniedWrites = true;
+    expect(settle()).toMatchObject({ kind: "unavailable" });
+    expect(landing.view()?.stamps[claim.draftId]).toEqual(claim.stamp);
+    expect(undelivered.hasPromotedLandingClaim(claim.handoff.key)).toBe(false);
 
-    expect(
-      undelivered.call(
-        {
-          kind: "write",
-          clearRevision: 0,
-          writes: [
-            {
-              kind: "put",
-              key: claim.handoff.key,
-              value: failedValue,
-              expected: claim.handoff.value,
-            },
-          ],
-        },
-        { windowId: "window-a" },
-      ).response,
-    ).toMatchObject({ kind: "written" });
+    const changes = vi.fn();
+    undelivered.onChange(changes);
+    ordinaryFs.deniedWrites = false;
+    claimFs.deniedWrites = true;
+    expect(settle()).toMatchObject({ kind: "unavailable" });
+    expect(landing.view()?.stamps[claim.draftId]).toEqual(claim.stamp);
+    expect(changes).toHaveBeenCalledWith([claim.handoff.key]);
     expect(undelivered.hasPromotedLandingClaim(claim.handoff.key)).toBe(true);
     expect(landing.claimedHandoffs().get(claim.handoff.key)?.value).toBe(
       claim.handoff.value,
@@ -2145,12 +2122,17 @@ it("keeps a deadline claim until CAS and cannot revive its expired promotion aft
       restartedUndelivered.bindLandingClaims(() =>
         recoveredLanding.claimedHandoffsForRead(),
       );
+      recoveredLanding.bindUndeliveredSends(restartedUndelivered);
       expect(
         restartedUndelivered.call(
           { kind: "get", key: claim.handoff.key },
           { windowId: "window-b" },
         ).response,
       ).toMatchObject({ kind: "value", value: UNDELIVERED_SEND_TOMBSTONE });
+      expect(
+        recoveredLanding.call(settlement, "window-b", NO_COPIES).response.kind,
+      ).toBe("settled");
+      expect(recoveredLanding.view()?.stamps[claim.draftId]).toBeUndefined();
     } finally {
       recoveredLanding.dispose();
     }

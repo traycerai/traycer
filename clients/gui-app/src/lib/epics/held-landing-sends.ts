@@ -25,6 +25,7 @@ import { v5 as uuidv5 } from "uuid";
 import {
   desktopDraftDeliverySchema,
   HELD_LANDING_SEND_DEADLINE_MS,
+  LANDING_SEND_CREATE_FAILED,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
@@ -121,8 +122,6 @@ export interface HeldLandingSendsDeps {
 }
 
 export type LandingSendOutcome = "landed" | "given-up";
-
-const CREATE_FAILED = "Couldn't create the task.";
 
 /** This window's creates in flight, each cancelled at its send's deadline. */
 const deadlines = new Map<string, AbortController>();
@@ -1034,14 +1033,15 @@ function applySettled(
     return;
   }
   try {
-    useInitialChatHandoffStore.getState().markFailed(
-      {
-        hostId: stamp.hostId,
-        userId: stamp.accountId,
-        epicId: stamp.epicId,
-      },
-      CREATE_FAILED,
-    );
+    const state = useInitialChatHandoffStore.getState();
+    const scope = {
+      hostId: stamp.hostId,
+      userId: stamp.accountId,
+      epicId: stamp.epicId,
+    };
+    const handoff = selectInitialChatHandoff(state, scope);
+    if (handoff?.status !== "failed")
+      state.markFailed(scope, LANDING_SEND_CREATE_FAILED);
   } catch {
     // The handoff is the sending account's; another account has none here.
   }

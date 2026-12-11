@@ -72,6 +72,7 @@ import {
 import type {
   UndeliveredSendsClearFence,
   UndeliveredSendsFs,
+  UndeliveredSendsStore,
 } from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
@@ -547,10 +548,13 @@ export class LandingSendStore {
    * The subsequent handoff write has its own durable answer. Its normal
    * ledger now wins the key and this copy can leave with our next write.
    */
-  private handoffsPromoted: (key: string) => boolean = () => false;
+  private undeliveredSends: Pick<
+    UndeliveredSendsStore,
+    "hasPromotedLandingClaim" | "failLandingHandoffAtDeadline"
+  > | null = null;
 
-  bindPromotedHandoffs(isPromoted: (key: string) => boolean): void {
-    this.handoffsPromoted = isPromoted;
+  bindUndeliveredSends(store: UndeliveredSendsStore): void {
+    this.undeliveredSends = store;
   }
 
   private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
@@ -1282,8 +1286,8 @@ export class LandingSendStore {
           held.fingerprint === stamp.fingerprint &&
           state.claimedHandoffs.has(landingHandoffKey(stamp));
         return unchanged({
-          kind: authorized ? "stamped" : "changed",
-          view: this.viewOf(state),
+          kind: "claim-checked",
+          dispatchable: authorized,
         });
       }
       case "settle":
@@ -3047,15 +3051,23 @@ export class LandingSendStore {
       );
     if (this.pendingRetirements.has(request.draftId))
       return unchanged({ kind: "unavailable", reason: "retirement not saved" });
+    const handoffKey = landingHandoffKey(stamp);
+    if (
+      request.outcome !== "given-up" &&
+      !state.clearedStampIds.has(request.draftId) &&
+      this.undeliveredSends?.failLandingHandoffAtDeadline(
+        handoffKey,
+        stamp,
+        windowId,
+      ) === false
+    )
+      return unchanged({ kind: "unavailable", reason: "handoff not saved" });
     const stamps = new Map(state.stamps);
     stamps.delete(request.draftId);
     const clearedStampIds = new Set(state.clearedStampIds);
     const cleared = clearedStampIds.delete(request.draftId);
     const claimedHandoffs = new Map(state.claimedHandoffs);
-    // The deadline driver still has to CAS the pending handoff to failed.
-    // An explicit give-up with no later writer may discard its seed here.
-    if (request.outcome === "given-up")
-      claimedHandoffs.delete(landingHandoffKey(stamp));
+    if (request.outcome === "given-up") claimedHandoffs.delete(handoffKey);
     if (
       !this.commit(
         { ...state, stamps, clearedStampIds, claimedHandoffs },
@@ -3427,7 +3439,7 @@ export class LandingSendStore {
   ): boolean {
     const claimedHandoffs = new Map(
       [...proposed.claimedHandoffs].filter(
-        ([key]) => !this.handoffsPromoted(key),
+        ([key]) => this.undeliveredSends?.hasPromotedLandingClaim(key) !== true,
       ),
     );
     if (claimedHandoffs.size !== proposed.claimedHandoffs.size)

@@ -845,15 +845,13 @@ export function claimLandingSend(
   );
 }
 
-/** An owner lookup can outlive a Clear whose notice has not reached us. */
+/** The claim reply may arrive after main accepts a Clear. */
 export function landingClaimStillDispatchable(
   draftId: string,
   stamp: LandingSendStamp,
 ): boolean {
-  return (
-    requireBridge().call({ kind: "check-claim", draftId, stamp }).kind ===
-    "stamped"
-  );
+  const answer = requireBridge().call({ kind: "check-claim", draftId, stamp });
+  return answer.kind === "claim-checked" && answer.dispatchable;
 }
 
 export type LandingSendSettleResult = "settled" | "stale" | "unavailable";

@@ -13,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyUndeliveredSendWrites,
   NO_WRITER_JUDGE,
@@ -42,6 +43,7 @@ import {
   accountSendKeys,
   addSurvivingSendParents,
   failedHandoffExpiresAt,
+  failedLandingHandoff,
   markImportedInitialChatDeadline,
   normalizeLegacySendHeaders,
   orphanedSendKeys,
@@ -709,6 +711,43 @@ export class UndeliveredSendsStore {
       this.state.kind === "ready" &&
       this.state.entries.has(key) &&
       !this.unprovenLandingClaims.has(key)
+    );
+  }
+
+  /** Save the deadline decision before main retires the Send's stamp. */
+  failLandingHandoffAtDeadline(
+    key: string,
+    stamp: LandingSendStamp,
+    windowId: string | null,
+  ): boolean {
+    const caller = { windowId };
+    const { response: read } = this.call({ kind: "get", key }, caller);
+    if (read.kind !== "value") return false;
+    if (read.value === null) return true;
+    const failed = failedLandingHandoff(
+      read.value,
+      stamp,
+      this.options.clock.now(),
+    );
+    if (failed === null) return true;
+    if (failed === read.value) {
+      // A prior attempt may have renamed the record without proving the sync.
+      if (!this.syncFolder()) return false;
+      this.unprovenLandingClaims.delete(key);
+      return true;
+    }
+    const answer = this.call(
+      {
+        kind: "write",
+        clearRevision: read.revision,
+        writes: [{ kind: "put", key, value: failed, expected: read.value }],
+      },
+      caller,
+    );
+    if (answer.changedKeys.length > 0) this.emit(answer.changedKeys);
+    return (
+      answer.response.kind === "written" &&
+      answer.response.outcomes[0] === "written"
     );
   }
 

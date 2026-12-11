@@ -829,9 +829,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   undeliveredSends.bindLandingClaims(() =>
     landingSends.claimedHandoffsForRead(),
   );
-  landingSends.bindPromotedHandoffs((key) =>
-    undeliveredSends.hasPromotedLandingClaim(key),
-  );
+  landingSends.bindUndeliveredSends(undeliveredSends);
   let livePerWindowState: PerWindowState | null = null;
   const stopSharedAccountRetirement = bindDesktopAccountRetirement(
     desktopStateService,

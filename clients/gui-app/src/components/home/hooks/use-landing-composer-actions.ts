@@ -161,7 +161,6 @@ import {
   landingClaimStillDispatchable,
   readLandingSendStamps,
   selectLandingSendStamp,
-  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
@@ -935,54 +934,52 @@ export function useLandingComposerActions(
             // The deadline driver still owns the stamped Send.
           }
         };
-        const canStartOwnedCreate = (ownerYielded: boolean): boolean => {
+        const canStartOwnedCreate = (): boolean => {
           if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
           const stamp = landingSend.stamp;
-          const view = currentLandingStampView(
-            attempt.draftId,
-            stamp,
-            combined,
-            ownerYielded,
-          );
-          if (view === false) {
+          if (
+            combined &&
+            (stamp === null ||
+              !landingClaimStillDispatchable(attempt.draftId, stamp))
+          ) {
             stopBeforeDispatch();
             return false;
           }
-          const currentStamp = selectLandingSendStamp(
-            { view },
-            attempt.draftId,
-          );
+          const view =
+            !combined && stamp !== null ? readLandingSendStamps() : null;
           if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
-          if (stamp !== null && stampViewIsUnreadable(view, attempt.draftId)) {
-            stopForUnreadableStamp();
-            return false;
+          if (!combined && stamp !== null) {
+            if (stampViewIsUnreadable(view, attempt.draftId)) {
+              stopForUnreadableStamp();
+              return false;
+            }
+            const current = selectLandingSendStamp({ view }, attempt.draftId);
+            if (
+              current?.epicId !== stamp.epicId ||
+              current.sentAt !== stamp.sentAt
+            ) {
+              stopBeforeDispatch();
+              return false;
+            }
           }
           if (
             writePressEnded(input.press) ||
-            !runtime.canStartCreate(attempt) ||
-            (stamp !== null &&
-              (currentStamp?.epicId !== stamp.epicId ||
-                currentStamp.sentAt !== stamp.sentAt))
+            !runtime.canStartCreate(attempt)
           ) {
-            if (!landingSend.pastDeadline())
-              void landingSend.settle("given-up");
-            draftRuntimeRegistry.complete(attempt);
+            stopBeforeDispatch();
             return false;
           }
           return true;
         };
-        const dispatchWithOwner = (
-          owner: LandingOwnerTeam | null,
-          ownerYielded: boolean,
-        ): void => {
+        const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
           try {
-            if (!canStartOwnedCreate(ownerYielded)) return;
+            if (!canStartOwnedCreate()) return;
 
             // A message this device did not save is not sent; the draft stays, and
             // nothing is remembered for an epic that is never created.
@@ -1440,12 +1437,9 @@ export function useLandingComposerActions(
         }
         ownerContinuationOwnsLaunch = true;
         if (owner instanceof Promise) {
-          void owner.then(
-            (resolved) => dispatchWithOwner(resolved, true),
-            stopBeforeDispatch,
-          );
+          void owner.then(dispatchWithOwner, stopBeforeDispatch);
         } else {
-          dispatchWithOwner(owner, false);
+          dispatchWithOwner(owner);
         }
       } finally {
         if (!ownerContinuationOwnsLaunch) launchIds.close();
@@ -2482,24 +2476,6 @@ function stampViewIsUnreadable(
       !Object.hasOwn(view.stamps, draftId) &&
       !Object.hasOwn(view.clearedStamps, draftId))
   );
-}
-
-/**
- * This Send, stamped in main when it carries a first message on the
- * desktop. `null`: main did not stamp it and nothing is sent. One another
- * window stamped first already shows as sending; any other refusal is said.
- */
-function currentLandingStampView(
-  draftId: string,
-  stamp: LandingSend["stamp"],
-  combined: boolean,
-  ownerYielded: boolean,
-): LandingSendsView | null | false {
-  if (stamp === null) return null;
-  if (!combined) return readLandingSendStamps();
-  if (ownerYielded && !landingClaimStillDispatchable(draftId, stamp))
-    return false;
-  return useLandingSendStamps.getState().view;
 }
 
 type ComposerLandingSend = {

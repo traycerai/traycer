@@ -140,6 +140,7 @@ export type ChatDraftSendScope = Pick<
 
 /** Time allowed for an outstanding create or an edit from an earlier process. */
 export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+export const LANDING_SEND_CREATE_FAILED = "Couldn't create the task.";
 
 export interface ChatDraftTakeProjection {
   readonly scope: ChatDraftSendScope;
@@ -415,6 +416,7 @@ export type LandingSendClaimResponse =
 
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
+  | { readonly kind: "claim-checked"; readonly dispatchable: boolean }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];
