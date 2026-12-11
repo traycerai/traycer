@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import {
+  connectorInstallListResponseSchema,
+  connectorInstallSummarySchema,
+} from "@traycer/protocol/environment/connector-installs";
+
+const install = {
+  id: "github:installation:opaque-7f4c",
+  environmentId: "environment-1",
+  provider: "github",
+  vendorAccountId: "vendor-account-1",
+  vendorAccountLabel: "Example workspace",
+  botAddress: "canonical-bot-address",
+  status: "connected",
+  statusReason: null,
+} as const;
+
+describe("credential-free connector install list", () => {
+  it("accepts opaque install ids and each public status with nullable bot address", () => {
+    expect(connectorInstallSummarySchema.parse(install)).toEqual(install);
+    expect(
+      connectorInstallSummarySchema.parse({ ...install, botAddress: null })
+        .botAddress,
+    ).toBeNull();
+    for (const status of [
+      "connected",
+      "awaiting_approval",
+      "disconnected",
+    ] as const) {
+      expect(
+        connectorInstallSummarySchema.parse({ ...install, status }).status,
+      ).toBe(status);
+    }
+    expect(
+      connectorInstallSummarySchema.safeParse({ ...install, status: "error" })
+        .success,
+    ).toBe(false);
+    expect(
+      connectorInstallSummarySchema.safeParse({ ...install, botAddress: "" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("parses the installs list shape and rejects credential-bearing or extra fields", () => {
+    expect(
+      connectorInstallListResponseSchema.parse({ installs: [install] }),
+    ).toEqual({ installs: [install] });
+    expect(
+      connectorInstallListResponseSchema.safeParse({ installs: [] }).success,
+    ).toBe(true);
+    expect(
+      connectorInstallListResponseSchema.safeParse({ install }).success,
+    ).toBe(false);
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        installs: [{ ...install, credentials: {} }],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        installs: [install],
+        credentials: {},
+      }).success,
+    ).toBe(false);
+  });
+});
