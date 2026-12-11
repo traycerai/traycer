@@ -17,9 +17,14 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
+import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { deleteDatabaseWhenClosed } from "@/lib/composer/__tests__/fake-idb";
+import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import type { ComponentProps, ReactElement } from "react";
+import type { DesktopAppUpdatesBridge } from "@/lib/windows/types";
 import {
   afterEach,
   beforeEach,
@@ -2961,6 +2966,67 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         } finally {
           prompt.unmount();
           m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("lists an outstanding image Finish for update Restart, then installs after it settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const installUpdate = vi.fn<DesktopAppUpdatesBridge["installUpdate"]>();
+        const bridge: DesktopAppUpdatesBridge = {
+          installUpdate,
+          getSnapshot: vi.fn(),
+          checkForUpdates: vi.fn(),
+          setAllowPrerelease: vi.fn(),
+          downloadUpdate: vi.fn(),
+          resolveCompatRecovery: vi.fn(),
+          onChange: vi.fn(),
+        };
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalled(),
+          );
+          await waitFor(() =>
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0),
+          );
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+
+          await requestAppUpdateInstall(bridge);
+          expect(useDesktopDialogStore.getState().activeDialog).toBe(
+            "update-unsynced-confirm",
+          );
+          expect(
+            useDesktopDialogStore
+              .getState()
+              .updateUnsyncedEpics.map((row) => row.epicId),
+          ).toEqual([EPIC_ID]);
+          expect(installUpdate).not.toHaveBeenCalled();
+
+          act(() => finish.resolve({ committed: true }));
+          await waitFor(() =>
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]),
+          );
+          useDesktopDialogStore.getState().close();
+          await requestAppUpdateInstall(bridge);
+          await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+          expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+        } finally {
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
           vi.unstubAllGlobals();
         }
       });

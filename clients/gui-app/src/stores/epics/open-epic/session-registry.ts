@@ -421,8 +421,9 @@ interface EpicRegistrySession {
   pendingPark: boolean;
 }
 
-function liveUnsyncedWork(state: OpenEpicState | undefined) {
-  if (!state) return { dirty: false, queueSize: 0 };
+function liveUnsyncedWork(handle: OpenEpicStoreHandle | null) {
+  if (!handle) return { dirty: false, queueSize: 0 };
+  const state = handle.store.getState();
   const pending = state.writeCommands.filter(
     (command) => command.state === "pending",
   ).length;
@@ -687,17 +688,9 @@ export interface UnsyncedEditsEntry {
   readonly queueSize: number;
   readonly isDirty: boolean;
   /**
-   * True when some part of this row's work can NEVER sync: a buffer retained
-   * across a host re-point had `detachTransport()` called on it, so it is a
-   * live `Y.Doc` with no socket and no local persistence, and its store is
-   * frozen at retention time. A dirty LIVE session is not unsyncable - it
-   * still holds a transport and drains when its host returns.
-   *
-   * Also true while a body held across a host change is unreadable: its seed,
-   * its outgoing body or its edits hold content this app version's contract
-   * does not declare, so no attempt from this window places them. That lasts
-   * until a seed without the content arrives, which only the computer can
-   * send.
+   * Restarting now can lose work. A detached retained buffer has no transport
+   * to drain through. An unreadable body needs a compatible seed. An owed
+   * paste holds the picture bytes in memory until the host commits them.
    *
    * ON THE WIRE DELIBERATELY, and this is the moment the note that used to sit
    * on `UnsyncedRow` reserved for it: "if a main-side consumer ever genuinely
@@ -3372,12 +3365,13 @@ export class OpenEpicSessionRegistry {
     ]);
     return Array.from(epics).flatMap((epicId) => {
       const live = this.peek(epicId);
-      const work = liveUnsyncedWork(live?.store.getState());
+      const work = liveUnsyncedWork(live);
       const retained = this.retained.get(epicId) ?? [];
       const handles = retained.map((buffer) => buffer.handle);
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
-      if (!(forExit && this.owedWrites.has(epicId))) {
+      const owesWrite = forExit && this.owedWrites.has(epicId);
+      if (!owesWrite) {
         if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
           return [];
         if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
@@ -3402,7 +3396,10 @@ export class OpenEpicSessionRegistry {
               : [rendererWorkIdentity, this.bodyCutRevisions.get(epicId) ?? 0],
           ),
           unsyncable:
-            !live || retained.length > 0 || this.holdsUnreadableBody(epicId),
+            owesWrite ||
+            !live ||
+            retained.length > 0 ||
+            this.holdsUnreadableBody(epicId),
         },
       ];
     });
@@ -3505,26 +3502,7 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * The rows holding work that can NEVER reach a server, newest walk each call.
-   *
-   * A DURABILITY question, not a presentation one - which is why it exists
-   * beside a projection that deliberately merges live and retained into one
-   * row. That merge is right for the unsynced sheet: the row is an offer to
-   * discard, and "live session vs retained buffer" means nothing to the reader.
-   * This asks something the reader never has to: can this work still be saved
-   * at all, and may we therefore destroy it without asking?
-   *
-   * It answers off the RETENTION, and off a held body this app version cannot
-   * read (see `UnsyncedEditsEntry.unsyncable`). A dirty live session on a dead host
-   * still holds a transport and resumes when the host returns; a retained
-   * buffer had `detachTransport()` called on it and there is no local
-   * persistence anywhere for an epic `Y.Doc`, so the transport was its only
-   * route. An epic can hold both at once, and callers must not read this as
-   * "and nothing else is dirty" - the live half draining does not save the
-   * retained half.
-   *
-   * Returns wire-shaped entries so a caller can name the affected epics
-   * without `unsyncable` escaping onto a type that crosses IPC.
+   * Tasks whose work needs confirmation before restarting to install an update.
    */
   unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
     return this.collectUnsyncedRows(true)
