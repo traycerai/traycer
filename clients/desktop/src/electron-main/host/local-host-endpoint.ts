@@ -2,14 +2,13 @@ import { createConnection, type Socket } from "node:net";
 import { connect as createTlsConnection } from "node:tls";
 
 /**
- * Whether a URL's hostname names this computer's loopback interface:
- * `localhost`, any IPv4 address in 127.0.0.0/8, or `::1` (a URL keeps it
- * bracketed).
+ * Whether a URL's hostname is a literal address on this computer's loopback
+ * interface: any IPv4 address in 127.0.0.0/8, or `[::1]` (as `URL.hostname`
+ * gives it). A name such as `localhost` is refused: a resolver decides where a
+ * name goes, and the guard must not depend on one.
  */
-export function isLoopbackHostname(hostname: string): boolean {
-  if (hostname === "localhost" || hostname === "[::1]" || hostname === "::1") {
-    return true;
-  }
+function isLoopbackHostname(hostname: string): boolean {
+  if (hostname === "[::1]") return true;
   const octets = hostname.split(".");
   return (
     octets.length === 4 &&
@@ -34,7 +33,7 @@ const UPGRADE_KEY = "dGhlIHNhbXBsZSBub25jZQ==";
 /**
  * Asks the local host's published endpoint one question over one connection,
  * and only on this computer's own address: a URL that is not `ws:`/`wss:` on a
- * loopback host answers `false` before any connection is made.
+ * literal loopback address answers `false` before any connection is made.
  *
  * The endpoint is the one the pid record names, and that record is what
  * authenticates it; it is not certified by a public CA. A `wss` endpoint is
@@ -116,6 +115,10 @@ export function probeLocalHostEndpoint(
     });
     socket.once("timeout", () => settle(false));
     socket.once("error", () => settle(false));
+    // A peer that closes without a complete answer is no answer. A clean
+    // close also clears the socket timeout, so without this the promise
+    // would never settle.
+    socket.once("close", () => settle(false));
   });
 }
 
