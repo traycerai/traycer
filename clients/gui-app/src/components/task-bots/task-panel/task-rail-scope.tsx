@@ -1,9 +1,12 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
-  leftPanelForTaskPanelView,
+  isLeftPanelSwitchedOff,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import {
+  railPanelForTaskPanelView,
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
@@ -78,7 +81,8 @@ function TaskRailBotsScope(props: {
 
 /**
  * Opens the column on the panel a hover card asked for before this task's tab
- * existed, with the Threads filter it needs.
+ * existed (the first of its view's panels the person has not switched off),
+ * with the Threads filter it needs.
  */
 function useApplyPendingPanel(epicId: string, tabId: string): void {
   const pending = useTaskPanelStore((state) =>
@@ -93,11 +97,14 @@ function useApplyPendingPanel(epicId: string, tabId: string): void {
     if (request.threadFilter !== null) {
       useTaskPanelStore.getState().setThreadFilter(tabId, request.threadFilter);
     }
-    useLeftPanelStore
-      .getState()
-      .setActivePanelIdAndExpand(
-        tabId,
-        leftPanelForTaskPanelView(request.view),
-      );
+    const panelId = railPanelForTaskPanelView(
+      request.view,
+      isLeftPanelSwitchedOff,
+    );
+    if (panelId === null) {
+      useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+      return;
+    }
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
   }, [epicId, pending, tabId]);
 }

@@ -57,6 +57,7 @@ import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
 import {
@@ -70,6 +71,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import {
+  railPanelForTaskPanelView,
   TASK_PANEL_TABS,
   useTaskPanelStore,
   useTaskPanelView,
@@ -670,10 +672,18 @@ function ShowArchivedBotsItem(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const overrides = usePanelVisibilityOverrides();
+  // On desktop the archived bots show in Bots, or in Agents' tree, which
+  // shares the archive view, while Bots is switched off.
+  const railPanel = railPanelForTaskPanelView(
+    "bots",
+    (panelId) => overrides[panelId] === false,
+  );
   const showing =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const archivedCount = useArchivedTaskBots().length;
   if (!showing && archivedCount === 0) return null;
+  if (!inDrawer && railPanel === null) return null;
   return (
     <DropdownMenuCheckboxItem
       checked={showing}
@@ -687,10 +697,11 @@ function ShowArchivedBotsItem(props: {
               : CHAT_ARCHIVE_VISIBILITY.Unarchived,
           );
         if (!checked) return;
-        // The drawer shows its Bots view; the desktop column its Bots panel.
         if (inDrawer) useTaskPanelStore.getState().showView(tabId, "bots");
-        else
-          useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "bots");
+        else if (railPanel !== null)
+          useLeftPanelStore
+            .getState()
+            .setActivePanelIdAndExpand(tabId, railPanel);
       }}
     >
       Show archived bots

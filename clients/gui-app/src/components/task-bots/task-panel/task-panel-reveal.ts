@@ -17,6 +17,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import {
+  railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
@@ -80,9 +81,9 @@ export function revealChatInTaskPanel(
 }
 
 function railPanelForChatList(list: TaskPanelChatList): LeftPanelId {
-  const own: LeftPanelId | null =
-    list === "bots" ? "bots" : list === "threads" ? "threads" : null;
-  return own === null || isLeftPanelSwitchedOff(own) ? "chats" : own;
+  const view: TaskPanelView =
+    list === "bots" || list === "threads" ? list : "agents";
+  return railPanelForTaskPanelView(view, isLeftPanelSwitchedOff) ?? "chats";
 }
 
 /**
