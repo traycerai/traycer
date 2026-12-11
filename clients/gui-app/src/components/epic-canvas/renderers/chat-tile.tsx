@@ -950,6 +950,7 @@ function useChatTileTranscript(
  */
 function ChatTileForChat(props: ChatTileProps) {
   const tabHostId = useTabHostId();
+  const epicHostId = useMaybeOpenEpicHandle()?.hostId ?? null;
   const chatId = props.node.id;
   const pendingMove = useEpicChatPendingMove(chatId);
   // Set aside: its data could not be converted, so it mounts none of the live
@@ -962,7 +963,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <RestoredChatComposerTerminal {...props} />
+        <RestoredChatComposerTerminal {...props} sourceHostId={epicHostId} />
         <ChatTileSetAside
           chatId={props.node.id}
           testId={`chat-tile-set-aside-${props.node.id}`}
@@ -977,7 +978,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <RestoredChatComposerTerminal {...props} />
+        <RestoredChatComposerTerminal {...props} sourceHostId={epicHostId} />
         <ChatTilePendingMove
           testId={`chat-tile-pending-move-${props.node.id}`}
         />
@@ -987,8 +988,12 @@ function ChatTileForChat(props: ChatTileProps) {
   return <LiveChatTile {...props} />;
 }
 
-function RestoredChatComposerTerminal(props: ChatTileProps): ReactNode {
+function RestoredChatComposerTerminal(
+  props: ChatTileProps & { readonly sourceHostId: string | null },
+): ReactNode {
   const epicId = useOpenEpicId();
+  const owner = use(RestoredComposerContext);
+  if (owner?.binding.hostId !== props.sourceHostId) return null;
   return (
     <RestoredChatComposerSnapshot
       verdict="refused"
@@ -1314,7 +1319,7 @@ function LiveChatTile(props: ChatTileProps) {
     } as const;
     return (
       <>
-        <RestoredChatComposerTerminal {...props} />
+        <RestoredChatComposerTerminal {...props} sourceHostId={servingHostId} />
         <PublishedChatNotice
           state={{ kind: "refused", read: { chat: null, outcome } }}
           ownerLabel={hostLabel ?? ""}
@@ -2796,7 +2801,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     }),
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
-  useRecordLocalDraftOwner(startupTile, hostId, view.handle, props.isActive);
   const { composerRuntime, restoredVerdict, hasRestoredDock } =
     useRestoredComposerForTile({
       tile: startupTile,
@@ -2946,6 +2950,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     <ChatLowerDock
                       tile={startupTile}
                       onElement={setLowerSurfacesElement}
+                      useRestoredDock={hasRestoredDock}
                     >
                       <div className="pointer-events-none">
                         <SurfaceActivityProvider active={view.surfaceFocused}>
@@ -3074,21 +3079,31 @@ function useRestoredComposerForTile(input: {
     readonly fatalClose: FatalErrorDetails | null;
     readonly lower: {
       readonly runtime: ChatLowerRuntimeState;
-      readonly access: { readonly isCopy: boolean };
+      readonly access: {
+        readonly isCopy: boolean;
+        readonly messageInput: boolean;
+      };
       readonly readOnlyReason: ChatReadOnlyReason | null;
     };
   };
 }) {
   const { tile, hostId, active, view } = input;
+  useRecordLocalDraftOwner(tile, hostId, view.handle, {
+    active,
+    isCopy: view.lower.access.isCopy,
+    messageInput: view.lower.access.messageInput,
+  });
   const restoredOwner = use(RestoredComposerContext);
   const restoredDraft =
-    restoredOwner?.refused === false ? restoredOwner.binding : null;
+    restoredOwner?.pending === true ? restoredOwner.binding : null;
+  const servingHostId = view.handle.servingHostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
         draft: restoredDraft,
         tile,
         hostId,
+        servingHostId,
         active,
         runtime: view.lower.runtime,
         fatalClose: view.fatalClose,
@@ -3098,6 +3113,7 @@ function useRestoredComposerForTile(input: {
       restoredDraft,
       tile,
       hostId,
+      servingHostId,
       active,
       view.lower.runtime,
       view.fatalClose,
@@ -3111,15 +3127,17 @@ function useRestoredComposerForTile(input: {
         tile={tile}
         hostId={restoredDraft.hostId}
         handle={view.handle}
-        isReadOnly={
-          view.lower.access.isCopy || view.lower.readOnlyReason !== null
-        }
+        messageInput={view.lower.access.messageInput}
+        isCopy={view.lower.access.isCopy}
+        readOnlyReason={view.lower.readOnlyReason}
       />
     );
   return {
     composerRuntime,
     restoredVerdict,
-    hasRestoredDock: restoredOwner !== null,
+    hasRestoredDock:
+      restoredOwner !== null &&
+      (restoredOwner.pending || restoredOwner.binding.hostId === servingHostId),
   };
 }
 
@@ -3127,12 +3145,24 @@ function composerRuntimeForTile(input: {
   readonly draft: BoundRestoredChatDraft | null;
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  readonly servingHostId: string | undefined;
   readonly active: boolean;
   readonly runtime: ChatLowerRuntimeState;
   readonly fatalClose: FatalErrorDetails | null;
   readonly isCopy: boolean;
 }): ChatLowerRuntimeState {
-  const { draft, tile, hostId, active, runtime, fatalClose, isCopy } = input;
+  const {
+    draft,
+    tile,
+    hostId,
+    servingHostId,
+    active,
+    runtime,
+    fatalClose,
+    isCopy,
+  } = input;
+  if (draft !== null && draft.hostId !== servingHostId)
+    return { snapshotLoaded: false };
   return !runtime.snapshotLoaded &&
     active &&
     fatalClose === null &&
@@ -3154,20 +3184,26 @@ function useRecordLocalDraftOwner(
   tile: StartupChatTile,
   hostId: string,
   handle: ChatSessionStoreHandle,
-  active: boolean,
+  view: {
+    readonly active: boolean;
+    readonly messageInput: boolean;
+    readonly isCopy: boolean;
+  },
 ): void {
-  const host = useHostDirectoryEntry(active ? hostId : null);
+  const writable = view.active && view.messageInput && !view.isCopy;
+  const host = useHostDirectoryEntry(writable ? hostId : null);
   const ownerUserId = useStore(handle.store, (state) =>
     state.connectionStatus === "open" &&
     state.transcriptBaselineEpoch === state.connectionEpoch &&
     state.snapshotLoaded &&
     state.fatalClose === null &&
-    state.access?.role === "owner"
+    state.access?.role === "owner" &&
+    state.access.canAct
       ? state.access.ownerUserId
       : null,
   );
   const proof =
-    active &&
+    writable &&
     host?.kind === "local" &&
     handle.servingHostId === hostId &&
     ownerUserId !== null &&

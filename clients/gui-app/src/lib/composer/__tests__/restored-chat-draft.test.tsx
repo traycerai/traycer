@@ -1,9 +1,14 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_COMPOSER_DRAFT,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { emptyTabStripLayout } from "@/stores/tabs/layout";
@@ -145,6 +150,8 @@ describe("useRestoredChatDraft", () => {
     changeTile((tile) => ({ ...tile, ownerUserId: OTHER_ACCOUNT }));
 
     expect(proof?.mayEdit()).toBe(false);
+    expect(proof?.canRetain()).toBe(false);
+    expect(proof?.mayConfirm()).toBe(false);
   });
 
   it("refuses a late edit after the account write generation changes", () => {
@@ -156,6 +163,33 @@ describe("useRestoredChatDraft", () => {
     bindAccountPreferences({ accountId: ACCOUNT, legacyEmail: null });
 
     expect(proof?.mayEdit()).toBe(false);
+    expect(proof?.canRetain()).toBe(false);
+  });
+
+  it("keeps the placement while a transient replica blocks confirmation", () => {
+    const { result } = renderRestoredDraft();
+    const proof = result.current;
+    const key = chatDraftKey({ epicId: EPIC_ID, chatId: CHAT_ID });
+    const drafts = useComposerDraftStore.getState().drafts;
+    act(() => {
+      useComposerDraftStore.setState({
+        drafts: {
+          ...drafts,
+          [key]: {
+            ...EMPTY_COMPOSER_DRAFT,
+            origin: "replica",
+            ownerHostId: "another-host",
+          },
+        },
+      });
+    });
+    expect(proof?.canRetain()).toBe(true);
+    expect(proof?.mayConfirm()).toBe(false);
+    act(() => {
+      void useComposerDraftStore.setState({ drafts });
+    });
+    expect(proof?.canRetain()).toBe(true);
+    expect(proof?.mayConfirm()).toBe(true);
   });
 
   it("does not admit a tile in a different focused task tab", () => {

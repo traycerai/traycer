@@ -1,6 +1,13 @@
-import { createContext, use, type ReactNode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { createContext, use, useLayoutEffect, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ChatReadOnlyReason } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
 import { RestoredComposerContext } from "../restored-chat-composer-context";
 import { RestoredChatLiveVerdict } from "../restored-chat-composer";
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
@@ -15,6 +22,7 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import {
   SelectedRestoredChatDraftContext,
   type BoundRestoredChatDraft,
+  type RestoredChatDraft,
 } from "@/lib/composer/restored-chat-draft";
 import {
   pane,
@@ -50,10 +58,22 @@ const NODE = {
 };
 const HostChat = createContext<{
   handle: ChatSessionStoreHandle;
-  isReadOnly: boolean;
+  isCopy: boolean;
+  readOnlyReason: ChatReadOnlyReason | null;
+  messageInput: boolean;
 } | null>(null);
 
-vi.mock("../chat-composer", () => ({ ChatComposer: () => null }));
+const confirmDraft = vi.fn();
+
+vi.mock("../chat-composer", () => ({
+  ChatComposer: (props: { readonly restoredDraft?: RestoredChatDraft }) => {
+    useLayoutEffect(
+      () => props.restoredDraft?.onConfirmation?.(confirmDraft),
+      [props.restoredDraft],
+    );
+    return <textarea aria-label="Pending editor" />;
+  },
+}));
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
 }));
@@ -90,6 +110,7 @@ function HostedVerdict() {
 
 afterEach(() => {
   cleanup();
+  confirmDraft.mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   resetTileSurfaceMembershipForTesting();
@@ -97,9 +118,17 @@ afterEach(() => {
   resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
-it.each([false, true])(
-  "settles the retained record's owner from the hosted chat (readOnly=%s)",
-  async (isReadOnly) => {
+it.each([
+  "writable",
+  "published copy",
+  "serving host mismatch",
+  "pool",
+  "updating",
+  "unchecked",
+  "unknown",
+] as const)(
+  "settles only a definitive snapshot from the owned host (%s)",
+  async (firstSnapshot) => {
     const { epicId, viewTabId, tileInstanceId } = TILE;
     useEpicCanvasStore.setState({
       tabsById: {
@@ -119,12 +148,11 @@ it.each([false, true])(
     const ref = { kind: "epic" as const, id: viewTabId };
     useTabsStore.getState().ensurePresent(ref);
     useTabsStore.getState().focusRef(ref);
-    const mayConfirm = vi.fn(() => true);
     const binding: BoundRestoredChatDraft = {
       tile: TILE,
       hostId: TEST_HOST_ID,
       canRetain: () => true,
-      mayConfirm,
+      mayConfirm: () => true,
       mayEdit: () => true,
     };
     publishTileSurfaceEnvironment(
@@ -145,25 +173,49 @@ it.each([false, true])(
       }),
     );
     const chat = createLegacyChatSessionHarness(IDENTITY);
+    const isCopy = firstSnapshot === "published copy";
+    const temporaryReason =
+      firstSnapshot === "updating" ||
+      firstSnapshot === "unchecked" ||
+      firstSnapshot === "unknown"
+        ? firstSnapshot
+        : null;
+    const local = { ...chat.handle, servingHostId: TEST_HOST_ID };
+    const firstHandle = {
+      ...local,
+      servingHostId:
+        firstSnapshot === "serving host mismatch"
+          ? "provisional-cloud"
+          : TEST_HOST_ID,
+      ...(firstSnapshot === "pool" ? { readOnlyPool: true as const } : {}),
+    };
+    const tree = (
+      handle: ChatSessionStoreHandle,
+      reason: ChatReadOnlyReason | null,
+    ) => (
+      <SelectedRestoredChatDraftContext value={binding}>
+        <HostChat
+          value={{
+            handle,
+            isCopy,
+            readOnlyReason: reason,
+            messageInput: reason === null,
+          }}
+        >
+          <StableTileSurfaceHost
+            renderRecordBody={(environment) => (
+              <HostedChatSurfaceContextBridge environment={environment} />
+            )}
+          />
+        </HostChat>
+      </SelectedRestoredChatDraftContext>
+    );
     try {
-      render(
-        <SelectedRestoredChatDraftContext value={binding}>
-          <HostChat
-            value={{
-              handle: { ...chat.handle, servingHostId: TEST_HOST_ID },
-              isReadOnly,
-            }}
-          >
-            <StableTileSurfaceHost
-              renderRecordBody={(environment) => (
-                <HostedChatSurfaceContextBridge environment={environment} />
-              )}
-            />
-          </HostChat>
-        </SelectedRestoredChatDraftContext>,
-      );
+      const view = render(tree(firstHandle, temporaryReason));
       const verdict = await screen.findByTestId("hosted-verdict");
-      expect(mayConfirm).not.toHaveBeenCalled();
+      const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+      fireEvent.input(editor, { target: { value: "before the snapshot" } });
+      expect(confirmDraft).not.toHaveBeenCalled();
       expect(verdict.dataset.refused).toBe("false");
 
       act(() =>
@@ -172,9 +224,15 @@ it.each([false, true])(
           pendingReturn: undefined,
         }),
       );
-      expect(mayConfirm).toHaveBeenCalledTimes(isReadOnly ? 0 : 1);
+      if (!isCopy && firstSnapshot !== "writable") {
+        expect(confirmDraft).not.toHaveBeenCalled();
+        expect(screen.getByRole("textbox")).toBe(editor);
+        expect(editor.value).toBe("before the snapshot");
+        view.rerender(tree(local, null));
+      }
+      expect(confirmDraft).toHaveBeenCalledTimes(isCopy ? 0 : 1);
       expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe(
-        String(isReadOnly),
+        String(isCopy),
       );
     } finally {
       chat.handle.dispose();
