@@ -179,6 +179,55 @@ describe("useTeammateTaskBots", () => {
     expect(result.current[0]?.unlabelled).toBe(true);
   });
 
+  it("lists no row by position until the task's snapshot has loaded, then places it", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({ snapshotLoaded: false });
+    });
+    listAnswers({
+      data: {
+        chats: [
+          chat("top", {}),
+          chat("stated", { chatKind: "bot", createdAt: 300 }),
+        ],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "stated",
+    ]);
+
+    act(() => {
+      handle.store.setState({ snapshotLoaded: true });
+    });
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "top",
+      "stated",
+    ]);
+  });
+
+  it("lists a row under an artifact that is in neither the live nor the deleted artifacts as a bot", () => {
+    coolAllEpics();
+    openTask(STATES_KINDS, ["artifact-other"]);
+    listAnswers({
+      data: {
+        chats: [chat("under-purged", { parentChatId: "artifact-gone" })],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "under-purged",
+    ]);
+  });
+
   it("keeps an unlabelled row whose parent is one of the task's artifacts out of the list", () => {
     coolAllEpics();
     openTask(STATES_KINDS, ["artifact-1"]);
