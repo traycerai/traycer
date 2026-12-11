@@ -43,6 +43,7 @@ import {
   USER_A,
 } from "../../../test-fixtures/dial-gate-harness";
 import { createWhatwgStreamWebSocketFactory } from "../../whatwg-stream-ws-factory";
+import { hostDialGate } from "../../ws-dial-gate";
 import { createPoolHostTransport } from "../create-remote-transport";
 import {
   acquireRemoteSession,
@@ -2765,8 +2766,18 @@ function deferredResponse(): {
 }
 
 describe("a sweep that closes a free pool beside a queued one", () => {
-  afterEach(() => {
+  afterEach(async () => {
     retireAllRemoteSessions();
+    // The fake socket reports no close of its own: hand its slot back here.
+    for (const native of FakeNativeWebSocket.instances.splice(0)) {
+      native.fireClose(1006, "test-cleanup");
+    }
+    await vi.waitFor(() => {
+      expect(hostDialGate.stats()).toMatchObject({
+        connecting: 0,
+        queued: 0,
+      });
+    });
     vi.unstubAllGlobals();
   });
 
