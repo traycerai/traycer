@@ -42,8 +42,6 @@ export type TaskBotsMessageSearch =
       readonly showMore: (() => void) | null;
       readonly loadingMore: boolean;
       readonly loadMoreError: ChatSearchPageError | null;
-      /** Both answers settled with nothing to show and nothing to page to. */
-      readonly empty: boolean;
     };
 
 export interface TaskBotsSearch {
@@ -204,10 +202,6 @@ function combinedMessages(
           },
     loadingMore: ready.some((status) => status.loadingMore),
     loadMoreError,
-    empty:
-      pages.length === 0 &&
-      loadMoreError === null &&
-      ready.every((status) => status.messages.length === 0),
   };
 }
 

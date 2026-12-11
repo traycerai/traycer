@@ -245,7 +245,11 @@ export function TaskBotsSearchResults(props: {
           data-testid="task-panel-bots-search-empty"
         >
           <p className="text-foreground">{NO_MATCHES}</p>
-          {messages.kind === "ready" && messages.empty ? (
+          {/* Nothing listed and nothing left to page to: the messages, as
+              this panel reads them, matched nothing. */}
+          {messages.kind === "ready" &&
+          messages.showMore === null &&
+          messages.loadMoreError === null ? (
             <p>…and no messages match.</p>
           ) : null}
         </div>

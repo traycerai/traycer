@@ -178,8 +178,22 @@ function messageHitsByChat(
   return hits;
 }
 
+/**
+ * A bot's or a thread's chat, listed or not: an archived one, or a thread of
+ * an archived bot, still draws as a bot's conversation.
+ */
 function searchedInOwnWords(subject: TaskSearchSubject): boolean {
-  return subject.kind === "bot" || subject.kind === "thread";
+  switch (subject.kind) {
+    case "bot":
+    case "thread":
+      return true;
+    case "other":
+      return subject.titleKind === "bot" || subject.titleKind === "thread";
+    case "agent":
+    case "teammate-bot":
+    case "teammate-thread":
+      return false;
+  }
 }
 
 /**
