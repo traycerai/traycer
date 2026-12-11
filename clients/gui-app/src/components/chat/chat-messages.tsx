@@ -4707,10 +4707,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           );
         },
         reissue: () => {
-          finishImperativeScrollOperation(imperativeScrollGeneration);
           const index = currentIndex();
-          pendingScroll =
-            index === undefined ? Promise.resolve() : issue(index, false);
+          // A missing row cannot supersede the last command. Keep waiting
+          // on its actual promise while the list may still run it.
+          if (index === undefined) return;
+          finishImperativeScrollOperation(imperativeScrollGeneration);
+          pendingScroll = issue(index, false);
         },
         onSettledValid: () => {
           finishFreeNavigation();
@@ -4718,6 +4720,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         },
         onSettledInvalid: () => {
           const finishExhausted = (): void => {
+            if (currentIndex() === undefined) {
+              releaseSettle();
+              finishImperativeScrollOperation(imperativeScrollGeneration);
+              followLatchRef.current?.cancelOwnedFreeNavigation();
+              notifyCancelled();
+              return;
+            }
             finishFreeNavigation();
             acceptExhaustedPersistedRestoreFallback(
               restorePersistencePendingRef,
