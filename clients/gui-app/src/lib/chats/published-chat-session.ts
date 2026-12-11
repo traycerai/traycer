@@ -356,6 +356,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,
     // Not a claim about a protocol line - a copy has none - but this read-only
     // view's rule: it has no queue surface, so it drops no queue text, and a
@@ -368,6 +369,8 @@ export function publishedChatSessionState(
     pendingApprovals: [],
     pendingFileEditApprovals: [],
     pendingInterviews: [],
+    pendingRequests: [],
+    refusedInterruptRequestIds: [],
     accumulatedFileChanges: [],
     // A published copy is a FULL-materialized transcript, so it is on the
     // legacy side of the window seam by construction: `messages`/`events`
@@ -507,6 +510,10 @@ export function publishedChatSessionState(
     restoreCheckpoint: () => null,
     interviewAnswer: () => null,
     interviewSkip: () => null,
+    requestAnswer: () => null,
+    decideRequest: () => null,
+    provideRequestSecret: () => null,
+    interruptRequestNow: () => null,
     interviewDeliveryRetry: () => null,
     ackAcceptedAction: () => undefined,
     ackFailedSendRestoration: () => undefined,
@@ -603,6 +610,7 @@ export function createPublishedChatSessionHandle(
     deliveredRestoreCompletionKeys: new Set(),
     setSurfaceVisibility: () => undefined,
     clearSurfaceVisibility: () => undefined,
+    setSurfaceAttending: () => undefined,
     dispose: () => undefined,
     applyConversion: (update) => {
       const current = store.getState();

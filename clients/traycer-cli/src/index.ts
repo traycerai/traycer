@@ -3562,7 +3562,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--permission-mode <mode>",
-        "Permission mode for the first agent. Omit to use `full_access`.",
+        "Permission mode for the first agent: `auto` or `full_access`. Omit to use `full_access`.",
       )
       .option(
         "--profile <ambient|id>",
@@ -3696,7 +3696,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `Permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentCreateCommand({
@@ -3743,7 +3743,7 @@ function registerAgentCommands(
       .option("--name <name>", "Display name for the forked agent")
       .option(
         "--permission-mode <mode>",
-        `Permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for the forked agent: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       )
       .option("--profile <ambient|id>", forkProfileHelp)
       .option(
@@ -3897,7 +3897,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `Permission mode for future turns. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for future turns: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentConfigureCommand({

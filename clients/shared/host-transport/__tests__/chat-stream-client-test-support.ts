@@ -75,6 +75,7 @@ export function noopCallbacks(
     onBlockDelta: () => undefined,
     onApprovalRequested: () => undefined,
     onApprovalResolved: () => undefined,
+    onRequestFrame: () => undefined,
     onFileEditApprovalRequested: () => undefined,
     onFileEditApprovalResolved: () => undefined,
     onInterviewRequested: () => undefined,

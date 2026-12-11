@@ -308,6 +308,28 @@ export type HostNotificationFeedbackDraftPayload = z.infer<
 >;
 
 /**
+ * `request.opened` payload: the chat whose agent opened a request and the
+ * request's id and kind. What it asks stays in the chat, not here: this row
+ * also reaches email and hooks.
+ */
+export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("agent_request"),
+      epicId: idSchema,
+      chatId: idSchema,
+      chatTitle: z.string(),
+      taskTitle: z.string(),
+      requestId: idSchema,
+      requestKind: z.enum(["input", "permission", "secret"]),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationAgentRequestPayload = z.infer<
+  typeof hostNotificationAgentRequestPayloadSchema
+>;
+
+/**
  * The common field convention EVERY `host.operation.finished` payload arm
  * must satisfy, read leniently as an open record.
  *
@@ -1340,6 +1362,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationSandboxNoticePayloadSchema,
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
+    hostNotificationAgentRequestPayloadSchema,
     hostNotificationCollabInvitedPayloadSchema,
     hostNotificationCollabRoleChangedPayloadSchema,
     hostNotificationCollabRevokedPayloadSchema,
@@ -1456,6 +1479,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "notification_hooks_removed";
     case "feedback.drafted":
       return payloadKind === "feedback_draft";
+    case "request.opened":
+      return payloadKind === "agent_request";
     case "collab.invited":
       return payloadKind === "collab_invited";
     case "collab.role.changed":

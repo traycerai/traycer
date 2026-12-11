@@ -1,7 +1,8 @@
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV29,
-  type HostNotificationsCloudFeedRowV19,
+  parseKnownHostNotificationPayloadForKind,
+  type HostNotificationCloudEntryV210,
+  type HostNotificationsCloudFeedRowV110,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
@@ -17,7 +18,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV110,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -465,7 +466,7 @@ interface CloudIndicatorAccumulator {
 /** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV29;
+  readonly entry: HostNotificationCloudEntryV210;
 };
 
 type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
@@ -539,11 +540,12 @@ function mergeOptionalIndicatorFlags(
  * agent pending-prompt kind but `interview.requested` and `feedback.drafted`
  * lights it, driven off the shared `HOST_NOTIFICATION_PENDING_PROMPT_KINDS`
  * tuple so a new kind lights this glyph (and the host SQL projection) by
- * joining that tuple. Browser prompts belong to their browser tab and feedback
+ * joining that tuple. An agent's question request (`request.opened` asking
+ * for input) lights `pendingInterview`, as an interview does. Browser prompts belong to their browser tab and feedback
  * drafts to the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -554,7 +556,9 @@ function indicatorContribution(
   ) {
     return null;
   }
-  const pendingInterview = entry.kind === "interview.requested";
+  const pendingInterview =
+    entry.kind === "interview.requested" ||
+    (entry.kind === "request.opened" && isQuestionRequest(entry));
   return {
     pendingApproval: !pendingInterview,
     pendingInterview,
@@ -563,6 +567,15 @@ function indicatorContribution(
     unreadDone: false,
     unreadCount: 0,
   };
+}
+
+/** A request row whose kind this build cannot read counts as a question. */
+function isQuestionRequest(entry: HostNotificationCloudEntryV210): boolean {
+  const known = parseKnownHostNotificationPayloadForKind(
+    entry.kind,
+    entry.payload,
+  );
+  return known?.kind !== "agent_request" || known.requestKind === "input";
 }
 
 function terminalWinnersForEpic(
@@ -581,7 +594,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV29;
+  readonly candidate: HostNotificationCloudEntryV210;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -617,7 +630,7 @@ function terminalCandidateSupersedes(
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -628,19 +641,19 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV29> {
+): ReadonlyArray<HostNotificationCloudEntryV210> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV29> {
+): ReadonlyArray<HostNotificationCloudEntryV210> {
   return [...winners.values()].map((candidate) => candidate.entry);
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV210>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -664,7 +677,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV29): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV210): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -683,7 +696,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   return {

@@ -40,6 +40,7 @@ import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
 import {
   artifactManifestsEqual,
   selectArtifactRowState,
+  useStableManifest,
   type ArtifactRowState,
 } from "./artifact-row-state";
 
@@ -61,17 +62,6 @@ export function ArtifactRow(props: {
       scope={scope}
     />
   );
-}
-
-function useStableManifest(
-  manifest: ArtifactManifest | null,
-): ArtifactManifest | null {
-  const [stable, setStable] = useState(manifest);
-  if (!artifactManifestsEqual(stable, manifest)) {
-    setStable(manifest);
-    return manifest;
-  }
-  return stable;
 }
 
 interface ArtifactLocation {

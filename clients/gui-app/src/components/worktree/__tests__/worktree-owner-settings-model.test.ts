@@ -123,7 +123,7 @@ describe("deriveOwnerSettingsHeader", () => {
         accentColor: null,
         label: "Work account",
       },
-      permissionMode: "supervised",
+      permissionMode: "auto",
     });
   });
 
@@ -157,21 +157,21 @@ describe("deriveOwnerSettingsHeader", () => {
   });
 
   it.each([
-    { permissionMode: "supervised" as const },
-    { permissionMode: "auto_accept_edits" as const },
-    { permissionMode: "full_access" as const },
-  ])("passes permissionMode %j through verbatim", ({ permissionMode }) => {
-    // The mode, not a label: the header resolves BOTH its label and its icon
-    // from `findPermissionOption`, which is what stops "Full access" from
-    // rendering behind a closed padlock again.
-    const view = deriveOwnerSettingsHeader(
-      baseInput({
-        settings: { ...BASE_CHAT_SETTINGS, permissionMode },
-      }),
-    );
+    { permissionMode: "supervised", runsAs: "auto" },
+    { permissionMode: "auto_accept_edits", runsAs: "auto" },
+    { permissionMode: "full_access", runsAs: "full_access" },
+  ] as const)(
+    "shows permissionMode %j as the mode it runs as",
+    ({ permissionMode, runsAs }) => {
+      const view = deriveOwnerSettingsHeader(
+        baseInput({
+          settings: { ...BASE_CHAT_SETTINGS, permissionMode },
+        }),
+      );
 
-    expect(view.permissionMode).toBe(permissionMode);
-  });
+      expect(view.permissionMode).toBe(runsAs);
+    },
+  );
 
   it("badges the ambient profile when the provider has two or more", () => {
     // `profileId: null` is AMBIENT, not "no profile" - it resolves against the

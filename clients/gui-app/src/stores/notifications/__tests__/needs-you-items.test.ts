@@ -71,6 +71,38 @@ const REASON_CASES: ReadonlyArray<
     { hostKind: "interview.requested", payload: INTERVIEW_PAYLOAD },
     "reply",
   ],
+  [
+    "an agent's question request",
+    {
+      hostKind: "request.opened",
+      requestKind: "input",
+      payload: INTERVIEW_PAYLOAD,
+    },
+    "reply",
+  ],
+  [
+    "an agent's permission request",
+    {
+      hostKind: "request.opened",
+      requestKind: "permission",
+      payload: INTERVIEW_PAYLOAD,
+    },
+    "approval",
+  ],
+  [
+    "an agent's secret request",
+    {
+      hostKind: "request.opened",
+      requestKind: "secret",
+      payload: INTERVIEW_PAYLOAD,
+    },
+    "secret",
+  ],
+  [
+    "a resolved request an agent raised",
+    { hostKind: "request.opened", resolvedAt: 2_000 },
+    null,
+  ],
   // Auto-judge never files an approval otherwise.
   ["a resolved approval", { resolvedAt: 2_000 }, null],
   [
