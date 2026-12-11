@@ -105,6 +105,17 @@ declare global {
     __releaseLockedWiden?: () => void;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
     __lockedWidenObserved?: { id: string; live: boolean };
+    /** Records every size report the list takes for a row from now on,
+     *  equal sizes included, at the point it stores the size. */
+    __watchRowReports?: (key: string) => void;
+    /** Each report `__watchRowReports` saw: the size the list stored, with
+     *  the row's container width and the scroller width at that moment. */
+    __rowReports?: RowReport[];
+    /** Sets one row container's width to `width` px, or back to its own
+     *  width when null, so its observer reports an unchanged height. */
+    __setContainerWidth?: (index: number, width: number | null) => void;
+    /** The reading row's stored extent/width pair, or null without one. */
+    __edgePair?: () => EdgePair | null;
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
@@ -152,6 +163,19 @@ declare global {
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
+}
+
+interface RowReport {
+  readonly size: number;
+  readonly containerWidth: number;
+  readonly listWidth: number;
+}
+
+interface EdgePair {
+  readonly key: string;
+  readonly extent: number | null;
+  readonly cross: number | null;
+  readonly unverified: boolean;
 }
 
 interface LateResize {
@@ -587,6 +611,55 @@ export function Harness() {
       layoutBeforeLockedWiden.current = layoutFirst;
       armLockedWiden.current = true;
       delete window.__lockedWidenObserved;
+    };
+    window.__watchRowReports = (key) => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const sizes = state?.sizesKnown;
+      if (node === null || !(sizes instanceof Map))
+        throw new Error("missing list sizes while watching reports");
+      window.__rowReports = [];
+      const store = sizes.set.bind(sizes);
+      // The list stores every measurement it takes here, before comparing it
+      // with the size it knew, so an unchanged height still leaves a record.
+      sizes.set = (itemKey: unknown, size: unknown) => {
+        if (itemKey === key && typeof size === "number") {
+          const row = document.querySelector<HTMLElement>(
+            `[data-row="${key}"]`,
+          );
+          window.__rowReports?.push({
+            size,
+            containerWidth: row?.parentElement?.offsetWidth ?? 0,
+            listWidth: node.offsetWidth,
+          });
+        }
+        return store(itemKey, size);
+      };
+    };
+    window.__setContainerWidth = (index, width) => {
+      const container = document.querySelector<HTMLElement>(
+        `[data-row="row-${String(index)}"]`,
+      )?.parentElement;
+      if (container === null || container === undefined)
+        throw new Error(`row ${String(index)} has no container`);
+      container.style.width = width === null ? "" : `${String(width)}px`;
+    };
+    window.__edgePair = () => {
+      const node = scrollerNode();
+      const anchor = node === null ? undefined : listState(node)?.edgeAnchor;
+      if (!isRecord(anchor) || typeof anchor.key !== "string") return null;
+      return {
+        key: anchor.key,
+        extent:
+          typeof anchor.measuredExtent === "number"
+            ? anchor.measuredExtent
+            : null,
+        cross:
+          typeof anchor.measuredCross === "number"
+            ? anchor.measuredCross
+            : null,
+        unverified: anchor.measuredCrossUnverified === true,
+      };
     };
     window.__releaseLockedWiden = () => {
       const node = scrollerNode();

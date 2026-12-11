@@ -73,6 +73,19 @@ declare global {
     __abandonedWidthWasUnlocked?: boolean;
     __releaseLockedWiden?: () => void;
     __lockedWidenObserved?: { id: string; live: boolean };
+    __watchRowReports?: (key: string) => void;
+    __rowReports?: {
+      size: number;
+      containerWidth: number;
+      listWidth: number;
+    }[];
+    __setContainerWidth?: (index: number, width: number | null) => void;
+    __edgePair?: () => {
+      key: string;
+      extent: number | null;
+      cross: number | null;
+      unverified: boolean;
+    } | null;
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
@@ -2410,12 +2423,110 @@ test("forced width-only observer report before locked shrink", async ({
 
   const beforeWiden = await sizeLogLength(page);
   await page.evaluate(() => window.__armLockedWiden?.(false, false));
+  await page.evaluate(() => window.__watchRowReports?.("row-30"));
   await page.setViewportSize({ width: 900, height: 700 });
+  // The list has taken the row's unchanged height at the new width before
+  // the shrink is allowed.
+  await page.waitForFunction(() =>
+    (window.__rowReports ?? []).some(
+      (report) => report.size === 380 && report.containerWidth > 800,
+    ),
+  );
   await viewSettled(page);
   await expectRowTopAt(page, "row-31", 300);
   await page.evaluate(() =>
     document.documentElement.setAttribute("data-allow-shrink", ""),
   );
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+});
+
+test("verified same-size report restores the width pairing before locked shrink", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  // An unverified report of the same 380px suspends the 380@600 pair.
+  await page.evaluate(() => window.__watchRowReports?.("row-30"));
+  await page.evaluate(() => window.__measureRowNow?.(30, 380));
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    key: "row-30",
+    extent: 380,
+    unverified: true,
+  });
+  // The row's observer then reports the same 380px at the same list width.
+  const width = await page.evaluate(
+    () =>
+      document.querySelector<HTMLElement>('[data-row="row-30"]')?.parentElement
+        ?.offsetWidth ?? null,
+  );
+  if (width === null) throw new Error("missing reading row container");
+  await page.evaluate(
+    (next) => window.__setContainerWidth?.(30, next),
+    width - 1,
+  );
+  await page.waitForFunction(
+    (next) =>
+      (window.__rowReports ?? []).some(
+        (report) =>
+          report.size === 380 &&
+          report.containerWidth === next &&
+          report.listWidth < 800,
+      ),
+    width - 1,
+  );
+  await page.evaluate(() => window.__setContainerWidth?.(30, null));
+  await page.waitForFunction(
+    (restored) =>
+      (window.__rowReports ?? []).some(
+        (report) =>
+          report.size === 380 &&
+          report.containerWidth === restored &&
+          report.listWidth < 800,
+      ),
+    width,
+  );
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.(false, false));
+  await page.setViewportSize({ width: 900, height: 700 });
   await waitForRowSize(page, "row-30", 240, beforeWiden);
   await viewSettled(page);
   expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
