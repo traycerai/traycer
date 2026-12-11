@@ -5,6 +5,10 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
+import type {
+  ChatSearchMessageMatch,
+  ChatSearchTier,
+} from "@traycer/protocol/host/chat-search/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -74,39 +78,71 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "chat.search": { major: 1, minor: 0 },
 });
+/** Chats the task does not hold, enough to overflow a phone's drawer. */
+const MANY_HITS = 15;
+
+function manyMatches(): ChatSearchMessageMatch[] {
+  return Array.from({ length: MANY_HITS }, (_, index) => ({
+    epicId: EPIC_ID,
+    ownerUserId: OWNER_ID,
+    chatId: `task-panel-tabs-many-${index}`,
+    title: `Many hit ${index}`,
+    lifecycleState: "active",
+    updatedAt: NOW - 60_000 - index,
+    matchCount: 1,
+    best: {
+      messageId: `task-panel-tabs-many-message-${index}`,
+      tier: "assistant",
+      createdAt: NOW - 30_000 - index,
+      interAgent: false,
+      truncated: false,
+      snippet: { text: `many appears in note ${index}`, highlights: [] },
+    },
+    messages: [],
+  }));
+}
+
+function chatSearchMatches(
+  query: string,
+  tiers: ReadonlyArray<ChatSearchTier> | null,
+): ChatSearchMessageMatch[] {
+  // Other chats are searched in all text, the request that names no tiers.
+  if (query.includes("many")) return tiers === null ? manyMatches() : [];
+  // A bot is searched in the person's own words, so its hit is answered to
+  // the request that asks for them.
+  if (!query.includes("needle") || !(tiers?.includes("user") ?? false)) {
+    return [];
+  }
+  return [
+    {
+      epicId: EPIC_ID,
+      ownerUserId: OWNER_ID,
+      chatId: "task-panel-tabs-bot",
+      title: "Release helper",
+      lifecycleState: "active",
+      updatedAt: NOW - 60_000,
+      matchCount: 1,
+      best: {
+        messageId: "task-panel-tabs-message",
+        tier: "user",
+        createdAt: NOW - 30_000,
+        interAgent: false,
+        truncated: false,
+        snippet: {
+          text: "needle appears in this release note",
+          highlights: [{ start: 0, end: 6 }],
+        },
+      },
+      messages: [],
+    },
+  ];
+}
+
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "chat.search": (params) => ({
     chatMatches: [],
     chatNextCursor: null,
-    // A bot is searched in the person's own words, so its hit is answered to
-    // the request that asks for them.
-    messageMatches:
-      params.query.includes("needle") &&
-      (params.tiers?.includes("user") ?? false)
-        ? [
-            {
-              epicId: EPIC_ID,
-              ownerUserId: OWNER_ID,
-              chatId: "task-panel-tabs-bot",
-              title: "Release helper",
-              lifecycleState: "active",
-              updatedAt: NOW - 60_000,
-              matchCount: 1,
-              best: {
-                messageId: "task-panel-tabs-message",
-                tier: "user",
-                createdAt: NOW - 30_000,
-                interAgent: false,
-                truncated: false,
-                snippet: {
-                  text: "needle appears in this release note",
-                  highlights: [{ start: 0, end: 6 }],
-                },
-              },
-              messages: [],
-            },
-          ]
-        : [],
+    messageMatches: chatSearchMatches(params.query, params.tiers),
     messageNextCursor: null,
     indexState: "complete",
   }),

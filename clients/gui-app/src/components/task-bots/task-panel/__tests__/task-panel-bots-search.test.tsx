@@ -43,6 +43,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -74,6 +75,8 @@ const BOT_ID = "task-search-bot";
 const THREAD_ID = "task-search-thread";
 const AGENT_ID = "task-search-agent";
 const STRAY_ID = "task-search-stray";
+const FARAWAY_ID = "task-search-faraway";
+const OTHER_HOST_ID = "other-host";
 
 let queryClient: QueryClient;
 let searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
@@ -285,6 +288,7 @@ afterEach(() => {
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useChatSearchStore.getState().resetForTests();
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   resetNegotiatedManifests();
 });
@@ -389,9 +393,10 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "absent");
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
-    expect(screen.getByTestId("task-panel-bots-search-empty").textContent).toBe(
-      "No bots or chats match your search.…and no messages match.",
-    );
+    const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
+    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(empty.getByText("…and no messages match.")).toBeTruthy();
+    expect(empty.getByRole("button", { name: /^All tasks/ })).toBeTruthy();
   });
 
   it("renders a chat search handler error in an alert", async () => {
@@ -637,9 +642,60 @@ describe("TaskPanelBotsTab task search", () => {
     renderPanel();
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
-    expect(screen.getByTestId("task-panel-bots-search-empty").textContent).toBe(
-      "No bots or chats match your search.…and no messages match.",
+    const empty = within(screen.getByTestId("task-panel-bots-search-empty"));
+    expect(empty.getByText("No bots or chats match your search.")).toBeTruthy();
+    expect(empty.getByText("…and no messages match.")).toBeTruthy();
+  });
+
+  it("hands the query to the all-tasks search from the empty state", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "absent");
+    const empty = within(
+      await screen.findByTestId("task-panel-bots-search-empty"),
     );
+    await user.click(empty.getByRole("button", { name: /^All tasks/ }));
+    const search = useChatSearchStore.getState();
+    expect(search.open).toBe(true);
+    expect(search.scope).toBe("all-accessible-tasks");
+    expect(search.initialQuery).toBe("absent");
+  });
+
+  it("parks a message jump under the owner host of a bot on another computer", async () => {
+    const user = userEvent.setup();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            ...chats.byId,
+            [FARAWAY_ID]: chatProjection(FARAWAY_ID, {
+              title: "Faraway helper",
+              userId: OWNER_ID,
+              hostId: OTHER_HOST_ID,
+              chatKind: "bot",
+            }),
+          },
+          allIds: [...chats.allIds, FARAWAY_ID],
+        },
+      });
+    });
+    setMessageMatchesByTiers(
+      [messageMatch(FARAWAY_ID, "user", "the matching passage")],
+      [],
+    );
+    renderPanel();
+    await user.type(searchInput(), "passage");
+    await user.click(
+      await screen.findByTestId("task-panel-bots-search-message"),
+    );
+    const parked = useChatTranscriptJumpStore.getState().requestsByChatId;
+    expect(
+      parked[chatTranscriptJumpKey(OTHER_HOST_ID, FARAWAY_ID)]?.target,
+    ).toEqual({ kind: "message", messageId: `${FARAWAY_ID}-message` });
+    expect(parked[chatTranscriptJumpKey(HOST_ID, FARAWAY_ID)]).toBeUndefined();
   });
 
   it("reads each result with its kind before its title", async () => {

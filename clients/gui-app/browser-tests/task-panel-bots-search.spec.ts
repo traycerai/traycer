@@ -111,4 +111,34 @@ test.describe("Bots panel task search in the phone drawer", () => {
       page.getByText("Release helper", { exact: true }),
     ).toBeVisible();
   });
+
+  test("scrolls the last of many results above a shrunken viewport and leaves it the hit target", async ({
+    page,
+  }) => {
+    await openBots(page, true);
+    const input = page.getByTestId("task-panel-bots-search-input");
+    await input.focus();
+    await page.keyboard.type("many");
+    const results = page.getByTestId("task-panel-bots-search-result");
+    await expect(results).toHaveCount(15);
+    // An open on-screen keyboard that resizes the page, as Android's does.
+    await page.setViewportSize({ width: 390, height: 400 });
+    const message = results
+      .last()
+      .getByTestId("task-panel-bots-search-message");
+    await message.scrollIntoViewIfNeeded();
+    await expect(message).toBeInViewport({ ratio: 1 });
+    const box = await message.boundingBox();
+    if (box === null) throw new Error("the last message hit has no layout box");
+    expect(box.height).toBeGreaterThanOrEqual(43.5);
+    const hitIsTarget = await message.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const top = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      return top !== null && node.contains(top);
+    });
+    expect(hitIsTarget).toBe(true);
+  });
 });
