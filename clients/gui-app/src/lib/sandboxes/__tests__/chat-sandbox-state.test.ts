@@ -100,7 +100,7 @@ describe("resolveChatSandbox", () => {
 
       expect(view.line).toMatchObject({
         place: "slot",
-        text: "e2e-sbx-p1 isn't available — this chat stays readable.",
+        text: "e2e-sbx-p1 isn't available — this conversation stays readable.",
       });
       expect(view.composer).toEqual({ kind: "line" });
     },

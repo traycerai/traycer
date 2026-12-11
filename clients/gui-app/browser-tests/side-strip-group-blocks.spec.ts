@@ -118,8 +118,13 @@ test("reads the group's name at 4.5:1 once a drag that outlasted a theme change 
 
   // The block paints no fill of its own while a drag has placed it, only the
   // layer beside it does, so the theme change has no fill to read the name on.
+  // Placed in the lane its rows drag in: the task list's category.
+  const lane = await block
+    .locator("[data-strip-lane]")
+    .first()
+    .getAttribute("data-strip-lane");
   await setPlacements(
-    `[{ groupId: "fixture-group", lane: null, offset: 0, grow: 0, visible: true }]`,
+    `[{ groupId: "fixture-group", lane: ${JSON.stringify(lane)}, offset: 0, grow: 0, visible: true }]`,
   );
   await expect(block).toHaveAttribute("data-placed", "true");
   await page.emulateMedia({ colorScheme: "light" });
@@ -148,10 +153,12 @@ test("draws the Activity view's group label as a 20px line in 11px medium text",
   expect(type).toEqual({ size: "11px", weight: "500" });
 });
 
+// The open tabs' rows still fold a group under its header: the phone shell's
+// strip draws them (the desktop task list labels a group instead).
 test("seats a collapsed group's status inside its header row, at the trailing edge and on its centre line", async ({
   page,
 }) => {
-  await openStrip(page, LAYERED, "dark");
+  await openStrip(page, `${LAYERED}&form=expanded`, "dark");
   // Delta carries an unread failure; folding a group of it puts that status
   // on the header.
   await page.evaluate(`(async () => {

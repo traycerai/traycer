@@ -93,8 +93,11 @@ import {
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { insertAppMessageDraft } from "@/stores/composer/app-message-draft-store";
 import { TouchActionsSheet } from "./touch-actions-sheet";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 export interface McpAppRowProps {
   readonly id: string;
@@ -144,9 +147,14 @@ function grantedPermissions(
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
   const readOnly = useContext(ChatStatusReadOnlyContext);
+  // Shown again, as the account now signed in, when that account changes.
+  const account = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   if (scope === null || readOnly) return props.fallback;
   return (
     <LiveMcpApp
+      key={account}
       id={props.id}
       app={props.app}
       fallback={props.fallback}
@@ -887,26 +895,29 @@ function AppMoreMenu(props: {
 
 const UNREACHABLE_COPY: Record<
   McpAppUnreachableReason,
-  (server: string) => { readonly title: string; readonly detail: string }
+  (
+    server: string,
+    noun: string,
+  ) => { readonly title: string; readonly detail: string }
 > = {
   offline: (server) => ({
     title: `This app can't reach ${server} right now`,
     detail:
-      "The chat's agent session is on a host that is offline. The app still shows its last result.",
+      "The agent session is on a host that is offline. The app still shows its last result.",
   }),
-  "not-owner": () => ({
-    title: "Only the chat's owner can use this app",
+  "not-owner": (_server, noun) => ({
+    title: `Only the ${noun}'s owner can use this app`,
     detail: "The app still shows its last result.",
   }),
   "session-changed": () => ({
     title: "This app's agent session has ended",
     detail:
-      "The chat moved to a new agent session after this app ran. The app still shows its last result.",
+      "The agent started a new session after this app ran. The app still shows its last result.",
   }),
   unsupported: () => ({
     title: "This app can't run tools here",
     detail:
-      "The chat's agent or its host does not serve apps. The app still shows its last result.",
+      "The agent or its host does not serve apps. The app still shows its last result.",
   }),
 };
 
@@ -915,7 +926,8 @@ function UnreachableNotice(props: {
   readonly server: string;
   readonly reason: McpAppUnreachableReason;
 }) {
-  const copy = UNREACHABLE_COPY[props.reason](props.server);
+  const chatKind = useTileChatTitleKind();
+  const copy = UNREACHABLE_COPY[props.reason](props.server, chatNoun(chatKind));
   return (
     <div
       role="status"

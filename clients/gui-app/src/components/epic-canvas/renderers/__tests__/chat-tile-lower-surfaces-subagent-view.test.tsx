@@ -12,6 +12,7 @@ import {
   cleanup,
   render as testingRender,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +120,7 @@ function props(
       isCopy: false,
       canAct,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
@@ -405,9 +407,9 @@ describe("subagent view lower surface", () => {
     const notice = screen.getByTestId("subagent-view-notice");
     const continueButton = screen.getByTestId("subagent-view-notice-continue");
     expect(notice.contains(continueButton)).toBe(true);
-    expect(continueButton.textContent).toContain("Continue as chat");
+    expect(continueButton.textContent).toContain("Continue as an agent");
     expect(
-      notice.contains(screen.getByRole("button", { name: "Back to chat" })),
+      notice.contains(screen.getByRole("button", { name: "Back to agent" })),
     ).toBe(true);
   });
 
@@ -419,7 +421,9 @@ describe("subagent view lower surface", () => {
     );
 
     expect(screen.queryByTestId("subagent-view-notice-continue")).toBeNull();
-    expect(screen.getByRole("button", { name: "Back to chat" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Back to agent" }),
+    ).not.toBeNull();
   });
 
   it("closes the subagent view from Back to chat", async () => {
@@ -431,7 +435,7 @@ describe("subagent view lower surface", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    await user.click(screen.getByRole("button", { name: "Back to agent" }));
 
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -465,6 +469,7 @@ describe("subagent view lower surface", () => {
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
+          messageInput: true,
         }}
       />,
     );
@@ -490,5 +495,130 @@ describe("subagent view lower surface", () => {
     expect(noticeText()).toContain("You're viewing Mendel's conversation.");
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expectMountedButHidden("dock-stub");
+  });
+});
+
+describe("a chat whose stated kind is agent", () => {
+  afterEach(cleanup);
+
+  const AGENT_NOTICE =
+    "Agents take their work from their bot. Message the bot instead.";
+
+  function agentProps(isViewer: boolean): ChatLowerInteractionSurfacesProps {
+    const base = dockWorthyProps(null);
+    return {
+      ...base,
+      access: {
+        ...base.access,
+        isViewer,
+        canAct: !isViewer,
+        messageInput: false,
+      },
+    };
+  }
+
+  it("has no message box: the notice stands in its place, and the dock and approvals stay, actionable", () => {
+    const base = agentProps(false);
+    render(
+      <ChatLowerInteractionSurfaces
+        {...base}
+        approvals={{
+          ...base.approvals,
+          pendingApprovals: [pendingToolApproval()],
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId("composer-stub")).toBeNull();
+    expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
+    // The dock holds Stop and the queue's operating controls.
+    expectMountedAndInteractive("dock-stub");
+    expectMountedAndInteractive("approval-row");
+    expect(
+      within(screen.getByTestId("approval-row"))
+        .getAllByRole("button")
+        .some((button) => !button.hasAttribute("disabled")),
+    ).toBe(true);
+  });
+
+  it("still takes an answer to a question already pending", () => {
+    render(
+      <ChatLowerInteractionSurfaces
+        {...agentProps(false)}
+        interview={interviewState({ pending: ANSWERABLE_CARD })}
+      />,
+    );
+
+    expectMountedAndInteractive("interview-card");
+    expect(screen.queryByTestId("composer-stub")).toBeNull();
+  });
+
+  it("keeps Stop on the notice while a turn runs, behind the same gate, and it stops the turn", async () => {
+    const stops: string[] = [];
+    const base = agentProps(false);
+    const running = (
+      stopDisabled: boolean,
+    ): ChatLowerInteractionSurfacesProps => ({
+      ...base,
+      turn: {
+        ...base.turn,
+        activeTurnStatus: "running",
+        stopDisabled,
+        onStopTurn: () => {
+          stops.push("stop");
+          return null;
+        },
+      },
+    });
+    const { rerender } = render(
+      <ChatLowerInteractionSurfaces {...running(false)} />,
+    );
+
+    const stop = screen.getByRole("button", { name: "Stop" });
+    await userEvent.click(stop);
+    expect(stops).toEqual(["stop"]);
+
+    rerender(
+      <TabHostProvider hostId="host-1">
+        <TooltipProvider delayDuration={0}>
+          <LazyMotion features={domAnimation}>
+            <ChatLowerInteractionSurfaces {...running(true)} />
+          </LazyMotion>
+        </TooltipProvider>
+      </TabHostProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("draws no Stop with no turn running, nor for a viewer", () => {
+    render(<ChatLowerInteractionSurfaces {...agentProps(false)} />);
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    cleanup();
+
+    const viewer = agentProps(true);
+    render(
+      <ChatLowerInteractionSurfaces
+        {...viewer}
+        turn={{
+          ...viewer.turn,
+          activeTurnStatus: "running",
+          stopDisabled: true,
+        }}
+      />,
+    );
+    expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("shows a viewer the same notice, not the viewer's", () => {
+    render(<ChatLowerInteractionSurfaces {...agentProps(true)} />);
+
+    expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
+    expect(screen.queryByTestId("composer-stub")).toBeNull();
   });
 });

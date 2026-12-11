@@ -203,6 +203,7 @@ export function handoffFor(
     settings: PICKED_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: `message-${action}`,
     clientActionId: action,
     createdAt: 1,
@@ -251,6 +252,7 @@ export function stored(
 export class SwitchableFs implements UndeliveredSendsFs {
   failWrites = false;
   failRead = false;
+  readonly rejectedWriteData: string[] = [];
 
   readFile(path: string): string {
     if (this.failRead) throw Object.assign(new Error("EIO"), { code: "EIO" });
@@ -258,7 +260,10 @@ export class SwitchableFs implements UndeliveredSendsFs {
   }
 
   writeFile(path: string, data: string): void {
-    if (this.failWrites) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    if (this.failWrites) {
+      this.rejectedWriteData.push(data);
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    }
     nodeUndeliveredSendsFs.writeFile(path, data);
   }
 

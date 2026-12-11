@@ -17,19 +17,24 @@
  * this file observes.
  */
 import {
+  emptyTransfer,
   fileTransfer,
   pdfFile,
   nodesOfType,
   typedPathSpans,
+  uriOnlyTransfer,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
+import { Editor } from "@tiptap/core";
 import {
   forwardRef,
   useCallback,
+  useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -58,6 +63,16 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { UNUSED_REQUESTER } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  containsFileAttachments,
+  containsPendingFileAttachment,
+} from "@/lib/composer/file-attachments";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -157,7 +172,7 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
     isError: false,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: { environments: [] } }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -242,17 +257,24 @@ const EMPTY_DOCUMENT: JsonContent = {
 // The document the editor reports is the one thing read back from the draft;
 // the draft store, mirror and host are not what this file is about.
 vi.mock("@/components/chat/composer/use-chat-composer-draft", () => ({
-  useChatComposerDraft: () => ({
-    initialContent: EMPTY_DOCUMENT,
-    initialSelection: null,
-    draftContent: EMPTY_DOCUMENT,
-    draftHasText: true,
-    draftHasImages: false,
-    handleDocumentChange: (content: JsonContent) => {
-      answers.document = content;
-    },
-    handleSelectionChange: () => undefined,
-  }),
+  useChatComposerDraft: () => {
+    const [draftContent, setDraftContent] =
+      useState<JsonContent>(EMPTY_DOCUMENT);
+    return {
+      initialContent: EMPTY_DOCUMENT,
+      initialSelection: null,
+      draftContent,
+      draftHasText: true,
+      draftHasImages: false,
+      draftHasFiles: containsFileAttachments(draftContent),
+      draftHasPendingFile: containsPendingFileAttachment(draftContent),
+      handleDocumentChange: (content: JsonContent) => {
+        answers.document = content;
+        setDraftContent(content);
+      },
+      handleSelectionChange: () => undefined,
+    };
+  },
 }));
 vi.mock("@/hooks/drafts/use-chat-composer-draft-authority", () => ({
   useChatComposerDraftAuthority: () => ({ noteEdit: () => undefined }),
@@ -410,6 +432,7 @@ const SETTINGS: ChatRunSettings = {
 };
 
 let queryClient = new QueryClient();
+let signIn: RealSignInBinding | null = null;
 
 beforeEach(() => {
   installFreshIndexedDb();
@@ -441,6 +464,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  signIn?.dispose();
+  signIn = null;
+  useAuthStore.getState().setSignedOut();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function composerElement(restingSandbox: RestingChatSandbox | null) {
@@ -567,6 +595,168 @@ async function expectUploaded(): Promise<void> {
 }
 
 describe("a file dropped or pasted into a regular chat's composer", () => {
+  it.each(["file", "native"] as const)(
+    "inserts a resolved %s path while the original sign-in remains current",
+    async (kind) => {
+      const realSignIn = await createRealSignInBinding();
+      signIn = realSignIn;
+      answers.localHostId = "host-local";
+      fileDrops.readNativeClipboardFilePaths.mockResolvedValue([REPORT_PATH]);
+      render(
+        <HostRuntimeContext.Provider value={realSignIn.binding}>
+          <QueryClientProvider client={queryClient}>
+            {composerElement(null)}
+          </QueryClientProvider>
+        </HostRuntimeContext.Provider>,
+      );
+      const editor = await screen.findByTestId("composer-editor");
+      await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+      if (kind === "native") {
+        fireEvent.paste(editor, { clipboardData: emptyTransfer() });
+      } else {
+        fireEvent.drop(editor, {
+          dataTransfer: fileTransfer([pdfFile("report.pdf")]),
+        });
+      }
+      await waitFor(() =>
+        expect(typedPathSpans(answers.document)).toEqual([REPORT_PATH]),
+      );
+      await settled();
+      expect(host.requestWithOptions).not.toHaveBeenCalled();
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["file", "uri", "native"] as const)(
+    "releases a held %s path without inserting or notifying after re-entry",
+    async (kind) => {
+      const realSignIn = await createRealSignInBinding();
+      signIn = realSignIn;
+      answers.localHostId = "host-local";
+      render(
+        <HostRuntimeContext.Provider value={realSignIn.binding}>
+          <QueryClientProvider client={queryClient}>
+            {composerElement(null)}
+          </QueryClientProvider>
+        </HostRuntimeContext.Provider>,
+      );
+      const editor = await screen.findByTestId("composer-editor");
+      await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+      const started = Promise.withResolvers<void>();
+      const result = Promise.withResolvers<string[]>();
+      const held = () => {
+        started.resolve();
+        return result.promise;
+      };
+      if (kind === "file")
+        fileDrops.resolveDroppedFilePaths.mockImplementation(held);
+      else if (kind === "uri")
+        fileDrops.copyDroppedFilePaths.mockImplementation(held);
+      else fileDrops.readNativeClipboardFilePaths.mockImplementation(held);
+      const on = vi.spyOn(Editor.prototype, "on");
+      const off = vi.spyOn(Editor.prototype, "off");
+      if (kind === "native") {
+        fireEvent.paste(editor, { clipboardData: emptyTransfer() });
+      } else {
+        fireEvent.drop(editor, {
+          dataTransfer:
+            kind === "file"
+              ? fileTransfer([pdfFile("report.pdf")])
+              : uriOnlyTransfer("file:///repo/report.pdf"),
+        });
+      }
+      try {
+        await started.promise;
+        await act(async () => {
+          await realSignIn.reenter();
+        });
+      } finally {
+        result.resolve(kind === "uri" ? [] : [REPORT_PATH]);
+      }
+      await settled();
+      expect(typedPathSpans(answers.document)).toEqual([]);
+      expect(nodesOfType(answers.document, "fileAttachment")).toEqual([]);
+      expect(host.requestWithOptions).not.toHaveBeenCalled();
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(
+        on.mock.calls.filter(([event]) => event === "transaction"),
+      ).toHaveLength(1);
+      expect(
+        off.mock.calls.filter(([event]) => event === "transaction"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("keeps an unconfirmed file removable after the same user signs in again", async () => {
+    const realSignIn = await createRealSignInBinding();
+    signIn = realSignIn;
+    answers.localHostId = "host-elsewhere";
+    render(
+      <HostRuntimeContext.Provider value={realSignIn.binding}>
+        <QueryClientProvider client={queryClient}>
+          {composerElement(null)}
+        </QueryClientProvider>
+      </HostRuntimeContext.Provider>,
+    );
+    const editor = await screen.findByTestId("composer-editor");
+    await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+    const file = pdfFile("report.pdf");
+    const read = file.arrayBuffer.bind(file);
+    const readingUpload = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => {
+        reads += 1;
+        if (reads === 2) {
+          readingUpload.resolve();
+          await release.promise;
+        }
+        return read();
+      },
+    });
+    fireEvent.drop(editor, { dataTransfer: fileTransfer([file]) });
+    try {
+      await readingUpload.promise;
+      await act(async () => {
+        await realSignIn.reenter();
+      });
+    } finally {
+      release.resolve();
+    }
+    await waitFor(() => {
+      expect(
+        document
+          .querySelector('[data-composer-chip="file-attachment"]')
+          ?.getAttribute("data-file-attachment-state"),
+      ).toBe("unconfirmed");
+    });
+    expect(
+      screen
+        .getByTestId("composer-attachment-pending")
+        .getAttribute("data-busy"),
+    ).toBe("true");
+    const remove = screen.getByRole("button", { name: "Remove report.pdf" });
+    fireEvent.pointerMove(screen.getByLabelText("Attached file report.pdf"), {
+      pointerType: "mouse",
+    });
+    expect(
+      await screen.findByText(
+        "This file hasn't finished uploading. Remove it and attach it again.",
+      ),
+    ).not.toBeNull();
+    fireEvent.click(remove);
+    await waitFor(() => {
+      expect(
+        screen
+          .getByTestId("composer-attachment-pending")
+          .getAttribute("data-busy"),
+      ).toBe("false");
+    });
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   it("is typed as a path when the chat's host is this machine, and nothing is uploaded", async () => {
     answers.localHostId = "host-local";
     const editor = await mountComposer(null);

@@ -1,6 +1,8 @@
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import type { EpicShareableTeam } from "@/stores/auth/auth-store";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /** Verbatim: a chat whose host runs Personal, in a team's task. */
 export const TEAM_EPIC_PERSONAL_LINE = "Running on your Personal settings.";
@@ -45,6 +47,9 @@ export function teamEpicContinueLabel(slug: string): string {
 }
 
 /** What first use per person per team asks, verbatim. */
-export function teamEpicContinueCaution(slug: string): string {
-  return `Everything in this chat, including what people outside ${slug} wrote, becomes the working context of an agent that holds ${slug}'s secrets.`;
+export function teamEpicContinueCaution(
+  slug: string,
+  chatKind: ChatTitleKind,
+): string {
+  return `Everything in this ${chatNoun(chatKind)}, including what people outside ${slug} wrote, becomes the working context of an agent that holds ${slug}'s secrets.`;
 }

@@ -16,6 +16,9 @@ import {
   type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
 import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const registeredTitles = vi.hoisted(() => new Map<string, string>());
 
@@ -29,6 +32,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 afterEach(() => {
   cleanup();
   registeredTitles.clear();
+  __getOpenEpicRegistryForTests().disposeAll();
 });
 
 function chatMatch(input: {
@@ -138,7 +142,7 @@ describe("ChatSearchResultsView: sections", () => {
       }),
     });
 
-    const heading = screen.getByRole("heading", { name: "Chats" });
+    const heading = screen.getByRole("heading", { name: "Agents" });
     const separator = screen.getByRole("separator", {
       name: "Matches in messages",
     });
@@ -172,8 +176,8 @@ describe("ChatSearchResultsView: sections", () => {
   it("shows 'No chats match.' when both sections are empty", () => {
     renderView({ results: results({}) });
 
-    expect(screen.getByText("No chats match.")).not.toBeNull();
-    expect(screen.queryByRole("heading", { name: "Chats" })).toBeNull();
+    expect(screen.getByText("No agents match.")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
   });
 });
@@ -273,7 +277,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     });
 
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const disclosure = screen.getByRole("button", { name: "13 matches" });
     expect(header.contains(disclosure)).toBe(false);
@@ -316,7 +320,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       }),
     );
     await user.click(
@@ -383,7 +387,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
       }),
     });
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const disclosure = screen.getByRole("button", { name: "4 matches" });
     header.focus();
@@ -429,7 +433,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
       }),
     });
     screen
-      .getByRole("button", { name: "Open chat title-c1 at its best match" })
+      .getByRole("button", { name: "Open agent title-c1 at its best match" })
       .focus();
 
     await user.keyboard("{ArrowRight}");
@@ -500,7 +504,7 @@ describe("ChatSearchResultsView: show more", () => {
       }),
     });
 
-    await user.click(screen.getByRole("button", { name: "Show more chats" }));
+    await user.click(screen.getByRole("button", { name: "Show more agents" }));
     expect(onShowMoreChats).toHaveBeenCalledWith("cursor-chats");
   });
 
@@ -513,7 +517,7 @@ describe("ChatSearchResultsView: show more", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "Show more chats" }),
+      screen.queryByRole("button", { name: "Show more agents" }),
     ).toBeNull();
   });
 
@@ -560,7 +564,7 @@ describe("ChatSearchResultsView: a show-more page that failed", () => {
     expect(screen.getByText("title-c1")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Host went away");
     expect(
-      screen.queryByRole("button", { name: "Show more chats" }),
+      screen.queryByRole("button", { name: "Show more agents" }),
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledTimes(1);
@@ -582,7 +586,7 @@ describe("ChatSearchResultsView: a show-more page that failed", () => {
     });
 
     expect(
-      screen.getByRole("button", { name: "Show more chats" }),
+      screen.getByRole("button", { name: "Show more agents" }),
     ).toBeTruthy();
     expect(
       screen.getByRole("separator", { name: "Matches in messages" }),
@@ -646,9 +650,9 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     });
 
     expect(screen.getByText("No matches on this page.")).toBeTruthy();
-    expect(screen.queryByText("No chats match.")).toBeNull();
+    expect(screen.queryByText("No agents match.")).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Show more chats" }),
+      screen.getByRole("button", { name: "Show more agents" }),
     );
 
     expect(onShowMoreChats.mock.calls).toEqual([["20"]]);
@@ -680,7 +684,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
       }),
     });
 
-    expect(screen.getByText("No chats match.")).toBeTruthy();
+    expect(screen.getByText("No agents match.")).toBeTruthy();
     expect(screen.queryByText("No matches on this page.")).toBeNull();
     expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
   });
@@ -690,7 +694,7 @@ describe("MessageMatchRow: group separation", () => {
   function groupOf(chatId: string): HTMLElement {
     const group = screen
       .getByRole("button", {
-        name: `Open chat title-${chatId} at its best match`,
+        name: `Open agent title-${chatId} at its best match`,
       })
       .closest("li");
     if (group === null) throw new Error(`no group for ${chatId}`);
@@ -740,7 +744,7 @@ describe("MessageMatchRow: group separation", () => {
     // The best-hit row's chip repeats the same title text, so scope to the
     // header button rather than a bare `getByText`.
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const title = within(header).getByText("title-c1");
     expect(title.classList.contains("font-semibold")).toBe(true);
@@ -770,7 +774,7 @@ describe("MessageMatchRow: group separation", () => {
     // The best-hit row's chip repeats the same title text, so scope to the
     // header button rather than a bare `getByText`.
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const title = within(header).getByText("title-c1");
     expect(title.classList.contains("font-medium")).toBe(true);
@@ -788,6 +792,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
           interAgent: true,
         }}
         chatTitle="Design Sync"
+        epicId="epic-1"
+        chatId="c1"
         count={1}
         onOpenMessage={vi.fn<(messageId: string) => void>()}
         variant="full"
@@ -810,6 +816,8 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
       <ChatSearchMessageRow
         hit={messageHit({ messageId: "m1", text: "snippet text" })}
         chatTitle=""
+        epicId="epic-1"
+        chatId="c1"
         count={1}
         onOpenMessage={vi.fn<(messageId: string) => void>()}
         variant="full"
@@ -817,6 +825,108 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
       />,
     );
 
-    expect(screen.getByText("Untitled chat")).toBeTruthy();
+    expect(screen.getByText("Untitled agent")).toBeTruthy();
+  });
+});
+
+describe("an untitled match is named by its chat's kind in a task open here", () => {
+  function heldChat(overrides: Partial<ChatProjection>): ChatProjection {
+    return {
+      id: "c1",
+      title: "",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: null,
+      ownedByViewer: true,
+      hostId: "host-a",
+      isTitleEditedByUser: false,
+      docResident: false,
+      pendingMove: false,
+      archivedAt: null,
+      settings: null,
+      ...overrides,
+    };
+  }
+
+  function openTask(epicId: string, rows: readonly ChatProjection[]): void {
+    const session = newEmptyEpicSession(epicId, "host-a");
+    session.store.setState({
+      chats: {
+        allIds: rows.map((row) => row.id),
+        byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+      },
+    });
+  }
+
+  function renderMessageRow(epicId: string): void {
+    render(
+      <ChatSearchMessageRow
+        hit={messageHit({ messageId: "m1" })}
+        chatTitle=""
+        epicId={epicId}
+        chatId="c1"
+        count={1}
+        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        variant="full"
+        disabled={false}
+      />,
+    );
+  }
+
+  it.each([
+    ["a bot", {}, "New bot"],
+    ["a thread", { chatKind: "thread" as const }, "New thread"],
+    ["an agent", { parentId: "root" }, "Untitled agent"],
+  ])("reads an untitled %s as %s", (_label, overrides, expected) => {
+    openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
+    renderMessageRow("epic-1");
+    expect(screen.getByText(expected)).toBeTruthy();
+  });
+
+  it("reads an untitled match in a task that is not open as Untitled agent", () => {
+    openTask("epic-1", [heldChat({})]);
+    renderMessageRow("epic-elsewhere");
+    expect(screen.getByText("Untitled agent")).toBeTruthy();
+    expect(screen.queryByText("New bot")).toBeNull();
+  });
+
+  it("keeps a match's own title", () => {
+    openTask("epic-1", [heldChat({})]);
+    render(
+      <ChatSearchMessageRow
+        hit={messageHit({ messageId: "m1" })}
+        chatTitle="Design Sync"
+        epicId="epic-1"
+        chatId="c1"
+        count={1}
+        onOpenMessage={vi.fn<(messageId: string) => void>()}
+        variant="full"
+        disabled={false}
+      />,
+    );
+    expect(screen.getByText("Design Sync")).toBeTruthy();
+  });
+
+  it("names an untitled chat match row and its best-hit header by the kind", () => {
+    openTask("epic-1", [heldChat({})]);
+    render(
+      <ul>
+        <MessageMatchRow
+          match={messageMatch({ chatId: "c1", title: "" })}
+          expanded={false}
+          onOpen={vi.fn<(target: ChatSearchOpenTarget) => void>()}
+          onToggleExpanded={vi.fn<() => void>()}
+          renderExpansion={() => null}
+          taskTitle={null}
+          variant="full"
+        />
+      </ul>,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Open agent New bot at its best match",
+      }),
+    ).toBeTruthy();
   });
 });

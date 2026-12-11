@@ -62,15 +62,22 @@ export type BrowserObservedProfileReason =
    */
   | "owned-by-desktop"
   /**
-   * The user forgot this site, and the connection that sent the observation
-   * has not yet acked the ledger revision that says so. It is the
+   * The user forgot this site, and the connection that sent the write had not
+   * acked the ledger revision that says so when the write arrived. It is the
    * no-resurrection gate, and it replaced the
    * point-in-time `suppressed` check: a clear now bumps the revision before it
    * touches the jar, so every window that check covered is covered by this one
    * - and this one also covers the case a local check never could, an
    * observation captured on a remote host BEFORE it heard about the forget.
    */
-  | "ledger-unacked";
+  | "ledger-unacked"
+  /**
+   * A write for a site this desktop removed from the jar it is bound for: by
+   * a Remove all, a Clear or a sign-out the home had not answered when the
+   * write arrived, or by one made after it arrived. The home built the write
+   * from what its copy held before that removal.
+   */
+  | "removal-unanswered";
 
 /**
  * The frame-level verdict. `expired-cookie` and `owned-by-desktop` are missing
@@ -106,6 +113,12 @@ export interface BrowserObservedProfile {
    */
   readonly source: "observed" | "seed";
   readonly connectionId: string;
+  /**
+   * The forget-ledger revision that connection had acked when this write
+   * arrived. The write is what the home held before it pruned anything above
+   * this, however far the connection's ack has moved by the time it lands.
+   */
+  readonly forgetLedgerAcked: number;
   readonly hostId: string;
   readonly domain: string;
   readonly cookies: readonly BrowserStorageCookie[];
@@ -140,12 +153,12 @@ export interface BrowserObservedProfileTraceContext {
 export interface BrowserObservedProfileTarget {
   readonly session: BrowserStorageSession;
   /**
-   * True only for `BROWSER_VIEW_PARTITION`. False means saved logins are off
-   * on this machine and the write is going to the in-memory jar, so no custody
-   * claim is taken at all: a durable mark describes the durable jar, and one
-   * recorded for a cookie that dies at quit would still be there - as a
-   * standing update right over the user's own login - the day they turn saved
-   * logins back on.
+   * True only for the verified account's durable jar. False means saved
+   * logins are off on this machine, or nobody is verified, and the write is
+   * going to the in-memory jar, so no custody claim is taken at all: a
+   * durable mark describes the durable jar, and one recorded for a cookie
+   * that dies at quit would still be there - as a standing update right over
+   * the user's own login - the day they turn saved logins back on.
    *
    * The cost is stated and accepted: in that mode a host may ADD to the
    * ephemeral jar but not update what it added, because nothing recorded that
@@ -158,13 +171,19 @@ export interface BrowserObservedProfileTarget {
 export interface BrowserObservedProfileDependencies {
   readonly now: () => number;
   /**
-   * Has the user forgotten this site at a ledger revision the sending
-   * connection has not yet acked pruning? See `browser-forget-ledger.ts`.
+   * Has the user forgotten this site at a ledger revision above `acked`? See
+   * `browser-forget-ledger.ts`.
    */
   readonly isForgottenPendingAck: (input: {
-    readonly connectionId: string;
+    readonly acked: number;
     readonly domain: string;
   }) => boolean;
+  /**
+   * Has this desktop removed the site from the jar the write is bound for,
+   * where the write is older than that removal? Asked in the site's queue,
+   * so a removal made while the write waits is seen.
+   */
+  readonly isRemovalUnanswered: (domain: string) => boolean;
   /**
    * Did an observation put this key in the jar? See
    * `isHeadlessOriginCookieKey` in `browser-forget-ledger.ts`, which is where
@@ -356,8 +375,10 @@ function refill(state: ObservedConnectionState, now: number): number {
  * ordering fact rather than a guess: every local clear bumps the ledger
  * revision before it queues, so a clear of this site can neither begin nor end
  * between the check and the merge it authorises without that merge seeing the
- * bump. It replaced a point-in-time clear-in-progress read, which it strictly
- * subsumes - that read only covered the two suppressed clear paths
+ * bump. The ack it compares against is the one taken as the write arrived, so
+ * an ack that lands while the write waits here opens nothing: the home sent
+ * the write before it pruned. It replaced a point-in-time clear-in-progress
+ * read, which it strictly subsumes - that read only covered the two suppressed clear paths
  * (the host-driven evict and forget-all) and never the tile/settings clear,
  * which runs unsuppressed by design, while every one of the three bumps the
  * revision.
@@ -416,18 +437,30 @@ export async function applyBrowserObservedProfile(
     ) {
       return refuseFrame(scope, "over-bound");
     }
-    return await dependencies.serializeOnDomain(scope, async () => {
+    /**
+     * Whether a forget or a sign-out of the site holds this write back. Asked
+     * on arrival, and again just before the write: either can land while the
+     * jar is read or the claims are taken.
+     */
+    const heldBack = (): "ledger-unacked" | "removal-unanswered" | null => {
       if (
         dependencies.isForgottenPendingAck({
-          connectionId: observed.connectionId,
+          acked: observed.forgetLedgerAcked,
           domain: scope,
         })
       ) {
-        return refuseFrame(scope, "ledger-unacked");
+        return "ledger-unacked";
       }
+      return dependencies.isRemovalUnanswered(scope)
+        ? "removal-unanswered"
+        : null;
+    };
+    return await dependencies.serializeOnDomain(scope, async () => {
+      const heldOnArrival = heldBack();
+      if (heldOnArrival !== null) return refuseFrame(scope, heldOnArrival);
       const target = dependencies.getTargetJar();
       // Read inside the serialized section for both ownership and comparison.
-      const jarCookies = await browserJarCookies(scope, target.session);
+      const jarCookies = await browserJarCookies(scope, target.session.cookies);
       if (debugEnabled) {
         const current = new Map(
           jarCookies.map((cookie) => [cookieKeyId(cookie), cookie]),
@@ -471,14 +504,26 @@ export async function applyBrowserObservedProfile(
         refused: [],
       };
       if (classified.survivors.length > 0) {
+        const survivorKeys = classified.survivors.map((cookie) => ({
+          domain: cookie.domain,
+          name: cookie.name,
+          path: cookie.path,
+        }));
+        // Only the claims this write takes are its to give back.
+        const claimed = target.durableJar
+          ? survivorKeys.filter(
+              (key) => !dependencies.isHeadlessOriginKey(cookieKeyId(key)),
+            )
+          : [];
         if (target.durableJar) {
-          await dependencies.claimHeadlessOriginKeys(
-            classified.survivors.map((cookie) => ({
-              domain: cookie.domain,
-              name: cookie.name,
-              path: cookie.path,
-            })),
-          );
+          await dependencies.claimHeadlessOriginKeys(survivorKeys);
+        }
+        const heldBeforeWrite = heldBack();
+        if (heldBeforeWrite !== null) {
+          if (claimed.length > 0) {
+            await dependencies.releaseHeadlessOriginKeys(claimed);
+          }
+          return refuseFrame(scope, heldBeforeWrite);
         }
         merged = await mergeObservedProfileCookies(
           classified.survivors,

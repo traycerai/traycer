@@ -1,5 +1,5 @@
 import {
-  agentActivitySubscribeServerFrameSchema,
+  agentActivitySubscribeServerFrameSchemaV14,
   type AgentActivityByEpic,
   type AgentActivityCloudSyncStatus,
   type AgentActivityPlaneSelector,
@@ -73,7 +73,9 @@ export class AgentActivityStreamClient {
     const openRequest: AgentActivitySubscribeOpenRequest =
       options.plane === null ? {} : { plane: options.plane };
     // A SELECTED subscribe is PINNED to the minor that understands the
-    // selector; an unselected one subscribes plain, exactly as before.
+    // selector; an unselected one subscribes plain, exactly as before. The pin
+    // is a floor: the transport still declares the newest minor both sides
+    // serve, so a `@1.4` host serves this stream at `@1.4`.
     //
     // A capability rerender cannot close this, by construction rather than by
     // timing: on a rollback the subscribe is written by `sendControlText`
@@ -119,7 +121,11 @@ export class AgentActivityStreamClient {
   }
 
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
-    const parsed = agentActivitySubscribeServerFrameSchema.safeParse(envelope);
+    // The newest frame shape reads every older minor's frame as well (`doing`
+    // is optional, `cloudSyncStatus` defaults), so one parse serves whatever
+    // minor was negotiated. An older shape would strip a `@1.4` host's `doing`.
+    const parsed =
+      agentActivitySubscribeServerFrameSchemaV14.safeParse(envelope);
     if (!parsed.success) return;
     const frame = parsed.data;
     if (frame.kind === "state") {

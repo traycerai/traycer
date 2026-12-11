@@ -1,5 +1,11 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useState, type ReactNode } from "react";
 import { AppliedProviderItemDetails } from "@/components/settings/environment/applied-provider-item-details";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -16,8 +22,27 @@ import { envNamePlaceholder } from "./provider-env-name-placeholder";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "./provider-env-subtitle";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 type ProviderId = ProviderCliState["providerId"];
+
+function reportRefusedLeg<T>(
+  write: WritePress,
+  method: string,
+  fallback: string,
+  send: () => Promise<T>,
+): Promise<T> {
+  let started = false;
+  return sendOnPress(write, method, null, () => {
+    started = true;
+    return send();
+  }).catch((error: unknown) => {
+    if (!started && error instanceof SettingsSaveSignInEndedError)
+      toastFromHostError(error, fallback);
+    throw error;
+  });
+}
 
 export function ProviderEnvOverridesSection(props: {
   readonly providerId: ProviderId;
@@ -54,19 +79,34 @@ export function ProviderEnvOverridesSection(props: {
     submittedValue.clear,
   );
   const deleteOverride = useProvidersDeleteEnvOverride();
-  const commitOverride = useMutation({
+  // A rename's delete follows its set on the same press.
+  const press = useWritePress();
+  const commitOverride = usePressCapturedMutation<
+    void,
+    Error,
+    { readonly oldKey: string; readonly newKey: string },
+    WritePress
+  >(press, {
     onSettled: submittedValue.clear,
-    mutationFn: async (entry: {
-      readonly oldKey: string;
-      readonly newKey: string;
-    }) => {
-      await setOverride.mutateAsync({
-        providerId,
-        key: entry.newKey,
-        executableWriteGrant: null,
-      });
+    mutationFn: async (entry, write) => {
+      await reportRefusedLeg(
+        write,
+        "providers.setEnvOverride",
+        "Couldn't save the variable.",
+        () =>
+          setOverride.mutateAsync({
+            providerId,
+            key: entry.newKey,
+            executableWriteGrant: null,
+          }),
+      );
       if (entry.oldKey.length > 0 && entry.oldKey !== entry.newKey) {
-        await deleteOverride.mutateAsync({ providerId, key: entry.oldKey });
+        await reportRefusedLeg(
+          write,
+          "providers.deleteEnvOverride",
+          "Couldn't remove the variable.",
+          () => deleteOverride.mutateAsync({ providerId, key: entry.oldKey }),
+        );
       }
     },
   });

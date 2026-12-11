@@ -17,6 +17,7 @@ import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import {
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_PANEL_CHAT_DND_TYPE,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDropTargetData,
   type ComposerAttachmentDropTargetData,
@@ -36,9 +37,11 @@ import {
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import {
+  clearKeptTaskPanelChatDragSource,
   clearLastCollisionPointerPoint,
   epicRootCollisionDetection,
   getLastCollisionPointerPoint,
+  keepTaskPanelChatDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import {
@@ -86,7 +89,6 @@ import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { layoutIndexOfStripPosition } from "@/stores/bots/tracy-entry";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   flattenStripItemRefs,
@@ -95,12 +97,10 @@ import {
   type StripItem,
 } from "@/stores/tabs/layout";
 import { stripItemGroupId } from "@/stores/tabs/tab-groups";
-import type {
-  OrganizationAction,
-  OrganizationView,
-} from "@traycer/protocol/host/organization/contracts";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
   useOrganization,
+  type OrganizationCommandAction,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
@@ -125,8 +125,6 @@ import type { Modifier } from "@dnd-kit/core";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import { useHostBinding } from "@/lib/host";
 import {
   insertionIndexForTarget,
   insertionIndexFromPointer,
@@ -1199,7 +1197,7 @@ function organizationGroupAction(
   view: OrganizationView,
   stripItemId: string,
   groups: DroppedGroups,
-): OrganizationAction | null {
+): OrganizationCommandAction | null {
   const state = useTabsStore.getState();
   const taskIdsOf = (item: StripItem): ReadonlyArray<string> =>
     flattenStripItemRefs(item).flatMap((ref) => {
@@ -1337,17 +1335,11 @@ function commitHeaderStripDropAtIndex(
   source: EpicCanvasDragSourceData,
   headerStripIndex: number,
 ): HeaderStripDropResult | null {
-  // The strip's slots count its drawn tabs; the fixed Tracy entry is drawn
-  // beside Home, so the position is mapped back into the layout.
-  const layoutIndex = layoutIndexOfStripPosition(
-    useTabsStore.getState().items,
-    headerStripIndex,
-  );
   let dropped: HeaderStripDropResult | null = null;
   const placedRef = tabCommandCoordinator.createSourceRefAtStripIndex(
-    layoutIndex,
+    headerStripIndex,
     () => {
-      dropped = commitHeaderStripDrop(source, layoutIndex);
+      dropped = commitHeaderStripDrop(source, headerStripIndex);
       return dropped === null ? null : { kind: "epic", id: dropped.tabId };
     },
   );
@@ -1683,9 +1675,15 @@ export function RootDndProvider(props: RootDndProviderProps) {
       lastResolvedDropRef.current = null;
       lastReparentDropRef.current = null;
       clearSpringLoad(springLoadRef);
+      clearKeptTaskPanelChatDragSource();
       const dndStore = useEpicDndStore.getState();
       const source = readActiveDragSource(event.active);
       if (source !== null) {
+        // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
+        // falls back to it when dnd-kit loses the row's data.
+        if (source.kind === TASK_PANEL_CHAT_DND_TYPE) {
+          keepTaskPanelChatDragSource(String(event.active.id), source);
+        }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
           if (source.isPreview) {
@@ -1800,12 +1798,6 @@ export function RootDndProvider(props: RootDndProviderProps) {
     [updateDropPreview],
   );
 
-  // Handed to the imperative reparent commit so an RPC-routed move can
-  // invalidate the moved node's record query on success - this provider is
-  // the nearest hook context to that commit.
-  const queryClient = useQueryClient();
-  const hostBinding = useHostBinding();
-
   /**
    * THE single teardown for a gesture. Every exit from drag-end and drag-cancel
    * goes through this, and it is idempotent so a double call is harmless.
@@ -1833,6 +1825,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastResolvedDropRef.current = null;
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
+    clearKeptTaskPanelChatDragSource();
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
@@ -1882,51 +1875,23 @@ export function RootDndProvider(props: RootDndProviderProps) {
       const reparent = lastReparentDropRef.current;
       if (reparent !== null) {
         restorePromotedPreview();
-        // ENDING THE GESTURE IS NOT CONDITIONAL ON THE COMMIT SUCCEEDING.
-        // `endGesture()` used to sit plainly after this call, so a throw out
-        // of the commit skipped it and left the store mid-drag with stale
-        // refs: a dead sidebar until the tree remounted. One ordinary drop
-        // did it (a doc-only chat onto a record-backed one, where
-        // the doc evaluator rejects what the projected gate allowed).
-        //
-        // Extracting `endGesture` widened this rather than closing it. The
-        // skipped cleanup used to be four refs; it is now everything that
-        // function clears - `activeTileDrag`, `promotedPreviewOnDrag`, the
-        // replay latch - each of which its own doc describes corrupting the
-        // NEXT drag when it survives this one.
+        // ENDING THE GESTURE IS NOT CONDITIONAL ON THE COMMIT SUCCEEDING. A
+        // throw out of the commit that skipped `endGesture()` would leave the
+        // store mid-drag with stale refs - a dead sidebar until the tree
+        // remounted - and everything that function clears (`activeTileDrag`,
+        // `promotedPreviewOnDrag`, the replay latch) corrupts the NEXT drag
+        // when it survives this one.
         //
         // Rethrowing would defeat the point, since the cleanup is exactly
         // what has to survive the failure, so the error is logged and
         // swallowed and the commit's own handler owns anything user-facing.
         try {
-          // The rejection is caught by `.catch`, NOT by the `catch` below.
-          // The commit is async now, so it has no synchronous throw and the
-          // enclosing `catch` can never see its failure - a `void`ed call
-          // would lose the log entirely and surface as an unhandled rejection.
-          //
-          // `.catch` rather than `await`, and that is the whole point at THIS
-          // site: awaiting would hold the `finally` until the commit settled,
-          // and the `finally` is the gesture cleanup that "has to survive the
-          // failure" per the comment above. Cleanup stays synchronous; only
-          // the logging waits.
-          void commitSidebarReparentDrop({
-            hostBinding,
+          commitSidebarReparentDrop({
             epicId: reparent.epicId,
             sourceNodeId: reparent.sourceNodeId,
             newParentId: reparent.newParentId,
             panelId: reparent.panelId,
             viewTabId: reparent.viewTabId,
-            queryClient,
-          }).catch((error: unknown) => {
-            appLogger.error(
-              "[epic-dnd] sidebar reparent commit rejected; the gesture already ended",
-              {
-                epicId: reparent.epicId,
-                sourceNodeId: reparent.sourceNodeId,
-                newParentId: reparent.newParentId,
-              },
-              error,
-            );
           });
         } catch (error: unknown) {
           appLogger.error(
@@ -1959,15 +1924,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
       if (!committed) restorePromotedPreview();
       endGesture();
     },
-    [
-      endGesture,
-      hostBinding,
-      navigate,
-      navigateNested,
-      organization,
-      queryClient,
-      updateDropPreview,
-    ],
+    [endGesture, navigate, navigateNested, organization, updateDropPreview],
   );
 
   const handleDragCancel = useCallback(

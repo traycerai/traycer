@@ -44,6 +44,13 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
 }));
 
+// The chat's kind is read from the open task's raw store, which the projection
+// mocks above do not supply; every title here is non-empty, so no label falls
+// back to a kind's untitled name.
+vi.mock("@/lib/bots-in-tasks/use-chat-title-kind", () => ({
+  useChatTitleKind: () => "chat",
+}));
+
 function buildPrDetailCore(owners: readonly PrOwnerRef[]): PrDetailCore {
   return {
     observedAt: 1_000,
@@ -115,7 +122,7 @@ describe("PrDetailCard chats section", () => {
   it("shows the section while at least one owner survives", () => {
     renderCard(OWNERS, ["chat-2"]);
 
-    expect(screen.getByText("Chats")).toBeTruthy();
+    expect(screen.getByText("Agents")).toBeTruthy();
     expect(screen.getAllByTestId("pr-owner-badge")).toHaveLength(1);
   });
 
@@ -123,13 +130,13 @@ describe("PrDetailCard chats section", () => {
     renderCard(OWNERS, ["chat-1", "chat-2"]);
 
     // Not just the badges - the heading would otherwise sit over empty space.
-    expect(screen.queryByText("Chats")).toBeNull();
+    expect(screen.queryByText("Agents")).toBeNull();
     expect(screen.queryByTestId("pr-owner-badges")).toBeNull();
   });
 
   it("drops the section for a PR that never had owners", () => {
     renderCard([], []);
 
-    expect(screen.queryByText("Chats")).toBeNull();
+    expect(screen.queryByText("Agents")).toBeNull();
   });
 });

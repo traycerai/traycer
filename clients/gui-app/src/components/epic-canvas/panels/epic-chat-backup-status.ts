@@ -222,7 +222,7 @@ function backupStatusView(
     severity: "warning",
     label:
       halted.length === 0
-        ? "Chat backup behind"
+        ? "Agent backup behind"
         : labelForHaltCauses(
             halted.map((chat) => chat.halted?.cause).filter(isHaltCause),
           ),
@@ -239,8 +239,8 @@ function statusFromView(
   if (view.severity === "activity") {
     return {
       severity: "activity",
-      tooltip: "Backing up chats",
-      ariaLabel: "Backing up chats",
+      tooltip: "Backing up agents",
+      ariaLabel: "Backing up agents",
     };
   }
 
@@ -263,9 +263,9 @@ function chatCountSuffix(staleCount: number): string {
     return "";
   }
   if (staleCount === 1) {
-    return " · 1 chat not backed up";
+    return " · 1 agent not backed up";
   }
-  return ` · ${staleCount} chats not backed up`;
+  return ` · ${staleCount} agents not backed up`;
 }
 
 function lastBackupSuffix(
@@ -308,10 +308,10 @@ function isHaltCause(
  */
 function labelForHaltCauses(causes: readonly ChatBackupHaltCause[]): string {
   if (causes.some((cause) => cause === "conflict" || cause === "escalation")) {
-    return "Chat backup failing";
+    return "Agent backup failing";
   }
   if (causes.some((cause) => cause === "too-large")) {
-    return "Chat backup stopped: chat too large";
+    return "Agent backup stopped: agent too large";
   }
   if (
     causes.some(
@@ -321,7 +321,7 @@ function labelForHaltCauses(causes: readonly ChatBackupHaltCause[]): string {
         cause === "forked-lineage",
     )
   ) {
-    return "Chat backup paused on a fork decision";
+    return "Agent backup paused on a fork decision";
   }
-  return "Chat backup paused by plan";
+  return "Agent backup paused by plan";
 }

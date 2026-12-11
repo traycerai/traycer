@@ -16,6 +16,12 @@ import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type {
+  EpicChatMigrationChat,
+  EpicChatMigrationExemptChat,
+  EpicChatMigrationOutcome,
+  EpicChatMigrationReason,
+} from "@traycer/protocol/host/epic/status-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
 
@@ -680,4 +686,47 @@ export type ControlEvent =
       readonly deletedByDisplayName: string | null;
       readonly deletedByTraycerUserId: string | null;
     }
-  | { readonly kind: "migration"; readonly migration: MigrationStatus };
+  | { readonly kind: "migration"; readonly migration: MigrationStatus }
+  /**
+   * A status snapshot opened a new cycle of the chat migration's state: the
+   * results that follow belong to `generation`, or to nothing when the host
+   * keeps no migration state for this lane (`null`, as from a host before
+   * `epic.status.subscribe@1.3`).
+   */
+  | {
+      readonly kind: "chat-migration-snapshot";
+      readonly generation: string | null;
+    }
+  | {
+      readonly kind: "chat-migration-result";
+      readonly frame: ChatMigrationFrame;
+    };
+
+/**
+ * One `chatMigrationResult`, as the status lane delivered it. Which frames
+ * apply, and in what order, is the replica's call: `generation` must be the
+ * current snapshot's, and `seq` must be newer than the one held.
+ */
+export interface ChatMigrationFrame {
+  readonly generation: string;
+  readonly seq: number;
+  /** Names the run for Report and logs; never orders frames. */
+  readonly runId: number;
+  readonly quiet: boolean;
+  readonly outcome: EpicChatMigrationOutcome;
+  readonly reason: EpicChatMigrationReason | null;
+  readonly kindlessAreUpdating: boolean;
+  readonly exemptChatIds: readonly EpicChatMigrationExemptChat[];
+  readonly uncheckedChatIds: readonly EpicChatMigrationChat[];
+  readonly setAsideChatIds: readonly EpicChatMigrationChat[];
+  readonly counts: {
+    readonly labelled: number;
+    readonly unchecked: number;
+    readonly setAside: number;
+    readonly waiting: number;
+  };
+  /** `false`: this host never labels its chats; absent reads as `true`. */
+  readonly sortsChats?: boolean;
+  /** How many of the task's old chats are updated, of how many; absent or `null`: not known. */
+  readonly progress?: { readonly done: number; readonly total: number } | null;
+}

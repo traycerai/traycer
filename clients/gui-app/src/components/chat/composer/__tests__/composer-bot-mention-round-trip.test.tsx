@@ -1,21 +1,17 @@
 /**
- * A bot mention must cross the real editor intact. ProseMirror keeps only the
- * mention attrs its schema names, so a document built straight from
+ * A saved bot mention must cross the real editor intact. ProseMirror keeps
+ * only the mention attrs its schema names, so a document built straight from
  * `mentionAttrsFromAttachment` cannot show a dropped `botId` or
  * `botTrunkChatId`.
  */
 import { useState } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
-import {
-  collectMentionAttachmentsFromJSONContent,
-  mentionAttrsFromAttachment,
-} from "@/lib/composer/tiptap-json-content";
-import type { BotMentionEntry, MentionAttachment } from "@/lib/composer/types";
+import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
+import type { MentionAttachment } from "@/lib/composer/types";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
@@ -24,27 +20,28 @@ afterEach(() => {
   cleanup();
 });
 
-const ENTRY: BotMentionEntry = {
-  kind: "bot",
-  id: "bot:bot-1",
-  botId: "bot-1",
-  trunkChatId: "trunk-1",
+const SAVED_MENTION: MentionAttachment = {
+  kind: "mention",
+  contextType: "bot",
+  path: "bot:bot-1",
+  pathKind: null,
+  relPath: null,
+  absolutePath: null,
+  workspacePath: null,
   label: "Tracy · Acme",
   description: "Acme",
-  keywords: ["Tracy", "Acme", "tracy", "bot"],
+  epicId: "bot-1",
+  artifactId: null,
+  artifactType: null,
+  chatId: null,
+  terminalAgentId: null,
+  terminalId: null,
+  botId: "bot-1",
+  botTrunkChatId: "trunk-1",
+  status: null,
 };
 
 const PROJECTION = "@bot:Tracy · Acme (bot bot-1, trunk agent trunk-1)";
-
-function pickedMention(): MentionAttachment {
-  const mention = mentionAttachmentFromSuggestion(ENTRY);
-  if (mention === null) throw new Error("a bot entry completes a mention");
-  return mention;
-}
-
-function emptyDoc(): JsonContent {
-  return { type: "doc", content: [{ type: "paragraph" }] };
-}
 
 function toAgentText(json: JsonContent): string {
   return jsonContentToMarkdown(json, {
@@ -114,22 +111,7 @@ async function mountEditor(
   return handle;
 }
 
-describe("a bot mention through the composer editor", () => {
-  it("a picked bot reaches the agent with its trunk agent id", async () => {
-    const mention = pickedMention();
-    const handle = await mountEditor(emptyDoc());
-
-    let inserted = false;
-    act(() => {
-      inserted = handle.insertMentionAttachment(mention);
-    });
-    expect(inserted).toBe(true);
-
-    const json = handle.getJSON();
-    expect(toAgentText(json)).toBe(PROJECTION);
-    expect(collectMentionAttachmentsFromJSONContent(json)).toEqual([mention]);
-  });
-
+describe("a saved bot mention through the composer editor", () => {
   it("a saved bot mention keeps its trunk agent id on load", async () => {
     const saved: JsonContent = {
       type: "doc",
@@ -139,7 +121,7 @@ describe("a bot mention through the composer editor", () => {
           content: [
             {
               type: "mention",
-              attrs: mentionAttrsFromAttachment(pickedMention()),
+              attrs: mentionAttrsFromAttachment(SAVED_MENTION),
             },
           ],
         },

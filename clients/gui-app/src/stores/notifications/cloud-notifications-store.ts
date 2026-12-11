@@ -13,6 +13,7 @@ import {
 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  isBotNotification,
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -488,12 +489,26 @@ function rowKey(
   return cloudNotificationFeedId(row.entryId);
 }
 
+/**
+ * What reading a row takes off the kept summary: the relay summary's own
+ * predicates (the seam's `needsAttention`), and nothing for a bot row, which
+ * the kept summary already leaves out.
+ */
+function countedOnRead(row: HostNotificationsCloudFeedRowV19): {
+  readonly unread: number;
+  readonly attention: number;
+} {
+  if (isBotNotification(row.entry)) return { unread: 0, attention: 0 };
+  return notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED);
+}
+
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
   return isDroppedNotification(row.entry, row.entryId);
 }
 
 /** The rows this client keeps, and the summary less what the dropped ones
- * counted, so the bell never counts a row the center will not show. */
+ * counted, so the bell never counts a row the center will not show, and less
+ * what the kept bot rows counted, which the center lists uncounted. */
 function keptCloudFeed(input: {
   readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
   readonly summary: HostNotificationsCloudFeedSummary;
@@ -504,15 +519,14 @@ function keptCloudFeed(input: {
   const rows: HostNotificationsCloudFeedRowV19[] = [];
   let { totalCount, unreadCount, attentionCount } = input.summary;
   for (const row of input.rows) {
-    if (!isDroppedCloudRow(row)) {
-      rows.push(row);
-      continue;
-    }
+    const dropped = isDroppedCloudRow(row);
+    if (!dropped) rows.push(row);
+    if (!dropped && !isBotNotification(row.entry)) continue;
     const counted = notificationSummaryContribution(
       row.entry,
       EVERY_SEVERITY_COUNTED,
     );
-    totalCount -= 1;
+    if (dropped) totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
   }
@@ -1418,10 +1432,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             ? state
             : { mutationOverlay: nextOverlay };
         }
-        const contribution = notificationSummaryContribution(
-          row.entry,
-          EVERY_SEVERITY_COUNTED,
-        );
+        const counted = countedOnRead(row);
         return {
           rows: {
             ...state.rows,
@@ -1435,11 +1446,11 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
                   ...state.summary,
                   unreadCount: Math.max(
                     0,
-                    state.summary.unreadCount - contribution.unread,
+                    state.summary.unreadCount - counted.unread,
                   ),
                   attentionCount: Math.max(
                     0,
-                    state.summary.attentionCount - contribution.attention,
+                    state.summary.attentionCount - counted.attention,
                   ),
                 },
         };
@@ -1510,7 +1521,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         );
         const entryReads = { ...baseOverlay.entryReads };
         const expiresAt = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS;
-        let flipped = 0;
+        let unreadFlipped = 0;
         let attentionFlipped = 0;
         for (const entryId of entryIds) {
           defineOwnRecordEntry(retries, entryId, {
@@ -1529,13 +1540,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           const key = cloudNotificationFeedId(entryId);
           const row = rows[key];
           if (row === undefined || row.entry.readAt !== null) continue;
-          const contribution = notificationSummaryContribution(
-            row.entry,
-            EVERY_SEVERITY_COUNTED,
-          );
-          attentionFlipped += contribution.attention;
+          const counted = countedOnRead(row);
+          unreadFlipped += counted.unread;
+          attentionFlipped += counted.attention;
           rows[key] = { ...row, entry: { ...row.entry, readAt } };
-          flipped += contribution.unread;
         }
         return {
           rows,
@@ -1546,7 +1554,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
               ? null
               : {
                   ...state.summary,
-                  unreadCount: Math.max(0, state.summary.unreadCount - flipped),
+                  unreadCount: Math.max(
+                    0,
+                    state.summary.unreadCount - unreadFlipped,
+                  ),
                   attentionCount: Math.max(
                     0,
                     state.summary.attentionCount - attentionFlipped,
@@ -1622,10 +1633,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         if (row === undefined || row.entry.readAt !== null) {
           return { mutationOverlay: nextOverlay };
         }
-        const contribution = notificationSummaryContribution(
-          row.entry,
-          EVERY_SEVERITY_COUNTED,
-        );
+        const counted = countedOnRead(row);
         return {
           rows: {
             ...state.rows,
@@ -1642,11 +1650,11 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
                   ...state.summary,
                   unreadCount: Math.max(
                     0,
-                    state.summary.unreadCount - contribution.unread,
+                    state.summary.unreadCount - counted.unread,
                   ),
                   attentionCount: Math.max(
                     0,
-                    state.summary.attentionCount - contribution.attention,
+                    state.summary.attentionCount - counted.attention,
                   ),
                 },
         };

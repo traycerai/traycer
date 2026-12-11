@@ -1,13 +1,8 @@
 import {
   COMPOSER_KEY,
-  ACCOUNT_A,
-  ACCOUNT_B,
-  BOT,
-  ANCHOR,
   ADDRESS,
   OTHER_ADDRESS,
   IMAGE_HASH,
-  OTHER_IMAGE_HASH,
   WINDOW_IMAGE_HASH,
   doc,
   deepDoc,
@@ -18,16 +13,12 @@ import {
   openDraftWindowLateAttach,
   pendingImageDoc,
   relaunchAfterChromiumLoss,
-  readAccountBoxes,
-  switchBotDraftAccount,
-  typeInBox,
   draftKeysInLocalStorage,
   openLegacyComposerWindow,
   composerText,
 } from "./durable-drafts.fixture";
 import "fake-indexeddb/auto";
-import { IDBFactory } from "fake-indexeddb";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DraftDocument } from "@traycer/protocol/host";
@@ -89,15 +80,6 @@ describe("durable chat composer drafts", () => {
     first.newConversations.useNewConversationModalStore
       .getState()
       .setContent(ADDRESS.epicId, deepDoc("deep new agent"));
-    await readAccountBoxes(first, ACCOUNT_A);
-    first.bots.useBotDraftsStore.getState().typeThreadBox(BOT, ANCHOR, {
-      text: "deep",
-      content: deepDoc("deep box"),
-      held: [],
-    });
-    await vi.advanceTimersByTimeAsync(
-      first.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
-    );
     await main.flush();
 
     const next = await relaunchAfterChromiumLoss(main, "w1");
@@ -106,9 +88,6 @@ describe("durable chat composer drafts", () => {
       next.window.newConversations.useNewConversationModalStore.getState()
         .draftPatchesByEpicId[ADDRESS.epicId]?.content,
     ).toEqual(deepDoc("deep new agent"));
-    expect(
-      (await readAccountBoxes(next.window, ACCOUNT_A))[BOT]?.[ANCHOR]?.content,
-    ).toEqual(deepDoc("deep box"));
   });
 
   it("imports the Local Storage drafts once, and never again", async () => {
@@ -134,24 +113,6 @@ describe("durable chat composer drafts", () => {
         [chatDraftKey(ADDRESS)]: [canvasAnnotation("c1", null)],
       }),
     );
-    window.localStorage.setItem(
-      `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`,
-      JSON.stringify({
-        state: {
-          threadBoxes: {
-            [BOT]: {
-              [ANCHOR]: {
-                text: "bot draft",
-                content: null,
-                seedId: 0,
-                replyTo: null,
-              },
-            },
-          },
-        },
-        version: 1,
-      }),
-    );
     const main = await launchMain();
     const first = await openDraftWindow(main, "w1");
     expect(composerText(first, ADDRESS)).toEqual(doc("from before"));
@@ -162,9 +123,6 @@ describe("durable chat composer drafts", () => {
           (record) => record.annotationId,
         ),
     ).toEqual(["c1"]);
-    expect(
-      (await readAccountBoxes(first, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
-    ).toBe("bot draft");
     // The imported keys and the sources folded into them are gone.
     expect(draftKeysInLocalStorage()).toEqual([]);
     await main.flush();
@@ -172,19 +130,17 @@ describe("durable chat composer drafts", () => {
     // An older build writes Local Storage again: the next launch keeps the
     // imported drafts and imports none of it.
     window.localStorage.setItem(
-      `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`,
+      COMPOSER_KEY,
       JSON.stringify({
         state: {
-          threadBoxes: {
-            [BOT]: {
-              [ANCHOR]: {
-                text: "older build",
-                content: null,
-                seedId: 0,
-                replyTo: null,
-              },
+          drafts: {
+            [chatDraftKey(ADDRESS)]: {
+              content: doc("older build"),
+              selection: null,
+              draftId: "draft-1",
             },
           },
+          pendingSubmittedDraftDeletes: {},
         },
         version: 1,
       }),
@@ -192,9 +148,7 @@ describe("durable chat composer drafts", () => {
     await main.quit();
     const next = await launchMain();
     const second = await openDraftWindow(next, "w1");
-    expect(
-      (await readAccountBoxes(second, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
-    ).toBe("bot draft");
+    expect(composerText(second, ADDRESS)).toEqual(doc("from before"));
   });
 
   it("removes a fence it moved to its new id once that fence completes", async () => {
@@ -487,7 +441,7 @@ describe("durable interview and new-agent drafts", () => {
     const store = first.newConversations.useNewConversationModalStore;
     store.getState().setContent("epic-kept", doc("kept"));
     store.getState().setContent("epic-sent", doc("sent"));
-    store.getState().clearDraft("epic-sent");
+    store.getState().clearDraft("epic-sent", null);
     // A read that drops a draft from memory removes nothing saved.
     store.setState({ draftPatchesByEpicId: {} });
     store.getState().setContent("epic-other", doc("other"));
@@ -504,107 +458,8 @@ describe("durable interview and new-agent drafts", () => {
   });
 });
 
-describe("durable bot box drafts", () => {
-  it("brings a box draft back after Chromium loses its Local Storage, and keeps it through sign-out", async () => {
-    const main = await launchMain();
-    const first = await openDraftWindow(main, "w1");
-    await readAccountBoxes(first, ACCOUNT_A);
-    await typeInBox(first, "unsent to the bot");
-    // Signing out retires the account: its drafts stay for its next sign-in.
-    first.bots.useBotDraftsStore
-      .getState()
-      .retire(
-        (kept) => kept ?? { text: "", content: null, seedId: 0, replyTo: null },
-        null,
-      );
-    await main.flush();
-
-    const next = await relaunchAfterChromiumLoss(main, "w1");
-    expect(
-      (await readAccountBoxes(next.window, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
-    ).toBe("unsent to the bot");
-  });
-
-  it("serves another account's drafts to a window that switches to it", async () => {
-    const main = await launchMain();
-    const w1 = await openDraftWindow(main, "w1");
-    await readAccountBoxes(w1, ACCOUNT_B);
-    await typeInBox(w1, "b's draft");
-    await main.flush();
-
-    const w2 = await openDraftWindow(main, "w2");
-    await switchBotDraftAccount(w2, ACCOUNT_A);
-    expect(
-      (await switchBotDraftAccount(w2, ACCOUNT_B))[BOT]?.[ANCHOR]?.text,
-    ).toBe("b's draft");
-  });
-
-  it("keeps an image reference when Local Storage and IndexedDB are both lost", async () => {
-    window.localStorage.setItem(
-      `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`,
-      JSON.stringify({
-        state: {
-          threadBoxes: {
-            [BOT]: {
-              [ANCHOR]: {
-                text: "see",
-                content: imageDoc(IMAGE_HASH, "w1"),
-                seedId: 0,
-                replyTo: null,
-              },
-            },
-          },
-        },
-        version: 1,
-      }),
-    );
-    const main = await launchMain();
-    await openDraftWindow(main, "w1");
-    await main.flush();
-    // Chromium loses Local Storage and IndexedDB, the window's image store,
-    // together; the next launch edits the box. The reference is written back
-    // with the edit, for the bytes to come back to.
-    Reflect.set(globalThis, "indexedDB", new IDBFactory());
-    const next = await relaunchAfterChromiumLoss(main, "w1");
-    await readAccountBoxes(next.window, ACCOUNT_A);
-    await vi.waitFor(() => {
-      expect(
-        next.window.bots.useBotDraftsStore.getState().boxesReading,
-      ).toEqual({});
-    });
-    await typeInBox(next.window, "see more");
-    await next.main.flush();
-
-    await next.main.quit();
-    const record = await readFile(
-      join(next.main.directory, "bot-box-drafts-by-account.json"),
-      "utf8",
-    );
-    expect(record).toContain(IMAGE_HASH);
-    expect(record).toContain("see more");
-  });
-});
-
 describe("image roots of every account and window", () => {
-  it("roots another account's bot image and another window's canvas image", async () => {
-    window.localStorage.setItem(
-      `traycer-gui-app:bot-box-drafts:${ACCOUNT_B}`,
-      JSON.stringify({
-        state: {
-          threadBoxes: {
-            [BOT]: {
-              [ANCHOR]: {
-                text: "",
-                content: imageDoc(OTHER_IMAGE_HASH, "w2"),
-                seedId: 0,
-                replyTo: null,
-              },
-            },
-          },
-        },
-        version: 1,
-      }),
-    );
+  it("roots another window's canvas image", async () => {
     window.localStorage.setItem(
       "traycer-gui-app:composer-canvas-annotations-by-task:w2",
       JSON.stringify({
@@ -613,9 +468,7 @@ describe("image roots of every account and window", () => {
     );
     const main = await launchMain();
     const w1 = await openDraftWindow(main, "w1");
-    await readAccountBoxes(w1, ACCOUNT_A);
     const roots = w1.budget.landingLiveImageRootHashes();
-    expect(roots.has(OTHER_IMAGE_HASH)).toBe(true);
     expect(roots.has(WINDOW_IMAGE_HASH)).toBe(true);
   });
 });

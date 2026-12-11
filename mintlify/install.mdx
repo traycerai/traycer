@@ -145,7 +145,7 @@ For an existing installation, quit Desktop and use `traycer data migrate` rather
     On first launch, **Setting up Traycer** prepares this machine's host. It runs once.
   </Step>
   <Step title="Choose your agents">
-    Onboarding asks which coding agents to use and can import your existing Claude Code, Codex and OpenCode chats. See [First run and importing](/first-run) and [Coding agents](/agents-and-models/coding-agents).
+    Onboarding asks which coding agents to use and can import your existing Claude Code, Codex and OpenCode sessions. See [First run and importing](/first-run) and [Coding agents](/agents-and-models/coding-agents).
   </Step>
   <Step title="Run the Quickstart">
     Continue with the [Quickstart](/quickstart) to start your first Task.
@@ -202,6 +202,6 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
   </Step>
 </Steps>
 
-Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local chats, settings and credentials from this computer.
+Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
 **A host on another machine:** **Remove from account** on that host's Overview only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.

@@ -171,10 +171,10 @@ const poolMock = vi.hoisted((): { readsPool: boolean } => ({
   readsPool: false,
 }));
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/hooks/bots/use-host-environment-bindings-query")
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
     >()),
     readsHostBindingsFromPool: () => poolMock.readsPool,
   }),
@@ -364,7 +364,7 @@ async function expectGiveChatCount(
     expect(
       screen.queryByText(/chat[s]? (is|are) running and will stop\./),
     ).toBeNull();
-    expect(screen.queryByText("Running chats will stop.")).toBeNull();
+    expect(screen.queryByText("Running agents will stop.")).toBeNull();
     return;
   }
 
@@ -721,11 +721,11 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("shows the number of chats that will stop when giving a computer to a team", async () => {
-    await expectGiveChatCount(3, "3 chats are running and will stop.");
+    await expectGiveChatCount(3, "3 agents are running and will stop.");
   });
 
   it("uses the singular chat line when exactly one chat is running", async () => {
-    await expectGiveChatCount(1, "1 chat is running and will stop.");
+    await expectGiveChatCount(1, "1 agent is running and will stop.");
   });
 
   it("shows no running-chat line when no chat is running", async () => {
@@ -733,7 +733,7 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("keeps the running-chat count unknown when the host answers null", async () => {
-    await expectGiveChatCount(null, "Running chats will stop.");
+    await expectGiveChatCount(null, "Running agents will stop.");
   });
 
   it("keeps the running-chat count unknown when the computer does not serve the method", async () => {
@@ -759,7 +759,7 @@ describe("<HostOverviewSettingsCard />", () => {
     };
     await openAdminGiveDialog(handlers, true);
 
-    expect(await screen.findByText("Running chats will stop.")).toBeTruthy();
+    expect(await screen.findByText("Running agents will stop.")).toBeTruthy();
     expect(calls.localFacts).toEqual([
       { environmentId: "personal", subject: { kind: "computer" } },
     ]);

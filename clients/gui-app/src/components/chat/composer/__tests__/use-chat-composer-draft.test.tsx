@@ -35,7 +35,7 @@ import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { composerHostDocument } from "./composer-host-document-fixture";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 vi.mock("@/lib/composer/tiptap-json-content", async (importOriginal) => {

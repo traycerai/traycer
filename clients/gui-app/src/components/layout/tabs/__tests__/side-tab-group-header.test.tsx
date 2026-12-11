@@ -84,6 +84,7 @@ const ORGANIZATION: OrganizationContextValue = {
   }),
   register: () => () => undefined,
   command: () => Promise.resolve(undefined),
+  editAppearance: () => Promise.resolve(undefined),
   refresh: () => Promise.resolve(undefined),
   openDialog: () => undefined,
 };

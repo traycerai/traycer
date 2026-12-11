@@ -366,19 +366,6 @@ const PRESETS: Record<
     reply: null,
     second: null,
   },
-  promptBot: {
-    prompt: doc([
-      paragraph([
-        {
-          type: "mention",
-          attrs: { contextType: "bot-token", id: "bot-1", label: "Ada" },
-        },
-      ]),
-    ]),
-    sent: null,
-    reply: null,
-    second: null,
-  },
   promptMentionOnly: {
     prompt: doc([paragraph([mention("src/app.tsx")])]),
     sent: null,

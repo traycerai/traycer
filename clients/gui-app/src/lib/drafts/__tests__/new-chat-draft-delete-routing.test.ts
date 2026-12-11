@@ -98,7 +98,7 @@ describe("new-chat clearDraft routes its host delete with the epic host bound (c
     await session.flush([draftId]);
     expect(log.rows.map((row) => row.draftId)).toEqual([draftId]);
 
-    useNewConversationModalStore.getState().clearDraft(EPIC_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
 
     // The whole point of notifying BEFORE the entry is removed: the
     // coordinator resolves this draft's host through `findNewChatByDraftId`,
@@ -141,7 +141,7 @@ describe("new-chat clearDraft routes its host delete with the epic host bound (c
     // so `hostIdForDraft` has nothing to resolve the routed delete against.
     unbindNewChatDraftHost(EPIC_ID, HOST_ID);
 
-    useNewConversationModalStore.getState().clearDraft(EPIC_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(log.deletes).toEqual([]);
@@ -159,7 +159,7 @@ describe("new-chat clearDraft routes its host delete with the epic host bound (c
     mountSession(log);
     bindNewChatDraftHost(EPIC_ID, HOST_ID);
 
-    useNewConversationModalStore.getState().clearDraft(EPIC_ID);
+    useNewConversationModalStore.getState().clearDraft(EPIC_ID, null);
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(log.deletes).toEqual([]);

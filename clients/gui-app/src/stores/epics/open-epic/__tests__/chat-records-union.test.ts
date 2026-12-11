@@ -19,7 +19,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
+  ChatOldHistory,
   ChatRecordHeadStamp,
+  ChatRecordSummaryV110,
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV16,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1823,6 +1825,135 @@ describe("chatRecordInitialPermissionModes follows the served chat rows", () => 
       reason: "deleted",
     });
     expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
+    session.handle.dispose();
+  });
+});
+
+describe("a chat's old-history state follows its record", () => {
+  const FOLDED: ChatOldHistory = {
+    version: 1,
+    state: "folded",
+    messageId: "her-first",
+    at: 5_000,
+  };
+
+  function recordWith(
+    overrides: Partial<ChatRecordSummaryV110>,
+  ): ChatRecordSummaryV110 {
+    return { ...record({}), publicId: null, ...overrides };
+  }
+
+  it("reaches the chat's projection from its record", () => {
+    const session = newSession(seedChats([]));
+
+    session.handle.store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ oldHistory: { version: 1, state: "unfolded" } })],
+        null,
+      );
+
+    expect(
+      session.handle.store.getState().chats.byId["chat-1"].oldHistory,
+    ).toEqual({ version: 1, state: "unfolded" });
+    session.handle.dispose();
+  });
+
+  it("is absent from the projection when the record states nothing", () => {
+    const session = newSession(seedChats([]));
+
+    session.handle.store.getState().applyChatRecords([recordWith({})], null);
+
+    expect(
+      session.handle.store.getState().chats.byId["chat-1"].oldHistory,
+    ).toBeUndefined();
+    session.handle.dispose();
+  });
+
+  it("republishes the chat when its record moves from unfolded to folded", () => {
+    const session = newSession(seedChats([]));
+    const { store } = session.handle;
+    store.getState().applyChatRecords(
+      [
+        recordWith({
+          revision: 1,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      null,
+    );
+    const before = store.getState().chats.byId["chat-1"];
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, oldHistory: FOLDED })],
+        null,
+      );
+
+    const after = store.getState().chats.byId["chat-1"];
+    expect(after).not.toBe(before);
+    expect(after.oldHistory).toEqual(FOLDED);
+    session.handle.dispose();
+  });
+
+  it("republishes the chat when only the folded message or its time changes", () => {
+    const session = newSession(seedChats([]));
+    const { store } = session.handle;
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 1, oldHistory: FOLDED })],
+        null,
+      );
+    const first = store.getState().chats.byId["chat-1"];
+
+    store.getState().applyChatRecords(
+      [
+        recordWith({
+          revision: 2,
+          oldHistory: { ...FOLDED, at: 6_000 },
+        }),
+      ],
+      null,
+    );
+    const second = store.getState().chats.byId["chat-1"];
+    expect(second).not.toBe(first);
+
+    store.getState().applyChatRecords(
+      [
+        recordWith({
+          revision: 3,
+          oldHistory: { ...FOLDED, at: 6_000, messageId: "her-other" },
+        }),
+      ],
+      null,
+    );
+    const third = store.getState().chats.byId["chat-1"];
+    expect(third).not.toBe(second);
+    expect(third.oldHistory).toMatchObject({ messageId: "her-other" });
+    session.handle.dispose();
+  });
+
+  it("keeps the chat's projection by reference when a later record states the same old history", () => {
+    const session = newSession(seedChats([]));
+    const { store } = session.handle;
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 1, oldHistory: FOLDED })],
+        null,
+      );
+    const before = store.getState().chats.byId["chat-1"];
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, oldHistory: { ...FOLDED } })],
+        null,
+      );
+
+    expect(store.getState().chats.byId["chat-1"]).toBe(before);
     session.handle.dispose();
   });
 });

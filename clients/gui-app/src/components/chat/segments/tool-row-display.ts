@@ -8,3 +8,9 @@ import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/b
 export function genericToolRowName(toolName: string): string {
   return isTraycerBrowserReplToolName(toolName) ? "Browser" : toolName;
 }
+
+/** The first non-empty line of `text`, trimmed; null when there is none. */
+export function firstLineOf(text: string | null): string | null {
+  const line = text?.trim().split("\n", 1)[0]?.trim() ?? "";
+  return line.length === 0 ? null : line;
+}

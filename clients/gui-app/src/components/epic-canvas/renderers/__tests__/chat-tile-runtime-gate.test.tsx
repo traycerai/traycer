@@ -32,8 +32,15 @@ import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routi
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   ChatTilePreContent,
+  ChatTileSetAside,
   type ChatTilePreContentSession,
 } from "../chat-tile-runtime-gate";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   CHAT_LOAD_DEADLINE_MS,
   STALLED_CHAT_LOAD_ATTEMPTS,
@@ -194,6 +201,7 @@ function renderPreContent(
 ): RenderResult {
   return render(
     <ChatTilePreContent
+      chatId="chat-1"
       testId={TEST_ID}
       frame={frame}
       session={sessionValue}
@@ -267,6 +275,61 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a chat its own host set aside", () => {
+  const SET_ASIDE_SENTENCE =
+    "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  const SET_ASIDE = {
+    code: "CHAT_SET_ASIDE",
+    reason: `CHAT_SET_ASIDE: ${SET_ASIDE_SENTENCE}`,
+    upgradeGuidance: null,
+  };
+
+  it.each([
+    ["the task's own computer", "local"],
+    ["another computer", "remote"],
+  ] as const)(
+    "shows the set-aside sentence and Report, and no Try again, on %s",
+    (_where, hostKind) => {
+      renderPreContent(
+        frameForHostKind(firstRenderWait(), "reachable", vi.fn(), hostKind),
+        session({ connectionStatus: "closed", fatalClose: SET_ASIDE }),
+      );
+
+      expect(screen.getByText(SET_ASIDE_SENTENCE)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(arm()).not.toBe("failed");
+    },
+  );
+
+  it("is not the generic failure body", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed", fatalClose: SET_ASIDE }),
+    );
+
+    expect(screen.queryByText(/could not be opened/i)).toBeNull();
+  });
+
+  it("leaves another fatal close on the generic body, with Try again", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({
+        connectionStatus: "closed",
+        fatalClose: {
+          code: "CHAT_STORE_UNUSABLE",
+          reason: "CHAT_STORE_UNUSABLE: damaged",
+          upgradeGuidance: null,
+        },
+      }),
+    );
+
+    expect(arm()).toBe("failed");
+    expect(screen.queryByText(SET_ASIDE_SENTENCE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+});
+
 describe("<ChatTilePreContent />: the calm waits", () => {
   it("names the host from the first frame, spins politely, and offers nothing", () => {
     renderPreContent(
@@ -334,7 +397,12 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     // phase - as `ChatTile`'s handle-pending branch and its session view do.
     const { rerender } = render(
       <div>
-        <ChatTilePreContent testId={TEST_ID} frame={frame} session={null} />
+        <ChatTilePreContent
+          chatId="chat-1"
+          testId={TEST_ID}
+          frame={frame}
+          session={null}
+        />
       </div>,
       { wrapper: WithQueryClient },
     );
@@ -347,6 +415,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     rerender(
       <section>
         <ChatTilePreContent
+          chatId="chat-1"
           testId={TEST_ID}
           frame={frame}
           session={session({})}
@@ -385,6 +454,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
     const reloadStartedAt = Date.now();
     rerender(
       <ChatTilePreContent
+        chatId="chat-1"
         testId={TEST_ID}
         frame={frame}
         session={session({ reloadStartedAt })}
@@ -560,6 +630,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     };
     rerender(
       <ChatTilePreContent
+        chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(clickWait, "reachable", restartWait)}
         session={session({
@@ -608,6 +679,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     };
     rerender(
       <ChatTilePreContent
+        chatId="chat-1"
         testId={TEST_ID}
         frame={frameFor(clickWait, "reachable", restartWait)}
         session={session({ connectionStatus: "connecting", onRetry })}
@@ -676,7 +748,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
       message:
         "stage=taking-too-long evidence=refused attempts=3 elapsedS=12 stream=reconnecting lease=ready strip=none",
       code: "SESSION_NOT_READY",
-      source: "Chat",
+      source: "Agent",
     });
   });
 });
@@ -831,11 +903,158 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     rerender(
       <ChatTilePreContent
+        chatId="chat-1"
         testId={TEST_ID}
         frame={frame}
         session={session({})}
       />,
     );
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+});
+
+describe("the chat's kind in the pre-content and set-aside sentences", () => {
+  const opened: OpenedStoreForTest[] = [];
+
+  function chatRow(
+    id: string,
+    overrides: Partial<ChatProjection>,
+  ): ChatProjection {
+    return {
+      id,
+      title: "",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: null,
+      ownedByViewer: true,
+      hostId: HOST_ID,
+      isTitleEditedByUser: false,
+      docResident: false,
+      pendingMove: false,
+      archivedAt: null,
+      settings: null,
+      ...overrides,
+    };
+  }
+
+  /** A task that holds chat-1 as a bot, chat-2 as a thread, chat-3 as an agent. */
+  function taskWithKinds(): OpenedStoreForTest {
+    const handle = openStoreForTest({
+      epicId: "epic-kinds",
+      userId: null,
+      factories: {
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    opened.push(handle);
+    const rows = [
+      chatRow("chat-1", {}),
+      chatRow("chat-2", { chatKind: "thread" }),
+      chatRow("chat-3", { parentId: "chat-1" }),
+    ];
+    handle.store.setState({
+      chats: {
+        allIds: rows.map((row) => row.id),
+        byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+      },
+    });
+    return handle;
+  }
+
+  function inTask(handle: OpenedStoreForTest, node: ReactNode): RenderResult {
+    return render(
+      <EpicSessionContext.Provider value={handle}>
+        {node}
+      </EpicSessionContext.Provider>,
+      { wrapper: WithQueryClient },
+    );
+  }
+
+  afterEach(() => {
+    for (const handle of opened) handle.dispose();
+    opened.length = 0;
+  });
+
+  it.each([
+    ["chat-1", "bot"],
+    ["chat-2", "thread"],
+    ["chat-3", "agent"],
+  ] as const)("names %s a %s in the set-aside notice", (chatId, noun) => {
+    inTask(
+      taskWithKinds(),
+      <ChatTileSetAside chatId={chatId} testId={TEST_ID} />,
+    );
+    expect(
+      screen.getByText(
+        `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says agent in the set-aside notice for a chat the task does not hold, and outside a task", () => {
+    inTask(
+      taskWithKinds(),
+      <ChatTileSetAside chatId="missing" testId={TEST_ID} />,
+    );
+    expect(screen.getByText(/^This agent couldn't be updated/)).toBeTruthy();
+    cleanup();
+    render(<ChatTileSetAside chatId="chat-1" testId={TEST_ID} />, {
+      wrapper: WithQueryClient,
+    });
+    expect(screen.getByText(/^This agent couldn't be updated/)).toBeTruthy();
+  });
+
+  it.each([
+    ["chat-1", "bot"],
+    ["chat-2", "thread"],
+  ] as const)("names %s a %s in the loading headline", (chatId, noun) => {
+    inTask(
+      taskWithKinds(),
+      <ChatTilePreContent
+        chatId={chatId}
+        testId={TEST_ID}
+        frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
+        session={session({})}
+      />,
+    );
+    expect(
+      screen.getByText(`Loading this ${noun} from "${LABEL}"…`),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/^Loading this (?!bot|thread)\w+ from/),
+    ).toBeNull();
+  });
+
+  it("names the kind in the set-aside notice a fatal close reaches", () => {
+    inTask(
+      taskWithKinds(),
+      <ChatTilePreContent
+        chatId="chat-1"
+        testId={TEST_ID}
+        frame={frameFor(firstRenderWait(), "reachable", vi.fn())}
+        session={session({
+          connectionStatus: "closed",
+          fatalClose: {
+            code: "CHAT_SET_ASIDE",
+            reason: "CHAT_SET_ASIDE: whatever",
+            upgradeGuidance: null,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(/^This bot couldn't be updated/)).toBeTruthy();
+    expect(
+      screen.queryByText(/^This (agent|thread) couldn't be updated/),
+    ).toBeNull();
   });
 });

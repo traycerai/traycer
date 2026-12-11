@@ -144,6 +144,22 @@ function isSpacerShell(element: HTMLElement): boolean {
   );
 }
 
+/**
+ * A div with no content and no height of its own is 0 tall in a browser: the
+ * list's footer wrapper when the list has no footer (a bot's conversation).
+ * Measured at the viewport, it would end the content a whole pane below the
+ * last row. A tile surface's slot is empty too, but its layout gives it the
+ * pane's size, which the tile hosted over it is drawn at.
+ */
+function isEmptyBlock(element: HTMLElement): boolean {
+  return (
+    element instanceof HTMLDivElement &&
+    element.childNodes.length === 0 &&
+    element.style.height === "" &&
+    element.dataset.testid !== "tile-surface-slot"
+  );
+}
+
 function heightFor(element: HTMLElement): number {
   // An empty block anchor is display:none in the browser. Giving it a
   // viewport-sized box makes the reading line select a block from another part.
@@ -165,6 +181,9 @@ function heightFor(element: HTMLElement): number {
   }
   if (isSpacerShell(element)) {
     return SPACER_HEIGHT_PX;
+  }
+  if (isEmptyBlock(element)) {
+    return 0;
   }
   return VIEWPORT_HEIGHT_PX;
 }

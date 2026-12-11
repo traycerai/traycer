@@ -1498,6 +1498,74 @@ describe("callHostRpc", () => {
     },
   );
 
+  // A person's own sign-in sends a message to a chat closed to people: the
+  // host answers the chat stream's own codes and sentences, and the CLI shows
+  // the sentence as an expected refusal (exit 1), not as a CLI defect.
+  it.each([
+    {
+      wire: "AGENT_CHAT_READ_ONLY" as const,
+      message:
+        "Agents take their work from their bot. Message the bot instead.",
+    },
+    {
+      wire: "CHAT_BEING_UPDATED" as const,
+      message: "This chat is read-only until its update finishes.",
+    },
+    {
+      wire: "CHAT_NOT_CHECKED" as const,
+      message: "We couldn't finish checking this chat. It's read-only for now.",
+    },
+  ])(
+    "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
+    async ({ wire, message }) => {
+      const mapped = await toAgentCliError(
+        Promise.reject(
+          new HostRpcError({
+            code: wire,
+            message,
+            requestId: "r1",
+            method: "agent.sendMessage",
+            fatalDetails: null,
+          }),
+        ),
+      ).catch((error: unknown) => error);
+
+      expect(mapped).toMatchObject({
+        code: CLI_ERROR_CODES.CHAT_READ_ONLY,
+        message: `traycer: ${message}`,
+        details: null,
+        exitCode: 1,
+      });
+      expect(CLI_ERROR_CODES.CHAT_READ_ONLY).toBe("E_CHAT_READ_ONLY");
+      expect(EXPECTED_CLI_ERROR_CODES.has(CLI_ERROR_CODES.CHAT_READ_ONLY)).toBe(
+        true,
+      );
+    },
+  );
+
+  it("keeps the sentence of the same refusal narrowed to RPC_ERROR by an older client, as an unexpected error with no stack", async () => {
+    const message = "This chat is read-only until its update finishes.";
+    const mapped = await toAgentCliError(
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "r1",
+          method: "agent.sendMessage",
+          fatalDetails: null,
+        }),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(mapped).toMatchObject({
+      code: CLI_ERROR_CODES.UNEXPECTED,
+      message,
+      details: null,
+      exitCode: 1,
+    });
+    expect(Object.keys(mapped as object)).not.toContain("stack");
+  });
+
   // Control: an RPC_ERROR whose message is not a profile-selection refusal
   // stays UNEXPECTED and captured, so a host-side request-validation defect
   // is still reported.
@@ -1925,7 +1993,7 @@ describe("callHostRpc", () => {
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.FORBIDDEN,
       message:
-        "traycer: access denied for this epic - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
+        "traycer: access denied for this task - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
       details: null,
     });
   });

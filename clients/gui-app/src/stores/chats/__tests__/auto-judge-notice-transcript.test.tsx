@@ -482,6 +482,7 @@ function drawnRows(
 ): ReadonlyArray<TranscriptListRow> {
   return transcriptListRows({
     splitLongTurns: true,
+    oldHistory: null,
     window: handle.store.getState().transcriptWindow,
     rendered: withholdUnpaintedRows(renderedRows(handle)),
   });
@@ -754,7 +755,6 @@ describe("auto-mode judge notices in the windowed transcript", () => {
             hideReasoning: false,
             queuePauseReasonProtocolSupported: null,
             splitLongTurns: true,
-            botSendQuestionStates: null,
           })[0]?.units,
         ).toEqual([]);
       }

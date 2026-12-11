@@ -32,7 +32,7 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
         className="px-1 text-ui-sm text-muted-foreground"
         data-testid="usage-chat-breakdown-empty"
       >
-        No chats with usage in this window.
+        No agents with usage in this window.
       </p>
     );
   }
@@ -47,7 +47,7 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
       <thead>
         <tr className="border-b border-border/60 text-left text-ui-xs text-muted-foreground">
           <th scope="col" className="py-1.5 pr-3 font-medium">
-            Chat / agent
+            Agent
           </th>
           <th scope="col" className="py-1.5 pr-3 text-right font-medium">
             Tokens
@@ -77,7 +77,7 @@ function UsageChatBreakdownRow(props: {
   const { row } = props;
   const treeTitle = useMaybeEpicTreeNodeTitle(row.chatId);
   const title =
-    (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled chat";
+    (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled agent";
   const tokens = sumTokenTotals(row.tokens);
   return (
     <tr

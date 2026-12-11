@@ -113,7 +113,7 @@ interface AppFrameTask {
 /** The active task, whose panel sheet the frame draws beside the strip. */
 const APP_FRAME_ACTIVE_TASK: AppFrameTask = {
   id: "app-frame-sample",
-  label: "Sample chat",
+  label: "Sample agent",
   monogram: "SC",
   active: true,
   // The sample agents' two unfinished turns: one working, one waiting on a reply.

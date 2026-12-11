@@ -39,6 +39,10 @@ export const CLI_ERROR_CODES = {
   // NOT the generic epic-access denial (whose "check Task access" guidance
   // would mislead here).
   ROLE_FORBIDDEN: "E_ROLE_FORBIDDEN",
+  // The receiving chat is closed to a person's message: an agent's chat, or
+  // one its host is still updating or could not check. The host's sentence
+  // names which.
+  CHAT_READ_ONLY: "E_CHAT_READ_ONLY",
 
   // --- Agent archive (`epic.setChatArchived`) ---
   // The host folds both conditions below into a generic `RPC_ERROR` with a
@@ -405,6 +409,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.AGENT_NOT_FOUND,
     CLI_ERROR_CODES.AGENT_NOT_LOCAL,
     CLI_ERROR_CODES.ROLE_FORBIDDEN,
+    CLI_ERROR_CODES.CHAT_READ_ONLY,
     CLI_ERROR_CODES.AGENT_ARCHIVE_BUSY,
     CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND,
     CLI_ERROR_CODES.WORKTREE_MISSING,
@@ -507,6 +512,23 @@ export function toCliError(err: unknown): CliError {
     code: CLI_ERROR_CODES.UNEXPECTED,
     message: String(err),
     details: null,
+    exitCode: 1,
+  });
+}
+
+export function processFatalCommandError(result: {
+  readonly exitCode: number;
+  readonly data: unknown;
+  readonly error?: Pick<CliErrorInit, "code" | "message" | "details"> | null;
+}): CliError {
+  const details =
+    result.error == null
+      ? { commandExitCode: result.exitCode, commandResult: result.data }
+      : { commandExitCode: result.exitCode, commandError: result.error };
+  return cliError({
+    code: CLI_ERROR_CODES.UNEXPECTED,
+    message: "the CLI process failed while this command was running",
+    details,
     exitCode: 1,
   });
 }

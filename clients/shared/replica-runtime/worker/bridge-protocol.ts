@@ -56,6 +56,10 @@ import {
   earlyMetaEpicSchema,
   type EarlyMetaEpic,
 } from "@traycer/protocol/host/epic/snapshot-meta";
+import {
+  retryChatMigrationResponseSchema,
+  type RetryChatMigrationResponse,
+} from "@traycer/protocol/host/epic/lane-unaries";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-client";
@@ -186,8 +190,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 27 removes the seed requirements from the body carry manifest.
  * An older renderer can wait indefinitely for that field before installing a body.
+ *
+ * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
+ * v27 worker throws on the unknown command, which is fatal for the runtime.
+ * (It was 26 until main took 26 and 27.)
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 27;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -671,6 +679,7 @@ export interface RuntimeCommandMap {
   };
   "request-fresh-snapshot": Record<string, never>;
   "retry-migration": Record<string, never>;
+  "retry-chat-migration": Record<string, never>;
   "retry-artifact-body": {
     readonly artifactId: string;
     readonly refusal?: string;
@@ -734,6 +743,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "discard-unsynced-edits": true,
   "request-fresh-snapshot": true,
   "retry-migration": true,
+  "retry-chat-migration": true,
   "retry-artifact-body": true,
   "settle-body-carry-owners": true,
   "artifact-published-seq-demand": true,
@@ -1598,6 +1608,10 @@ export interface MainCallMap {
    * released floor), and both are unreachable on the legacy arm. A caller that
    * has one has the other.
    *
+   * `epic.retryChatMigration@1.0` rides the same kind, for the chat
+   * migration's Try again. It is newer than the two, so a host can serve them
+   * and not it; its caller hides the button for such a host.
+   *
    * Neither is on the hot path: the context is read at open and on named
    * refresh triggers, and the retry is a user gesture on a failed migration.
    * Neither is reached while frames are flowing, which is what keeps this from
@@ -1619,7 +1633,8 @@ export interface MainCallMap {
  */
 export type LaneUnaryRequest =
   | { readonly kind: "workspace-context" }
-  | { readonly kind: "retry-migration" };
+  | { readonly kind: "retry-migration" }
+  | { readonly kind: "retry-chat-migration" };
 
 /**
  * What main answers a lane unary with.
@@ -1645,6 +1660,11 @@ export type LaneUnaryOutcome =
       readonly context: EarlyMetaEpic;
     }
   | { readonly ok: true; readonly kind: "retry-migration" }
+  | {
+      readonly ok: true;
+      readonly kind: "retry-chat-migration";
+      readonly response: RetryChatMigrationResponse;
+    }
   | { readonly ok: false; readonly reason: string };
 
 /**
@@ -1746,6 +1766,14 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== true) return null;
     if (value.kind === "retry-migration") return { ok: true, kind: value.kind };
+    if (value.kind === "retry-chat-migration") {
+      const response = retryChatMigrationResponseSchema.safeParse(
+        value.response,
+      );
+      return response.success
+        ? { ok: true, kind: value.kind, response: response.data }
+        : null;
+    }
     if (value.kind !== "workspace-context") return null;
     // The PROTOCOL's own schema, not a hand-rolled walk of it. The two other
     // parsers in this file rebuild their payloads field by field because those

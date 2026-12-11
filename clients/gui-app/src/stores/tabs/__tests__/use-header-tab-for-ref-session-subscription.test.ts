@@ -20,8 +20,15 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  freshLandingMirrorState,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  useHeaderTabForRef,
+  useHeaderTabs,
+} from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 
 /** `hostId` only exists on the "epic" member of the `HeaderTab` union. */
@@ -94,5 +101,109 @@ describe("useHeaderTabForRef: live session-host subscription", () => {
       });
     });
     expect(readEpicHost(result.current)).toBe("host-b");
+  });
+
+  it("keeps a draft HeaderTab for host-only rewrites and rebuilds it when its title changes", () => {
+    resetStores();
+    const draftId = "stable-draft-header";
+    useLandingDraftStore.setState({
+      drafts: [
+        {
+          id: draftId,
+          content: {
+            type: "doc",
+            content: [
+              { type: "paragraph", content: [{ type: "text", text: "First" }] },
+            ],
+          },
+          selection: null,
+          lastTouchedAt: 1,
+          settings: null,
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          ...freshLandingMirrorState(),
+          adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
+          closed: false,
+        },
+      ],
+      activeDraftId: draftId,
+    });
+    const { result } = renderHook(() =>
+      useHeaderTabForRef({ kind: "draft", id: draftId }),
+    );
+    const firstTab = result.current;
+    expect(firstTab?.kind).toBe("draft");
+
+    act(() => {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId
+            ? { ...draft, hostRevision: 4, origin: "replica" }
+            : draft,
+        ),
+      }));
+    });
+    expect(result.current).toBe(firstTab);
+
+    act(() => {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId
+            ? {
+                ...draft,
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Second" }],
+                    },
+                  ],
+                },
+              }
+            : draft,
+        ),
+      }));
+    });
+    expect(result.current).not.toBe(firstTab);
+    expect(result.current?.kind === "draft" ? result.current.name : null).toBe(
+      "Second",
+    );
+  });
+
+  it("projects an older synced Start-page draft into the strip after a listing-sized store update", () => {
+    resetStores();
+    const drafts = Array.from({ length: 31 }, (_, index) => ({
+      id: `strip-synced-${index}`,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: `Strip draft ${index}` }],
+          },
+        ],
+      },
+      selection: null,
+      lastTouchedAt: index,
+      settings: null,
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      ...freshLandingMirrorState(),
+      adoption: { state: "adopted" as const, hostId: "host-a" },
+      origin: "own" as const,
+      closed: false,
+    }));
+    useLandingDraftStore.setState({
+      drafts,
+      activeDraftId: null,
+    });
+    useTabsStore.setState({
+      stripOrder: drafts.map(({ id }) => ({ kind: "draft" as const, id })),
+    });
+
+    const { result } = renderHook(() => useHeaderTabs());
+    const older = result.current.find((tab) => tab.id === "strip-synced-0");
+    expect(older?.kind).toBe("draft");
+    expect(older?.kind === "draft" ? older.name : null).toBe("Strip draft 0");
   });
 });

@@ -178,9 +178,9 @@ export function canonicalBinding(
 export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.switch.byDigit": {
     id: "epic.switch.byDigit",
-    label: "Switch epic by number",
+    label: "Switch task by number",
     description:
-      "Hold the configured modifiers and type a tab number to jump to that Epic-level tab.",
+      "Hold the configured modifiers and type a tab number to jump to that task-level tab.",
     category: "epics",
     kind: "digit",
     defaultChord: "alt",
@@ -193,7 +193,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.switch.byDigit",
     label: "Switch tab by number",
     description:
-      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active Epic group, or in the start page's terminal panel.",
+      "Hold the primary leader modifier and press 1-9 to jump to that tab in the active task group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "digit",
     defaultChord: "mod",
@@ -205,7 +205,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.new": {
     id: "epic.new",
     label: "New task",
-    description: "Open the landing page to start a new task.",
+    description: "Start a new task.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+n",
@@ -217,7 +217,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "epic.duplicate-tab": {
     id: "epic.duplicate-tab",
     label: "Duplicate tab",
-    description: "Duplicate the active Epic tab and its current tiling layout.",
+    description: "Duplicate the active task tab and its current tiling layout.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+k",
@@ -228,8 +228,8 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.next": {
     id: "epic.next",
-    label: "Next Epic tab",
-    description: "Activate the next Epic-level tab in the header strip.",
+    label: "Next task tab",
+    description: "Activate the next task-level tab in the header strip.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+]",
@@ -240,8 +240,8 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.prev": {
     id: "epic.prev",
-    label: "Previous Epic tab",
-    description: "Activate the previous Epic-level tab in the header strip.",
+    label: "Previous task tab",
+    description: "Activate the previous task-level tab in the header strip.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+[",
@@ -254,7 +254,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "epic.close",
     label: "Close active tab",
     description:
-      "Close the active strip tab regardless of kind - epic, draft, history, or settings.",
+      "Close the active strip tab regardless of kind - task, draft, history, or settings.",
     category: "epics",
     kind: "chord",
     defaultChord: "mod+shift+w",
@@ -280,7 +280,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.new",
     label: "New tab",
     description:
-      "Open a new blank tab in the active group; the inline opener is focused so you can pick what to open. On the start page, opens a new terminal tab instead.",
+      "Open a new blank tab in the active group; the inline opener is focused so you can pick what to open. On a new task, opens a new terminal tab instead.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+t",
@@ -293,7 +293,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.close",
     label: "Close tab",
     description:
-      "Close the active tab. On the last tab in a non-root group, the group collapses and the sibling absorbs. On the start page, closes the active terminal tab.",
+      "Close the active tab. On the last tab in a non-root group, the group collapses and the sibling absorbs. On a new task, closes the active terminal tab.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+w",
@@ -333,7 +333,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.close-all",
     label: "Close all tabs in group",
     description:
-      "Close every tab in the focused group. Non-root groups collapse afterwards. On the start page, closes every terminal tab.",
+      "Close every tab in the focused group. Non-root groups collapse afterwards. On a new task, closes every terminal tab.",
     category: "tabs",
     kind: "chord",
     // ⌘⇧⌥W - the "close" W family; all three modifiers signal the widest scope.
@@ -347,7 +347,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.next",
     label: "Next tab",
     description:
-      "Activate the next tab in the focused group, or in the start page's terminal panel.",
+      "Activate the next tab in the focused group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+]",
@@ -360,7 +360,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "tab.prev",
     label: "Previous tab",
     description:
-      "Activate the previous tab in the focused group, or in the start page's terminal panel.",
+      "Activate the previous tab in the focused group, or in a new task's terminal panel.",
     category: "tabs",
     kind: "chord",
     defaultChord: "mod+[",
@@ -574,7 +574,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.sidebar.toggle": {
     id: "app.sidebar.toggle",
     label: "Toggle left panel",
-    description: "Show or hide the Epic left panel; the rail stays visible.",
+    description: "Show or hide the task left panel; the rail stays visible.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+b",
@@ -605,26 +605,25 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.tabs.vertical.toggle": {
     id: "app.tabs.vertical.toggle",
-    label: "Toggle vertical tabs",
-    description:
-      "Move the task tabs from the top to a vertical strip at the left, or from either side back to the top.",
+    label: "Toggle the task list",
+    description: "Hide the task list, or show it again.",
     category: "app",
     kind: "chord",
-    // Unbound by default: a layout change made now and then earns a palette
-    // row, not one of the few chords left that a terminal does not want.
+    // Unbound by default: showing or hiding the list now and then earns a
+    // palette row, not one of the few chords left that a terminal does not want.
     defaultChord: null,
     secondaryChord: undefined,
     terminalPolicy: "shell",
     secondaryTerminalPolicy: undefined,
-    // The installed mobile app always draws its own header, so the placement
-    // this flips has no effect there.
+    // The installed mobile app draws its own header, so hiding the list has
+    // no effect there.
     desktopOnly: true,
   },
   "app.tabs.vertical.collapse": {
     id: "app.tabs.vertical.collapse",
-    label: "Collapse vertical tabs",
+    label: "Collapse the task list",
     description:
-      "Collapse the vertical tab strip to its icon rail, or expand it back. Available while the tabs are at the side.",
+      "Collapse the task list to its icon rail, or expand it. Available while the list is at the side.",
     category: "app",
     kind: "chord",
     // S for strip: every B chord is taken (⌘B the left panel, ⌘⇧B the
@@ -714,7 +713,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "app.history.open": {
     id: "app.history.open",
     label: "Open history",
-    description: "Open the Epic history, or focus the History tab if present.",
+    description: "Open the task history, or focus the History tab if present.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+y",
@@ -725,9 +724,9 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.chat-search.open": {
     id: "app.chat-search.open",
-    label: "Search chats",
+    label: "Search agents",
     description:
-      "Search chat titles and messages on the active host, in this task or across every task.",
+      "Search agent titles and messages on the active host, in this task or across every task.",
     category: "app",
     kind: "chord",
     // ⌘⇧F: "find everywhere" in most editors, the wide twin of the in-tile ⌘F
@@ -799,7 +798,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.toggle",
     label: "Toggle terminal panel",
     description:
-      "Show or hide the terminal panel on the start page. When several directories are attached, choose where to open it.",
+      "Show or hide the terminal panel on a new task. When several directories are attached, choose where to open it.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+j",
@@ -812,7 +811,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.new",
     label: "New terminal",
     description:
-      "Open a new terminal tab in the start page's terminal panel, choosing a directory when several are attached.",
+      "Open a new terminal tab in a new task's terminal panel, choosing a directory when several are attached.",
     category: "app",
     kind: "chord",
     defaultChord: "mod+shift+j",
@@ -825,7 +824,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.browser.new",
     label: "New browser tab",
     description:
-      "Open a new browser tab in the start page's panel, on the selected device.",
+      "Open a new browser tab in a new task's panel, on the selected device.",
     category: "app",
     kind: "chord",
     // ⌘⌥B: B for browser, in the ⌘⌥ family the panel already uses (⌘⌥J
@@ -851,7 +850,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "app.terminal.maximize",
     label: "Maximize terminal panel",
     description:
-      "Toggle the start page's terminal panel between maximized and its docked width, revealing the panel if it is collapsed.",
+      "Toggle a new task's terminal panel between maximized and its docked width, revealing the panel if it is collapsed.",
     category: "app",
     kind: "chord",
     // ⌘⌥J extends the ⌘J terminal family; ⌥ marks the layout variant, the
@@ -901,8 +900,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "composer.dictation.toggle": {
     id: "composer.dictation.toggle",
     label: "Voice input",
-    description:
-      "Dictate into the composer. Tap to toggle, or hold to talk. In a bot's channel or thread, starts or ends a call.",
+    description: "Dictate into the composer. Tap to toggle, or hold to talk.",
     category: "app",
     kind: "chord",
     // Control+Shift+M - uses the Control key specifically (the separate ⌃ key on
@@ -962,7 +960,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     id: "model.provider.byDigit",
     label: "Switch model provider by number",
     description:
-      "While the model picker is open, hold the leader modifier and press a digit to switch the browsed provider rail. Suppresses epic-tab switching for as long as the picker is open.",
+      "While the model picker is open, hold the leader modifier and press a digit to switch the browsed provider rail. Suppresses task-tab switching for as long as the picker is open.",
     category: "app",
     kind: "digit",
     defaultChord: "mod",

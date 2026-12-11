@@ -80,6 +80,10 @@ import {
   nextPoolConnectionLineageId,
 } from "@/lib/host/window-lineage";
 import { appLogger } from "@/lib/logger";
+import {
+  recordStreamClientIdentity,
+  recordStreamClientViewer,
+} from "@/lib/host/stream-runtime-context";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   hostTransportKey,
@@ -409,7 +413,17 @@ export function buildHostStreamClient(
   if (hostDirectoryEntryNeedsUpdate(params.target, MINIMUM_HOST_VERSION))
     return null;
   const shared = buildSharedSessionTransport(params);
-  if (shared !== "not-shared") return shared?.streamClient ?? null;
+  if (shared !== "not-shared") {
+    const client = shared?.streamClient ?? null;
+    if (client !== null) {
+      recordStreamClientViewer(client, params.userId);
+      recordStreamClientIdentity(
+        client,
+        remoteAwareOwnerIdentity(params.target, params.userId),
+      );
+    }
+    return client;
+  }
   // An allowlist, not a fall-through: the plain per-socket client presents
   // the host-only token to its named endpoint. Only local socket kinds reach
   // it.
@@ -517,6 +531,11 @@ export function buildHostStreamClient(
     });
     client.onClosed(stopWatching);
   }
+  recordStreamClientViewer(client, params.userId);
+  recordStreamClientIdentity(
+    client,
+    remoteAwareOwnerIdentity(params.target, params.userId),
+  );
   return client;
 }
 

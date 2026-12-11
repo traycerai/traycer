@@ -28,14 +28,26 @@ export function typed(text: string): JsonContent {
  * `drafts.subscribe` call is the bootstrap's own marker that the listing is
  * applied.
  */
-export async function listDrafts(
+export function listDrafts(
   rows: readonly DraftDocument[],
   tombstoneIds: readonly string[],
 ): Promise<void> {
   hostCounter += 1;
+  return listDraftsOnHost(
+    rows,
+    tombstoneIds,
+    `host-id-index-${String(hostCounter)}`,
+  );
+}
+
+export async function listDraftsOnHost(
+  rows: readonly DraftDocument[],
+  tombstoneIds: readonly string[],
+  hostId: string,
+): Promise<void> {
   const subscribed = Promise.withResolvers<void>();
   acquireDraftMirrorSession({
-    hostId: `host-id-index-${String(hostCounter)}`,
+    hostId,
     client: withDraftTestRequestMethods({
       request: (method: string) =>
         method === "drafts.list"
@@ -96,6 +108,29 @@ export function composerDocument(
     kind: "chat-composer",
     portable: {
       content: typed("listed"),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+export function landingDocument(
+  draftId: string,
+  revision: number,
+  text: string,
+): Extract<DraftDocument, { kind: "landing" }> {
+  return {
+    ...documentFields(draftId, revision, {
+      epicId: null,
+      chatId: null,
+      blockId: null,
+    }),
+    kind: "landing",
+    portable: {
+      content: typed(text),
       selection: null,
       runSettings: null,
       composerMode: "chat",

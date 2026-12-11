@@ -10,6 +10,7 @@ import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
+  landingDraftShownNow,
   landingRowIsForeign,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -22,7 +23,7 @@ import {
 const PREVIEW_LIMIT = 400;
 
 /** A row published by a host before any local composer named its chat/epic. */
-const CHAT_TITLE_FALLBACK = "Chat";
+const CHAT_TITLE_FALLBACK = "Agent";
 const EPIC_TITLE_FALLBACK = "Task";
 /** Title fallback for a textless (image-only) new-agent draft. */
 const NEW_CHAT_TITLE_FALLBACK = "New agent";
@@ -160,6 +161,8 @@ function landingRows(
     )
       continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
+    // Another account's New task or New factory stays hidden, and kept.
+    if (!landingDraftShownNow(draft)) continue;
     rows.push({
       kind: "landing",
       ...commonFields(
@@ -256,7 +259,7 @@ function commonFields(
  * The whole document flattened onto one run of text. An image-only draft has
  * no derived text, and the fallback is PER KIND - the same shape
  * `landingDraftDisplayTitle` gives the tab strip, but a chat row names its
- * chat and a new-agent row says so, rather than reading `Start Page` in an
+ * chat and a new-agent row says so, rather than reading `New task` in an
  * epic it has nothing to do with.
  */
 function draftPreviewText(content: JsonContent, fallback: string): string {
@@ -275,9 +278,9 @@ function draftPreviewText(content: JsonContent, fallback: string): string {
  * being typed into. The epic prefix is the part that is conditional, because
  * inside one epic naming it on every row is noise.
  *
- * A start-page row is the exception and carries nothing under `current` - the
- * start page has no sub-surfaces to tell apart, so the chip would repeat what
- * the filter already said.
+ * A new-task row is the exception and carries nothing under `current` - a
+ * new task's draft has no sub-surfaces to tell apart, so the chip would
+ * repeat what the filter already said.
  */
 export function draftRowSourceChip(
   row: DraftInventoryRow,
@@ -285,7 +288,7 @@ export function draftRowSourceChip(
   filter: DraftInventoryFilter,
 ): string | null {
   if (row.kind === "landing") {
-    return filter === "all" ? "Start page" : null;
+    return filter === "all" ? "New task" : null;
   }
   const name = row.kind === "chat" ? row.chatTitle : "New agent";
   return row.epicId === scopeEpicId ? name : `${row.epicTitle} · ${name}`;

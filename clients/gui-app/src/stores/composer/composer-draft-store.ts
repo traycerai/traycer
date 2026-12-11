@@ -1127,6 +1127,28 @@ export function readComposerDraftSnapshot(
 }
 
 /**
+ * The content of the draft at `address` as this device last stored it, or
+ * null when none is stored. Every window of the app writes that copy on each
+ * edit, while a window's store hears another window's edits only once the
+ * host's draft mirror relays them.
+ */
+export function readStoredComposerDraftContent(
+  address: ChatDraftAddress,
+): JsonContent | null {
+  const { name, storage } = useComposerDraftStore.persist.getOptions();
+  if (name === undefined || storage === undefined) return null;
+  const stored = storage.getItem(name);
+  if (stored === null || stored instanceof Promise) return null;
+  const persisted: unknown = stored.state;
+  if (!hasDraftMap(persisted)) return null;
+  const key = chatDraftKey(address);
+  const drafts = parsePersistedComposerDrafts({
+    [key]: persisted.drafts[key],
+  });
+  return drafts[key]?.content ?? null;
+}
+
+/**
  * The dispatch owns the editor projection. Main holds the shared draft
  * until delivery, so closing this editor cannot overwrite a sibling's edit.
  */

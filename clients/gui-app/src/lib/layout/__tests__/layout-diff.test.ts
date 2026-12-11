@@ -124,7 +124,7 @@ describe("what the page can see as changed", () => {
       { hiddenProviders: [PROVIDER] },
       { dock: [...DEFAULT_ARRANGEMENT.dock].reverse() },
       { tabStripPlacement: "top" },
-      { sidebarSide: "left" },
+      { sidebarSide: "right" },
       { sideStripView: "layered" },
       { taskTabLayout: "shrink" },
       { readingWidth: "wide" },
@@ -260,7 +260,7 @@ describe("Reset layout (L-20)", () => {
         // "Reset layout" restores the tab strip placement and the
         // sidebar side too.
         tabStripPlacement: "right",
-        sidebarSide: "left",
+        sidebarSide: "right",
         // And the vertical strip's view.
         sideStripView: "layered",
         wideReadingWidthPx: 1600,
@@ -274,7 +274,7 @@ describe("Reset layout (L-20)", () => {
     expect(layoutModified(after)).toBe(false);
     expect(resetWouldChange(after)).toBe(false);
     expect(after.arrangement.tabStripPlacement).toBe("left");
-    expect(after.arrangement.sidebarSide).toBe("right");
+    expect(after.arrangement.sidebarSide).toBe("left");
     expect(after.arrangement.sideStripView).toBe("activity");
     expect(after.arrangement.wideReadingWidthPx).toBe(
       DEFAULT_ARRANGEMENT.wideReadingWidthPx,

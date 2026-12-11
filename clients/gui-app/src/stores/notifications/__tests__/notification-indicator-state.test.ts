@@ -14,9 +14,12 @@ import {
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
   selectNotificationIndicatorState,
+  selectUnreadLocalChatFailures,
+  selectUnreadLocalFailures,
   type NotificationIndicatorRecords,
   type RequestedIndicatorIds,
 } from "@/stores/notifications/notification-indicator-state";
+import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 
 /** An entity whose unread rows light no glyph: they are counted and nothing
  * else. `null` is a host that does not count. */
@@ -1445,5 +1448,126 @@ describe("cloud notification indicator authority", () => {
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "chat-1": expected,
     });
+  });
+});
+
+describe("selectUnreadLocalChatFailures", () => {
+  function notice(input: {
+    readonly id: string;
+    readonly originHostId: string | null;
+    readonly readAt: number | null;
+    readonly kind: AppLocalNotificationEntry["kind"];
+    readonly epicId: string;
+    readonly chatId: string | null;
+  }): AppLocalNotificationEntry {
+    return {
+      id: input.id,
+      originHostId: input.originHostId,
+      updatedAt: 1,
+      readAt: input.readAt,
+      kind: input.kind,
+      sourceRef: null,
+      payload:
+        input.chatId === null
+          ? { kind: "epic", epicId: input.epicId }
+          : { kind: "chat", epicId: input.epicId, chatId: input.chatId },
+      message: "Failed",
+      detail: null,
+      displayedUpdatedAt: 1,
+    };
+  }
+
+  it("answers each chat under its host as the per-chat selector does, from one pass", () => {
+    const notices = [
+      notice({
+        id: "a1",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "stream.transport.error",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "a1-read",
+        originHostId: "host-a",
+        readAt: 5,
+        kind: "terminal.crashed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "b1",
+        originHostId: "host-b",
+        readAt: null,
+        kind: "terminal.closed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "b1-also",
+        originHostId: "host-b",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "a-task",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: null,
+      }),
+      notice({
+        id: "no-host",
+        originHostId: null,
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: "chat-2",
+      }),
+      notice({
+        id: "other-task",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-2",
+        chatId: "chat-3",
+      }),
+    ];
+    const state = {
+      byId: Object.fromEntries(notices.map((entry) => [entry.id, entry])),
+    };
+    const entities = [
+      { epicId: "epic-1", chatId: "chat-1", originHostId: "host-a" },
+      { epicId: "epic-1", chatId: "chat-1", originHostId: "host-b" },
+      { epicId: "epic-1", chatId: "chat-2", originHostId: "host-a" },
+      { epicId: "epic-2", chatId: "chat-1", originHostId: "host-a" },
+      { epicId: "epic-2", chatId: "chat-3", originHostId: "host-a" },
+    ];
+
+    const indexed = selectUnreadLocalChatFailures(state, entities);
+
+    expect(indexed).toHaveLength(entities.length);
+    entities.forEach((entity, index) => {
+      // The same shared answer, so a shallow compare of the list holds.
+      expect(indexed[index]).toBe(
+        selectUnreadLocalFailures(
+          state,
+          { epicId: entity.epicId, chatId: entity.chatId },
+          entity.originHostId,
+        ),
+      );
+    });
+    expect(
+      indexed.map((answer) => [answer.terminal, answer.nonTerminal]),
+    ).toEqual([
+      [false, true],
+      [true, true],
+      [false, false],
+      [false, false],
+      [false, true],
+    ]);
   });
 });

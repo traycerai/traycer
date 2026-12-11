@@ -310,10 +310,23 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 });
 
 // A bound Epic session, so the published wake has something real to reach.
-const epicHandleMock = vi.hoisted(() => ({
-  hostId: "host-A",
-  wakeTransport: vi.fn(),
-}));
+const epicHandleMock = vi.hoisted(() => {
+  // An empty task store: a tab's name and a chat's sentences read the chat's
+  // kind from it, and this suite holds no chat there.
+  const state = {
+    chats: { allIds: [], byId: {} },
+    artifacts: { allIds: [], byId: {} },
+    deletedArtifacts: { allIds: [], byId: {} },
+  };
+  return {
+    hostId: "host-A",
+    wakeTransport: vi.fn(),
+    store: {
+      getState: () => state,
+      subscribe: () => () => undefined,
+    },
+  };
+});
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => epicHandleMock,
@@ -535,7 +548,7 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-1")).not.toBeNull();
     });
 
-    it("carries the Epic session's OWN wake, so Retry reaches this Epic's socket", () => {
+    it("carries the Epic session's OWN wake, so Retry reaches this task's socket", () => {
       // A null handle publishes a null wake, which renders no Retry at all -
       // so the wired path needs a bound session to be worth anything.
       epicSession.value = {

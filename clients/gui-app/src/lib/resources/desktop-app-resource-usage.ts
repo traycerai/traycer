@@ -129,7 +129,7 @@ export function describeDesktopJsHeapIsolate(
 ): string {
   if (isolate.kind === "page") return "This window";
   const file = isolate.url.slice(isolate.url.lastIndexOf("/") + 1);
-  if (file.startsWith("epic-runtime-worker")) return "Epic runtime worker";
+  if (file.startsWith("epic-runtime-worker")) return "Task runtime worker";
   if (file.startsWith("pdf.worker")) return "PDF worker";
   if (file.startsWith("worker-")) return "Diff highlighter worker";
   return file === "" ? "Worker" : `Worker (${file})`;

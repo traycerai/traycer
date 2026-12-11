@@ -2,7 +2,6 @@ import { CornerUpLeft, File } from "lucide-react";
 import type { ReactElement } from "react";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type {
-  BotMentionEntry,
   BrowserTabMentionEntry,
   EpicChatMentionEntry,
   EpicMentionEntry,
@@ -40,18 +39,19 @@ import {
 } from "./step-chrome";
 import {
   artifactsIcon,
-  botCategoryIcon,
   browserTabCategoryIcon,
   descriptionForSuggestion,
   detailForSuggestion,
   epicIcon,
   agentCategoryIcon,
+  botCategoryIcon,
   folderIcon,
   gitIcon,
   iconForSuggestion,
   MENU_ICON_CLASS,
   previewForSuggestion,
   terminalCategoryIcon,
+  threadCategoryIcon,
   worktreeIcon,
 } from "./mention-entry-display";
 import {
@@ -80,15 +80,12 @@ export type MentionProviderId =
   | "pull-requests"
   | "issues"
   | "epic"
-  | "chat"
   | "bots"
+  | "threads"
+  | "chat"
   | "browser-tab"
   | "terminals"
-  | "artifacts"
-  // A bot channel's box (`bot-mention-completion.tsx`) lists the people of
-  // the bot's environment in this step, which the registry has no provider
-  // for; its bots and tasks in `bots` and `epic` steps.
-  | "members";
+  | "artifacts";
 
 export interface MentionMenuCopy {
   readonly header: string;
@@ -112,15 +109,6 @@ export type MentionMenuAction =
     }
   | { readonly kind: "back" }
   | { readonly kind: "complete"; readonly mention: MentionAttachment }
-  /**
-   * A name of a bot's message box: what it inserts is no prompt attachment
-   * but a chip of the wire token it stands for.
-   */
-  | {
-      readonly kind: "complete-token";
-      readonly token: string;
-      readonly label: string;
-    }
   /**
    * A tab on another host: attach snapshot context (text line + screenshot)
    * rather than a mention the agent could try to drive.
@@ -290,6 +278,16 @@ export interface ComposerMentionProviderContext {
   readonly currentEpicId: string | null;
   /** Every referenceable Agent in the open Task. */
   readonly agentEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * The open Task's bots as its Bots tab lists them, less the composer's own
+   * bot. Each is one of `agentEntries` under its bot name.
+   */
+  readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * The open Task's threads as its Threads tab lists them, less the composer's
+   * own chat. Each is one of `agentEntries` under its thread name.
+   */
+  readonly threadEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
   /**
@@ -300,8 +298,6 @@ export interface ComposerMentionProviderContext {
    * `BrowserTabMentionEntry`).
    */
   readonly browserTabEntries: ReadonlyArray<BrowserTabMentionEntry>;
-  /** Every bot the person can see, from the standalone bots directory. */
-  readonly botEntries: ReadonlyArray<BotMentionEntry>;
   /**
    * The subset of `roots` demonstrably attached to `currentEpicId` on this
    * host (a binding running dir or resolved workspace folder). File/folder
@@ -837,6 +833,96 @@ class EpicMentionProvider extends ComposerMentionProvider {
 }
 
 /**
+ * The **Bots** category: the open Task's bots, named and ordered as its Bots
+ * tab lists them, the composer's own bot left out. A bot is a chat of the
+ * Task, so a row inserts the same chat mention an Agents row does. No
+ * category while there is no bot to offer.
+ */
+class TaskBotMentionProvider extends ComposerMentionProvider {
+  readonly id = "bots" as const;
+  readonly rootOrder = 42;
+  protected readonly label = "Bots";
+  protected readonly description = "Task bots";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (context.currentEpicId === null || context.botEntries.length === 0)
+      return null;
+    return providerEntry({
+      id: "provider:bots",
+      label: this.label,
+      description: this.description,
+      icon: botCategoryIcon(),
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return listedSuggestionEntries(context.botEntries, context);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [
+      backEntry("Mentions"),
+      ...listedSuggestionEntries(context.botEntries, context),
+    ];
+  }
+
+  menuCopy(_step: MentionFlowStep): MentionMenuCopy {
+    return { header: "Bots", empty: "No bots available" };
+  }
+}
+
+/**
+ * The **Threads** category: the open Task's threads, grouped under their bot
+ * and newest first as its Threads tab lists them, the composer's own chat
+ * left out. A thread is a chat of the Task, so a row inserts the same chat
+ * mention an Agents row does.
+ */
+class TaskThreadMentionProvider extends ComposerMentionProvider {
+  readonly id = "threads" as const;
+  readonly rootOrder = 43;
+  protected readonly label = "Threads";
+  protected readonly description = "Task threads";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (context.currentEpicId === null || context.threadEntries.length === 0)
+      return null;
+    return providerEntry({
+      id: "provider:threads",
+      label: this.label,
+      description: this.description,
+      icon: threadCategoryIcon(),
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return listedSuggestionEntries(context.threadEntries, context);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [
+      backEntry("Mentions"),
+      ...listedSuggestionEntries(context.threadEntries, context),
+    ];
+  }
+
+  menuCopy(_step: MentionFlowStep): MentionMenuCopy {
+    return { header: "Threads", empty: "No threads available" };
+  }
+}
+
+/**
  * The one Agent category. Lists every Agent the current Task can reference.
  * The provider id stays `"chat"`: it is an internal step/registry identifier
  * on the compatibility boundary, not product copy.
@@ -862,7 +948,21 @@ class AgentMentionProvider extends ComposerMentionProvider {
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
     if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
-    return agentSuggestionEntries(context);
+    // A bot or thread the Bots and Threads categories already offer is found
+    // there by the root search, under its own name; listing it again here
+    // would put the same mention in the results twice. The Agents step itself
+    // still lists every chat.
+    const offeredElsewhere = new Set(
+      [...context.botEntries, ...context.threadEntries].map(
+        (entry) => entry.chatId,
+      ),
+    );
+    return agentSuggestionEntries({
+      ...context,
+      agentEntries: context.agentEntries.filter(
+        (entry) => !offeredElsewhere.has(entry.chatId),
+      ),
+    });
   }
 
   stepEntries(
@@ -874,47 +974,6 @@ class AgentMentionProvider extends ComposerMentionProvider {
 
   menuCopy(_step: MentionFlowStep): MentionMenuCopy {
     return { header: "Agents", empty: "No agents available" };
-  }
-}
-
-/**
- * The **Tracy** category: every bot the person can see, whichever task is
- * open. A bot is not an Agent of the task, so it is not listed under Agents;
- * its chip names the bot and its trunk agent, which the agent messages. No
- * category while the directory holds no bot.
- */
-class BotMentionProvider extends ComposerMentionProvider {
-  readonly id = "bots" as const;
-  readonly rootOrder = 46;
-  protected readonly label = "Tracy";
-  protected readonly description = "Bots";
-
-  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
-    if (context.botEntries.length === 0) return null;
-    return providerEntry({
-      id: "provider:bots",
-      label: this.label,
-      description: this.description,
-      icon: botCategoryIcon(),
-      step: this.providerStep("root", null),
-    });
-  }
-
-  rootSearchEntries(
-    context: ComposerMentionProviderContext,
-  ): ReadonlyArray<MentionMenuEntry> {
-    return botSuggestionEntries(context);
-  }
-
-  stepEntries(
-    _step: MentionFlowStep,
-    context: ComposerMentionProviderContext,
-  ): ReadonlyArray<MentionMenuEntry> {
-    return [backEntry("Mentions"), ...botSuggestionEntries(context)];
-  }
-
-  menuCopy(_step: MentionFlowStep): MentionMenuCopy {
-    return { header: "Tracy", empty: "No bots available" };
   }
 }
 
@@ -1463,8 +1522,9 @@ export const mentionProviderRegistry = new MentionProviderRegistry([
   new GithubMentionProvider("pull-requests"),
   new GithubMentionProvider("issues"),
   new EpicMentionProvider(),
+  new TaskBotMentionProvider(),
+  new TaskThreadMentionProvider(),
   new AgentMentionProvider(),
-  new BotMentionProvider(),
   new BrowserTabMentionProvider(),
   new TerminalMentionProvider(),
   new ArtifactMentionProvider(),
@@ -1557,7 +1617,7 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       label: entry.label,
       detail: detailForSuggestion(entry),
       description: descriptionForSuggestion(entry),
-      searchText: entry.kind === "bot" ? entry.keywords.join(" ") : null,
+      searchText: null,
       disabledReason: null,
       icon: iconForSuggestion(entry),
       action,
@@ -1593,6 +1653,32 @@ function agentSuggestionEntries(
   ).flatMap((entry) => suggestionEntry(entry));
 }
 
+/**
+ * Rows the Task's panel already orders (Bots, Threads): best label match
+ * first, and at equal match the panel's own order, so an empty query lists
+ * them exactly as the panel does.
+ */
+function listedSuggestionEntries(
+  entries: ReadonlyArray<EpicChatMentionEntry>,
+  context: ComposerMentionProviderContext,
+): ReadonlyArray<MentionMenuEntry> {
+  if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
+  const normalizedQuery = context.query.trim().toLowerCase();
+  return entries
+    .flatMap((entry, index) => {
+      const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
+      if (score === null) return [];
+      return [{ entry, score, index }];
+    })
+    .toSorted((left, right) =>
+      left.score === right.score
+        ? left.index - right.index
+        : left.score - right.score,
+    )
+    .slice(0, context.limit)
+    .flatMap((item) => suggestionEntry(item.entry));
+}
+
 function terminalSuggestionEntries(
   context: ComposerMentionProviderContext,
 ): ReadonlyArray<MentionMenuEntry> {
@@ -1602,52 +1688,6 @@ function terminalSuggestionEntries(
     context.query,
     context.limit,
   ).flatMap((entry) => suggestionEntry(entry));
-}
-
-function botSuggestionEntries(
-  context: ComposerMentionProviderContext,
-): ReadonlyArray<MentionMenuEntry> {
-  return rankBotEntries(
-    context.botEntries,
-    context.query,
-    context.limit,
-  ).flatMap((entry) => suggestionEntry(entry));
-}
-
-/**
- * Best match on the bot's name first, then on its keywords (its own and its
- * environment's names, "tracy", "bot"); the directory's order breaks ties.
- */
-function rankBotEntries(
-  entries: ReadonlyArray<BotMentionEntry>,
-  query: string,
-  limit: number,
-): ReadonlyArray<BotMentionEntry> {
-  const normalizedQuery = query.trim().toLowerCase();
-  return entries
-    .flatMap((entry, index) => {
-      const score = scoreBotEntry(entry, normalizedQuery);
-      return score === null ? [] : [{ entry, score, index }];
-    })
-    .toSorted((left, right) =>
-      left.score === right.score
-        ? left.index - right.index
-        : left.score - right.score,
-    )
-    .map((item) => item.entry)
-    .slice(0, limit);
-}
-
-function scoreBotEntry(
-  entry: BotMentionEntry,
-  normalizedQuery: string,
-): number | null {
-  const byName = scoreLabelAndId(entry.label, entry.botId, normalizedQuery);
-  if (byName !== null) return byName;
-  const keywordHit = entry.keywords.some((keyword) =>
-    keyword.toLowerCase().includes(normalizedQuery),
-  );
-  return keywordHit ? 500 : null;
 }
 
 function browserTabSuggestionEntries(

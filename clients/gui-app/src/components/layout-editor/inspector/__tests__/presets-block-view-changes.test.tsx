@@ -150,7 +150,7 @@ describe("View changes' revert keeps focus in the list, or moves it to the appli
       useLayoutStore.getState().setArrangement({
         ...DEFAULT_ARRANGEMENT,
         tabStripPlacement: "right",
-        sidebarSide: "left",
+        sidebarSide: "right",
         minimapSide: "left",
       });
     });
@@ -183,7 +183,7 @@ describe("View changes' revert keeps focus in the list, or moves it to the appli
       useLayoutStore.getState().setArrangement({
         ...DEFAULT_ARRANGEMENT,
         tabStripPlacement: "right",
-        sidebarSide: "left",
+        sidebarSide: "right",
       });
     });
     openViewChanges();
@@ -195,7 +195,7 @@ describe("View changes' revert keeps focus in the list, or moves it to the appli
     revertSidebarSide.focus();
     fireEvent.click(revertSidebarSide);
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     const revertTabPlacement = screen.getByRole("button", {
       name: "Revert Tab placement",
     });

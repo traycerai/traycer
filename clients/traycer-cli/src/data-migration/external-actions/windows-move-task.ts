@@ -18,13 +18,11 @@ import {
   windowsFailureClass,
   windowsTaskRelocationDeps,
 } from "../../service/platforms/windows";
-import { taskDefinitionWithoutComments } from "../../service/platforms/windows-task-definition";
 import {
   gateWindowsTaskVerb,
-  parseTaskPrincipalUserId,
   readWindowsTaskOwnership,
-  taskUsesInteractiveLogon,
   taskUsesUnattendedRegistration,
+  windowsAuxiliaryTaskPrincipal,
   type WindowsMoveTaskTarget,
   type WindowsTaskVerbRunner,
 } from "../../service/platforms/windows-task-gate";
@@ -130,32 +128,19 @@ async function recoveryTaskXml(
       throw cannotCopyStartup(id);
     }
   }
-  const userId =
-    host === undefined
-      ? resolveScheduledTaskUserId()
-      : parseTaskPrincipalUserId(host);
-  const definition =
-    host === undefined ? "" : (taskDefinitionWithoutComments(host) ?? "");
-  const startsAtBoot =
-    /<BootTrigger(?=[\s>])/u.test(definition) &&
-    /<LogonType>\s*S4U\s*<\/LogonType>/u.test(definition);
-  const startsAtLogon =
-    /<LogonTrigger(?=[\s>])/u.test(definition) &&
-    taskUsesInteractiveLogon(definition);
-  if (
-    userId === null ||
-    (host !== undefined && !startsAtBoot && !startsAtLogon)
-  ) {
-    throw cannotCopyStartup(id);
+  if (host === undefined) {
+    const userId = resolveScheduledTaskUserId();
+    if (userId === null) throw cannotCopyStartup(id);
+    return buildWindowsMoveTaskXml({
+      launcher,
+      userId,
+      startsAtBoot: false,
+      runLevel: "LeastPrivilege",
+    });
   }
-  return buildWindowsMoveTaskXml({
-    launcher,
-    userId,
-    startsAtBoot,
-    runLevel: /<RunLevel>\s*HighestAvailable\s*<\/RunLevel>/u.test(definition)
-      ? "HighestAvailable"
-      : "LeastPrivilege",
-  });
+  const principal = windowsAuxiliaryTaskPrincipal(host);
+  if (principal === null) throw cannotCopyStartup(id);
+  return buildWindowsMoveTaskXml({ launcher, ...principal });
 }
 
 function cannotCopyStartup(id: MigrationId): EngineStop {

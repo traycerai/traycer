@@ -68,7 +68,7 @@ const stopTarget = new AsyncLocalStorage<StopTarget>();
 export function withStopTarget<T>(
   verb: string,
   environment: Environment,
-  host: RestartTargetHost | null,
+  host: RestartTargetHost | "down" | null,
   run: () => Promise<T>,
 ): Promise<T> {
   return host === null

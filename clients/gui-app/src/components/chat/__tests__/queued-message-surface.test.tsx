@@ -31,6 +31,7 @@ import {
 import * as copy from "@/components/chat/fallback/fallback-copy";
 import { QUEUE_PAUSED_AFTER_ERROR_TOOLTIP } from "@/components/chat/fallback/fallback-copy";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import {
@@ -462,6 +463,32 @@ describe("<QueuedMessagePanel />", () => {
     const revealSlot = editButton.parentElement;
     expect(revealSlot?.className).not.toContain("absolute");
     expect(revealSlot?.className).not.toContain("opacity-0");
+  });
+
+  it("offers no Edit or Steer in a chat that takes no person's message, and keeps Delete", () => {
+    render(
+      <QueueMessageInputContext.Provider value={false}>
+        <TooltipProvider delayDuration={0}>
+          <StatefulQueuePanel
+            input={{
+              queue: queueState([
+                queuedItem("queue-1", "First queued prompt", "pending"),
+              ]),
+              readOnly: false,
+              canAct: true,
+              onReorder: null,
+            }}
+          />
+        </TooltipProvider>
+      </QueueMessageInputContext.Provider>,
+    );
+
+    const row = screen.getByTestId("queued-message-row");
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Delete queued message"]);
   });
 
   it("places locked row status in the sticky row chrome", () => {
@@ -2065,16 +2092,20 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
       expect(row.textContent).not.toContain("Queue paused because");
     });
 
-    it("is drawn under a Paused pill when a routing restamp was rejected", () => {
-      const restampReason =
-        "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.";
+    it("shows the agent label for an accepted prompt restored from an older host", () => {
       const row = renderReasonRow(
-        pausedQueue("routing"),
-        promptWithReason("paused", restampReason),
+        pausedQueue("queued_prompt"),
+        promptWithReason(
+          "paused",
+          "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
+        ),
       );
 
-      expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
-      expect(within(row).getByText(restampReason)).not.toBeNull();
+      expect(
+        within(row).getByText(
+          "This message was accepted but did not start before the agent closed. Resume the queue to send it.",
+        ),
+      ).not.toBeNull();
     });
 
     it("is drawn under a Paused pill for a leftover steer's reason", () => {

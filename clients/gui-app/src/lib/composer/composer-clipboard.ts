@@ -8,7 +8,7 @@ import {
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
 import {
-  mentionChipText,
+  mentionPlainTextFromAttrs,
   numberValue,
   quotePrefixLines,
   slashCommandLabelFromAttrs,
@@ -265,7 +265,7 @@ function composerClipboardInlinePlainText(
 ): string | null {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "hardBreak") return "\n";
-  if (node.type === "mention") return mentionChipText(node.attrs);
+  if (node.type === "mention") return mentionPlainTextFromAttrs(node.attrs);
   if (node.type === "slashCommand") return ctx.slashText(node.attrs);
   if (node.type === "imageAttachment" || node.type === "fileAttachment") {
     return ctx.attachmentText(node);

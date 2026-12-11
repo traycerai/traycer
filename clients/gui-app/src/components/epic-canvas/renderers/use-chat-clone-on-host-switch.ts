@@ -27,6 +27,8 @@ import {
 } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Lifted out of `chat-tile.tsx` so the host it targets is
@@ -80,6 +82,7 @@ export function useChatCloneOnHostSwitch(
   args: UseChatCloneOnHostSwitchArgs,
 ): ChatCloneOnHostSwitch {
   const binding = useHostBinding();
+  const noun = chatNoun(useChatTitleKind(args.chatId));
   // Resolved at RENDER, not in the click handler: `cloneChatOnHostSwitch`
   // awaits settings resolution before it creates, and the app-wide selection
   // can move inside that window. Reading the target here and binding the
@@ -112,11 +115,11 @@ export function useChatCloneOnHostSwitch(
 
   const clone = useCallback(() => {
     if (binding === null) {
-      toast("Can't clone this agent - no host connection.");
+      toast(`Can't clone this ${noun} - no host connection.`);
       return;
     }
     if (cloneTargetHostId === null) {
-      toast("Pick an active host before cloning this agent.");
+      toast(`Pick an active host before cloning this ${noun}.`);
       return;
     }
     if (cloneTargetHostId === args.sourceHostId) {
@@ -124,7 +127,7 @@ export function useChatCloneOnHostSwitch(
       // own bound host, so there is nowhere to clone to - silently doing
       // nothing here used to read as a broken button.
       toast(
-        "The active host is this agent's own bound host - switch to a different host before cloning.",
+        `The active host is this ${noun}'s own bound host - switch to a different host before cloning.`,
       );
       return;
     }
@@ -191,7 +194,7 @@ export function useChatCloneOnHostSwitch(
               mode,
           );
           toast(
-            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this chat's permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
+            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this ${noun}'s permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
           );
         },
         onProfileSelectionRequired: (resolution) => {
@@ -226,8 +229,8 @@ export function useChatCloneOnHostSwitch(
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
-              ? "This agent hasn't replied yet, so its history can't be carried - continuing with settings only."
-              : "This device can't send this agent's history to that host version - continuing with settings only.",
+              ? `This ${noun} hasn't replied yet, so its history can't be carried - continuing with settings only.`
+              : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
           );
         },
         onCloneFailed: () => {
@@ -245,6 +248,7 @@ export function useChatCloneOnHostSwitch(
     runAttempt(null);
   }, [
     binding,
+    noun,
     cloneTargetClient,
     cloneTargetHostId,
     createChat,

@@ -1,4 +1,5 @@
 import {
+  Bot,
   CircleDot,
   File,
   Folder,
@@ -10,8 +11,6 @@ import {
 } from "lucide-react";
 import { memo, type ReactElement, type ReactNode } from "react";
 import { MaterialFileIcon } from "@/components/material-file-icon";
-import { NamedBotAvatar } from "@/components/bots/bot-avatars";
-import { useOpenBotChannel } from "@/hooks/bots/use-open-bot-channel";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
@@ -21,16 +20,17 @@ import {
 } from "@/lib/composer/mentions";
 import {
   mentionAttrsFromAttachment,
-  mentionChipText,
+  mentionPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
-import type {
-  Attachment,
-  EntityMentionAttachment,
-  MentionAttachment,
-} from "@/lib/composer/types";
+import type { Attachment, MentionAttachment } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
+import {
+  COURIER_PERSON_FILL,
+  COURIER_TAP_RING,
+} from "@/components/courier/courier-cards";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
@@ -113,9 +113,6 @@ function ChatUserMessageMentionChipImpl({
   mention,
 }: ChatUserMessageMentionChipProps): ReactNode {
   useComposerChipSelection();
-  if (mention.contextType === "bot") {
-    return <BotMentionChip mention={mention} />;
-  }
   const pathKind = mention.pathKind ?? inferPathKind(mention.path);
   // A GitHub mention's `path` is a synthetic token (`github-pr:org/repo#12`),
   // not a filesystem path: taking its basename would read `repo#12`, and
@@ -170,40 +167,8 @@ function MentionClipboardTwin({
   return (
     <ComposerChipClipboardTwin
       node={{ type: "mention", attrs }}
-      text={mentionChipText(attrs)}
+      text={mentionPlainTextFromAttrs(attrs)}
     />
-  );
-}
-
-/**
- * A bot the message named: its picture and name, and a click opens its
- * channel, the one Tracy surface (`openBotChannel`).
- */
-function BotMentionChip({
-  mention,
-}: {
-  readonly mention: EntityMentionAttachment;
-}): ReactElement {
-  const openBotChannel = useOpenBotChannel();
-  const botId = mention.botId ?? mention.epicId;
-  return (
-    <TooltipWrapper
-      label={mention.description}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <button
-        type="button"
-        className={cn(SENT_CHIP_CLASS, "cursor-pointer hover:bg-foreground/8")}
-        data-composer-chip="mention"
-        onClick={() => openBotChannel(botId, null)}
-      >
-        <NamedBotAvatar botId={botId} size="xs" />
-        <span className="truncate">{mention.label}</span>
-        <MentionClipboardTwin mention={mention} />
-      </button>
-    </TooltipWrapper>
   );
 }
 
@@ -225,6 +190,9 @@ function MentionChipIcon({
   }
   if (mention.contextType === "epic") {
     return <Layers className={MENTION_ICON_CLASS} aria-hidden />;
+  }
+  if (mention.contextType === "bot") {
+    return <Bot className={MENTION_ICON_CLASS} aria-hidden />;
   }
   // Untinted, unlike the composer row's state-coloured icon: a sent message is
   // a record of what was referenced, and a PR that has merged since would have
@@ -264,12 +232,30 @@ function MentionChipIcon({
   return <File className={MENTION_ICON_CLASS} aria-hidden />;
 }
 
-/** The message bubble shared by live turns and passive sample scenes. */
+/**
+ * The message bubble shared by live turns and passive sample scenes. A bot's
+ * conversation fills it instead of outlining it.
+ */
 export function UserMessageBubble({
   children,
 }: {
   readonly children: ReactNode;
 }) {
+  const courierSkin = useCourierSkin();
+  if (courierSkin) {
+    return (
+      <div
+        className={cn(
+          // The transparent line sets its text in by as much as the bot's.
+          "rounded-4xl border border-transparent px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
+          COURIER_PERSON_FILL,
+          COURIER_TAP_RING,
+        )}
+      >
+        {children}
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-border/50 bg-muted/30 px-4 py-3 text-ui leading-7 text-foreground [overflow-wrap:anywhere]">
       {children}

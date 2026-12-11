@@ -3,6 +3,7 @@ import {
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
   isMobileFooterRowAvailable,
+  neverOffered,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -134,17 +135,18 @@ export const LAYOUT = defineSettingsSection("layout", {
     ],
   },
   /**
-   * How tabs fit a top strip. Settings-store state rather than arrangement,
-   * drawn by `TabOverflowRow` on both hosts.
+   * How tabs fit a top strip, which no shell draws any more: offered nowhere,
+   * like its form row (`regions/area-rows.ts`), with its stored value kept.
+   * No element is ever drawn for a result to land on.
    */
   taskTabLayout: {
     kind: "row",
     group: "topBar",
-    search: { anchor: "layout-task-tab-layout" },
+    search: { anchor: null },
     label: "Tab overflow",
     description:
       "Scroll keeps titles readable. Shrink to fit makes tabs narrower as you open more.",
-    availableWhen: isDesktopLayoutRowAvailable,
+    availableWhen: neverOffered,
     keywords: [
       "task tabs",
       "scroll",
@@ -226,7 +228,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   chat: {
     kind: "group",
     search: { anchor: "layout-surface-chat" },
-    label: "Chat",
+    label: "Agent",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -242,7 +244,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     group: "chat",
     search: { anchor: "layout-reading-width" },
     label: "Reading width",
-    description: "Chat and artifacts. Wide suits a large monitor.",
+    description: "Messages and artifacts. Wide suits a large monitor.",
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: [
       "width",

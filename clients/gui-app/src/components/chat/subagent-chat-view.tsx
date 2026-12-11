@@ -268,7 +268,7 @@ function SubagentChatBreadcrumb(props: {
         data-testid="subagent-chat-back"
       >
         <ArrowLeft aria-hidden />
-        Chat
+        Agent
       </Button>
       {path.map((card, index) => {
         const current = index === path.length - 1;

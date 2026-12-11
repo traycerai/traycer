@@ -98,6 +98,7 @@ import {
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
@@ -244,6 +245,28 @@ const chatLocateTestState = vi.hoisted(() => ({
     readonly respond: (ordinal: number) => Promise<void>;
   }>,
 }));
+
+/**
+ * The queue dock's own cases run in a chat that is neither a bot nor a thread,
+ * where a person's queued message stays a row in the dock. A bot's or a
+ * thread's chat draws it as a sent message in the transcript instead (the
+ * cases that say so use the real answer).
+ */
+const dockChat = vi.hoisted(() => ({ forced: false }));
+
+vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/courier/use-courier-chat")
+    >();
+  return {
+    ...actual,
+    useIsCourierChat: (chatId: string): boolean => {
+      const real = actual.useIsCourierChat(chatId);
+      return dockChat.forced ? false : real;
+    },
+  };
+});
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
@@ -704,7 +727,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", async (importActual) => {
   };
 });
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data:
       taskSandboxTestState.personalEnvironmentId === null
@@ -969,7 +992,10 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => {
 // turned every fork submit in this file into a silent no-op. This suite's own
 // host therefore resolves; every other id still answers null, leaving the
 // gate's downstream queries disabled exactly as before.
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: (hostId: string | null) =>
     requesterForNamedDirectoryHost(hostId),
   useHostDirectoryEntryForHostId: (hostId: string | null) =>
@@ -1295,6 +1321,7 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import {
+  chatTranscriptEventRowId,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -1309,6 +1336,17 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -1351,7 +1389,11 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatRecordSummaryV17,
+  ChatRecordSummaryV110,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
@@ -1859,6 +1901,8 @@ function emitChatSnapshotWithMessages(input: {
   readonly managedCommands?: ReadonlyArray<ManagedCommand>;
   readonly messageDelivery?: ChatMessageDeliveryV142 | null;
   readonly worktreeBinding?: WorktreeBinding | null;
+  /** Whether the person may act; by default, only an owner may. */
+  readonly canAct?: boolean;
 }): void {
   input.callbacks.onSnapshot({
     kind: "snapshot",
@@ -1887,7 +1931,7 @@ function emitChatSnapshotWithMessages(input: {
       access: {
         role: input.access,
         ownerUserId: "owner-1",
-        canAct: input.access === "owner",
+        canAct: input.canAct ?? input.access === "owner",
       },
       queue: { status: "idle", items: [...input.queueItems] },
       runStatus: runStatusForActiveTurn(input.activeTurn),
@@ -2011,6 +2055,10 @@ function publishCollaboratorQueryError(
 }
 
 async function renderChatTileWithAccountACollaborator(): Promise<QueryClient> {
+  // A task's top-level chat draws as a conversation unless this device shows
+  // it in Detailed view; these cases read the transcript's rows, so they
+  // switch it on (the shared cleanup switches it off).
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
   senderIdentityTestState.withholdResolvedIdentity = true;
   chatHarness.teardown();
   chatHarness.installWithMessages([
@@ -2598,6 +2646,30 @@ function nextStepsAssistantMessage(): Message {
     serviceTier: null,
     envCredentialVar: null,
     imageResolutions: [],
+  };
+}
+
+const AGENT_PROSE = "Let me look at the repo before I answer.";
+
+/** A finished turn whose only output is the agent's own prose. */
+function proseAssistantMessage(): Message {
+  // `Message` is a union on `role`: narrow before overriding its fields.
+  const base = nextStepsAssistantMessage();
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  return {
+    ...base,
+    messageId: "prose-msg",
+    blocks: [
+      {
+        type: "text",
+        blockId: "prose-block",
+        text: AGENT_PROSE,
+        status: "completed",
+        timestamp: 2,
+        providerNotice: null,
+      },
+    ],
+    turnId: "turn-prose",
   };
 }
 
@@ -3452,10 +3524,23 @@ function TabHostIdProbe() {
   return <output data-testid="bound-tab-host-id">{useTabHostId()}</output>;
 }
 
+/** Where a session view reads its chat, and where the chat lives. */
+interface SessionViewHosts {
+  readonly tabHostId: string;
+  /** Named apart from the tab's host by a published copy. */
+  readonly ownerHostId: string | undefined;
+}
+
+const READ_ON_ITS_HOST: SessionViewHosts = {
+  tabHostId: CHAT_ARTIFACT.hostId,
+  ownerHostId: undefined,
+};
+
 function chatTileSessionViewTestTree(
   queryClient: QueryClient,
   handle: ChatSessionStoreHandle,
   isLiveSession: boolean,
+  hosts: SessionViewHosts,
 ) {
   return chatTileProviders(
     queryClient,
@@ -3466,16 +3551,20 @@ function chatTileSessionViewTestTree(
       tileId="pane-resting-copy-test"
       isActive
       currentEpicId={EPIC_ID}
+      ownerHostId={hosts.ownerHostId}
       restingSandbox={RESTING_COPY_SANDBOX}
       readOnlyNotice={null}
       isLiveSession={isLiveSession}
       preContent={null}
     />,
-    CHAT_ARTIFACT.hostId,
+    hosts.tabHostId,
   );
 }
 
-function renderRestingCopy(handle: ChatSessionStoreHandle) {
+function renderRestingCopy(
+  handle: ChatSessionStoreHandle,
+  hosts: SessionViewHosts,
+) {
   act(() => {
     handle.store.setState({
       access: { role: "owner", ownerUserId: "owner-1", canAct: false },
@@ -3493,7 +3582,7 @@ function renderRestingCopy(handle: ChatSessionStoreHandle) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(chatTileSessionViewTestTree(queryClient, handle, false));
+  return render(chatTileSessionViewTestTree(queryClient, handle, false, hosts));
 }
 
 /**
@@ -3514,7 +3603,9 @@ function renderServedAtRest(handle: ChatSessionStoreHandle) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(chatTileSessionViewTestTree(queryClient, handle, true));
+  return render(
+    chatTileSessionViewTestTree(queryClient, handle, true, READ_ON_ITS_HOST),
+  );
 }
 
 function AuthorityChatTileDirectory(props: { readonly children: ReactNode }) {
@@ -3602,6 +3693,38 @@ async function waitForChatTileLoaded(): Promise<void> {
   });
 }
 
+/**
+ * Edits or deletes the person's own message where it is offered: the Detailed
+ * view's message menu. A bot's conversation offers neither, so a case that
+ * uses this renders the tile in its Detailed view.
+ */
+async function chooseOwnMessageAction(
+  messageId: string,
+  action: "Edit" | "Delete",
+): Promise<void> {
+  const trigger = await waitFor(() => {
+    // The minimap's tick for the message carries its id too.
+    const found = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        `[data-message-id="${messageId}"]`,
+      ),
+    )
+      .flatMap((element) =>
+        within(element).queryAllByRole("button", { name: "Message actions" }),
+      )
+      .at(0);
+    if (found === undefined) {
+      throw new Error(`Expected the message menu of ${messageId}`);
+    }
+    return found;
+  });
+  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+  fireEvent.pointerDown(trigger, { button: 0 });
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: action }), {
+    key: "Enter",
+  });
+}
+
 function getButtonByAriaLabel(label: string): HTMLButtonElement {
   const button = queryButtonByAriaLabel(label);
   if (button === null) {
@@ -3674,6 +3797,7 @@ function registerWaitingChatHandoff(): void {
     settings: INITIAL_HANDOFF_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: "msg-test",
     clientActionId: "cai-test",
     createdAt: 1,
@@ -3741,6 +3865,9 @@ function expectPoolActionsAbsent(): void {
 
 describe("<ChatTile />", () => {
   beforeEach(() => {
+    // The person made the fixture chat in this window, so it is open before
+    // its host states a kind.
+    noteChatCreatedHere(CHAT_ARTIFACT.id);
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -3838,6 +3965,11 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    dockChat.forced = false;
+    // A task's top-level chat is a bot, drawn as a conversation unless this
+    // device shows it in Detailed view. The cases about the full transcript
+    // switch that on, and the device keeps it, so each case ends with it off.
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
     poolDirectoryListeners.clear();
     teamDirectoryPeople.clear();
     senderIdentityTestState.withholdResolvedIdentity = false;
@@ -4489,7 +4621,9 @@ describe("<ChatTile />", () => {
     ).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("composer-editor")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
     ).toEqual(draftBefore);
@@ -4517,7 +4651,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("chat-tile").textContent).toContain(
       "This agent lives on Test host, which is offline — showing the last published copy.",
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       __getChatSessionRegistryForTests()
         .listHandles()
@@ -4974,7 +5108,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("chat-tile").textContent).toContain(
       "This agent belongs to Ada Lovelace — showing the last published copy.",
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it("holds an open pool view when owner discovery becomes inconclusive", async () => {
@@ -5226,14 +5360,16 @@ describe("<ChatTile />", () => {
         .callbacks()
         .onWindowedSnapshot(poolWindowedSnapshot(undefined));
     });
-    expect(screen.queryByText("This agent hasn't loaded yet.")).toBeNull();
+    expect(
+      screen.queryByText(/^This (agent|bot|thread) hasn't loaded yet\.$/),
+    ).toBeNull();
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expect(
       screen.getByText(
         "This agent lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it.each([
@@ -5417,7 +5553,7 @@ describe("<ChatTile />", () => {
         null,
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
     expect(
       screen.queryByText("Private transcript from the other chat"),
     ).toBeNull();
@@ -5667,6 +5803,7 @@ describe("<ChatTile />", () => {
               tile={tile}
               onSwitch={null}
               trailing={null}
+              inHeader={false}
             />
             <ChatTile
               node={tile}
@@ -6550,7 +6687,7 @@ describe("<ChatTile />", () => {
         "Another owner",
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This bot could not be identified")).toBeTruthy();
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(before);
   });
 
@@ -6587,7 +6724,9 @@ describe("<ChatTile />", () => {
       );
     });
     await settleLegendList();
-    expect(screen.queryByText("This chat could not be identified")).toBeNull();
+    expect(
+      screen.queryByText(/^This (agent|bot|thread) could not be identified$/),
+    ).toBeNull();
     expect(screen.getByText("Team chat on the pool")).toBeTruthy();
     expect(first).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -7211,7 +7350,7 @@ describe("<ChatTile />", () => {
         "Could not confirm",
       );
     });
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This bot could not be identified")).toBeTruthy();
     expect(
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
         node.instanceId
@@ -7279,11 +7418,11 @@ describe("<ChatTile />", () => {
         );
       });
       expect(
-        screen.getByText("This chat could not be identified"),
+        screen.getByText("This agent could not be identified"),
       ).toBeTruthy();
       expect(
         screen.getByText(
-          "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+          "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
         ),
       ).toBeTruthy();
       expect(
@@ -7478,7 +7617,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("composer-editor")).toBeNull();
       expect(screen.queryByTestId("queued-message-list")).toBeNull();
       expect(
-        screen.getByText("This chat could not be identified"),
+        screen.getByText("This agent could not be identified"),
       ).toBeTruthy();
       expect(
         useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
@@ -7686,7 +7825,7 @@ describe("<ChatTile />", () => {
 
       expect(
         screen.getAllByText(
-          "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
+          "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
         ),
       ).toHaveLength(1);
       expect(
@@ -8299,7 +8438,6 @@ describe("<ChatTile />", () => {
 
     await waitForChatTileLoaded();
 
-    expect(screen.getByText("You")).not.toBeNull();
     expect(screen.getByText("Host chat content")).not.toBeNull();
     expect(screen.queryByText("Stale Epic Y.Doc chat content")).toBeNull();
 
@@ -8343,6 +8481,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows team member and former-member names and pictures on chat rows", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     teamDirectoryPeople.set("team-member", {
       displayName: "Team Directory Member",
       avatarUrl: "https://images.example.test/chat-team-member.png",
@@ -8453,6 +8592,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps the viewer at You without a picture and keeps an agent sender's label", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -8490,6 +8630,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows only the timestamp on a system sender row", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -8583,7 +8724,7 @@ describe("<ChatTile />", () => {
     sandboxCatalogueTestState.catalogue = {
       providers: [],
     };
-    renderRestingCopy(handle);
+    renderRestingCopy(handle, READ_ON_ITS_HOST);
 
     await waitFor(() => {
       const button = screen.getByRole("button", { name: "Send" });
@@ -8617,14 +8758,126 @@ describe("<ChatTile />", () => {
     useStagedSandboxStore.getState().clearAll();
   });
 
+  it("closes a resting copy's composer, read from the pool, while its chat is being updated on its own host", async () => {
+    forgetChatCreatedHere(CHAT_ARTIFACT.id);
+    const liveTile = renderChatTile();
+    await waitForChatTileLoaded();
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (handle === null || epic === null) {
+      throw new Error("expected the live chat and task sessions");
+    }
+    liveTile.unmount();
+    sandboxCatalogueTestState.catalogue = {
+      providers: [],
+      offeredAgents: ["codex"],
+    };
+    publishChatStarter(null);
+    act(() => {
+      epic.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "updating",
+            reason: null,
+            kindlessAreUpdating: true,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 1 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+
+    renderRestingCopy(handle, {
+      tabHostId: POOL_HOST_ID,
+      ownerHostId: HOST_ID,
+    });
+
+    expect(
+      await screen.findByText(
+        "This bot is read-only until its update finishes.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("opens a resting copy's diff, read from the pool, keeping the host its chat lives on", async () => {
+    const tabId = "tab-resting-copy-test";
+    const liveTile = renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage()],
+        accumulatedFileChanges: [
+          {
+            filePath: "src/a.ts",
+            operation: "edit",
+            diffSource: "snapshot",
+            beforeContent: "const a = 1;\n",
+            afterContent: "const a = 2;\n",
+            reason: "snapshot",
+            undoable: true,
+            artifact: null,
+          },
+        ],
+        activeTurn: null,
+      });
+    });
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) {
+      throw new Error("expected the live chat session handle");
+    }
+    liveTile.unmount();
+    useEpicCanvasStore.getState().openEpicTabWithId(tabId, EPIC_ID, "Task");
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState(tabId);
+    });
+
+    renderRestingCopy(handle, {
+      tabHostId: POOL_HOST_ID,
+      ownerHostId: HOST_ID,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Review all changes" }),
+    );
+
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).filter((node) => node?.type === "snapshot-diff"),
+    ).toMatchObject([{ hostId: POOL_HOST_ID, chatHostId: HOST_ID }]);
+  });
+
   it.each([
     { role: "owner", ownsChat: true, rest: "suspended" },
     { role: "viewer", ownsChat: true, rest: "suspended" },
     { role: "viewer", ownsChat: true, rest: "stopped" },
     { role: "viewer", ownsChat: false, rest: "suspended" },
   ] as const)(
-    "keeps the resting tile sendable only for the owner, and its agent's sandboxes Open only for a viewer ($role, owns chat: $ownsChat, $rest)",
+    "keeps the resting tile sendable only for the owner and limits sandbox actions for viewers ($role, owns chat: $ownsChat, $rest)",
     async ({ role, ownsChat, rest }) => {
+      // The cards are rows of the transcript, which a task's top-level chat
+      // draws in Detailed view (the shared cleanup switches it off).
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       if (!ownsChat) {
         useAuthStore.setState({
           profile: {
@@ -8713,8 +8966,8 @@ describe("<ChatTile />", () => {
       expect(document.body.textContent).not.toContain("is offline");
       const offered =
         role === "owner"
-          ? ["Open box-made", "Suspend box-made", "Destroy box-made"]
-          : ["Open box-made"];
+          ? ["View usage for box-made", "Actions for box-made"]
+          : ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
@@ -8749,15 +9002,16 @@ describe("<ChatTile />", () => {
         expect(chatHarness.sent).toHaveLength(0);
       } else {
         expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-        expect(
-          screen.getByRole("button", { name: "Clone agent" }),
-        ).not.toBeNull();
+        expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
         expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       }
     },
   );
 
-  it("offers Open on created sandboxes to owners and viewers, with Suspend, Resume, Start and Destroy available only to the owner", async () => {
+  it("offers usage on created sandboxes to owners and viewers, with lifecycle menus only for owners", async () => {
+    // The cards are rows of the transcript, which a task's top-level chat
+    // draws in Detailed view (the shared cleanup switches it off).
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     // The binding carries the sandbox verbs a Suspend is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
@@ -8811,14 +9065,10 @@ describe("<ChatTile />", () => {
       );
     type Offered = Record<(typeof states)[number], string[]>;
     const ownerActions: Offered = {
-      awake: ["Open box-awake", "Suspend box-awake", "Destroy box-awake"],
-      suspended: [
-        "Open box-suspended",
-        "Resume box-suspended",
-        "Destroy box-suspended",
-      ],
-      stopped: ["Open box-stopped", "Start box-stopped", "Destroy box-stopped"],
-      failed: ["Open box-failed", "Destroy box-failed"],
+      awake: ["View usage for box-awake", "Actions for box-awake"],
+      suspended: ["View usage for box-suspended", "Actions for box-suspended"],
+      stopped: ["View usage for box-stopped", "Actions for box-stopped"],
+      failed: ["View usage for box-failed", "Actions for box-failed"],
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
@@ -8831,9 +9081,13 @@ describe("<ChatTile />", () => {
     };
     const pressSuspend = async (): Promise<void> => {
       const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
-      fireEvent.click(
-        within(awakeCard).getByRole("button", { name: "Suspend box-awake" }),
+      fireEvent.pointerDown(
+        within(awakeCard).getByRole("button", {
+          name: "Actions for box-awake",
+        }),
+        { button: 0 },
       );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Suspend" }));
       await screen.findByTestId("sandbox-confirm-suspend");
     };
 
@@ -8877,14 +9131,24 @@ describe("<ChatTile />", () => {
       expectOffered({
         ...ownerActions,
         awake: [
-          "Open box-awake",
-          "Resume box-awake",
-          "Destroy box-awake",
+          "View usage for box-awake",
+          "Actions for box-awake",
           "Retry",
           "Details",
         ],
       }),
     );
+    const [suspendedCard] = screen.getAllByTestId("sandbox-created-card");
+    fireEvent.pointerDown(
+      within(suspendedCard).getByRole("button", {
+        name: "Actions for box-awake",
+      }),
+      { button: 0 },
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    ).toBeDefined();
+    fireEvent.keyDown(document, { key: "Escape" });
     await listAnswers(listed);
     await waitFor(() => expectOffered(suspendFailed));
 
@@ -8894,10 +9158,10 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("sandbox-confirm-suspend")).toBeNull();
       expectOffered({
-        awake: ["Open box-awake"],
-        suspended: ["Open box-suspended"],
-        stopped: ["Open box-stopped"],
-        failed: ["Open box-failed"],
+        awake: ["View usage for box-awake"],
+        suspended: ["View usage for box-suspended"],
+        stopped: ["View usage for box-stopped"],
+        failed: ["View usage for box-failed"],
       });
     });
   });
@@ -9108,6 +9372,7 @@ describe("<ChatTile />", () => {
         updatedAt: 1,
         conversion: convertReplicaChat([], []),
       }),
+      READ_ON_ITS_HOST,
     );
 
     await waitFor(() => {
@@ -9150,7 +9415,7 @@ describe("<ChatTile />", () => {
     await waitFor(() => expect(__chainCountForTests()).toBe(0));
     liveTile.unmount();
 
-    renderRestingCopy(handle);
+    renderRestingCopy(handle, READ_ON_ITS_HOST);
 
     await waitFor(() => expect(getFocusedComposerControls()).not.toBeNull());
 
@@ -9204,9 +9469,9 @@ describe("<ChatTile />", () => {
     });
 
     expect(screen.queryByText("Assistant turn")).toBeNull();
-    // The in-progress indicator now shows a rotating, shimmering verb plus a
-    // live timer, so assert on its stable test id rather than literal text.
-    expect(screen.getByTestId("assistant-run-indicator")).not.toBeNull();
+    // A bot's conversation says its turn is running on the working line above
+    // the message box, whose verb and timer move, so its test id is asserted.
+    expect(screen.getByTestId("courier-working-line")).not.toBeNull();
 
     const stopButton = screen.getByRole("button", { name: "Stop" });
     expect(stopButton).toBe(screen.getByTestId("chat-stop-button"));
@@ -9219,6 +9484,7 @@ describe("<ChatTile />", () => {
   });
 
   it("draws the working row, not a 'Setting up' status, under an opening prompt the host is still preparing", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -9419,6 +9685,7 @@ describe("<ChatTile />", () => {
 
   describe("a queued send that took the transcript first", () => {
     it("is drawn once while the host queues it, and once while its dock row is carried", async () => {
+      dockChat.forced = true;
       renderChatTile();
       await waitForChatTileLoaded();
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -9629,6 +9896,7 @@ describe("<ChatTile />", () => {
     }
 
     it("a carried dock row is display-only while the host's own queued row stays actionable", async () => {
+      dockChat.forced = true;
       const hostItem: ChatQueuedItem = {
         kind: "prompt",
         queueItemId: "queue-host-queued",
@@ -9734,6 +10002,7 @@ describe("<ChatTile />", () => {
     });
 
     it("lists the activated front prompt above the prompt still queued behind it", async () => {
+      dockChat.forced = true;
       const behind: ChatQueuedItem = {
         kind: "prompt",
         queueItemId: "queue-behind",
@@ -9949,6 +10218,7 @@ describe("<ChatTile />", () => {
   // tile's own call, the reducer's begin and clear - and asserts the DELTA, so
   // it fails if the charge is wrong in either direction.
   it("charges an open inline edit's images and releases them on Cancel, without unmounting", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
 
@@ -9968,7 +10238,7 @@ describe("<ChatTile />", () => {
     // a holder's: nothing in this renderer is keeping those bytes alive.
     const beforeEdit = measureFreeImageBytes();
 
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    await chooseOwnMessageAction(hostUserMessageWithImage().messageId, "Edit");
 
     // `beginInlineEdit` seeds `currentContent` from the saved message, so the
     // edit is now the holder and the image is charged.
@@ -9984,11 +10254,12 @@ describe("<ChatTile />", () => {
   });
 
   it("sends delete-message-suffix after inline confirmation", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
-    fireEvent.click(getButtonByAriaLabel("Delete message"));
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Delete");
     expect(chatHarness.sent).toHaveLength(0);
 
     fireEvent.click(getButtonByAriaLabel("Confirm delete"));
@@ -10005,6 +10276,7 @@ describe("<ChatTile />", () => {
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
     });
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -10027,7 +10299,7 @@ describe("<ChatTile />", () => {
 
     await waitForChatTileLoaded();
 
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     const sendEditButton = getButtonByAriaLabel("Send edit");
     if (!(sendEditButton instanceof HTMLButtonElement)) {
       throw new Error("expected send edit button");
@@ -10045,11 +10317,12 @@ describe("<ChatTile />", () => {
   });
 
   it("clears the inline editor after an edit action is accepted", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     pasteInlineEditText(" updated");
     expect(getButtonByAriaLabel("Send edit")).not.toBeNull();
 
@@ -10089,6 +10362,7 @@ describe("<ChatTile />", () => {
   });
 
   it("returns to end-follow when an inline edit is submitted from scrollback", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const scrollNode = screen.getByTestId("chat-messages-scroll");
@@ -10102,7 +10376,7 @@ describe("<ChatTile />", () => {
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
     });
 
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
 
     expect(chatHarness.sent[0]?.kind).toBe("editUserMessage");
@@ -10112,6 +10386,7 @@ describe("<ChatTile />", () => {
   });
 
   it("returns to the reopened editor when an edit from scrollback is rejected", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const scrollNode = screen.getByTestId("chat-messages-scroll");
@@ -10125,14 +10400,8 @@ describe("<ChatTile />", () => {
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
     });
 
-    const originalMessageId =
-      getButtonByAriaLabel("Edit message").closest<HTMLElement>(
-        "[data-message-id]",
-      )?.dataset.messageId;
-    if (originalMessageId === undefined) {
-      throw new Error("expected edited message row");
-    }
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    const originalMessageId = hostUserMessage().messageId;
+    await chooseOwnMessageAction(originalMessageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
     await waitFor(() => {
       expect(scrollNode.dataset.scrollMode).toBe("following-end");
@@ -10197,13 +10466,14 @@ describe("<ChatTile />", () => {
     chatHarness.teardown();
     chatHarness.installWithEvents("owner", [], null, [chatImportedEvent()]);
 
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
 
     // An inline edit runs on the tile's OWN settings chain rather than the
     // composer's picker store, so the frame it sends reads that chain directly.
-    fireEvent.click(getButtonByAriaLabel("Edit message"));
+    await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
     fireEvent.click(getButtonByAriaLabel("Send edit"));
 
     const frame = chatHarness.sent[0];
@@ -10327,6 +10597,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps completed assistant fork actions visible during a newer active turn", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -10352,6 +10623,7 @@ describe("<ChatTile />", () => {
   });
 
   it("seeds fork title from the latest projected chat title", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -10593,6 +10865,543 @@ describe("<ChatTile />", () => {
     expect(frame.decision).toEqual({ approved: true });
   });
 
+  describe("a chat whose stated kind is agent", () => {
+    const AGENT_NOTICE =
+      "Agents take their work from their bot. Message the bot instead.";
+    const BOT_ID = "bot-of-chat-1";
+
+    /** A chat record as the store takes it, with the kind it may state. */
+    type KindedRecord = ChatRecordSummaryV17 &
+      Pick<ChatRecordSummaryV110, "chatKind">;
+
+    /** The tile's chat as a child of a bot, with `chatKind` as stated. */
+    function publishRows(chatKind: ChatKind | null, revision: number): void {
+      const bot: KindedRecord = {
+        ...chatStarterRecord(null),
+        chatId: BOT_ID,
+        title: "The bot",
+        chatKind: "bot",
+      };
+      const child: KindedRecord = {
+        ...chatStarterRecord(null),
+        parentChatId: BOT_ID,
+        revision,
+        ...(chatKind === null ? {} : { chatKind }),
+      };
+      const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (handle === null) throw new Error("expected live epic handle");
+      act(() => {
+        handle.store.getState().applyChatRecords([bot, child], null);
+      });
+    }
+
+    function positionRole(): string {
+      const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (handle === null) throw new Error("expected live epic handle");
+      const state = handle.store.getState();
+      const row = chatRow(state.chats.byId, CHAT_ARTIFACT.id);
+      if (row === null) throw new Error("expected the chat's row");
+      return classifyTaskChat(
+        classifiableChat(row),
+        censusOf({
+          chatIds: Object.keys(state.chats.byId),
+          artifactIds: taskArtifactIds(state),
+        }),
+      );
+    }
+
+    it("keeps the message box of a bot's child with no stated kind, an agent only by position", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      publishRows(null, 2);
+
+      expect(positionRole()).toBe("agent");
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+      expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+    });
+
+    it("swaps the message box for the notice in place once the record says agent", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      publishRows(null, 2);
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+      const tile = screen.getByTestId("chat-tile");
+
+      publishRows("agent", 3);
+
+      await waitFor(() => {
+        expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+      });
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      // The same tile, not one opened anew.
+      expect(screen.getByTestId("chat-tile")).toBe(tile);
+    });
+
+    function toastTexts(): string[] {
+      return toast
+        .getToasts()
+        .flatMap((entry) =>
+          "title" in entry && typeof entry.title === "string"
+            ? [entry.title]
+            : [],
+        );
+    }
+
+    it.each([
+      ["a next-step suggestion", "/implementation-validation all"],
+      ["Implement", "Implement"],
+    ] as const)(
+      "offers no %s to send, and a click sends nothing",
+      async (_name, label) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        renderChatTile();
+        await waitForChatTileLoaded();
+        publishRows("agent", 3);
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: SESSION_SETTINGS,
+            messages: [
+              hostUserMessage(),
+              label === "Implement"
+                ? planAssistantMessage()
+                : nextStepsAssistantMessage(),
+            ],
+            activeTurn: null,
+          });
+        });
+
+        const button =
+          label === "Implement"
+            ? screen.getByRole("button", { name: "Implement" })
+            : getButtonContainingText(label);
+        if (!(button instanceof HTMLButtonElement)) {
+          throw new Error("expected a button");
+        }
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+        expect(chatHarness.sent).toHaveLength(0);
+      },
+    );
+
+    it("sends nothing from a folder dialog armed before the label, and says why", async () => {
+      stageChatWorktreeDraft("/wt/a");
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+        });
+      });
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+      publishRows("agent", 3);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+      expect(chatHarness.sent).toHaveLength(0);
+      // Answered as a lost permission is: the dialog stays, with its reason.
+      expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(AGENT_NOTICE);
+    });
+
+    it("sends no steer from the restart question armed before the label, and says why", async () => {
+      dockChat.forced = true;
+      recordNegotiatedHostManifest(HOST_ID, {
+        "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+      });
+      harnessCatalogTestState.harnesses = [
+        harnessCatalogRow({
+          id: "claude",
+          supportedPermissionModes: [
+            "supervised",
+            "auto_accept_edits",
+            "full_access",
+          ],
+        }),
+      ];
+      chatHarness.teardown();
+      chatHarness.installWithSettings(
+        "owner",
+        [
+          {
+            kind: "prompt" as const,
+            queueItemId: "queue-next-turn",
+            messageId: "message-next-turn",
+            message: {
+              kind: "user",
+              content: QUEUED_CONTENT,
+              browserAnnotations: [],
+            },
+            sender: { type: "user", userId: "owner-1" },
+            settings: AUTO_SESSION_SETTINGS,
+            accountContext: { type: "PERSONAL" as const },
+            sentFromHostId: null,
+            delivery: "next_turn",
+            status: "fallback",
+            targetTurnId: null,
+            steerRequest: null,
+            fallbackReason: "This input cannot be safely steered.",
+            createdAt: 3,
+            updatedAt: 3,
+          },
+        ],
+        AUTO_SESSION_SETTINGS,
+      );
+
+      renderChatTile();
+
+      await waitForChatTileLoaded();
+
+      // Matches `AUTO_SESSION_SETTINGS` on every field `decideSteerSettings`
+      // compares, so the decision is `silent_inject` and the send fires on one
+      // click - `permissionMode` is deliberately excluded from that comparison
+      // (it applies live, no restart needed), which is exactly why an
+      // unclamped `"auto"` on this frame would be the queue-steer regression.
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-1",
+            status: "running",
+            harnessId: AUTO_SESSION_SETTINGS.harnessId,
+            model: AUTO_SESSION_SETTINGS.model,
+            profileId: AUTO_SESSION_SETTINGS.profileId,
+            userMessageId: "message-active",
+            startedAt: 4,
+            updatedAt: 4,
+            reasoningEffort: AUTO_SESSION_SETTINGS.reasoningEffort,
+            serviceTier: AUTO_SESSION_SETTINGS.serviceTier,
+          },
+        });
+      });
+
+      const row = screen.getAllByTestId("queued-message-row").at(0);
+      if (row === undefined) throw new Error("Expected a queued row");
+      const steerButton = row.querySelector(
+        'button[aria-label="Steer queued message now"]',
+      );
+      if (!(steerButton instanceof HTMLButtonElement)) {
+        throw new Error("Expected steer action to render as a button");
+      }
+      expect(steerButton.disabled).toBe(false);
+
+      fireEvent.click(steerButton);
+
+      // Sent unconfirmed: nothing here says the turn must end.
+      const first = chatHarness.sent.at(-1);
+      if (first === undefined || first.kind !== "queueSteerNow") {
+        throw new Error("expected queueSteerNow frame");
+      }
+      expect(first.restartConfirmed).toBe(false);
+      expect(screen.queryByTestId("steer-settings-conflict-dialog")).toBeNull();
+
+      // The host refuses it: steering would end the turn, for the images.
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: first.clientActionId,
+          action: "queueSteerNow",
+          status: "rejected",
+          reason: "Steering this message now would end the current turn.",
+          code: "QUEUE_STEER_RESTART_UNCONFIRMED",
+          backgroundStopTaskIds: [],
+          token: null,
+          steerRestartReasons: ["images"],
+        });
+      });
+
+      const dialog = await screen.findByTestId(
+        "steer-settings-conflict-dialog",
+      );
+      expect(dialog.textContent).toContain(
+        "This bot can't take images while its turn is running.",
+      );
+      expect(chatHarness.sent.at(-1)).toBe(first);
+
+      publishRows("agent", 3);
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+
+      expect(chatHarness.sent.at(-1)).toBe(first);
+      expect(screen.getByTestId("steer-settings-conflict-dialog")).toBeTruthy();
+      expect(toastTexts().slice(toastsBefore)).toContain(AGENT_NOTICE);
+    });
+
+    it("closes an edit open in the Detailed view when the label arrives", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      expect(getButtonByAriaLabel("Send edit")).not.toBeNull();
+
+      publishRows("agent", 3);
+
+      await waitFor(() => {
+        expect(queryButtonByAriaLabel("Send edit")).toBeNull();
+      });
+      expect(chatHarness.sent).toHaveLength(0);
+    });
+  });
+
+  describe("a bot's chat answers approvals in the classic queue", () => {
+    function request(approval: ChatApprovalState): void {
+      act(() => {
+        chatHarness.callbacks().onApprovalRequested({
+          kind: "approvalRequested",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          approval,
+        });
+      });
+    }
+
+    function decisionsSent(): ReadonlyArray<readonly [string, boolean]> {
+      return chatHarness.sent.flatMap((frame) =>
+        frame.kind === "approvalDecision"
+          ? [[frame.approvalId, frame.decision.approved] as const]
+          : [],
+      );
+    }
+
+    async function loadedAs(input: {
+      readonly access: "owner" | "viewer";
+      readonly canAct: boolean;
+    }): Promise<void> {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: input.access,
+          canAct: input.canAct,
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage()],
+          activeTurn: null,
+        });
+      });
+    }
+
+    /** Two the person can answer, one they must answer alone, one with the judge. */
+    function requestMixed(): void {
+      request(approvalState("answerable-a", "tool"));
+      request(approvalState("answerable-b", "tool"));
+      request({ ...approvalState("cautious", "tool"), cautious: true });
+      request({
+        ...approvalState("with-judge", "tool"),
+        reviewing: "reviewing",
+      });
+    }
+
+    it("still asks a simple question with the conversation's own question card, which answers at once", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+          activeTurn: null,
+          pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+        });
+      });
+
+      const card = await screen.findByRole("region", { name: "Question" });
+      expect(within(card).getByText("Which path should we take?")).toBeTruthy();
+      expect(screen.queryByTestId("approval-prompt")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: "Option A" }));
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        "interviewAnswer",
+      ]);
+    });
+
+    async function loadedWithProse(): Promise<void> {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), proseAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+      await waitForChatTileLoaded();
+    }
+
+    it("draws none of the agent's prose in a bot's chat, and its pending approval in the queue below", async () => {
+      await loadedWithProse();
+      request(approvalState("approval-1", "tool"));
+
+      // The bot layout: the person's message, with no Detailed-view menu.
+      screen.getByText("Host chat content");
+      expect(
+        screen.queryByRole("button", { name: "Message actions" }),
+      ).toBeNull();
+      expect(screen.queryByText(AGENT_PROSE)).toBeNull();
+      screen.getByTestId("approval-prompt");
+    });
+
+    it("draws the agent's prose in the Detailed view of the same chat", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await loadedWithProse();
+
+      await screen.findByText(AGENT_PROSE);
+    });
+
+    it("draws the classic queue, not a card per approval", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request(approvalState("approval-1", "tool"));
+
+      screen.getByTestId("approval-prompt");
+      within(screen.getByTestId("approval-row")).getByRole("button", {
+        name: "Approve",
+      });
+      expect(screen.queryByTestId("courier-pending-approval")).toBeNull();
+    });
+
+    it("leaves the request pending when the person drafts a rule from 'Allow from now on…'", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request({
+        ...approvalState("approval-1", "tool"),
+        input: { command: "git push --force" },
+        reason: {
+          rule: "Force push",
+          text: "This rewrites history.",
+          tier: "soft",
+        },
+      });
+
+      fireEvent.click(screen.getByTestId("approval-allow-from-now-on"));
+
+      expect(decisionsSent()).toEqual([]);
+      screen.getByTestId("approval-row");
+    });
+
+    it("approves all but the cautious and the judge-held rows", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      requestMixed();
+
+      fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+
+      expect(decisionsSent()).toEqual([
+        ["answerable-a", true],
+        ["answerable-b", true],
+      ]);
+    });
+
+    it("denies all but the judge-held row, the cautious one included", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      requestMixed();
+
+      fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+
+      expect(decisionsSent()).toEqual([
+        ["answerable-a", false],
+        ["answerable-b", false],
+        ["cautious", false],
+      ]);
+    });
+
+    it("disables the buttons for someone who is not a viewer but cannot act, and a press sends nothing", async () => {
+      await loadedAs({ access: "owner", canAct: false });
+      request(approvalState("approval-a", "tool"));
+      request(approvalState("approval-b", "tool"));
+
+      const buttons = [
+        screen.getByRole("button", { name: /Approve all/ }),
+        screen.getByRole("button", { name: /Deny all/ }),
+        ...screen.getAllByRole("button", { name: "Approve" }),
+        ...screen.getAllByRole("button", { name: "Deny" }),
+      ];
+      expect(buttons).toHaveLength(6);
+      for (const button of buttons) {
+        expect(button).toHaveProperty("disabled", true);
+        fireEvent.click(button);
+      }
+      expect(decisionsSent()).toEqual([]);
+    });
+
+    it("draws no approval surface for a viewer", async () => {
+      await loadedAs({ access: "viewer", canAct: false });
+      request(approvalState("approval-1", "tool"));
+
+      expect(screen.queryByTestId("approval-prompt")).toBeNull();
+      expect(screen.queryByTestId("courier-pending-approval")).toBeNull();
+    });
+
+    it("sends one decision per request until the host refuses it, and then takes one again", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      request(approvalState("approval-1", "tool"));
+      const approve = (): void => {
+        fireEvent.click(
+          within(screen.getByTestId("approval-row")).getByRole("button", {
+            name: "Approve",
+          }),
+        );
+      };
+
+      approve();
+      approve();
+      expect(decisionsSent()).toEqual([["approval-1", true]]);
+
+      const frame = chatHarness.sent.find(
+        (candidate) => candidate.kind === "approvalDecision",
+      );
+      if (frame === undefined) {
+        throw new Error("expected a decision frame");
+      }
+      act(() => {
+        chatHarness.callbacks().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          clientActionId: frame.clientActionId,
+          action: frame.kind,
+          status: "rejected",
+          reason: "The approval request is no longer pending.",
+          code: "APPROVAL_NOT_FOUND",
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+
+      approve();
+      expect(decisionsSent()).toEqual([
+        ["approval-1", true],
+        ["approval-1", true],
+      ]);
+    });
+  });
+
   it("does not replace the composer for stale streaming interview blocks", async () => {
     renderChatTile();
 
@@ -10617,6 +11426,7 @@ describe("<ChatTile />", () => {
   });
 
   it("renders an interview composer card only while the host marks it pending", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -10700,7 +11510,7 @@ describe("<ChatTile />", () => {
       });
       const highlighted = (): string | null =>
         screen
-          .getByTestId("interview-card")
+          .getByRole("region", { name: "Question" })
           .getAttribute("data-navigation-highlighted");
 
       act(() => {
@@ -10735,6 +11545,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows resolved Q&A fork actions while the assistant turn continues", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -10774,6 +11585,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows Q&A fork actions after the question is skipped", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -11023,6 +11835,7 @@ describe("<ChatTile />", () => {
   });
 
   it("sends next-step clicks as current-setting slash commands during active turns", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     useComposerRunSettingsStore.setState({
       globalLastRunSettingsByHostId: { [HOST_ID]: QUEUED_SETTINGS },
     });
@@ -11095,6 +11908,7 @@ describe("<ChatTile />", () => {
   });
 
   it("clamps a next-step send off the harness row when it does not list auto", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     // Host proof: the catalog line is new enough to spell `auto` at all, so
     // the clamp below is decided by the ROW, not this half of the gate.
     recordNegotiatedHostManifest(HOST_ID, {
@@ -11145,6 +11959,7 @@ describe("<ChatTile />", () => {
   });
 
   it("preserves auto on a next-step send when the harness row lists it", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -11186,6 +12001,7 @@ describe("<ChatTile />", () => {
   });
 
   it("passes auto through a next-step send unclamped when the harness catalog has not answered", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     // Host proof present (so the HOST half of the gate cannot be what lets
     // `auto` through), but no row for "claude" at all - `harnessCatalogTestState`
     // is left at its default empty array, the same "catalog never answers"
@@ -11220,6 +12036,7 @@ describe("<ChatTile />", () => {
   });
 
   it("clamps a queued steer-now send off the harness row when it does not list auto", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -11315,6 +12132,7 @@ describe("<ChatTile />", () => {
   });
 
   it("asks before a queued steer the host would restart the turn for, and sends it confirmed", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -11430,7 +12248,7 @@ describe("<ChatTile />", () => {
 
     const dialog = await screen.findByTestId("steer-settings-conflict-dialog");
     expect(dialog.textContent).toContain(
-      "This agent can't take images while its turn is running.",
+      "This bot can't take images while its turn is running.",
     );
     expect(chatHarness.sent.at(-1)).toBe(first);
 
@@ -11450,6 +12268,7 @@ describe("<ChatTile />", () => {
   });
 
   it("passes auto through a queued steer-now send when the harness row lists it", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -11541,6 +12360,7 @@ describe("<ChatTile />", () => {
   });
 
   it("clamps a queued steer-now send confirmed through the restart dialog", async () => {
+    dockChat.forced = true;
     recordNegotiatedHostManifest(HOST_ID, {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
@@ -11648,6 +12468,7 @@ describe("<ChatTile />", () => {
   // `slashCommand` node nor a leading `/name` in the text, the host resolved no
   // invocation at all and the skill silently never ran.
   it("sends a $-prefixed next step as a skill chip", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -11699,6 +12520,7 @@ describe("<ChatTile />", () => {
   });
 
   it("disables next-step sends while a turn is stopping", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -11725,6 +12547,7 @@ describe("<ChatTile />", () => {
   });
 
   it("disables next-step sends while a stop request is pending", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -11760,6 +12583,7 @@ describe("<ChatTile />", () => {
   });
 
   it("disables next-step sends while a blocking approval is pending", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -11793,6 +12617,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps next-step sends enabled for plan-only approvals", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
     await waitForChatTileLoaded();
@@ -12507,7 +13332,7 @@ describe("<ChatTile />", () => {
 
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(await screen.findByLabelText("Fork agent title")).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
@@ -12531,12 +13356,13 @@ describe("<ChatTile />", () => {
     expect(
       await screen.findByText("Which path should we take?"),
     ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "1. Option A" }));
-    const ownerSubmit = screen.getByRole("button", { name: "Submit" });
-    if (!(ownerSubmit instanceof HTMLButtonElement)) {
-      throw new Error("expected the interview submit button");
+    // A choice in a bot's conversation answers at once, so the owner's is
+    // found enabled rather than picked.
+    const ownerChoice = screen.getByRole("button", { name: "Option A" });
+    if (!(ownerChoice instanceof HTMLButtonElement)) {
+      throw new Error("expected the question's choice");
     }
-    expect(ownerSubmit.disabled).toBe(false);
+    expect(ownerChoice.disabled).toBe(false);
 
     act(() => {
       emitChatSnapshotWithMessages({
@@ -12551,15 +13377,16 @@ describe("<ChatTile />", () => {
     });
 
     expect(screen.queryByText("Which path should we take?")).toBeNull();
-    expect(screen.queryByRole("button", { name: "1. Option A" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Option A" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
   it("renders queued messages with compact row actions", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     const queueItems: ChatQueuedItem[] = [
       {
@@ -12671,7 +13498,128 @@ describe("<ChatTile />", () => {
     });
   });
 
+  describe("a bot's chat, a person's message waiting for its turn", () => {
+    const REASON = "This input cannot be safely steered.";
+
+    function waitingPrompt(
+      id: string,
+      changes: Partial<Extract<ChatQueuedItem, { kind: "prompt" }>>,
+    ): ChatQueuedItem {
+      return {
+        kind: "prompt" as const,
+        queueItemId: `queue-${id}`,
+        messageId: `message-${id}`,
+        message: {
+          kind: "user",
+          content: QUEUED_CONTENT,
+          browserAnnotations: [],
+        },
+        sender: { type: "user", userId: "owner-1" },
+        settings: QUEUED_SETTINGS,
+        accountContext: { type: "PERSONAL" as const },
+        sentFromHostId: null,
+        delivery: "same_turn",
+        status: "pending",
+        targetTurnId: "turn-1",
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 2,
+        updatedAt: 2,
+        ...changes,
+      };
+    }
+
+    const AGENT_PROMPT = waitingPrompt("agent", {
+      message: {
+        kind: "agent",
+        content: QUEUED_CONTENT,
+        fromAgentId: "agent-1",
+        senderTitle: "Reviewer",
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Reviewer",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      delivery: "next_turn",
+      targetTurnId: null,
+      createdAt: 4,
+      updatedAt: 4,
+    });
+
+    const TWO_WAITING: ChatQueuedItem[] = [
+      waitingPrompt("same-turn", {}),
+      waitingPrompt("fallback", {
+        delivery: "next_turn",
+        status: "fallback",
+        targetTurnId: null,
+        fallbackReason: REASON,
+        createdAt: 3,
+        updatedAt: 3,
+      }),
+    ];
+
+    async function openWith(items: ChatQueuedItem[]): Promise<void> {
+      chatHarness.teardown();
+      chatHarness.installWithSettings("owner", items, QUEUED_SETTINGS);
+      renderChatTile();
+      await waitForChatTileLoaded();
+    }
+
+    it("is a sent message with Sending in the conversation, and no row in the queue", async () => {
+      await openWith(TWO_WAITING);
+
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+      expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
+      // A message the host downgraded to run next says only Sending.
+      expect(screen.queryByText(REASON)).toBeNull();
+    });
+
+    it("is a sent message with You - Sending in the Detailed view, and no row in the queue", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith(TWO_WAITING);
+
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.getAllByText(/You - Sending/)).toHaveLength(2);
+      expect(screen.queryByText(REASON)).toBeNull();
+    });
+
+    it("keeps a paused message in the queue, with Resume, and does not say Sending for it", async () => {
+      await openWith([waitingPrompt("paused", { status: "paused" })]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("keeps an agent's message in the queue, and does not say Sending for it", async () => {
+      await openWith([AGENT_PROMPT]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("splits a mixed queue: the person's waiting message is a sent message, the rest stay rows", async () => {
+      await openWith([
+        ...TWO_WAITING,
+        AGENT_PROMPT,
+        waitingPrompt("paused", { status: "paused", createdAt: 5 }),
+      ]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+    });
+  });
+
   it("caps queued message list height and scrolls internally", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install(
       "owner",
@@ -12709,6 +13657,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows read-only queue chrome for viewers", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     const queueItems: ChatQueuedItem[] = [
       {
@@ -12758,11 +13707,12 @@ describe("<ChatTile />", () => {
       screen.queryByRole("button", { name: "Steer queued message now" }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
   it("updates queued item settings from composer toolbar while editing", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -12838,6 +13788,7 @@ describe("<ChatTile />", () => {
   // → queueSettingsUpdate remains covered by the settings-update test above.
 
   it("cancels queued edit mode from the composer and clears the queued content when there was no previous draft", async () => {
+    dockChat.forced = true;
     useComposerDraftStore.setState({ drafts: {} });
     chatHarness.teardown();
     chatHarness.install("owner", [
@@ -12896,6 +13847,7 @@ describe("<ChatTile />", () => {
   });
 
   it("cancels queued edit mode from the composer and restores the previous draft", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -12955,6 +13907,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps the original draft snapshot when switching queued items before cancelling edit", async () => {
+    dockChat.forced = true;
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -13161,6 +14114,8 @@ describe("<ChatTile />", () => {
   });
 
   it("resolves a durable assistant message id to its projected transcript row", async () => {
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
 
@@ -13205,6 +14160,8 @@ describe("<ChatTile />", () => {
    * record named no row, so the jump stayed parked until its TTL dropped it.
    */
   it("resolves an earlier record of a turn folded from several records", async () => {
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
@@ -13293,8 +14250,18 @@ describe("<ChatTile />", () => {
         ],
       ).toBeUndefined();
     });
+    // A bot's conversation folds the failure's own words under Details.
+    const failureRow = document.querySelector<HTMLElement>(
+      `[data-message-id="${chatTranscriptEventRowId(failure.eventId)}"]`,
+    );
+    if (failureRow === null) {
+      throw new Error("expected the failure's own row");
+    }
+    fireEvent.click(
+      within(failureRow).getByRole("button", { name: "Details" }),
+    );
     expect(
-      screen.getByText("The queued prompt could not be prepared."),
+      within(failureRow).getByText("The queued prompt could not be prepared."),
     ).not.toBeNull();
   });
 
@@ -13992,6 +14959,7 @@ describe("<ChatTile />", () => {
   });
 
   it("refuses a second gated send while the folder dialog asks about the first", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     stageChatWorktreeDraft("/wt/a");
     renderChatTile();
     await waitForChatTileLoaded();
@@ -14052,8 +15020,78 @@ describe("<ChatTile />", () => {
     ).toEqual(PENDING_DRAFT_CONTENT);
   });
 
+  // A bot's or a thread's chat runs a send once the turn has ended, so the
+  // question about leaving the folder never lists the chat's own running turn
+  // as something that will stop.
+  async function loadBusyChat(
+    managedCommands: ManagedCommand[],
+  ): Promise<void> {
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage()],
+        activeTurn: runningActiveTurn(),
+        managedCommands,
+      });
+    });
+  }
+
+  it("in a bot's chat, a send during a running turn asks about the shell and not about the turn", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChatWithShell();
+
+    submitComposerWithEnter();
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    const labels = screen.getAllByTestId("teardown-holder-label");
+    expect(labels).toHaveLength(1);
+    expect(labels[0].textContent).toContain("Shell");
+    expect(screen.getByTestId("teardown-disclosure").textContent).not.toMatch(
+      /agent is still working|Agent .* will be stopped/,
+    );
+  });
+
+  it("in a bot's chat, a send during a running turn with no shell asks nothing and goes out with the folder change", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChat([]);
+
+    submitComposerWithEnter();
+
+    await waitFor(() => {
+      expect(chatHarness.sent).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.worktreeIntent?.entries[0]).toMatchObject({
+      kind: "import",
+      worktreePath: "/wt/a",
+    });
+  });
+
+  it("in any other chat, a send during a running turn still lists the turn with the shell", async () => {
+    dockChat.forced = true;
+    stageChatWorktreeDraft("/wt/a");
+    await loadBusyChatWithShell();
+
+    submitComposerWithEnter();
+
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(screen.getAllByTestId("teardown-holder-label")).toHaveLength(2);
+    expect(screen.getByTestId("teardown-disclosure").textContent).toMatch(
+      /agent is still working/,
+    );
+  });
+
   it("gates a next-step click on a staged rebind with the teardown dialog", async () => {
     stageChatWorktreeDraft("/wt/a");
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -14325,6 +15363,8 @@ describe("<ChatTile />", () => {
 
     it("puts a newer dispatched intent after the seed, which is what lets it win that folder", async () => {
       stageChatWorktreeDraft("/wt/a");
+      // The agent's own prose is drawn in the Detailed view alone.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {
@@ -14364,6 +15404,8 @@ describe("<ChatTile />", () => {
 
     it("takes the folder a dispatched intent names off the failed list of a withdrawn seed", async () => {
       stageChatWorktreeDraft("/wt/a");
+      // The agent's own prose is drawn in the Detailed view alone.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {
@@ -14416,6 +15458,7 @@ describe("<ChatTile />", () => {
   });
 
   it("sends a next-step click clean when no workspace draft is staged", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -14439,6 +15482,8 @@ describe("<ChatTile />", () => {
 
   it("refuses a confirmed next-step send when a blocking approval arrived under the dialog", async () => {
     stageChatWorktreeDraft("/wt/a");
+    // The agent's own prose is drawn in the Detailed view alone.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -14498,6 +15543,7 @@ describe("<ChatTile />", () => {
   });
 
   it("holds an implement-plan click to the next-step send rule under a blocking approval", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     stageChatWorktreeDraft("/wt/a");
     renderChatTile();
     await waitForChatTileLoaded();
@@ -14758,6 +15804,7 @@ describe("<ChatTile />", () => {
   });
 
   it("opens a subagent's conversation over the transcript with a notice naming it, and Back to chat returns", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -14790,7 +15837,7 @@ describe("<ChatTile />", () => {
       "You're viewing Mendel's conversation.",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to agent" }));
 
     expect(screen.queryByTestId("subagent-view-notice")).toBeNull();
     expect(screen.queryByTestId("subagent-chat-view")).toBeNull();
@@ -15016,6 +16063,7 @@ describe("<ChatTile />", () => {
     }
 
     it("does not re-render any row when a reasoning delta streams in", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       await openPanelOverStreamingTurn();
       await advanceLegendListTime(500);
       trustedMarkupSpy.calls = 0;
@@ -15042,6 +16090,7 @@ describe("<ChatTile />", () => {
     });
 
     it("re-renders no panel row on a reasoning delta while the turn has its own file row", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       await openPanelOverStreamingTurn();
       deliverBlockEvent({
         type: "file_change.completed",
@@ -15153,6 +16202,7 @@ describe("<ChatTile />", () => {
 
   describe("the pinned todo list while a turn streams", () => {
     it("re-renders no todo row on a reasoning delta", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {
@@ -15457,6 +16507,8 @@ describe("<ChatTile />", () => {
     });
 
     it("B6 - an accepted inline edit ends while hidden, releasing the epic's park veto", async () => {
+      // The message's Edit is in the transcript's Detailed view.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
       const tile = renderHiddenStreamingTile();
       await waitForChatTileLoaded();
       fireEvent.click(getButtonByAriaLabel("Edit message"));
@@ -15502,6 +16554,7 @@ describe("<ChatTile />", () => {
     });
 
     it("B7 - a queue edit whose prompt persisted while hidden is closed", async () => {
+      dockChat.forced = true;
       const tile = renderHiddenStreamingTile();
       await waitForChatTileLoaded();
       emitStreamingSnapshot({

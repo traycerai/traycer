@@ -157,8 +157,9 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
           // The answer outlives the dialog: a failure it is no longer there
           // to show is the toast's, in the same words.
           void claim.mutateAsync(hostId).then(closeClaim, (error: unknown) => {
-            if (!claimWatched.current && error instanceof Error)
-              toast.error(error.message);
+            const failure =
+              error instanceof Error ? claimFailureText(error) : null;
+            if (!claimWatched.current && failure !== null) toast.error(failure);
           });
         }}
       />

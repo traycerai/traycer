@@ -115,11 +115,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // came, and macOS's standard key bindings are looked up by that character,
   // as Cocoa does. A replay of the typed key, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
-  // The Threads page reads a key to tell the person's own native scrolling and
-  // activation (Page Up/Down, arrows, Home, End and Space) from other keys,
-  // so a pending unread landing yields to a page the person scrolled by
-  // keyboard. Named navigation keys, not a registered chord.
-  "gui-app/src/components/bots/bot-threads-view.tsx": 1,
   // These reads drive viewport editing and resize-handle navigation. They do
   // not resolve registered shortcut identity, which remains code-derived.
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
@@ -151,6 +146,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
+  // Escape in the composer drops the message a bot reply is quoting. A named
+  // key, not a registered chord.
+  "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 1,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
@@ -160,7 +158,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,
-  "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx": 2,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-search.tsx": 7,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx": 3,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-filter.ts": 2,
@@ -194,10 +191,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
   // (the Activity label). Named keys, none of them a registered chord.
   "gui-app/src/components/layout/tabs/group-editor-anchor.tsx": 5,
-  // The phone's talk button under push-to-talk: Space and Enter are held, not
-  // clicked, so the key-down and key-up handlers read the button's own
-  // activation keys by name. Named keys, not a registered chord.
-  "gui-app/src/components/layout/voice/voice-phone-view.tsx": 2,
   // The guided tour's card answers arrows, Enter and Escape by name; none is
   // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an

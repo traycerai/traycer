@@ -119,6 +119,7 @@ function renderMinimap(
         window: null,
         rendered: messages,
         splitLongTurns: true,
+        oldHistory: null,
       })}
       transcriptWindow={null}
       senderFirst={false}
@@ -165,6 +166,7 @@ function renderRegisteredMinimap(input: {
           window: null,
           rendered: messages,
           splitLongTurns: true,
+          oldHistory: null,
         })}
         transcriptWindow={null}
         senderFirst={false}
@@ -464,6 +466,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
           atEndRef={{ current: false }}
           rows={transcriptListRows({
             splitLongTurns: true,
+            oldHistory: null,
             window: null,
             rendered: makeTranscript(3),
           })}

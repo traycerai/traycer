@@ -14,6 +14,7 @@ import {
   probeProcessExistenceWithoutSpawn,
   type SpawnFreeProcessExistence,
 } from "@traycer-clients/shared/host-lock/process-identity";
+import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { Environment } from "../runner/environment";
 import { errorFromUnknown, type ILogger } from "../logger";
@@ -361,7 +362,7 @@ export const defaultLifecycleObserverRuntime: LifecycleObserverRuntime = {
       // The host home also holds `host.log`, which the host appends to
       // constantly; the name filter keeps those events at a Set lookup. A
       // `null` filename (some platforms drop it) is treated as a change.
-      const watcher = watch(home, (_event, filename) => {
+      const watcher = watch(resolveWatchPath(home), (_event, filename) => {
         if (filename === null || names.has(String(filename))) onChange();
       });
       watcher.on("error", () => {

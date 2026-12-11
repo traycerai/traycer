@@ -44,6 +44,10 @@ import {
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
+  landingDocument,
+  listDrafts,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import {
   composerDraftRememberSynced,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -320,9 +324,58 @@ describe("<DraftsDialog />", () => {
 
     expect(optionIds()).toHaveLength(3);
     const listText = document.body.textContent;
-    expect(listText).toContain("Start page");
+    expect(listText).toContain("New task");
     expect(listText).toContain("Payments · Sibling chat");
     expect(listText).toContain("Billing · New agent");
+  });
+
+  it("lists a synced Start-page mirror past the local persist cap through the real inventory", async () => {
+    inventoryMock.real = true;
+    installFreshIndexedDb();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    onTestFinished(() => {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      resetDraftMirrorCoordinatorForTests();
+    });
+    await listDrafts(
+      Array.from({ length: 31 }, (_, index) => ({
+        ...landingDocument(
+          `dialog-synced-start-${index}`,
+          1,
+          `synced dialog draft ${index}`,
+        ),
+        lastTouchedAt: index,
+      })),
+      [],
+    );
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toHaveLength(31);
+    const older = screen
+      .getAllByRole("option")
+      .find((option) => option.dataset.draftRowId === "dialog-synced-start-0");
+    expect(older?.textContent).toContain("synced dialog draft 0");
+  });
+
+  it("keeps a host-closed Start-page draft in the drafts dialog inventory", () => {
+    inventoryMock.real = true;
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "closed-start-draft",
+          content: typed("Saved for later"),
+          closed: true,
+          adoption: { state: "adopted", hostId: "host-a" },
+          ownerHostId: "host-a",
+          origin: "own",
+        }),
+      ],
+      activeDraftId: null,
+    });
+    renderDialog({ activeEpicId: null, onClose: noop });
+
+    expect(optionIds()).toEqual(["closed-start-draft"]);
+    expect(screen.getByRole("option").textContent).toContain("Saved for later");
   });
 
   it("opens the second row with Down then Enter and closes the dialog", () => {
@@ -365,7 +418,7 @@ describe("<DraftsDialog />", () => {
     );
     await user.keyboard("{Enter}");
 
-    expect(screen.getByRole("checkbox", { name: "Start pages" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "New tasks" })).toBeTruthy();
     expect(actionsMock.openRow).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -424,10 +477,10 @@ describe("<DraftsDialog />", () => {
     renderDialog({ activeEpicId: "epic-1", onClose: noop });
     openFilter();
 
-    toggle("Start pages");
+    toggle("New tasks");
     expect(optionIds()).not.toContain("d-landing");
     expect(optionIds()).toHaveLength(2);
-    toggle("Start pages");
+    toggle("New tasks");
 
     toggle("This task");
     expect(optionIds()).not.toContain("d-here");
@@ -444,7 +497,7 @@ describe("<DraftsDialog />", () => {
     openFilter();
 
     expect(screen.getByRole("checkbox", { name: "Other tasks" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "Start pages" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "New tasks" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "This task" })).toBeNull();
   });
 
@@ -469,7 +522,7 @@ describe("<DraftsDialog />", () => {
     renderDialog({ activeEpicId: null, onClose: noop });
     openFilter();
 
-    toggle("Start pages");
+    toggle("New tasks");
 
     expect(screen.getByText("No drafts match")).toBeTruthy();
   });
@@ -480,7 +533,7 @@ describe("<DraftsDialog />", () => {
     openFilter();
     trackSpy.mockClear();
 
-    toggle("Start pages");
+    toggle("New tasks");
 
     expect(trackSpy).toHaveBeenCalledTimes(1);
     expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.DraftsFilterChanged, {

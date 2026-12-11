@@ -57,10 +57,10 @@ describe("a tampered part", () => {
     });
 
     expect(result.outcome.kind).toBe("corrupt");
-    const refusal = describeCloudChatRefusal(result.outcome);
+    const refusal = describeCloudChatRefusal(result.outcome, "agent");
     expect(refusal).not.toBeNull();
     if (refusal === null) return;
-    expect(refusal.title).toBe("This chat could not be opened");
+    expect(refusal.title).toBe("This agent could not be opened");
     expect(refusal.body.length).toBeGreaterThan(0);
     // No digest reaches the user - a corruption notice is a silly place to hand
     // back an object coordinate the read APIs deliberately withhold.
@@ -88,7 +88,7 @@ describe("the other refusals", () => {
       sha256Hex: webCryptoSha256Hex,
     });
 
-    const refusal = describeCloudChatRefusal(result.outcome);
+    const refusal = describeCloudChatRefusal(result.outcome, "agent");
     expect(refusal?.title).toBe("Not published yet");
   });
 
@@ -98,14 +98,14 @@ describe("the other refusals", () => {
       resolvedOwnerUserId: "someone-elses-user-id",
     };
 
-    const refusal = describeCloudChatRefusal(outcome);
+    const refusal = describeCloudChatRefusal(outcome, "agent");
 
     expect(refusal).not.toBeNull();
     if (refusal === null) return;
     // The refusal exists to stop one person's chat showing under another
     // person's row; naming whose it was would be the same disclosure by prose.
     expect(refusal.body).not.toContain("someone-elses-user-id");
-    expect(refusal.title).toBe("This chat could not be identified");
+    expect(refusal.title).toBe("This agent could not be identified");
   });
 
   it("passes the protocol's own version phrasing through unchanged", () => {
@@ -113,12 +113,14 @@ describe("the other refusals", () => {
       kind: "needs-newer-app",
       reason: "reader-below-minimum",
       message:
-        "This chat requires a reader on 1.4 or newer; this reader is 1.0",
+        "This agent requires a reader on 1.4 or newer; this reader is 1.0",
     };
 
     // Not re-worded here: two surfaces describing the same refusal differently
     // is exactly what the protocol's fixed phrasing exists to prevent.
-    expect(describeCloudChatRefusal(outcome)?.body).toBe(outcome.message);
+    expect(describeCloudChatRefusal(outcome, "agent")?.body).toBe(
+      outcome.message,
+    );
   });
 
   it("is null for a chat that read fine", async () => {
@@ -130,6 +132,50 @@ describe("the other refusals", () => {
       sha256Hex: webCryptoSha256Hex,
     });
 
-    expect(describeCloudChatRefusal(result.outcome)).toBeNull();
+    expect(describeCloudChatRefusal(result.outcome, "agent")).toBeNull();
+  });
+});
+
+describe("the refusals name the chat by its kind", () => {
+  const corrupt: CloudChatReadOutcome = {
+    kind: "corrupt",
+    reason: "part-missing",
+    message: "The published copy is damaged.",
+    diagnostic: "host-internal detail",
+  };
+  const ambiguous: CloudChatReadOutcome = {
+    kind: "ambiguous-identity",
+    resolvedOwnerUserId: "someone-elses-user-id",
+  };
+  const unpublished: CloudChatReadOutcome = { kind: "unpublished" };
+
+  it("names the kind in the title and body for a bot and a thread", () => {
+    expect(describeCloudChatRefusal(corrupt, "bot")?.title).toBe(
+      "This bot could not be opened",
+    );
+    expect(describeCloudChatRefusal(corrupt, "thread")?.title).toBe(
+      "This thread could not be opened",
+    );
+    expect(describeCloudChatRefusal(ambiguous, "bot")?.title).toBe(
+      "This bot could not be identified",
+    );
+    expect(describeCloudChatRefusal(unpublished, "thread")?.body).toBe(
+      "This thread has not been published to the cloud. It will appear here once the device that owns it syncs.",
+    );
+  });
+
+  it("keeps agent for an unsettled chat", () => {
+    expect(describeCloudChatRefusal(corrupt, "chat")?.title).toBe(
+      "This agent could not be opened",
+    );
+  });
+
+  it("leaves the protocol's own message and the shared-id sentence alone", () => {
+    expect(describeCloudChatRefusal(corrupt, "bot")?.body).toBe(
+      "The published copy is damaged.",
+    );
+    expect(describeCloudChatRefusal(ambiguous, "bot")?.body).toContain(
+      "Another agent in this task shares this one's id",
+    );
   });
 });

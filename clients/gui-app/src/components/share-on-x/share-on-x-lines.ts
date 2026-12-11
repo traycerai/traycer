@@ -165,7 +165,7 @@ const FIXED_LINES: ReadonlyArray<ShareOnXLineSource> = [
   fixed("line_18", "An app for running coding agents together: @traycerai"),
   fixed(
     "line_19",
-    "Agents, chats, terminals and diffs for a task, in one place. @traycerai",
+    "Agents, terminals and diffs for a task, in one place. @traycerai",
   ),
   fixed("line_20", "A team of coding agents on one task. That's @traycerai."),
 ];

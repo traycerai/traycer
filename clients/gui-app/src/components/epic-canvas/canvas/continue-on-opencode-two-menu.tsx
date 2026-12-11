@@ -1,5 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Mutation } from "@tanstack/react-query";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 import { ArrowRightLeft } from "lucide-react";
 import { toast } from "sonner";
@@ -44,6 +46,7 @@ export function ContinueOnOpencodeTwoTabMenu(
 ) {
   const { epicId, chatId, hostId, tabId } = props;
   const handle = useExistingChatSessionHandle(epicId, chatId, hostId);
+  const noun = chatNoun(useChatTitleKind(chatId));
   const chat = useSyncExternalStore(
     handle === null ? NO_SUBSCRIBE : handle.store.subscribe,
     () => (handle === null ? null : handle.store.getState().chat),
@@ -137,7 +140,7 @@ export function ContinueOnOpencodeTwoTabMenu(
             // not serve, so this is the only place that says so.
             if (classifyRecoverableForkFailure(error) !== null) {
               toast(
-                "This agent has no reply to continue from yet. Try again after it answers.",
+                `This ${noun} has no reply to continue from yet. Try again after it answers.`,
               );
             }
           },

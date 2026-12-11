@@ -460,6 +460,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: mocks.submit,
+    admitIntroDraft: () => null,
     attachmentUpload: null,
   }),
 }));
@@ -1843,7 +1844,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         title: "Could not add image",
         message: "The image storage budget was exceeded.",
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     // No pending image was admitted — read back through the live editor

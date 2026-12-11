@@ -332,6 +332,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
     return row.model.role === "user" && row.model.agentSenderInfo === null;
   }
+  if (row.kind === "fold") return false;
   return (
     row.entry !== null &&
     row.entry.role === "user" &&
@@ -348,8 +349,9 @@ function chatTurnMinimapRowLabel(
   row: TranscriptListRow,
   senderFirst: boolean,
 ): string {
-  const text =
-    row.kind === "hydrated" ? row.model.content : (row.entry?.preview ?? "");
+  let text = "";
+  if (row.kind === "hydrated") text = row.model.content;
+  else if (row.kind === "placeholder") text = row.entry?.preview ?? "";
   const preview = compactChatTurnMinimapPreview(text) ?? "Untitled message";
   const sender =
     senderFirst && row.kind === "hydrated" ? row.model.senderLabel : null;

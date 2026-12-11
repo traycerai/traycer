@@ -117,16 +117,38 @@ describe("epicAgentMentionEntriesFromEpic", () => {
     ]);
   });
 
-  it("falls back to 'Untitled agent' for an untitled chat", () => {
+  it("falls back to 'Untitled agent' for an untitled chat under another chat", () => {
+    const entries = epicAgentMentionEntriesFromEpic(
+      chatsSlice([chat("c0", "Parent", null, 1), chat("c1", "", "c0", 0)]),
+      "epic-1",
+      "",
+    );
+    const chatEntry = entries.find((entry) => entry.chatId === "c1");
+
+    expect(chatEntry?.label).toBe("Untitled agent");
+    expect(chatEntry?.epicTitle).toBe("Untitled task");
+    expect(chatEntry?.description).toBe("Untitled task");
+  });
+
+  it("names an untitled top-level chat 'New bot'", () => {
     const [chatEntry] = epicAgentMentionEntriesFromEpic(
       chatsSlice([chat("c1", "", null, 0)]),
       "epic-1",
       "",
     );
 
-    expect(chatEntry.label).toBe("Untitled agent");
+    expect(chatEntry.label).toBe("New bot");
     expect(chatEntry.epicTitle).toBe("Untitled task");
-    expect(chatEntry.description).toBe("Untitled task");
+  });
+
+  it("names an untitled stated thread 'New thread'", () => {
+    const [chatEntry] = epicAgentMentionEntriesFromEpic(
+      chatsSlice([{ ...chat("c1", "", null, 0), chatKind: "thread" }]),
+      "epic-1",
+      "",
+    );
+
+    expect(chatEntry.label).toBe("New thread");
   });
 
   it("preserves a historical literal 'Untitled chat' title instead of rewriting it", () => {
