@@ -162,7 +162,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     {
       class: "NOT-AN-ANSWER",
       reason:
-        "Directory rows (registry) by host id, not a host answer: replaced whole by each registry read, and a key signal only upgrades a row's K or removes the row",
+        "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
     },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
@@ -420,7 +420,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-client/host-key-pin.ts::pqReadsInFlight": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The first read of this machine's own K pin for one host id and S still in flight, shared by the dials that wait on it; removed as its last reader settles, so it holds no K and no host answer",
+      "The in-flight local read of this machine's own K pin for one host id and S, and the gate the dials wait on; the last reader removes it as it settles. It is a local read, not a host answer",
   },
   "shared/host-client/host-connection-registry.ts::records": {
     class: "HOST-ID-LIFETIME",
