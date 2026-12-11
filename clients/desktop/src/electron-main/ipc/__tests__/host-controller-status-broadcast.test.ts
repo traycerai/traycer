@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../../host/host-lifecycle";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type {
   HostControllerStatus,
@@ -173,7 +174,9 @@ function fakeStatus(
     runningRuntimeVersion: null,
     updateReady: false,
     activation: "activated",
-    reachable: true,
+    // No host is published unless a case says so, which the check reads as
+    // `none`: a status that says reachable would disagree with it.
+    reachable: false,
     localAttempt,
     removedByUser: false,
     lastEnsureFailure: null,
@@ -316,23 +319,28 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
   return withStatusObserver;
 }
 
-function fakeBridge(
-  hostController: IpcHostController,
-): HostControllerStatusBroadcastBridge & {
+type FakeBridge = HostControllerStatusBroadcastBridge & {
   readonly host: FakeHost;
   readonly fanOutCalls: Array<readonly [string, unknown]>;
-} {
+  /** What the activation idle monitor's armed generation reads as. */
+  activationGeneration: number | null;
+};
+
+function fakeBridge(hostController: IpcHostController): FakeBridge {
   const fanOutCalls: Array<readonly [string, unknown]> = [];
   const host = new FakeHost();
-  return {
+  const bridge: FakeBridge = {
     host,
     options: { hostController, host },
     disposeFns: [],
+    activationGeneration: null,
+    readActivationPollGeneration: () => bridge.activationGeneration,
     fanOut(channel: string, payload: unknown): void {
       fanOutCalls.push([channel, payload]);
     },
     fanOutCalls,
   };
+  return bridge;
 }
 
 function dispose(bridge: { readonly disposeFns: Array<() => void> }): void {
@@ -357,10 +365,20 @@ function resetCheckStubs(): void {
   probeStub.requestCount = 0;
 }
 
-// Lands the clock 2s (the liveness timeout) after a check, so each following
+// Lands the clock one liveness timeout after a check, so each following
 // `runCheck` runs exactly one check and settles it, however it is answered.
 async function runFirstCheck(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 2_000);
+  await vi.advanceTimersByTimeAsync(
+    CHANGE_CHECK_MS + HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+  );
+}
+
+/** What the next read publishes: whether the host was reachable. */
+function publishReachable(
+  hostController: FakeHostController,
+  reachable: boolean,
+): void {
+  hostController.status = { ...hostController.status, reachable };
 }
 
 async function runCheck(): Promise<void> {
@@ -610,6 +628,7 @@ describe("registerHostControllerStatusBroadcast", () => {
     const hostController = fakeHostController(false);
     hostController.files = [INSTALL_FILE, STAGED_FILE];
     statStub.files.set(INSTALL_FILE, { ino: 1, size: 10, mtimeMs: 100 });
+    publishReachable(hostController, true);
     const bridge = fakeBridge(hostController);
     bridge.host.snapshot = snapshotAt(HOST_URL);
     registerHostControllerStatusBroadcast(bridge);
@@ -815,22 +834,29 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     dispose(bridge);
   });
 
+  // `reachableBefore` and `reachableAfter` are what a read publishes before and
+  // after the flip, so the published reachability agrees with the answer
+  // except at the flip itself.
   it.each([
     {
       flip: "refuses the connection",
       url: HOST_URL,
       before: (): void => {},
+      reachableBefore: true,
       after: (): void => {
         probeStub.http = "refused";
       },
+      reachableAfter: false,
     },
     {
       flip: "stops responding within the timeout",
       url: HOST_URL,
       before: (): void => {},
+      reachableBefore: true,
       after: (): void => {
         probeStub.http = "hangs";
       },
+      reachableAfter: false,
     },
     {
       flip: "answers again",
@@ -838,9 +864,11 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       before: (): void => {
         probeStub.http = "refused";
       },
+      reachableBefore: false,
       after: (): void => {
         probeStub.http = "answers";
       },
+      reachableAfter: true,
     },
     // A `wss` host is asked over TLS: the plain transport stays refused here,
     // so only the TLS answer can move.
@@ -850,14 +878,17 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       before: (): void => {
         probeStub.http = "refused";
       },
+      reachableBefore: true,
       after: (): void => {
         probeStub.https = "refused";
       },
+      reachableAfter: false,
     },
   ])(
     "re-reads once when the published host $flip, with no file changed",
-    async ({ url, before, after }) => {
+    async ({ url, before, reachableBefore, after, reachableAfter }) => {
       const hostController = fakeHostController(false);
+      publishReachable(hostController, reachableBefore);
       const bridge = fakeBridge(hostController);
       bridge.host.snapshot = snapshotAt(url);
       before();
@@ -867,6 +898,7 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       expect(hostController.readCount()).toBe(1);
 
       after();
+      publishReachable(hostController, reachableAfter);
       await runCheck();
       expect(hostController.readCount()).toBe(2);
 
@@ -882,26 +914,39 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     {
       flip: "the published host goes away",
       before: snapshotAt(HOST_URL),
+      reachableBefore: true,
       after: null,
+      reachableAfter: false,
     },
-    { flip: "a host is published", before: null, after: snapshotAt(HOST_URL) },
-  ])("re-reads once when $flip", async ({ before, after }) => {
-    const hostController = fakeHostController(false);
-    const bridge = fakeBridge(hostController);
-    bridge.host.snapshot = before;
-    registerHostControllerStatusBroadcast(bridge);
-    await runFirstCheck();
-    await runCheck();
-    expect(hostController.readCount()).toBe(1);
+    {
+      flip: "a host is published",
+      before: null,
+      reachableBefore: false,
+      after: snapshotAt(HOST_URL),
+      reachableAfter: true,
+    },
+  ])(
+    "re-reads once when $flip",
+    async ({ before, reachableBefore, after, reachableAfter }) => {
+      const hostController = fakeHostController(false);
+      publishReachable(hostController, reachableBefore);
+      const bridge = fakeBridge(hostController);
+      bridge.host.snapshot = before;
+      registerHostControllerStatusBroadcast(bridge);
+      await runFirstCheck();
+      await runCheck();
+      expect(hostController.readCount()).toBe(1);
 
-    bridge.host.snapshot = after;
-    await runCheck();
-    expect(hostController.readCount()).toBe(2);
+      bridge.host.snapshot = after;
+      publishReachable(hostController, reachableAfter);
+      await runCheck();
+      expect(hostController.readCount()).toBe(2);
 
-    await runCheck();
-    expect(hostController.readCount()).toBe(2);
-    dispose(bridge);
-  });
+      await runCheck();
+      expect(hostController.readCount()).toBe(2);
+      dispose(bridge);
+    },
+  );
 
   it("counts a 404 from the published host's origin as an answer, and a closed server as silence", async () => {
     const requests: string[] = [];
@@ -959,6 +1004,220 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
 
     await runCheck();
     expect(bridge.fanOutCalls).toHaveLength(2);
+    dispose(bridge);
+  });
+});
+
+// Each case is something the 5 s `getStatus` poll would have changed the answer
+// for, without a file or a push behind it.
+describe("registerHostControllerStatusBroadcast: what the old poll would have caught", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetCheckStubs();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    {
+      disagreement: "answers while the last read said unreachable",
+      url: HOST_URL as string | null,
+      answer: "answers" as const,
+      publishedReachable: false,
+    },
+    {
+      disagreement: "gets no answer while the last read said reachable",
+      url: HOST_URL as string | null,
+      answer: "refused" as const,
+      publishedReachable: true,
+    },
+    {
+      disagreement:
+        "finds no published host while the last read said reachable",
+      url: null,
+      answer: "answers" as const,
+      publishedReachable: true,
+    },
+  ])(
+    "re-reads every check until a publication agrees, when the host $disagreement",
+    async ({ url, answer, publishedReachable }) => {
+      const hostController = fakeHostController(false);
+      publishReachable(hostController, publishedReachable);
+      const bridge = fakeBridge(hostController);
+      bridge.host.snapshot = url === null ? null : snapshotAt(url);
+      probeStub.http = answer;
+      registerHostControllerStatusBroadcast(bridge);
+      await runFirstCheck();
+      expect(hostController.readCount()).toBe(1);
+
+      await runCheck();
+      await runCheck();
+      expect(hostController.readCount()).toBe(3);
+
+      // The read now finds what the check does.
+      publishReachable(hostController, !publishedReachable);
+      await runCheck();
+      expect(hostController.readCount()).toBe(4);
+      await runCheck();
+      expect(hostController.readCount()).toBe(4);
+      dispose(bridge);
+    },
+  );
+
+  it("re-reads every check while the host answers and the lifecycle still holds a busy verdict", async () => {
+    const hostController = fakeHostController(false);
+    publishReachable(hostController, true);
+    const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = { ...snapshotAt(HOST_URL), availability: "busy" };
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    await runCheck();
+    await runCheck();
+    expect(hostController.readCount()).toBe(3);
+
+    // What a read's endpoint probe does through `noteEndpointAnswered`.
+    bridge.host.snapshot = snapshotAt(HOST_URL);
+    await runCheck();
+    expect(hostController.readCount()).toBe(3);
+    dispose(bridge);
+  });
+
+  it("treats a host that has not answered within the full read's own endpoint budget as silent", async () => {
+    const hostController = fakeHostController(false);
+    publishReachable(hostController, true);
+    const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = snapshotAt(HOST_URL);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    probeStub.http = "hangs";
+
+    await vi.advanceTimersByTimeAsync(
+      CHANGE_CHECK_MS - HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(HOST_ENDPOINT_CHECK_TIMEOUT_MS - 1);
+    expect(hostController.readCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hostController.readCount()).toBe(2);
+    dispose(bridge);
+  });
+
+  it("re-reads at the next check for a deadline the wall clock passed while the timer slept", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    hostController.expiresAtMs = Date.now() + 12_000;
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    hostController.expiresAtMs = null;
+    const named = hostController.readCount();
+
+    // The machine sleeps: the wall clock moves, the timer's countdown does not.
+    vi.setSystemTime(Date.now() + 60_000);
+    await runCheck();
+    expect(hostController.readCount()).toBe(named + 1);
+
+    await runCheck();
+    expect(hostController.readCount()).toBe(named + 1);
+    dispose(bridge);
+  });
+
+  it("re-reads at the next check when the activation poll generation changes, not while it holds", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    await runCheck();
+    expect(hostController.readCount()).toBe(1);
+
+    bridge.activationGeneration = 1;
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+    expect(bridge.fanOutCalls.at(-1)).toEqual([
+      "runnerHost:event:host:controllerStatusChange",
+      expect.objectContaining({ activationPollGeneration: 1 }),
+    ]);
+
+    await runCheck();
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+    dispose(bridge);
+  });
+
+  it.each([
+    {
+      attempt: "an indeterminate one (probed, neither live nor interrupted)",
+      liveness: "unknown" as const,
+      observed: true,
+      rereads: 3,
+    },
+    {
+      attempt: "a parked or terminal one (never probed)",
+      liveness: "unknown" as const,
+      observed: false,
+      rereads: 0,
+    },
+    {
+      attempt: "an interrupted one",
+      liveness: "interrupted" as const,
+      observed: true,
+      rereads: 0,
+    },
+  ])(
+    "for $attempt, re-reads $rereads of the next three unchanged checks",
+    async ({ liveness, observed, rereads }) => {
+      const hostController = fakeHostController(false);
+      const bridge = fakeBridge(hostController);
+      registerHostControllerStatusBroadcast(bridge);
+      await runFirstCheck();
+      hostController.status = fakeStatus(
+        null,
+        fakeLocalAttempt({
+          liveness,
+          livenessObservedAtMs: observed ? Date.now() : null,
+        }),
+      );
+      hostController.emitProgress();
+      await vi.advanceTimersByTimeAsync(0);
+      const published = hostController.readCount();
+
+      await vi.advanceTimersByTimeAsync(3 * CHANGE_CHECK_MS);
+
+      expect(hostController.readCount()).toBe(published + rereads);
+      dispose(bridge);
+    },
+  );
+
+  // 1.9 s past the 24.8 days one timer can count.
+  it("arms a deadline past the timer limit at the limit, re-reads there and re-arms", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ loopLimit: 1_000_000 });
+    const maxTimerDelayMs = 2 ** 31 - 1;
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    // Neither the limit nor the deadline falls on a change check's tick.
+    hostController.expiresAtMs = Date.now() + maxTimerDelayMs + 1_853;
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    const named = hostController.readCount();
+
+    // Synchronous, so the 430,000 checks in between never get to settle.
+    vi.advanceTimersByTime(maxTimerDelayMs - 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hostController.readCount()).toBe(named);
+    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hostController.readCount()).toBe(named + 1);
+
+    hostController.expiresAtMs = null;
+    await vi.advanceTimersByTimeAsync(1_852);
+    expect(hostController.readCount()).toBe(named + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hostController.readCount()).toBe(named + 2);
     dispose(bridge);
   });
 });
