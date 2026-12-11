@@ -86,6 +86,8 @@ import {
 } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
+import { CourierBotReactionMark } from "@/components/courier/courier-reaction-marks";
+import { useCourierReactions } from "@/components/courier/courier-reactions-context";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -677,6 +679,7 @@ function UserMessageDisplayView({
           structuredContent={message.structuredContent}
         />
       </div>
+      <UserMessageBotReaction messageId={message.id} />
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
@@ -799,6 +802,25 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   );
 }
 
+/**
+ * In a bot's conversation, the bot's reaction to this message: a mark right
+ * under the bubble, on its side. Nothing, and no room, without one.
+ */
+function UserMessageBotReaction(props: {
+  readonly messageId: string;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const scope = useCourierChatScope();
+  const { reactions } = useCourierReactions();
+  if (!courierSkin || scope === null) return null;
+  return (
+    <CourierBotReactionMark
+      emoji={reactions.botReactionByMessageId.get(props.messageId) ?? null}
+      botName={scope.botName}
+    />
+  );
+}
+
 /** Where a time would sit: the row's status, while it has one. */
 function courierStatusMark(status: string | null): CourierBubbleTime | null {
   return status === null ? null : { label: `${status}…`, shown: true };
@@ -824,6 +846,7 @@ function userMessageCourierLineActions(
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
       more={more}
+      reaction={null}
     />
   );
 }

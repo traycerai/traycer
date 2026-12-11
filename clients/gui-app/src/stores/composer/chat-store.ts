@@ -51,6 +51,7 @@ import type {
   ProviderNoticeReceipt,
   ProviderNoticeTone,
   ToolCallManagedCommand,
+  ToolCallPersonReaction,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
@@ -229,6 +230,11 @@ export interface ToolSegment {
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
+  // The bot's reaction to one of the person's messages, on the `traycer_react`
+  // call the host accepted (`chat.subscribe@1.53`). Absent for every other
+  // call and from an older host. Never a send: no reader of a bot's message to
+  // the person sees it.
+  readonly personReaction?: ToolCallPersonReaction;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -1018,6 +1024,13 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /**
+   * Which record holds each of the turn's sends to the person, by tool block
+   * id, on a turn folded from several records: a person's reaction names the
+   * record its bubble's send is in (`onMessageId`). Absent on a single-record
+   * turn, where every send is in `persistentMessageId`, and on every other row.
+   */
+  sendRecordIds?: ReadonlyMap<string, string>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;

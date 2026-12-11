@@ -1,4 +1,6 @@
-import { memo, type ReactElement } from "react";
+import { memo, useCallback, type ReactElement, type ReactNode } from "react";
+import { sendRecordIdOf } from "@/components/courier/courier-reaction-pairing";
+import { ChatRowSendRecordContext } from "./chat-row-turn-context";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage as ChatMessageModel,
@@ -202,44 +204,46 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
         messageAlignmentClass(message),
       )}
     >
-      <AssistantMessageBody
-        segments={message.segments}
-        backgroundToolBlockIds={backgroundToolBlockIds}
-        runState={message.runState}
-        messageId={message.id}
-        workingVerbSeed={message.workingVerbSeed}
-        elapsedStartedAt={message.elapsedStartedAt ?? message.createdAt}
-        turnHasOnlyAutonomousResumeSegments={
-          message.turnHasOnlyAutonomousResumeSegments ?? false
-        }
-        autonomousResumeOwed={message.autonomousResumeOwed ?? false}
-        foldedBackgroundEvents={message.foldedBackgroundEvents}
-        showCompletionFooter={message.showCompletionFooter ?? true}
-        pausedDurationMs={message.pausedDurationMs ?? 0}
-        pausedSinceMs={message.pausedSinceMs ?? null}
-        completedAt={message.completedAt}
-        stopped={message.stopped}
-        meta={message.assistantMeta}
-        // The host turn this row is, for the error segment's manual-rung
-        // affordances: they attach to the ONE attempt the host names and to no
-        // other row. Absent on a legacy record with no turn identity, which
-        // then correctly matches nothing.
-        turnId={message.turnId ?? null}
-        // And WHICH segment of this row they hang off. Resolved once per turn
-        // at projection time over the pre-split block list, so a steered turn
-        // rendered as several rows carries it on exactly one of them; absent
-        // on all the others, and on every row with no failure at all.
-        manualRungAnchorId={message.manualRungAnchorId ?? null}
-        // And whether that segment's card absorbs the settled routing notice
-        // on the same row - stamped by the same projection pass.
-        routingSettledNoticeId={message.routingSettledNoticeId ?? null}
-        nextStepActions={nextStepActions}
-        forkAction={assistantActions?.fork ?? null}
-        interviewDeliveryRetry={
-          assistantActions?.interviewDeliveryRetry ?? null
-        }
-        part={part}
-      />
+      <AssistantRowSendRecords message={message}>
+        <AssistantMessageBody
+          segments={message.segments}
+          backgroundToolBlockIds={backgroundToolBlockIds}
+          runState={message.runState}
+          messageId={message.id}
+          workingVerbSeed={message.workingVerbSeed}
+          elapsedStartedAt={message.elapsedStartedAt ?? message.createdAt}
+          turnHasOnlyAutonomousResumeSegments={
+            message.turnHasOnlyAutonomousResumeSegments ?? false
+          }
+          autonomousResumeOwed={message.autonomousResumeOwed ?? false}
+          foldedBackgroundEvents={message.foldedBackgroundEvents}
+          showCompletionFooter={message.showCompletionFooter ?? true}
+          pausedDurationMs={message.pausedDurationMs ?? 0}
+          pausedSinceMs={message.pausedSinceMs ?? null}
+          completedAt={message.completedAt}
+          stopped={message.stopped}
+          meta={message.assistantMeta}
+          // The host turn this row is, for the error segment's manual-rung
+          // affordances: they attach to the ONE attempt the host names and to no
+          // other row. Absent on a legacy record with no turn identity, which
+          // then correctly matches nothing.
+          turnId={message.turnId ?? null}
+          // And WHICH segment of this row they hang off. Resolved once per turn
+          // at projection time over the pre-split block list, so a steered turn
+          // rendered as several rows carries it on exactly one of them; absent
+          // on all the others, and on every row with no failure at all.
+          manualRungAnchorId={message.manualRungAnchorId ?? null}
+          // And whether that segment's card absorbs the settled routing notice
+          // on the same row - stamped by the same projection pass.
+          routingSettledNoticeId={message.routingSettledNoticeId ?? null}
+          nextStepActions={nextStepActions}
+          forkAction={assistantActions?.fork ?? null}
+          interviewDeliveryRetry={
+            assistantActions?.interviewDeliveryRetry ?? null
+          }
+          part={part}
+        />
+      </AssistantRowSendRecords>
     </div>
   );
 }
@@ -324,3 +328,23 @@ function ChatMessageImpl(props: ChatMessageProps) {
  * equality whenever its render-driving props are reference-equal.
  */
 export const ChatMessage = memo(ChatMessageImpl);
+
+/**
+ * The row's sends to the person, by the record each is stored in, for a
+ * reaction to one of them to name (`ChatRowSendRecordContext`).
+ */
+function AssistantRowSendRecords(props: {
+  readonly message: ChatMessageModel;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { message } = props;
+  const recordOf = useCallback(
+    (blockId: string) => sendRecordIdOf(message, blockId),
+    [message],
+  );
+  return (
+    <ChatRowSendRecordContext value={recordOf}>
+      {props.children}
+    </ChatRowSendRecordContext>
+  );
+}
