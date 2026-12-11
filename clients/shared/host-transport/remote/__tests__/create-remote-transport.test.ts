@@ -697,6 +697,8 @@ class E17RemovalRelayHost {
   openFramesSeen = 0;
 
   private readonly fatal: FatalErrorDetails;
+  /** Every frame received, handled in order, its crypto included. */
+  private work: Promise<void> = Promise.resolve();
 
   constructor(fatal: FatalErrorDetails) {
     this.fatal = fatal;
@@ -704,6 +706,18 @@ class E17RemovalRelayHost {
 
   get hostPublicKeyHex(): string {
     return e17Hex(this.hostKeys.publicKey);
+  }
+
+  /**
+   * Settles once every frame received so far has been handled, so a case can
+   * end with none of its crypto still running.
+   */
+  async drained(): Promise<void> {
+    for (;;) {
+      const tail = this.work;
+      await tail;
+      if (tail === this.work) return;
+    }
   }
 
   get hostPqPublicKeyWire(): string {
@@ -714,14 +728,13 @@ class E17RemovalRelayHost {
     create: (): StreamWebSocketLike => {
       let noise: NoiseSession | null = null;
       let nextSeq = 0;
-      let queue: Promise<void> = Promise.resolve();
       const reassembler = new ChunkReassembler(undefined);
       const socket = new E17RelaySocket((data) => {
         if (typeof data === "string") {
           // Keepalive pings and reauth control frames need no answer here.
           return;
         }
-        queue = queue
+        this.work = this.work
           .then(async () => {
             if (noise === null) {
               this.firstMessageLengths.push(data.byteLength);
@@ -933,6 +946,8 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       const second = transportOnRelay(relay, hostId, bearer);
       expect(first).not.toBeNull();
       expect(second).not.toBeNull();
+      const closed = Promise.withResolvers<void>();
+      first?.session.onClosed(() => closed.resolve());
       try {
         first?.session.start();
         second?.session.start();
@@ -945,17 +960,17 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
         expect(vi.mocked(fetch)).not.toHaveBeenCalled();
         release.resolve(relay.hostPqPublicKeyWire);
         expect(await admission).toHaveLength(1);
-        await vi.waitFor(
-          () =>
-            expect(relay.firstMessageLengths).toEqual([
-              NOISE_V2_MESSAGE0_BYTES,
-            ]),
-          WAIT,
-        );
+        // The dial ends at the host's FATAL, after its whole handshake.
+        await closed.promise;
+        await relay.drained();
+        expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
+        expect(relay.errors).toEqual([]);
       } finally {
         first?.session.close();
         second?.session.close();
-        retireAllRemoteSessions();
+        // No crypto of this case may run on into the next; the cache itself
+        // is the `afterEach`'s to retire, which a late `finally` never is.
+        await relay.drained();
         clearHostKeyPinStore();
       }
     },
@@ -976,11 +991,12 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       if (first === null || second === null) {
         throw new Error("expected both transports to build");
       }
+      const closed = Promise.withResolvers<void>();
+      first.session.onClosed(() => closed.resolve());
       try {
         first.session.start();
-        await vi.waitFor(() => {
-          expect(first.session.isClosed()).toBe(true);
-        }, WAIT);
+        await closed.promise;
+        await relay.drained();
 
         // Positive controls: it was a TERMINAL close, with the removal code,
         // of the one session both consumers share - so the report below is
@@ -1019,11 +1035,12 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       if (built === null) {
         throw new Error("expected a built transport");
       }
+      const closed = Promise.withResolvers<void>();
+      built.session.onClosed(() => closed.resolve());
       try {
         built.session.start();
-        await vi.waitFor(() => {
-          expect(built.session.isClosed()).toBe(true);
-        }, WAIT);
+        await closed.promise;
+        await relay.drained();
 
         // Positive control: the same wire, the same terminal close - only the
         // code differs - so the empty report list is the code's doing.
