@@ -149,7 +149,7 @@ describe("LocalMovePageOr", () => {
   it.each([
     [
       "mcp-servers",
-      "MCP servers",
+      "Connectors",
       "Add an MCP server once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
       "Move Old laptop to Personal to add and use them here.",
     ],

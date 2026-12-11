@@ -1401,6 +1401,26 @@ describe("<CanvasMovingLayer /> making its touch map", () => {
     document.body.removeAttribute("class");
   });
 
+  it("leaves a change inside a box marked for the clock to the clock", async () => {
+    const canvas = await settledToolbar();
+    const readout = document.createElement("button");
+    readout.setAttribute("data-touch-map-on-clock", "");
+    readout.textContent = "60%";
+    appRoot().append(readout);
+    await nextFrame();
+    canvas.page.setTouchAreas.mockClear();
+
+    canvas.widen();
+    readout.textContent = "42%";
+    await nextFrame();
+    expect(canvas.page.setTouchAreas).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(260));
+    expect(canvas.page.setTouchAreas.mock.lastCall?.[1]).toEqual(
+      canvas.widened,
+    );
+  });
+
   it("takes a change of the stage's size in the next frame", async () => {
     const canvas = await settledToolbar();
 

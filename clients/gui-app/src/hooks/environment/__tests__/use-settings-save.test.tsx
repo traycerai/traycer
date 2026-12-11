@@ -940,6 +940,7 @@ function EnvOverridePage(): ReactNode {
   );
   return (
     <EnvOverrideEditor
+      onFreshAddOpenChange={undefined}
       overrides={[]}
       disabled={false}
       rowNotes={NO_ROW_NOTES}

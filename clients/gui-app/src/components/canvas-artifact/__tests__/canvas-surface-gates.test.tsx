@@ -413,18 +413,11 @@ describe("a view-only canvas (the phone)", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("opens the reading order without reordering controls", () => {
+  it("opens the reading order", () => {
     mount({ viewOnly: true });
     fireEvent.click(screen.getByRole("button", { name: "Pages" }));
     const panel = screen.getByRole("list", { name: "Board reading order" });
     expect(within(panel).getByRole("button", { name: /Home/ })).toBeDefined();
-    expect(
-      within(panel).queryAllByRole("button", {
-        name: /Move .* (earlier|later)/,
-      }),
-    ).toEqual([]);
-    for (const item of within(panel).getAllByRole("listitem"))
-      expect(item.getAttribute("draggable")).toBe("false");
   });
 
   it("takes nothing from the canvas surface but panning and zooming", () => {

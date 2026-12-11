@@ -239,7 +239,6 @@ describe("<SandboxFrame /> in a canvas page", () => {
         onAdd={() => undefined}
         onRemove={() => undefined}
         onCenterBoard={() => undefined}
-        onMoveBoard={() => undefined}
       />,
     );
     // A browser announces a press into a frame only when it moves the focus
