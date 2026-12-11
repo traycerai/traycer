@@ -527,7 +527,7 @@ export function useLandingComposerActions(
        * while a deferred teardown nobody completes leaks a hold that suppresses
        * this epic's binding refetches until the window is reloaded.
        */
-      readonly captureSeedRecovery: (recover: () => void) => void;
+      readonly captureSeedRecovery: (prepare: () => () => void) => void;
     }): Promise<LandingEpicCreateResult> => {
       const owner = epicCreateOwnerFor(input.owner);
       const profile = useAuthStore.getState().profile;
@@ -544,15 +544,11 @@ export function useLandingComposerActions(
       // host in lockstep, or seed under the host the initial tabs bind to
       // instead. (Before the redesign this was the app-wide active host, which the
       // picker rebound; it is now the surface pin's resolved host.)
-      const seededBindingsKey =
-        optimisticRows.length > 0
-          ? hostQueryKeys.method<
-              HostRpcRegistry,
-              "worktree.listBindingsForEpic"
-            >(hostId, "worktree.listBindingsForEpic", {
-              epicId: input.epicId,
-            })
-          : null;
+      const bindingsKey = hostQueryKeys.method<
+        HostRpcRegistry,
+        "worktree.listBindingsForEpic"
+      >(hostId, "worktree.listBindingsForEpic", { epicId: input.epicId });
+      const seededBindingsKey = optimisticRows.length > 0 ? bindingsKey : null;
       const seedBindings = () => {
         if (seededBindingsKey === null) return;
         queryClient.setQueryData<{
@@ -632,17 +628,35 @@ export function useLandingComposerActions(
           });
       };
       input.captureSeedRecovery(() => {
-        // The seeded rows first, so a chip that mounts between these two lines
-        // reads folders rather than the empty listing the teardown left.
-        seedBindings();
-        markEpicCreateSeedPending(input.epicId, seedChatId, seedEntry);
-        // ARMED HERE, and this is the part a plain re-registration would miss.
-        // The backstop is normally armed by `useEpicCreateForClient.onSuccess`
-        // - which never ran, because the response is exactly what was lost. An
-        // entry with no timer and no response to release it would hold this
-        // epic's binding listing until something unrelated refetched it, which
-        // is a worse outcome than the teardown this is undoing.
-        armEpicCreateSeedHoldTimer(input.epicId, seedChatId);
+        const before = queryClient
+          .getQueryCache()
+          .find({ queryKey: bindingsKey, exact: true });
+        const updateCount = before?.state.dataUpdateCount;
+        const fetching = before !== undefined && before.state.fetchStatus !== "idle";
+        return () => {
+          // Do not replace another attempt's marker for the same pair.
+          if (readEpicCreateSeed(input.epicId, seedChatId) !== null) return;
+          const current = queryClient
+            .getQueryCache()
+            .find({ queryKey: bindingsKey, exact: true });
+          const hostOwnsQuery =
+            fetching ||
+            current !== before ||
+            current?.state.dataUpdateCount !== updateCount ||
+            (current !== undefined && current.state.fetchStatus !== "idle");
+          if (!hostOwnsQuery) seedBindings();
+          // Keep the setup-completion refresh even when the host owns the
+          // listing, without holding or replacing that listing.
+          markEpicCreateSeedPending(
+            input.epicId,
+            seedChatId,
+            hostOwnsQuery
+              ? { ...seedEntry, seedRows: false, heldForDeferredCreate: false }
+              : seedEntry,
+          );
+          // The lost response cannot arm the normal hold backstop.
+          armEpicCreateSeedHoldTimer(input.epicId, seedChatId);
+        };
       });
       return createEpicMutateAsync({
         deadline: input.deadline,
@@ -681,7 +695,7 @@ export function useLandingComposerActions(
           // into `onError`'s generic "Couldn't create task." toast, discarding
           // the host's message and the repair the typed arm exists to offer.
           if (response.refusal !== undefined) {
-            if (input.deadline?.pastDeadline() === true) {
+            if (input.deadline?.canDispatch() === false) {
               clearLateSeed();
               return response;
             }
@@ -710,7 +724,7 @@ export function useLandingComposerActions(
           return response;
         })
         .catch((error: unknown) => {
-          if (input.deadline?.pastDeadline() === true) {
+          if (input.deadline?.canDispatch() === false) {
             clearLateSeed();
             throw error;
           }
@@ -847,12 +861,12 @@ export function useLandingComposerActions(
         if (landingSend === null) return;
 
         const stopBeforeDispatch = (): void => {
-          if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
+          if (landingSend.canDispatch()) void landingSend.settle("given-up");
           draftRuntimeRegistry.complete(attempt);
           launchIds.close();
         };
         const stopForUnreadableStamp = (): void => {
-          if (!landingSend.pastDeadline()) {
+          if (landingSend.canDispatch()) {
             void landingSend.settle("given-up");
             if (
               !landingSend.pastDeadline() &&
@@ -863,7 +877,7 @@ export function useLandingComposerActions(
           }
           draftRuntimeRegistry.complete(attempt);
         };
-        const retireExpiredHandoff = (): void => {
+        const retireUnsentHandoff = (): void => {
           try {
             failPendingInitialChatHandoffByAction(
               { hostId: activeHostId, userId, epicId },
@@ -876,14 +890,14 @@ export function useLandingComposerActions(
           }
         };
         const canStartOwnedCreate = (): boolean => {
-          if (landingSend.pastDeadline()) {
+          if (!landingSend.canDispatch()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
           const stamp = landingSend.stamp;
           const view = stamp === null ? null : readLandingSendStamps();
           const currentStamp = view?.stamps[attempt.draftId] ?? null;
-          if (landingSend.pastDeadline()) {
+          if (!landingSend.canDispatch()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
@@ -898,7 +912,7 @@ export function useLandingComposerActions(
               (currentStamp?.epicId !== stamp.epicId ||
                 currentStamp.sentAt !== stamp.sentAt))
           ) {
-            if (!landingSend.pastDeadline())
+            if (landingSend.canDispatch())
               void landingSend.settle("given-up");
             draftRuntimeRegistry.complete(attempt);
             return false;
@@ -926,7 +940,7 @@ export function useLandingComposerActions(
                 createdAt: now,
               })
             ) {
-              if (!landingSend.pastDeadline()) {
+              if (landingSend.canDispatch()) {
                 void landingSend.settle("given-up");
                 if (!writePressEnded(input.press)) reportMessageNotSaved();
               }
@@ -969,13 +983,13 @@ export function useLandingComposerActions(
               useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
             }
 
-            if (landingSend.pastDeadline()) {
-              retireExpiredHandoff();
+            if (!landingSend.canDispatch()) {
+              retireUnsentHandoff();
               draftRuntimeRegistry.complete(attempt);
               return;
             }
             if (!runtime.markCreateStarted(attempt)) {
-              if (landingSend.pastDeadline()) retireExpiredHandoff();
+              if (!landingSend.canDispatch()) retireUnsentHandoff();
               else void landingSend.settle("given-up");
               draftRuntimeRegistry.complete(attempt);
               return;
@@ -1079,7 +1093,9 @@ export function useLandingComposerActions(
             // read only on the one branch that learns a rejected create landed after
             // all. A holder rather than a bare `let` so no flow analysis has to
             // reason about an assignment that happens inside a callback.
-            const seedRecovery: { run: (() => void) | null } = { run: null };
+            const seedRecovery: { prepare: (() => () => void) | null } = {
+              prepare: null,
+            };
             const created = createLandingEpic({
               epicId,
               deadline:
@@ -1087,7 +1103,7 @@ export function useLandingComposerActions(
                   ? null
                   : {
                       signal: landingSendDeadlineSignal(epicId),
-                      pastDeadline: () => landingSend.pastDeadline(),
+                      canDispatch: () => landingSend.canDispatch(),
                     },
               hostId: activeHostId,
               title: epicTitle,
@@ -1096,8 +1112,8 @@ export function useLandingComposerActions(
               workspaceFolderInfoByPath:
                 workspaceContext.workspaceFolderInfoByPath,
               now,
-              captureSeedRecovery: (recover) => {
-                seedRecovery.run = recover;
+              captureSeedRecovery: (prepare) => {
+                seedRecovery.prepare = prepare;
               },
               owner,
               chat: {
@@ -1129,7 +1145,7 @@ export function useLandingComposerActions(
               .then((response) => {
                 if (
                   response.refusal !== undefined &&
-                  landingSend.pastDeadline()
+                  !landingSend.canDispatch()
                 ) {
                   draftRuntimeRegistry.complete(attempt);
                   return;
@@ -1213,7 +1229,7 @@ export function useLandingComposerActions(
                 landOnceSettled(placeLandedEpic);
               })
               .catch((error: unknown) => {
-                if (landingSend.pastDeadline()) {
+                if (!landingSend.canDispatch()) {
                   draftRuntimeRegistry.complete(attempt);
                   return;
                 }
@@ -1270,11 +1286,11 @@ export function useLandingComposerActions(
                   hostId: activeHostId,
                   epicId,
                   isCurrent: () =>
-                    !landingSend.pastDeadline() &&
+                    landingSend.canDispatch() &&
                     !writePressEnded(input.press),
                 }).then(
                   (verdict) => {
-                    if (landingSend.pastDeadline()) {
+                    if (!landingSend.canDispatch()) {
                       draftRuntimeRegistry.complete(attempt);
                       return;
                     }
@@ -1314,25 +1330,23 @@ export function useLandingComposerActions(
                       });
                       return;
                     }
-                    clearConsumedLandingWorktreeIntent(workspaceContext);
-                    // Re-anchored HERE rather than left at its submit-time stamp: the
-                    // poll can run for a minute, and the marker's window is what
-                    // keeps the opening session on the create host.
-                    markEpicCreatedThisSession(epicId, activeHostId);
-                    // And so is the binding seed, which `createLandingEpic`'s own
-                    // `.catch` tore down before this poll ever started - correctly,
-                    // for every rejection that means what it says. This one does not:
-                    // the epic exists, the host may still be provisioning its
-                    // worktree, and without the entry the tile's hold driver finds
-                    // nothing to release and the listing this create seeded stays
-                    // empty until an unrelated refetch. Restored BEFORE the tab is
-                    // placed, so the tile mounts onto the seeded rows rather than
-                    // onto the hole.
-                    seedRecovery.run?.();
-                    landOnceSettled(placeLandedEpic);
+                    const recoverSeed = seedRecovery.prepare?.();
+                    landOnceSettled((current) => {
+                      if (writePressEnded(input.press)) {
+                        discardRetiredLandingEpic({ epicId, chatId });
+                        landingSend.dropAsSent();
+                        return;
+                      }
+                      clearConsumedLandingWorktreeIntent(workspaceContext);
+                      // A stale settlement must not restore optimistic state over
+                      // the deadline driver's verdict or a newer host result.
+                      markEpicCreatedThisSession(epicId, activeHostId);
+                      recoverSeed?.();
+                      placeLandedEpic(current);
+                    });
                   },
                   () => {
-                    if (landingSend.pastDeadline()) {
+                    if (!landingSend.canDispatch()) {
                       draftRuntimeRegistry.complete(attempt);
                       return;
                     }
