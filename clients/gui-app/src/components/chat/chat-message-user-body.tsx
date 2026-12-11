@@ -77,7 +77,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
   CourierBubbleMore,
-  type CourierBubbleMoreContent,
+  type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import {
@@ -753,8 +753,8 @@ interface UserMessageCourierInput {
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has, whose More
- * copies the message's text. Editing and deleting a message stay in the
+ * from it, then the line with the same actions a bot's bubble has, the last of
+ * which copies the message's text. Editing and deleting a message stay in the
  * Detailed view, so a delete waiting there for its confirm shows nothing
  * here. The person's own messages show no time; one the model does not have
  * yet shows its status there instead, as the transcript's sender line does,
@@ -762,8 +762,21 @@ interface UserMessageCourierInput {
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
-  const scope = useCourierChatScope();
   if (!courierSkin) return null;
+  return <CourierUserMessageLine {...props} />;
+}
+
+function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
+  const scope = useCourierChatScope();
+  const { copied, onCopy } = useUserMessageCopy(
+    props.copyText,
+    props.structuredContent,
+  );
+  // With no text to copy, More would hold nothing: the bubble draws none.
+  const more: ReadonlyArray<CourierBubbleMoreEntry> =
+    props.copyText.trim().length > 0
+      ? [{ kind: "copy-text", copied, onCopy }]
+      : [];
   return (
     <>
       {scope === null ? null : (
@@ -779,7 +792,7 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
       <CourierBubbleLine
         side="person"
         time={courierStatusMark(props.status)}
-        actions={userMessageCourierLineActions(scope, props)}
+        actions={userMessageCourierLineActions(scope, props, more)}
         actionsShown={false}
       />
     </>
@@ -794,18 +807,11 @@ function courierStatusMark(status: string | null): CourierBubbleTime | null {
 function userMessageCourierLineActions(
   scope: CourierChatScope | null,
   props: UserMessageCourierInput,
+  more: ReadonlyArray<CourierBubbleMoreEntry>,
 ): ReactNode {
   if (scope === null) return null;
-  // With no text to copy, More would hold nothing: the bubble draws none.
-  const hasText = props.copyText.trim().length > 0;
-  const moreItems = (
-    <UserMessageMoreItems
-      copyText={props.copyText}
-      structuredContent={props.structuredContent}
-    />
-  );
   if (props.sending) {
-    return hasText ? <CourierBubbleMore items={moreItems} /> : null;
+    return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
   return (
     <CourierBubbleActions
@@ -817,23 +823,9 @@ function userMessageCourierLineActions(
         text: props.copyText,
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
-      more={hasText ? { kind: "items", items: moreItems } : NO_MORE}
+      more={more}
     />
   );
-}
-
-const NO_MORE: CourierBubbleMoreContent = { kind: "none" };
-
-/** More on the person's own bubble: copy its text. */
-function UserMessageMoreItems(props: {
-  readonly copyText: string;
-  readonly structuredContent: JsonContent | null;
-}): ReactNode {
-  const { onCopy } = useUserMessageCopy(
-    props.copyText,
-    props.structuredContent,
-  );
-  return <DropdownMenuItem onSelect={onCopy}>Copy text</DropdownMenuItem>;
 }
 
 /** Until the model has the message, its status stands where the time goes. */
