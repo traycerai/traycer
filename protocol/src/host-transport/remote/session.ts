@@ -178,6 +178,8 @@ import {
   type ReassembledMessage,
 } from "@traycer/protocol/host-transport/chunking";
 import { InboundCreditTracker, PriorityScheduler } from "./scheduler";
+import type { NoiseSuite } from "@traycer/protocol/crypto/noise";
+import { assertXWingPublicKey } from "@traycer/protocol/crypto/pq";
 import { NoiseChannel } from "./noise-channel";
 import { PLAIN_MUX_CHANNEL, type MuxChannel } from "./mux-channel";
 import {
@@ -621,6 +623,8 @@ export interface RemoteSessionOptions<
   readonly attachBaseUrl: string;
   /** Host static X25519 public key for the NK handshake (registry-published). */
   readonly hostStaticPublicKey: Uint8Array;
+  /** Registry-published X-Wing key, or null for an NK handshake. */
+  readonly hostStaticPqPublicKey?: Uint8Array | null;
   /** The owning cache can distinguish a held observer from its own passive listeners. */
   readonly hasObserver?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
@@ -731,6 +735,7 @@ type SessionDial =
       readonly kind: "relay";
       readonly attachBaseUrl: string;
       readonly hostStaticPublicKey: Uint8Array;
+      readonly hostStaticPqPublicKey: Uint8Array | null;
       readonly grantProvider: AttemptGrantProvider;
       readonly auth: RemoteSessionAuth;
     }
@@ -927,6 +932,13 @@ export interface IRemoteSession<
    * routine.
    */
   terminalFatal(): FatalErrorDetails | null;
+  /**
+   * The Noise suite the current connection's handshake negotiated (1: NK,
+   * 2: hybrid); `null` while no handshake has completed on it, and always for
+   * a pool session. Reuse and readiness checks that depend on the suite read
+   * this, never the key the session was dialed with.
+   */
+  noiseSuite(): NoiseSuite | null;
   /**
    * Subscribes to positive evidence that the session just reached its ready
    * boundary (full attach through the host's own `openAck`, with the host
@@ -1190,6 +1202,19 @@ interface ActiveConnection {
    */
   streamsReset: boolean;
   resumeExchange: ResumeExchange | null;
+  /**
+   * The host's handshake reply was taken for reading. It sends exactly one
+   * and then waits for `open`, so any later frame while handshaking is not it
+   * and never reaches the handshake.
+   */
+  responderMessageTaken: boolean;
+  /**
+   * The pre-ready park wiped {@link channel}. Every way out of that park
+   * builds a new connection, so this channel's handshake and keys are dropped
+   * at once, and work still pending on them ends without a verdict: it neither
+   * writes nor fails the connection the park is holding.
+   */
+  channelRetired: boolean;
   /**
    * The two counters that gate inbound frames across an exchange. A frame is
    * stamped with `startedExchanges` on ARRIVAL, because a frame already on the
@@ -1661,6 +1686,18 @@ export class RemoteSession<
       | RemoteSessionOptions<RpcRegistry, StreamRegistry>
       | PoolSessionOptions<RpcRegistry, StreamRegistry>,
   ) {
+    // An unusable `K` means the host is not dialled: refused here, with the
+    // decoder's own check, before any grant is minted and with nothing to
+    // retry. The session keeps the copy it checked.
+    const hostStaticPqPublicKey =
+      "poolUrl" in options ||
+      options.hostStaticPqPublicKey === null ||
+      options.hostStaticPqPublicKey === undefined
+        ? null
+        : Uint8Array.from(options.hostStaticPqPublicKey);
+    if (hostStaticPqPublicKey !== null) {
+      assertXWingPublicKey(hostStaticPqPublicKey);
+    }
     this.options = options;
     this.dial =
       "poolUrl" in options
@@ -1669,6 +1706,7 @@ export class RemoteSession<
             kind: "relay",
             attachBaseUrl: options.attachBaseUrl,
             hostStaticPublicKey: options.hostStaticPublicKey,
+            hostStaticPqPublicKey,
             grantProvider: options.grantProvider,
             auth: options.auth,
           };
@@ -1774,6 +1812,13 @@ export class RemoteSession<
   /** See {@link IRemoteSession.terminalFatal}. */
   terminalFatal(): FatalErrorDetails | null {
     return this.terminalFatalDetails;
+  }
+
+  /** See {@link IRemoteSession.noiseSuite}. */
+  noiseSuite(): NoiseSuite | null {
+    return this.connection === null
+      ? null
+      : this.connection.channel.noiseSuite();
   }
 
   /**
@@ -2970,19 +3015,30 @@ export class RemoteSession<
     const grant = provision.grant;
     const grantExpiresAt = attachGrantExpiresAt(grant, grantRequestedAt);
 
-    const noise = await NoiseChannel.begin(dial.hostStaticPublicKey);
+    const noise = await NoiseChannel.begin(
+      dial.hostStaticPublicKey,
+      dial.hostStaticPqPublicKey,
+    );
     if (generation !== this.connectGeneration || this.isClosed()) {
+      noise.wipe();
       return;
     }
 
-    const relaySocket: RelaySocket = new RelaySocket({
-      attachBaseUrl: dial.attachBaseUrl,
-      grantJws: grant.grant,
-      previousLeg: this.replacedLeg,
-      resumeClaim: null,
-      webSocketFactory: this.options.webSocketFactory,
-      handlers: this.socketHandlers((): RelaySocket => relaySocket),
-    });
+    let relaySocket: RelaySocket;
+    try {
+      relaySocket = new RelaySocket({
+        attachBaseUrl: dial.attachBaseUrl,
+        grantJws: grant.grant,
+        previousLeg: this.replacedLeg,
+        resumeClaim: null,
+        webSocketFactory: this.options.webSocketFactory,
+        handlers: this.socketHandlers((): RelaySocket => relaySocket),
+      });
+    } catch (error) {
+      // No connection owns the channel yet, so no teardown will wipe it.
+      noise.wipe();
+      throw error;
+    }
     this.installConnection(
       generation,
       grant,
@@ -3301,6 +3357,8 @@ export class RemoteSession<
       detachedAt: null,
       streamsReset: false,
       resumeExchange: null,
+      responderMessageTaken: false,
+      channelRetired: false,
       startedExchanges: 0,
       admittedExchanges: 0,
       inboundTail: Promise.resolve(),
@@ -3382,6 +3440,15 @@ export class RemoteSession<
       return;
     }
     this.phase = "handshaking";
+    if (!connection.hostAttached) {
+      // A `host_detached` that came before this ack found no leg to park.
+      // There is no host to handshake with, so the leg parks now, as that
+      // detach would have parked it here, and writes no message 0.
+      if (this.parkBeforeReady(generation, connection)) {
+        this.notifyBackoffEntered();
+      }
+      return;
+    }
     this.armPhaseTimer(
       generation,
       NOISE_HANDSHAKE_TIMEOUT_MS,
@@ -3389,7 +3456,11 @@ export class RemoteSession<
     );
     void (async () => {
       const msg0 = await handshake.writeInitiatorMessage();
-      if (!this.isCurrent(generation) || this.phase !== "handshaking") {
+      if (
+        !this.isCurrent(generation) ||
+        this.phase !== "handshaking" ||
+        connection.channelRetired
+      ) {
         return;
       }
       if (!connection.socket.sendData(msg0)) {
@@ -3399,7 +3470,18 @@ export class RemoteSession<
           "host-transport-plane",
         );
       }
-    })();
+    })().catch(() => {
+      if (connection.channelRetired) {
+        return;
+      }
+      // A message 0 that could not be written ends the attempt like a failed
+      // read.
+      this.handleConnectionLost(
+        generation,
+        "handshake-send-failed",
+        "host-transport-plane",
+      );
+    });
   }
 
   private onData(
@@ -3412,21 +3494,34 @@ export class RemoteSession<
     }
     const connection = this.connection;
     // A claim's leg speaks only after its ack, which says whose frames these
-    // are. Nothing is counted before that.
-    if (connection === null || connection.relinking) {
+    // are. Nothing is counted before that. A retired channel has no host to
+    // read for.
+    if (
+      connection === null ||
+      connection.relinking ||
+      connection.channelRetired
+    ) {
       return;
     }
     if (this.phase === "handshaking") {
       this.traffic?.classifyHandshake(bytes.byteLength);
-      // Before ready, and harmless: this IS the host's own responder message,
-      // so it counts as the host speaking even though the session cannot
-      // carry traffic yet.
-      this.noteInChannelEvidence(connection);
+      const handshake = connection.channel.handshake;
+      if (handshake === null || connection.responderMessageTaken) {
+        return;
+      }
+      connection.responderMessageTaken = true;
       void (async () => {
-        await connection.channel.handshake?.readResponderMessage(bytes);
-        if (!this.isCurrent(generation) || this.phase !== "handshaking") {
+        await handshake.readResponderMessage(bytes);
+        if (
+          !this.isCurrent(generation) ||
+          this.phase !== "handshaking" ||
+          connection.channelRetired
+        ) {
           return;
         }
+        // Only a VERIFIED responder message is the host speaking: before its
+        // final tag checks, it is traffic and proves nothing.
+        this.noteInChannelEvidence(connection);
         // The host leg can drop between its responder frame arriving and this
         // read completing. Opening then would arm an open-ack timer against
         // a host that is gone, and its expiry would restart the redial loop
@@ -3435,13 +3530,17 @@ export class RemoteSession<
           return;
         }
         this.sendOpenFrame(generation, connection);
-      })().catch(() =>
+      })().catch(() => {
+        // The park wiped the handshake under this read.
+        if (connection.channelRetired) {
+          return;
+        }
         this.handleConnectionLost(
           generation,
           "handshake-read-failed",
           "host-transport-plane",
-        ),
-      );
+        );
+      });
       return;
     }
     // Established transport: decrypt → decode → reassemble → dispatch.
@@ -3463,7 +3562,7 @@ export class RemoteSession<
     connection.inboundTail = (async () => {
       try {
         const muxBytes = await connection.channel.decrypt(bytes);
-        if (!this.isCurrent(generation)) {
+        if (!this.isCurrent(generation) || connection.channelRetired) {
           return;
         }
         // Here, before anything can drop the frame: the count is of frames that
@@ -3562,6 +3661,9 @@ export class RemoteSession<
         this.clearReassemblyWatchdog(message.streamId);
         this.dispatchInbound(generation, connection, message);
       } catch {
+        if (connection.channelRetired) {
+          return;
+        }
         // In this frame's own turn, because the frames behind it resume next:
         // the drop is what stops them being counted past a frame that never
         // was. This session's channel failed, whichever leg carried the frame.
@@ -5151,9 +5253,9 @@ export class RemoteSession<
     }
     if (connection === null || !connection.hostAttached) {
       // Already parked. The relay answers every frame sent while it has no
-      // host with another `host_detached` (the Noise initiator this session
-      // sent right after `attach_ack` earns one), and a second pass here would
-      // report a second refusal for the same absence.
+      // host with another `host_detached` (a Noise initiator written before
+      // the park earns one), and a second pass here would report a second
+      // refusal for the same absence.
       return;
     }
     connection.hostAttached = false;
@@ -5205,20 +5307,11 @@ export class RemoteSession<
     //    parks here, where nothing re-arms it.
     //  - The handshake continuation, `forceReconnect` and `runClientReauth`
     //    each consult the parked state at their own site.
-    if (this.phase === "handshaking" || this.phase === "opening") {
-      this.clearPhaseTimer();
-      this.clearStandingTimer();
-      this.reportParkedRefusal(generation);
-      // The report above can retire this session (see `reportParkedRefusal`).
-      // Through `isClosed()`, not `this.phase`: the branch condition narrowed
-      // the phase and the checker cannot see the re-entrant change.
-      if (this.isClosed() || this.connection !== connection) {
-        return;
-      }
-      this.failReadyWaitersHostDetached();
-      if (this.reauthTimer === null) {
-        this.startReauthLoop();
-      }
+    if (
+      (this.phase === "handshaking" || this.phase === "opening") &&
+      !this.parkBeforeReady(generation, connection)
+    ) {
+      return;
     }
     this.markStreamsReconnecting(null);
     // A park before ready moves only when something outside changes (the
@@ -5226,6 +5319,34 @@ export class RemoteSession<
     // the streams. A ready connection's detach is not: its streams are held.
     if (this.isParkedBeforeReady()) this.notifyBackoffEntered();
     this.takeHostDownEdge();
+  }
+
+  /**
+   * Parks an attached leg that has no host before the ready boundary (see
+   * {@link onHostDetached}). False when the refusal it reports retired the
+   * session or its connection, and the caller stops.
+   */
+  private parkBeforeReady(
+    generation: number,
+    connection: ActiveConnection,
+  ): boolean {
+    // The host that would answer this handshake is gone with its Noise
+    // state, and every exit from this park builds a new connection, so the
+    // one-time secrets and keys go now rather than when the park ends.
+    connection.channelRetired = true;
+    connection.channel.wipe();
+    this.clearPhaseTimer();
+    this.clearStandingTimer();
+    this.reportParkedRefusal(generation);
+    // The report above can retire this session (see `reportParkedRefusal`).
+    if (this.isClosed() || this.connection !== connection) {
+      return false;
+    }
+    this.failReadyWaitersHostDetached();
+    if (this.reauthTimer === null) {
+      this.startReauthLoop();
+    }
+    return true;
   }
 
   /**
@@ -5628,7 +5749,14 @@ export class RemoteSession<
       // This socket's own `attach_ack` has not landed yet, so there is no
       // Noise session to be stale - and the relay sends `attach_ack` for a
       // client leg synchronously before any `host_attached` reaches it, so
-      // this branch is a guard rather than a case.
+      // this branch is a guard rather than a case. Should the order vary, the
+      // ack acts on the latest presence before it: an attach after an early
+      // detach marks the host present again, so the ack starts the handshake
+      // rather than parking on an absence the relay has already ended.
+      if (this.phase === "connecting" && !connection.hostAttached) {
+        connection.hostAttached = true;
+        connection.scheduler.resume();
+      }
       return;
     }
     // Resume needs a host that said it holds sessions, a detach young enough
@@ -6095,34 +6223,36 @@ export class RemoteSession<
     const nextGeneration = ++this.connectGeneration;
     this.pendingForceGeneration = null;
     this.phase = "connecting";
-    const attempt = NoiseChannel.begin(dial.hostStaticPublicKey).then(
-      (noise) => {
-        if (this.adoptingLeg !== adopted) {
-          return;
-        }
-        this.adoptingLeg = null;
-        const installed = this.installConnection(
-          nextGeneration,
-          attachGrant,
-          attachGrantExpiresAt,
-          socket,
-          noise,
-        );
-        // The leg may have ENDED while its channel was being built, and that
-        // close is still only queued below. It moves onto the connection the
-        // leg is now part of, BEFORE the replay: the first queued event can be
-        // one that tears this connection down (a `peer_gone`, a
-        // `host_attached`), and the teardown would otherwise find no end and
-        // report a close of its own - on a socket already past taking one -
-        // while the queued close behind it replays into a connection that has
-        // gone and is dropped.
-        installed.legEnd = adopted.legEnd;
-        this.onAttachAck(nextGeneration, sid, resumeKey);
-        for (const event of adopted.events) {
-          event();
-        }
-      },
-    );
+    const attempt = NoiseChannel.begin(
+      dial.hostStaticPublicKey,
+      dial.hostStaticPqPublicKey,
+    ).then((noise) => {
+      if (this.adoptingLeg !== adopted) {
+        noise.wipe();
+        return;
+      }
+      this.adoptingLeg = null;
+      const installed = this.installConnection(
+        nextGeneration,
+        attachGrant,
+        attachGrantExpiresAt,
+        socket,
+        noise,
+      );
+      // The leg may have ENDED while its channel was being built, and that
+      // close is still only queued below. It moves onto the connection the
+      // leg is now part of, BEFORE the replay: the first queued event can be
+      // one that tears this connection down (a `peer_gone`, a
+      // `host_attached`), and the teardown would otherwise find no end and
+      // report a close of its own - on a socket already past taking one -
+      // while the queued close behind it replays into a connection that has
+      // gone and is dropped.
+      installed.legEnd = adopted.legEnd;
+      this.onAttachAck(nextGeneration, sid, resumeKey);
+      for (const event of adopted.events) {
+        event();
+      }
+    });
     void attempt.catch((cause: unknown) => {
       if (this.adoptingLeg === adopted) {
         this.onConnectPathThrew(nextGeneration, cause);
@@ -7484,9 +7614,11 @@ export class RemoteSession<
     // A frame whose leg went, or whose resume round was cancelled, while it
     // sealed is in the ledger, sealed or not: the next exchange resends it, so
     // neither ending here speaks for the leg or the round that replaced it.
-    // The skipped seal's Noise counter is never reused.
+    // The skipped seal's Noise counter is never reused. A frame sealed under a
+    // retired channel is never written: the park's rebuild opens afresh.
     const current = (): boolean =>
       this.isLegCurrent(connection, leg) &&
+      !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
     let sealed: Uint8Array;
     try {

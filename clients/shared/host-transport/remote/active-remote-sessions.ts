@@ -584,6 +584,7 @@ export function acquireRemoteSession<
     start: () => session.start(),
     isClosed: () => session.isClosed(),
     isReady: () => session.isReady(),
+    noiseSuite: () => session.noiseSuite(),
     // Guarded like `wake` and `forceReconnect` below, and deliberately NOT
     // like `isReady` above, even though all three only READ. What separates
     // them is what the answer is FOR: `isReady` reports a fact about a

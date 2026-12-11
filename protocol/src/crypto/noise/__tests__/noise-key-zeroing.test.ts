@@ -135,7 +135,10 @@ it("wipes both handed-off ciphers when session construction fails", async () => 
 });
 
 it("wipes the ephemeral key when a channel is abandoned before split", async () => {
-  const channel = await NoiseChannel.begin(generateStaticKeyPair().publicKey);
+  const channel = await NoiseChannel.begin(
+    generateStaticKeyPair().publicKey,
+    null,
+  );
   const handshake = channel["noiseHandshake"];
   const ephemeral = handshake["e"].privateKey;
   await channel.writeInitiatorMessage();
