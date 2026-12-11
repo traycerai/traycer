@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -13,6 +14,8 @@ import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/brow
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
+import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
   useTaskPanelStore,
@@ -31,7 +34,7 @@ import {
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
   mountFixturePage,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -50,6 +53,11 @@ import "@/index.css";
 interface TaskPanelProbe {
   readonly ready: true;
   readonly showView: (view: TaskPanelView) => void;
+  readonly getSearchRequestCount: () => number;
+  readonly getSearchHostReadiness: () => {
+    readonly hostReachable: boolean;
+    readonly methodUnsupported: boolean;
+  };
 }
 
 declare global {
@@ -59,7 +67,7 @@ declare global {
 }
 
 const EPIC_ID = "task-panel-tabs-epic";
-const HOST_ID = "task-panel-tabs-host";
+const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
 
@@ -71,8 +79,44 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "chat.search": { major: 1, minor: 0 },
 });
+let searchRequestCount = 0;
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "chat.search": (params) => {
+    searchRequestCount += 1;
+    return {
+      chatMatches: [],
+      chatNextCursor: null,
+      messageMatches: params.query.includes("needle")
+        ? [
+            {
+              epicId: EPIC_ID,
+              ownerUserId: OWNER_ID,
+              chatId: "task-panel-tabs-bot",
+              title: "Release helper",
+              lifecycleState: "active",
+              updatedAt: NOW - 60_000,
+              matchCount: 1,
+              best: {
+                messageId: "task-panel-tabs-message",
+                tier: "assistant",
+                createdAt: NOW - 30_000,
+                interAgent: false,
+                truncated: false,
+                snippet: {
+                  text: "needle appears in this release note",
+                  highlights: [{ start: 0, end: 6 }],
+                },
+              },
+              messages: [],
+            },
+          ]
+        : [],
+      messageNextCursor: null,
+      indexState: "complete",
+    };
+  },
   "terminal.list": () => ({
     sessions: [
       {
@@ -139,12 +183,15 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: null,
+    meta: makeMeta(),
+    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 
 function artifact(id: string, title: string, age: number): ArtifactProjection {
@@ -180,7 +227,11 @@ SESSION.store.setState({
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
   },
   chats: {
-    allIds: ["task-panel-tabs-bot"],
+    allIds: [
+      "task-panel-tabs-bot",
+      "task-panel-tabs-thread",
+      "task-panel-tabs-agent",
+    ],
     byId: {
       "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
         title: "Release helper",
@@ -189,6 +240,24 @@ SESSION.store.setState({
         chatKind: "bot",
         createdAt: NOW - 120_000,
         updatedAt: NOW - 60_000,
+      }),
+      "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
+        title: "Review thread",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "thread",
+        threadOf: "task-panel-tabs-bot",
+        createdAt: NOW - 50_000,
+        updatedAt: NOW - 40_000,
+      }),
+      "task-panel-tabs-agent": chatProjection("task-panel-tabs-agent", {
+        title: "Release reviewer",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        parentId: "task-panel-tabs-thread",
+        chatKind: "agent",
+        createdAt: NOW - 30_000,
+        updatedAt: NOW - 20_000,
       }),
     },
   },
@@ -212,17 +281,21 @@ const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 
 export function Panel(): ReactNode {
+  const sessionHostClient = useEpicSessionHostClient();
+  const searchHost = useChatSearchHost(HOST_ID, sessionHostClient);
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
       showView: (view) => {
         useTaskPanelStore.getState().showView(VIEW_TAB_ID, view);
       },
+      getSearchRequestCount: () => searchRequestCount,
+      getSearchHostReadiness: () => searchHost,
     };
     return () => {
       window.__taskPanelProbe = undefined;
     };
-  }, []);
+  }, [searchHost]);
   const panel = (
     <ColumnEdgeContext.Provider value={DRAWER ? null : "left"}>
       <SidebarProvider defaultOpen className="h-full min-h-0 w-full flex-col">
