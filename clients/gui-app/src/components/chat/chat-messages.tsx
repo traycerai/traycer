@@ -4721,6 +4721,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         onSettledInvalid: () => {
           const finishExhausted = (): void => {
             if (currentIndex() === undefined) {
+              if (pendingHydrationRestoreAnchorIdRef.current === null) {
+                acceptExhaustedPersistedRestoreFallback(
+                  restorePersistencePendingRef,
+                  pendingMeasuredFreeRestoreRef,
+                );
+              }
               releaseSettle();
               finishImperativeScrollOperation(imperativeScrollGeneration);
               followLatchRef.current?.cancelOwnedFreeNavigation();
