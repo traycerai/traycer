@@ -229,15 +229,16 @@ export function TaskList(props: {
   // list is open, so the toggle there only opens it.
   const inDrawer = useTaskListInDrawer();
   const panelShown = !inDrawer && !panelCollapsed;
-  // A task's panel opens on its bots, whichever view it showed last.
+  // The phone's drawer opens on the task's bots, whichever view it showed
+  // last; the desktop column comes back on the panel it had open.
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
-    if (!panelShown && activeEpicId !== null) {
+    if (inDrawer && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeEpicId, activeTabId, panelShown]);
+  }, [activeEpicId, activeTabId, inDrawer]);
   const handlers = useSideStripHandlers(controller);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,

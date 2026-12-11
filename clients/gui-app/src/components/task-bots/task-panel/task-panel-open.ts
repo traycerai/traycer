@@ -20,6 +20,7 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
+  leftPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
   type TaskThreadFilter,
@@ -91,7 +92,8 @@ export function openBotWithDraft(
 
 /**
  * Shows `view` in the task's panel, opening the panel, with Threads set to
- * `threadFilter` when it is not null.
+ * `threadFilter` when it is not null. The desktop column opens the rail panel
+ * that shows it (`leftPanelForTaskPanelView`); the phone's drawer the view.
  */
 export function showTaskPanel(
   taskId: string,
@@ -106,12 +108,16 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  useTaskPanelStore.getState().showView(tabId, view);
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   // A phone draws no column: the panel is a drawer over the task.
   if (isMobileViewport()) {
+    useTaskPanelStore.getState().showView(tabId, view);
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    return;
   }
+  useLeftPanelStore
+    .getState()
+    .setActivePanelIdAndExpand(tabId, leftPanelForTaskPanelView(view));
 }
 
 /** Opens an artifact beside the chat, in the task's side pane. */
