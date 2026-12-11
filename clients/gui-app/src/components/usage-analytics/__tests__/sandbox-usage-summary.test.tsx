@@ -67,7 +67,6 @@ describe("SandboxUsageSummary", () => {
       hostBuckets: [hostBucket("host-a", 2.5)],
     });
     const cases = [
-      { summary: summary({ coverage: "partial", sandboxes: [row] }), model },
       {
         summary: summary({ sandboxes: [{ ...row, settledAmountMc: null }] }),
         model,
@@ -188,7 +187,7 @@ describe("SandboxUsageSummary", () => {
     expect(screen.queryByText("$0.00")).toBeNull();
   });
 
-  it("labels known charges as partial and leaves unknown charges unavailable", () => {
+  it("shows the partial sandbox total and catching-up message", () => {
     data.sandboxes = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
       sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
@@ -210,17 +209,19 @@ describe("SandboxUsageSummary", () => {
         onSelect={null}
       />,
     );
-    expect(screen.getByText("Total unavailable")).toBeDefined();
+    expect(screen.getByText("$3.75*")).toBeDefined();
+    expect(
+      screen.getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
     expect(screen.getByText("Models · $2.50*")).toBeDefined();
     expect(
       screen.getByText("* model usage if billed at full API rate"),
     ).toBeDefined();
-    const heading = screen.getByRole("heading", { name: /Sandboxes/i });
-    expect(heading.textContent).toMatch(/partial/i);
-    expect(heading.textContent).toContain("$1.25");
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $1.25" }),
+    ).toBeDefined();
     const known = screen.getByRole("row", { name: /Alpha/ });
-    expect(known.textContent).toContain("$1.25");
-    expect(known.textContent).toMatch(/partial/i);
+    expect(within(known).getByText("$1.25")).toBeDefined();
     const unknown = screen.getByRole("row", { name: /Beta/ });
     const cells = within(unknown).getAllByRole("cell");
     expect(cells[3].textContent).toBe("Unavailable");
