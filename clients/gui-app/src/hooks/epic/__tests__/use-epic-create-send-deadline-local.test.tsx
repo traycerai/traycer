@@ -13,7 +13,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   createRetryingMessenger,
@@ -148,7 +151,7 @@ function isCoordinatorRequest(
 function mountLocal(
   sleep: (ms: number) => Promise<void>,
   beforeMutationStart: (() => Promise<void>) | undefined,
-  decorateClient:
+  decorateRequester:
     | ((client: HostClient<HostRpcRegistry>) => HostClient<HostRpcRegistry>)
     | undefined,
 ) {
@@ -158,7 +161,7 @@ function mountLocal(
       sleep,
     }),
     beforeMutationStart,
-    decorateClient,
+    decorateRequester,
   );
   closeCreate = mounted.close;
   return mounted;
@@ -208,7 +211,7 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     );
     await desktop.stamp("epic-held-before-mutationFn");
     const deadline = desktop.captureDeadline("epic-held-before-mutationFn");
-    if (deadline === null || deadline.signal === undefined)
+    if (deadline === null)
       throw new Error("expected the stamped deadline signal");
 
     const create = app.create("epic-held-before-mutationFn", deadline, null);
@@ -222,6 +225,39 @@ describe("a landing Send's create at its deadline, on the local transport", () =
 
     expect(writtenCreates()).toEqual([]);
     expect(FakeNativeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("keeps an expired Send past its deadline after its timer fires and the clock rolls back", async () => {
+    const epicId = "epic-timer-expired-clock-rollback";
+    await desktop.stamp(epicId);
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the stamped Send");
+    const deadlineAt = desktop.deadlineAt(epicId);
+    if (deadlineAt === null) throw new Error("expected the Send deadline");
+
+    await desktop.passDeadline(epicId);
+    expect(deadline.signal.aborted).toBe(true);
+    vi.setSystemTime(deadlineAt - 1);
+
+    expect(deadline.pastDeadline()).toBe(true);
+  });
+
+  it("keeps an observed wall-clock expiry after the clock rolls back before its timer fires", async () => {
+    const epicId = "epic-wall-expired-clock-rollback";
+    await desktop.stamp(epicId);
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the stamped Send");
+    const deadlineAt = desktop.deadlineAt(epicId);
+    if (deadlineAt === null) throw new Error("expected the Send deadline");
+    expect(deadline.signal.aborted).toBe(false);
+
+    vi.setSystemTime(deadlineAt);
+    expect(deadline.pastDeadline()).toBe(true);
+    expect(deadline.signal.aborted).toBe(false);
+
+    vi.setSystemTime(deadlineAt - 1);
+    expect(deadline.pastDeadline()).toBe(true);
+    expect(deadline.signal.aborted).toBe(false);
   });
 
   it("uses the team-owner request on the real transport and keeps its deadline guard", async () => {
@@ -260,6 +296,7 @@ describe("a landing Send's create at its deadline, on the local transport", () =
       signal: undefined,
       pastDeadline: () => pastDeadline,
     };
+    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, ["host.status"]);
     const management = buildOverviewManagement({});
     const app = mountLocal(
       DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
@@ -271,6 +308,15 @@ describe("a landing Send's create at its deadline, on the local transport", () =
           management,
         }),
     );
+    await expect(
+      app.client.request("host.update.check", { includePreReleases: false }),
+    ).rejects.toThrow("maintenanceUpdateCheck not implemented in mock");
+    expect(management.maintenanceUpdateCheck).toHaveBeenCalledWith({
+      includePreReleases: false,
+      expectedHostId: mockLocalHostEntry.hostId,
+    });
+    expect(FakeNativeWebSocket.instances).toHaveLength(0);
+
     const create = app.create("epic-late-rejection", deadline, null);
     const socket = await socketAt(0);
     await connect(socket);
@@ -354,7 +400,7 @@ describe("a landing Send's create at its deadline, on the local transport", () =
       return request.call(this, submission);
     });
     const deadline = desktop.captureDeadline("epic-queued");
-    if (deadline === null || deadline.signal === undefined)
+    if (deadline === null)
       throw new Error("expected the queued create's deadline signal");
     expect(deadline.signal.aborted).toBe(false);
     const queuedCreate = app.create("epic-queued", deadline, null);
@@ -362,6 +408,10 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     expect(writtenCreates()).toEqual(["epic-queued"]);
 
     await desktop.passDeadline("epic-queued");
+    expect(deadline.pastDeadline()).toBe(true);
+    const deadlineAt = desktop.deadlineAt("epic-queued");
+    if (deadlineAt === null) throw new Error("expected the queued Send deadline");
+    vi.setSystemTime(deadlineAt - 1);
     expect(deadline.pastDeadline()).toBe(true);
     const nextCreate = app.create(
       "epic-next",
@@ -454,30 +504,36 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     await nextCreate;
   });
 
-  it("writes nothing on a one-shot socket whose deadline passed before the host admitted it", async () => {
-    const app = mountLocal(
-      DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
-      undefined,
-      undefined,
-    );
-    await desktop.stamp("epic-unadmitted");
-    const unadmittedCreate = app.create(
-      "epic-unadmitted",
-      desktop.captureDeadline("epic-unadmitted"),
-      null,
-    );
-    const socket = await socketAt(0);
-    await connect(socket);
+  it.each([
+    ["personal", null],
+    ["team", { kind: "team", teamId: "team-17" }],
+  ] as const)(
+    "writes nothing for a %s create on a one-shot socket whose deadline passed before the host admitted it",
+    async (_ownerKind, owner) => {
+      const app = mountLocal(
+        DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
+        undefined,
+        undefined,
+      );
+      await desktop.stamp("epic-unadmitted");
+      const unadmittedCreate = app.create(
+        "epic-unadmitted",
+        desktop.captureDeadline("epic-unadmitted"),
+        owner,
+      );
+      const socket = await socketAt(0);
+      await connect(socket);
 
-    await desktop.passDeadline("epic-unadmitted");
-    acknowledge(socket, ONE_SHOT);
-    await vi.waitFor(() => {
-      expect(socket.closed !== null || writtenCreates().length > 0).toBe(true);
-    });
+      await desktop.passDeadline("epic-unadmitted");
+      acknowledge(socket, ONE_SHOT);
+      await vi.waitFor(() => {
+        expect(socket.closed !== null || writtenCreates().length > 0).toBe(true);
+      });
 
-    expect(writtenCreates()).toEqual([]);
-    await unadmittedCreate;
-  });
+      expect(writtenCreates()).toEqual([]);
+      await unadmittedCreate;
+    },
+  );
 
   it("writes nothing on a persistent session whose deadline passed before the write", async () => {
     const app = mountLocal(

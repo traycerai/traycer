@@ -17,7 +17,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateEpicResponseV12,
+  GetTaskContextsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type {
   LandingSendSettlement,
@@ -573,6 +576,64 @@ describe("home Send across an account change", () => {
 
     expect(host.sent()).toEqual([]);
     expect(draftsHoldingTheSend()).toBe(1);
+  });
+
+  it("does not poll or retry when missing attachment bytes arrives after the Home Send press ends", async () => {
+    const createStarted = Promise.withResolvers<void>();
+    const createReply = Promise.withResolvers<CreateEpicResponseV12>();
+    const completion = observeSubmissionCompletion();
+    const read = holdImageRead(1, IMAGE_BYTES);
+    await installLandingSendsMain();
+    const host = createAccountHost({
+      "drafts.putBlob": () => ({ ok: true }),
+      "epic.create": () => {
+        createStarted.resolve();
+        return createReply.promise;
+      },
+    });
+    host.signIn("user-a");
+    const { send } = mountLanding(host);
+    send(imageEditor(true));
+    await read.started;
+    const draftId = "owner-read-send";
+
+    await act(async () => {
+      read.release();
+      await createStarted.promise;
+    });
+    expect(host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-a" },
+      { method: "epic.create", account: "user-a" },
+    ]);
+    const stamp = await waitForMainLandingStamp(draftId);
+
+    await act(async () => {
+      if (signIn === null) throw new Error("sign-in binding is missing");
+      await signIn.switchTo("user-b");
+      host.signIn("user-b");
+      createReply.resolve({
+        roomInfo: null,
+        task: null,
+        refusal: {
+          kind: "missing-attachment-bytes",
+          message: "Traycer couldn't find the bytes for one of these images.",
+          remedy: "Re-upload the image and try again.",
+        },
+      });
+    });
+    await completion;
+    await waitFor(() =>
+      expect(desktopSends?.stamps()[draftId]).toBeUndefined(),
+    );
+
+    expect(host.sent()).toEqual([
+      { method: "drafts.putBlob", account: "user-a" },
+      { method: "epic.create", account: "user-a" },
+    ]);
+    expect(pollMocks.pollEpicExistence).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    expect(draftContainingPrompt()?.id).toBe(draftId);
+    expect(stamp.accountId).toBe("user-a");
   });
 
   it("does not start a B-side poll when the ambiguous A create answers after the switch", async () => {
