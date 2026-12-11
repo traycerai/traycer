@@ -1,4 +1,3 @@
-import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type {
   HostRpcError,
@@ -39,7 +38,6 @@ export function useProvidersDeleteEnvOverride(): UseMutationResult<
           client.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ request, client: savedOn }) =>
         providerStateAnswer(
           savedOn,
