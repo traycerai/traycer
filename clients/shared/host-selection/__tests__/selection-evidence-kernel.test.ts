@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import {
   type ActivateResult,
   type HostLeaseSnapshot,
@@ -300,6 +308,23 @@ describe("SelectionEvidenceKernel - host absence ended", () => {
   });
 });
 
+async function startedKernel(): Promise<{
+  readonly client: FakeAuthorityClient;
+  readonly kernel: SelectionEvidenceKernel;
+  readonly clock: { now: number };
+}> {
+  const client = new FakeAuthorityClient();
+  client.attachImpl = () => Promise.resolve(okAttach(0));
+  const clock = { now: 0 };
+  const kernel = new SelectionEvidenceKernel({
+    client,
+    now: () => clock.now,
+    log: silentAuthorityLog,
+  });
+  await kernel.start();
+  return { client, kernel, clock };
+}
+
 describe("SelectionEvidenceKernel - the window's sleep is not host evidence", () => {
   // The kernel's settle timer is a global setTimeout, so these tests use
   // vitest's fake timers; `clock` is only what `now()` reads. A test moves
@@ -310,23 +335,6 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
   afterEach(() => {
     vi.useRealTimers();
   });
-
-  async function startedKernel(): Promise<{
-    readonly client: FakeAuthorityClient;
-    readonly kernel: SelectionEvidenceKernel;
-    readonly clock: { now: number };
-  }> {
-    const client = new FakeAuthorityClient();
-    client.attachImpl = () => Promise.resolve(okAttach(0));
-    const clock = { now: 0 };
-    const kernel = new SelectionEvidenceKernel({
-      client,
-      now: () => clock.now,
-      log: silentAuthorityLog,
-    });
-    await kernel.start();
-    return { client, kernel, clock };
-  }
 
   function dial(
     attemptId: string,
@@ -627,6 +635,197 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
         at: 200,
       },
     ]);
+  });
+});
+
+describe("SelectionEvidenceKernel - a sleep nothing reported is read off the clocks", () => {
+  // A sleeping machine stops `performance.now` while `Date.now` goes on. Only
+  // the settle timer is faked: `advance` moves both clocks and the timer
+  // together, `wallClockJumps` moves the wall clock alone.
+  let wall = 0;
+  let monotonic = 0;
+  let wallSpy: MockInstance<() => number>;
+  let monotonicSpy: MockInstance<() => number>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    wall = 1_700_000_000_000;
+    monotonic = 5_000;
+    wallSpy = vi.spyOn(Date, "now").mockImplementation(() => wall);
+    monotonicSpy = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => monotonic);
+  });
+  afterEach(() => {
+    wallSpy.mockRestore();
+    monotonicSpy.mockRestore();
+    vi.useRealTimers();
+  });
+
+  function advance(ms: number): void {
+    wall += ms;
+    monotonic += ms;
+    vi.advanceTimersByTime(ms);
+  }
+
+  function wallClockJumps(ms: number): void {
+    wall += ms;
+  }
+
+  function reports(
+    client: FakeAuthorityClient,
+    transition: "established" | "lost",
+    hostId: string,
+  ): string[] {
+    return client.reportEvidenceCalls.flatMap((report) =>
+      report.kind === "session" &&
+      report.hostId === hostId &&
+      report.transition === transition
+        ? [report.sessionId]
+        : [],
+    );
+  }
+
+  it("holds the loss of a session when the clocks show a sleep, until the host reopens", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    client.reportEvidenceCalls.length = 0;
+
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "s1", "remote-relay");
+    expect(client.reportEvidenceCalls).toEqual([]);
+
+    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
+    expect(client.reportEvidenceCalls.map((report) => report.kind)).toEqual([
+      "session",
+      "session",
+    ]);
+    expect(reports(client, "established", "H")).toEqual(["s2"]);
+    expect(reports(client, "lost", "H")).toEqual(["s1"]);
+    expect(client.reportEvidenceCalls[0]).toMatchObject({
+      transition: "established",
+    });
+  });
+
+  it("releases the held loss 20 s after the inferred wake when the host does not reopen", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "s1", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    advance(19_999);
+    expect(client.reportEvidenceCalls).toEqual([]);
+    advance(1);
+    expect(reports(client, "lost", "H")).toEqual(["s1"]);
+  });
+
+  it("a clock jump of 2 s is no sleep", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    client.reportEvidenceCalls.length = 0;
+
+    wallClockJumps(2_000);
+    kernel.sessionLost("H", "s1", "remote-relay");
+
+    expect(reports(client, "lost", "H")).toEqual(["s1"]);
+  });
+
+  it("a reported suspend and an inferred jump that overlap give one settle and one wake", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    // A second settle would hold G, whose session opened after the wake.
+    kernel.sessionEstablished("G", "g1", "remote-relay", undefined);
+    kernel.sessionLost("G", "g1", "remote-relay");
+    expect(reports(client, "lost", "G")).toEqual(["g1"]);
+
+    advance(20_000);
+    expect(reports(client, "lost", "H")).toEqual(["h1"]);
+  });
+
+  it("the late report of an inferred sleep starts no second settle", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+    expect(reports(client, "lost", "H")).toEqual([]);
+    kernel.sessionEstablished("G", "g1", "remote-relay", undefined);
+
+    // The platform reports the same sleep, with no jump between its two.
+    advance(5_000);
+    kernel.noteSuspended();
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.sessionLost("G", "g1", "remote-relay");
+    expect(reports(client, "lost", "G")).toEqual(["g1"]);
+  });
+
+  it("a real sleep after a deferred suspend is still settled", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+    expect(reports(client, "lost", "H")).toEqual([]);
+    kernel.sessionEstablished("K", "k1", "remote-relay", undefined);
+
+    advance(5_000);
+    kernel.noteSuspended();
+    wallClockJumps(300_000);
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.sessionLost("K", "k1", "remote-relay");
+    expect(reports(client, "lost", "K")).toEqual([]);
+    advance(20_000);
+    expect(reports(client, "lost", "K")).toEqual(["k1"]);
+  });
+
+  it("the late report of an inferred sleep keeps the first settle's end", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+
+    advance(5_000);
+    kernel.noteSuspended();
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    advance(14_999);
+    expect(reports(client, "lost", "H")).toEqual([]);
+    advance(1);
+    expect(reports(client, "lost", "H")).toEqual(["h1"]);
+  });
+
+  it("holds what a tab hidden within an inferred wake's settle sees, and settles at its visible edge", async () => {
+    const { client, kernel } = await startedKernel();
+    kernel.sessionEstablished("H", "h1", "remote-relay", undefined);
+    wallClockJumps(300_000);
+    kernel.sessionLost("H", "h1", "remote-relay");
+    kernel.sessionEstablished("K", "k1", "remote-relay", undefined);
+    client.reportEvidenceCalls.length = 0;
+
+    // A new backgrounding, inside the settle: the tab stays hidden 10 min.
+    advance(5_000);
+    kernel.noteSuspended();
+    advance(600_000);
+    kernel.sessionLost("K", "k1", "remote-relay");
+    expect(reports(client, "lost", "H")).toEqual([]);
+    expect(reports(client, "lost", "K")).toEqual([]);
+
+    kernel.noteResumed();
+    advance(19_999);
+    expect(reports(client, "lost", "K")).toEqual([]);
+    advance(1);
+    expect(reports(client, "lost", "H")).toEqual(["h1"]);
+    expect(reports(client, "lost", "K")).toEqual(["k1"]);
   });
 });
 

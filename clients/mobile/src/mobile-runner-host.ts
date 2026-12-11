@@ -182,6 +182,7 @@ import type {
   HostFleetRoute,
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { SleepGapReader } from "@traycer-clients/shared/host-selection/sleep-gap";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
   retiredMobilePreferredHostKeyPrefix,
@@ -2647,7 +2648,9 @@ class MobilePushPermissionHost implements IPushPermissionHost {
  *    `null` - a hidden document proves invisibility, not real backgrounding,
  *    so no number is fabricated. The Web App plugin's `pause`/`resume` are
  *    emitted FROM this same DOM event and are not registered - a duplicate
- *    source with a native label.
+ *    source with a native label. A machine sleep with no visibility change
+ *    (a laptop lid closed on a visible tab) is read off the clocks at the
+ *    next `online` or `focus`, and runs the pair dated to the measured gap.
  *
  * If installing the selected native pair FAILS (no plugin bridge), the
  * tracker disposes whatever half registered and switches exclusively to the
@@ -2695,7 +2698,10 @@ class MobileSystemResume {
   private readonly backgroundHandlers = new Set<() => void>();
   private listening = false;
   private background = false;
-  /** Stamped only by the numeric modes; `null` dwell everywhere else. */
+  /**
+   * Stamped by the numeric modes, and by a sleep the DOM pair reads off the
+   * clocks; `null` dwell everywhere else.
+   */
   private enteredAt: number | null = null;
   /**
    * Ownership token for the native pair. Every native callback checks it
@@ -2708,15 +2714,35 @@ class MobileSystemResume {
    * or making the null-dwell fallback report a number.
    */
   private nativeOwnerToken = 0;
+  /** This pair's own reading of the clocks (`sleep-gap.ts`). */
+  private readonly sleepGap = new SleepGapReader();
 
   constructor(private readonly mode: ResumeEvidenceMode) {}
 
   private readonly onVisibilityChange = (): void => {
     if (document.visibilityState === "hidden") {
-      this.noteBackground(false);
+      this.noteBackground(null);
     } else {
       this.noteForeground();
     }
+  };
+
+  /**
+   * The DOM pair hears no sleep when no visibility change comes with it: a
+   * browser tab whose laptop lid closed. Its clocks show it (`sleep-gap.ts`),
+   * so at the first `online` or `focus` after one, the resume runs anyway,
+   * dated to the gap. Only on these events: no timer polls the clocks.
+   *
+   * The background edge does not run: the suspend it stands for is over, and
+   * the edge is what ends a live voice call, which a clock read must not.
+   */
+  private readonly onWakeEvidence = (): void => {
+    if (this.background) return;
+    const gapMs = this.sleepGap.take();
+    if (gapMs === null) return;
+    this.background = true;
+    this.enteredAt = Date.now() - gapMs;
+    this.noteForeground();
   };
 
   /** Whether the selected source currently reports the app backgrounded. */
@@ -2749,13 +2775,14 @@ class MobileSystemResume {
     };
   }
 
-  private noteBackground(stampDwell: boolean): void {
+  /** `enteredAt` stamps the dwell; null where nothing measures it. */
+  private noteBackground(enteredAt: number | null): void {
     if (this.background) {
       // Level-triggered: a duplicate background report says nothing new.
       return;
     }
     this.background = true;
-    this.enteredAt = stampDwell ? Date.now() : null;
+    this.enteredAt = enteredAt;
     for (const handler of Array.from(this.backgroundHandlers)) {
       try {
         handler();
@@ -2839,9 +2866,12 @@ class MobileSystemResume {
    */
   private installDomPair(): void {
     if (document.visibilityState === "hidden") {
-      this.noteBackground(false);
+      this.noteBackground(null);
     }
     document.addEventListener("visibilitychange", this.onVisibilityChange);
+    this.sleepGap.take();
+    window.addEventListener("online", this.onWakeEvidence);
+    window.addEventListener("focus", this.onWakeEvidence);
   }
 
   /**
@@ -2866,7 +2896,7 @@ class MobileSystemResume {
             App.addListener(
               "pause",
               owned(() => {
-                this.noteBackground(true);
+                this.noteBackground(Date.now());
               }),
             ),
             App.addListener(
@@ -2884,7 +2914,7 @@ class MobileSystemResume {
               if (state.isActive) {
                 this.noteForeground();
               } else {
-                this.noteBackground(true);
+                this.noteBackground(Date.now());
               }
             }),
           ];

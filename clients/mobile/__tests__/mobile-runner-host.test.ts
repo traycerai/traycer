@@ -6,6 +6,7 @@ import {
   it,
   vi,
   type Mock,
+  type MockInstance,
 } from "vitest";
 import type { HttpOptions, PluginListenerHandle } from "@capacitor/core";
 import type {
@@ -35,6 +36,7 @@ import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import { scopedPersistKey } from "@/lib/persist/keys";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
+import { SleepGapReader } from "@traycer-clients/shared/host-selection/sleep-gap";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -721,6 +723,34 @@ const DEVICE_AUTHORIZE_RESPONSE = {
 };
 
 describe("MobileRunnerHost", () => {
+  // The system-resume tracker lives as long as its window and never removes
+  // its listeners, and every reader shares one clock baseline: a listener left
+  // by an earlier test would take a later test's sleep. So each test removes
+  // the window listeners it installed.
+  const installedWindowListeners: Array<
+    [string, EventListenerOrEventListenerObject]
+  > = [];
+  let addWindowListenerSpy: MockInstance<typeof window.addEventListener>;
+
+  beforeEach(() => {
+    const addListener = window.addEventListener.bind(window);
+    addWindowListenerSpy = vi
+      .spyOn(window, "addEventListener")
+      .mockImplementation((type, listener, options) => {
+        if (type === "focus" || type === "online") {
+          installedWindowListeners.push([type, listener]);
+        }
+        addListener(type, listener, options);
+      });
+  });
+
+  afterEach(() => {
+    for (const [type, listener] of installedWindowListeners.splice(0)) {
+      window.removeEventListener(type, listener);
+    }
+    addWindowListenerSpy.mockRestore();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     capacitorEventMocks.platform = "ios";
@@ -2294,6 +2324,119 @@ describe("MobileRunnerHost", () => {
 
       expect(dwells).toEqual([null]);
       subscription.dispose();
+    });
+
+    describe("Web: a sleep no visibility event announced", () => {
+      // A sleeping machine stops `performance.now` while `Date.now` goes on:
+      // `wall` is moved by a test to model the sleep.
+      let wall = 0;
+      let wallSpy: MockInstance<() => number>;
+      let monotonicSpy: MockInstance<() => number>;
+
+      beforeEach(() => {
+        wall = 1_700_000_000_000;
+        wallSpy = vi.spyOn(Date, "now").mockImplementation(() => wall);
+        monotonicSpy = vi.spyOn(performance, "now").mockReturnValue(5_000);
+        capacitorEventMocks.platform = "web";
+      });
+
+      afterEach(() => {
+        wallSpy.mockRestore();
+        monotonicSpy.mockRestore();
+      });
+
+      function watch(host: MobileRunnerHost): {
+        readonly log: Array<string | number | null>;
+        readonly dispose: () => void;
+      } {
+        const log: Array<string | number | null> = [];
+        const suspended = host.onSystemSuspended((cause) => {
+          log.push(cause);
+        });
+        const resumed = host.onSystemResumed((event) => {
+          log.push(event.backgroundedForMs);
+        });
+        return {
+          log,
+          dispose: () => {
+            suspended.dispose();
+            resumed.dispose();
+          },
+        };
+      }
+
+      it.each(["focus", "online"] as const)(
+        "a %s after a sleep runs the resume dated to the gap, and no background edge to end a call",
+        (eventName) => {
+          const host = runner(null);
+          const { log, dispose } = watch(host);
+
+          wall += 300_000;
+          expect(log).toEqual([]);
+          window.dispatchEvent(new Event(eventName));
+
+          expect(log).toEqual([300_000]);
+          // The sleep was taken: the next event finds nothing.
+          window.dispatchEvent(new Event(eventName));
+          expect(log).toEqual([300_000]);
+          dispose();
+        },
+      );
+
+      it("resumes once for a sleep another reader of the clocks found first", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+        const otherReader = new SleepGapReader();
+        otherReader.take();
+
+        wall += 300_000;
+        expect(otherReader.take()).toBe(300_000);
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("online"));
+
+        expect(log).toEqual([300_000]);
+        dispose();
+      });
+
+      it("leaves the sleep it resumed for to the window's other readers of the clocks", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+        const otherReader = new SleepGapReader();
+        otherReader.take();
+
+        wall += 300_000;
+        window.dispatchEvent(new Event("focus"));
+
+        expect(log).toEqual([300_000]);
+        expect(otherReader.take()).toBe(300_000);
+        dispose();
+      });
+
+      it("a clock jump of 2 s is not a sleep", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+
+        wall += 2_000;
+        window.dispatchEvent(new Event("focus"));
+        window.dispatchEvent(new Event("online"));
+
+        expect(log).toEqual([]);
+        dispose();
+      });
+
+      it("a tab already hidden gets no pair from focus, and its own visible edge resumes it", () => {
+        const host = runner(null);
+        const { log, dispose } = watch(host);
+
+        setVisibility("hidden");
+        wall += 300_000;
+        window.dispatchEvent(new Event("focus"));
+        expect(log).toEqual(["background"]);
+
+        setVisibility("visible");
+        expect(log).toEqual(["background", null]);
+        dispose();
+      });
     });
 
     it("delivers the same resume to every subscriber and drops only the disposed one", () => {
