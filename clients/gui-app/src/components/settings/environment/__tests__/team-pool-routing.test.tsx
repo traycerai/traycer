@@ -29,7 +29,7 @@ import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
-import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
+import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -335,7 +335,7 @@ describe("team pages on a build with a server pool", () => {
       "environment.list": () => environmentList,
     });
     removeSurfaceHost();
-    render(<TeamVariablesAndShells />, { wrapper: harness.Wrapper });
+    render(<ShellSettingsPanel />, { wrapper: harness.Wrapper });
 
     const value = await screen.findByLabelText("Value for NODE_ENV");
     const listReadsBefore = harness.paramsOf("environment.list").length;
