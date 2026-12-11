@@ -72,10 +72,12 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { queryKeys } from "@/lib/query-keys";
 
 export const HOST_ID = "memory-act-host";
 const otherHost = remoteEntry("memory-act-other-host", null);
@@ -238,6 +240,20 @@ function statusAnswer() {
     remoteAccess: "off",
     acceptedUploads: [],
   });
+}
+
+/** Seed the ordinary availability read; the save uses its own cache entry. */
+export function seedHostStatus(hostId: string): void {
+  const queryKey = queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+  queryClient.getQueryCache().build(queryClient, {
+    queryKey,
+    meta: stampHostRpcMethod(undefined, "environment.status"),
+  });
+  queryClient.setQueryData(queryKey, statusAnswer());
 }
 
 let setCalls = 0;

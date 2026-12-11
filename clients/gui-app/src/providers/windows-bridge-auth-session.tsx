@@ -10,7 +10,6 @@ import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { authQueryKeys } from "@/lib/query-keys";
 import type { AuthService, AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
 import type {
   DesktopAuthProjection,
   DesktopAuthSessionRefusalReason,
@@ -463,31 +462,10 @@ export function WindowsBridgeAuthSessionBridge(
         },
       ) ?? null;
 
-    const readRetirements = bridge.authSession.readAccountRetirements;
-    const acknowledgeRetirements =
-      bridge.authSession.acknowledgeAccountRetirements;
-    const retirements =
-      readRetirements === undefined || acknowledgeRetirements === undefined
-        ? null
-        : startDesktopAccountRetirements({
-            read: readRetirements,
-            acknowledge: acknowledgeRetirements,
-            failed: (error) =>
-              appLogger.warn("[auth] could not reconcile staged account data", {
-                cause: loggableIpcError(error),
-              }),
-          });
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
-        if (retirements !== null) {
-          if (
-            "accountHash" in retirement ||
-            retirement.retirementId !== undefined
-          ) {
-            retirements.hear();
-            return;
-          }
-        }
+        // Older shells can also emit a hash-only journal notification.
+        if (typeof retirement.accountId !== "string") return;
         auth.ingestAccountRetired(retirement);
       }) ?? null;
     const presentationSubscription =
@@ -537,7 +515,6 @@ export function WindowsBridgeAuthSessionBridge(
       inboundSubscription.dispose();
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
-      retirements?.dispose();
       retiredFanOut?.dispose();
       presentationSubscription?.dispose();
     };

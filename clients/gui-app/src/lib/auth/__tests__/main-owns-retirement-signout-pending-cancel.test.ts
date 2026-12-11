@@ -37,9 +37,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(shared.windowFace(pair.first).status).toBe("signed-out");
         expect(shared.windowFace(pair.second).status).toBe("signed-out");
         expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
-        expect(
-          (await pair.file.store.readAccountRetirements()).receipts,
-        ).toEqual([]);
       } finally {
         pair.bus.releaseHolds();
         disposeAuthInvoke();
@@ -320,14 +317,14 @@ describe("main owns retirement: sign-out lifecycle", () => {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const verified = Promise.withResolvers<void>();
-      const reconcile = pair.file.store.reconcileAccountRetirements.bind(
+      const acceptVerifiedSignIn = pair.file.store.acceptVerifiedSignIn.bind(
         pair.file.store,
       );
       const observeVerification = vi
-        .spyOn(pair.file.store, "reconcileAccountRetirements")
-        .mockImplementation(async () => {
-          await reconcile();
+        .spyOn(pair.file.store, "acceptVerifiedSignIn")
+        .mockImplementation(async (candidate, accept) => {
           verified.resolve();
+          return acceptVerifiedSignIn(candidate, accept);
         });
       let removal: Promise<unknown> | undefined;
       let adoption: Promise<unknown> | undefined;
