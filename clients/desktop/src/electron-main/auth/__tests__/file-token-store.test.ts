@@ -4324,6 +4324,148 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  it("remembers a pending sign-out's physical successor before observing its absence", async () => {
+    const path = credentialsPath();
+    const metaPath = `${path}.meta.json`;
+    await writeCredentialsFile(
+      path,
+      {
+        token: "previous-account-token",
+        refreshToken: "previous-account-refresh",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: { ...IDENTITY },
+      },
+      0,
+    );
+    writeFileSync(
+      metaPath,
+      JSON.stringify({
+        epoch: 0,
+        lastMutation: null,
+        mtimeFloorMs: 0,
+        pending: null,
+      }),
+      { mode: 0o600 },
+    );
+
+    const captured =
+      Promise.withResolvers<(event: string, filename: string) => void>();
+    const store = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory, listener) => {
+        captured.resolve(listener);
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(store);
+    const notify = await captured.promise;
+    expect((await store.get())?.token).toBe("previous-account-token");
+
+    const removals: RemovedAccountCredentials[] = [];
+    store.onCredentialRemoved((removed) => removals.push(removed));
+    await writeCredentialsFile(
+      path,
+      {
+        token: "pending-successor-token",
+        refreshToken: "pending-successor-refresh",
+        savedAt: "2026-01-02T00:00:00.000Z",
+        user: { ...IDENTITY, id: "successor-user" },
+      },
+      0,
+    );
+    writeFileSync(
+      metaPath,
+      JSON.stringify({
+        epoch: 0,
+        lastMutation: null,
+        mtimeFloorMs: 0,
+        pending: {
+          op: "signOut",
+          nextEpoch: 1,
+          targetDigest: null,
+          floorCandidate: 0,
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    expect(await store.get()).toBeNull();
+    expect(existsSync(path)).toBe(true);
+
+    const recovered = makeStoreWithoutWatchDelivery();
+    expect(await recovered.get()).toBeNull();
+    expect(existsSync(path)).toBe(false);
+
+    const absenceObserved = Promise.withResolvers<void>();
+    const unsubscribe = store.subscribe((change) => {
+      if (!change.present) absenceObserved.resolve();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      notify("rename", basename(path));
+      await vi.advanceTimersByTimeAsync(50);
+      await absenceObserved.promise;
+      expect(
+        removals.map(({ token, accountId }) => ({ token, accountId })),
+      ).toEqual([
+        { token: "pending-successor-token", accountId: "successor-user" },
+      ]);
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not suppress a successor for a pending sign-out undoing a different token", async () => {
+    const path = credentialsPath();
+    const lock = await acquireCredentialsLock({
+      lockPath: `${path}.lock`,
+      reason: "defer a sign-out for another token",
+      waitMs: 0,
+      pollIntervalMs: 50,
+      signal: null,
+    });
+    if (!lock.acquired) throw new Error("Credential lock was not acquired");
+
+    try {
+      const undoTokenDigest = createHash("sha256")
+        .update("older-token", "utf8")
+        .digest("hex");
+      await writeCredentialsFile(
+        path,
+        {
+          token: "successor-after-undo-token",
+          refreshToken: "successor-after-undo-refresh",
+          savedAt: "2026-01-02T00:00:00.000Z",
+          user: { ...IDENTITY, id: "successor-user" },
+        },
+        0,
+      );
+      writeFileSync(
+        `${path}.meta.json`,
+        JSON.stringify({
+          epoch: 0,
+          lastMutation: null,
+          mtimeFloorMs: 0,
+          pending: {
+            op: "signOut",
+            nextEpoch: 1,
+            targetDigest: null,
+            undoTokenDigest,
+            floorCandidate: 0,
+          },
+        }),
+        { mode: 0o600 },
+      );
+
+      const store = makeStore();
+      expect((await store.get())?.token).toBe("successor-after-undo-token");
+    } finally {
+      await lock.handle.release();
+    }
+  }, 15_000);
+
   describe("owned watcher (§4)", () => {
     const EXTERNAL: StoredCredentials = {
       token: "ext-token",

@@ -568,7 +568,6 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (observation.pendingSignOut) return null;
       if (observation.kind === "present") {
         if (observation.retirementHistory === undefined) {
           // A previously unknown identity can be served without retirement
@@ -584,7 +583,7 @@ export class FileTokenStore {
           );
         }
       }
-      return observation.served;
+      return observation.pendingSignOut ? null : observation.served;
     });
   }
 

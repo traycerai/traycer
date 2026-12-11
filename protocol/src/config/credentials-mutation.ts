@@ -1120,15 +1120,18 @@ export function createCredentialsMutationStore(
         absence && precedingToken !== null
           ? await readSidecar(paths.metaPath)
           : await readSidecar(paths.metaPath).catch(() => null);
-      const pendingSignOut =
-        (before?.kind === "present" &&
-          before.state.pending?.op === "signOut") ||
-        (after?.kind === "present" && after.state.pending?.op === "signOut");
-      const current = pendingSignOut
-        ? { ...observed, pendingSignOut: true as const }
-        : observed;
       if (isDeepStrictEqual(before, after)) {
         if (after !== null && after.kind !== "malformed") {
+          const pending = after.kind === "present" ? after.state.pending : null;
+          const current =
+            pending?.op === "signOut" &&
+            observed.file !== null &&
+            observed.served !== null &&
+            isDeepStrictEqual(observed.file, observed.served) &&
+            (pending.undoTokenDigest === undefined ||
+              pending.undoTokenDigest === digestToken(observed.file.token))
+              ? { ...observed, pendingSignOut: true as const }
+              : observed;
           const attached = await attachRetirementEvidence(current, after);
           if (
             attached !== null &&
@@ -1142,12 +1145,12 @@ export function createCredentialsMutationStore(
           if (observed.kind !== "absent" || precedingToken === null)
             return current;
         } else if (!absence || precedingToken === null) {
-          return current;
+          return observed;
         }
         break;
       }
       if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
-        return current;
+        return observed;
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };
