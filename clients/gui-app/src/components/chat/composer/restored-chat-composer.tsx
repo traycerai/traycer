@@ -1,10 +1,10 @@
 import {
-  createContext,
   use,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ContextType,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -13,6 +13,11 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  ChatOpencodeLineContext,
+  ChatOpencodeLineHeldContext,
+} from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   TombstonedProfileContext,
   type TombstonedProfileResolver,
@@ -38,7 +43,10 @@ import { SurfaceActivityContext } from "@/components/home/composer/surface-activ
 import { preferFirstRestoredDraftInput } from "@/hooks/drafts/cloud-draft-head-reads";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type {
+  BoundRestoredChatDraft,
+  RestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -50,6 +58,10 @@ import {
   type ComposerDropScopeBinding,
 } from "./composer-drop-scope";
 import { ComposerStartupTileContext } from "./composer-startup-text-context";
+import {
+  RestoredComposerContext,
+  type RestoredComposerOwner,
+} from "./restored-chat-composer-context";
 
 interface ComposerSlotContexts {
   readonly attachments: ChatAttachmentScopeValue | null;
@@ -60,6 +72,9 @@ interface ComposerSlotContexts {
   readonly focusSurface: string | null;
   readonly focusIntent: PaneActivationFocusIntent;
   readonly focusProbe: () => boolean;
+  readonly queuedMessageStages: ContextType<typeof QueuedMessageStagesContext>;
+  readonly opencodeLine: ContextType<typeof ChatOpencodeLineContext>;
+  readonly opencodeLineHeld: ContextType<typeof ChatOpencodeLineHeldContext>;
   readonly paneActivity: PaneSurfaceActivity;
   readonly panePortal: HTMLElement | null;
   readonly tabSelected: boolean;
@@ -78,6 +93,9 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     focusSurface: use(ComposerFocusSurfaceContext),
     focusIntent: use(PaneActivationFocusIntentContext),
     focusProbe: use(PaneFocusProbeContext),
+    queuedMessageStages: use(QueuedMessageStagesContext),
+    opencodeLine: use(ChatOpencodeLineContext),
+    opencodeLineHeld: use(ChatOpencodeLineHeldContext),
     paneActivity: use(PaneSurfaceActivityContext),
     panePortal: use(PanePortalContainerContext),
     tabSelected: use(TabBodySelectedContext),
@@ -87,22 +105,11 @@ function useComposerSlotContexts(): ComposerSlotContexts {
   };
 }
 
-interface LiveSlot {
+export interface LiveRestoredComposerSlot {
   readonly input: ChatComposerProps;
   readonly contexts: ComposerSlotContexts;
 }
 
-interface RestoredComposerOwner {
-  readonly binding: BoundRestoredChatDraft;
-  readonly place: (slot: HTMLElement) => () => void;
-  readonly setFallback: (slot: HTMLDivElement | null) => void;
-  readonly update: (slot: LiveSlot) => void;
-  readonly settled: () => void;
-}
-
-const RestoredComposerContext = createContext<RestoredComposerOwner | null>(
-  null,
-);
 const noActiveTurn = () => null;
 const draftBlobNotConfirmed = () => false;
 
@@ -159,12 +166,22 @@ function putComposerIn(element: HTMLElement, slot: HTMLElement): void {
   }
 }
 
-function createComposerPlacement() {
+function createComposerPlacement(
+  binding: BoundRestoredChatDraft,
+  pending: boolean,
+) {
   const container = document.createElement("div");
   container.className = "contents";
   let fallback: HTMLDivElement | null = null;
+  let settled = !pending;
   return {
+    binding,
     container,
+    trySettle(): boolean {
+      if (settled) return false;
+      settled = true;
+      return true;
+    },
     setFallback: (slot: HTMLDivElement | null): void => {
       fallback = slot;
       if (slot !== null && container.parentElement === null)
@@ -183,21 +200,46 @@ function createComposerPlacement() {
  * supplies the live slot. Both placements use the same DOM container.
  */
 export function RestoredChatComposerOwner(props: {
-  readonly binding: BoundRestoredChatDraft;
+  readonly binding: BoundRestoredChatDraft | null;
   readonly showPending: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { binding, showPending } = props;
-  const [placement] = useState(createComposerPlacement);
-  const [live, setLive] = useState<LiveSlot | null>(null);
-  const [snapshotSettled, setSnapshotSettled] = useState(false);
-  const [startedPending] = useState(showPending);
-  useLayoutEffect(() => {
-    if (startedPending) return preferFirstRestoredDraftInput();
-  }, [startedPending]);
-  const inherited = useComposerSlotContexts();
-  const owner = useMemo<RestoredComposerOwner>(
+  const [placement, setPlacement] = useState(() =>
+    binding === null ? null : createComposerPlacement(binding, showPending),
+  );
+  const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [verdict, setVerdict] = useState<"pending" | "confirmed" | "refused">(
+    showPending ? "pending" : "confirmed",
+  );
+  if ((placement?.binding ?? null) !== binding) {
+    setPlacement(
+      binding === null ? null : createComposerPlacement(binding, showPending),
+    );
+    setLive(null);
+    setVerdict(showPending ? "pending" : "confirmed");
+  }
+  const confirmation = useRef<(() => void) | null>(null);
+  const pendingDraft = useMemo<RestoredChatDraft>(
     () => ({
+      mayEdit: () => binding?.mayEdit() === true,
+      onConfirmation: (confirm) => {
+        confirmation.current = confirm;
+        return () => {
+          if (confirmation.current === confirm) confirmation.current = null;
+        };
+      },
+    }),
+    [binding],
+  );
+  useLayoutEffect(() => {
+    if (verdict === "pending") return preferFirstRestoredDraftInput();
+  }, [verdict]);
+  const inherited = useComposerSlotContexts();
+  const refused = verdict === "refused";
+  const owner = useMemo<RestoredComposerOwner | null>(() => {
+    if (binding === null || placement === null) return null;
+    return {
       binding,
       setFallback: placement.setFallback,
       place: (slot) => {
@@ -207,18 +249,33 @@ export function RestoredChatComposerOwner(props: {
         };
       },
       update: setLive,
-      settled: () => setSnapshotSettled(true),
-    }),
-    [binding, placement],
-  );
+      refused,
+      settle: (writable) => {
+        if (!placement.trySettle()) return;
+        if (writable && binding.mayConfirm()) {
+          confirmation.current?.();
+          setVerdict("confirmed");
+        } else {
+          setVerdict("refused");
+        }
+      },
+    };
+  }, [binding, placement, refused]);
   const input =
-    live?.input ??
-    (showPending && !snapshotSettled ? pendingComposerInput(binding) : null);
+    binding === null
+      ? null
+      : restoredComposerInput(
+          binding,
+          live,
+          verdict,
+          pendingDraft,
+          showPending,
+        );
   const contexts = live?.contexts ?? inherited;
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
-      {input === null
+      {input === null || binding === null || placement === null
         ? null
         : createPortal(
             <TabHostContext value={binding.hostId}>
@@ -268,7 +325,23 @@ export function RestoredChatComposerOwner(props: {
                                           <PanePortalContainerContext
                                             value={contexts.panePortal}
                                           >
-                                            <ChatComposer {...input} />
+                                            <QueuedMessageStagesContext
+                                              value={
+                                                contexts.queuedMessageStages
+                                              }
+                                            >
+                                              <ChatOpencodeLineContext
+                                                value={contexts.opencodeLine}
+                                              >
+                                                <ChatOpencodeLineHeldContext
+                                                  value={
+                                                    contexts.opencodeLineHeld
+                                                  }
+                                                >
+                                                  <ChatComposer {...input} />
+                                                </ChatOpencodeLineHeldContext>
+                                              </ChatOpencodeLineContext>
+                                            </QueuedMessageStagesContext>
                                           </PanePortalContainerContext>
                                         </EpicSessionContext>
                                       </TombstonedProfileContext>
@@ -291,7 +364,30 @@ export function RestoredChatComposerOwner(props: {
   );
 }
 
-export function RestoredChatComposerFallbackSlot(): ReactNode {
+function restoredComposerInput(
+  binding: BoundRestoredChatDraft,
+  live: LiveRestoredComposerSlot | null,
+  verdict: "pending" | "confirmed" | "refused",
+  pendingDraft: RestoredChatDraft,
+  showPending: boolean,
+): ChatComposerProps | null {
+  if (verdict === "refused") return null;
+  if (verdict === "confirmed")
+    return live === null ? null : { ...live.input, restoredDraft: undefined };
+  return {
+    ...(live?.input ?? {
+      ...pendingComposerInput(binding),
+      isActive: showPending,
+    }),
+    restoredDraft: pendingDraft,
+    sendDisabled: true,
+    onSubmitMessage: null,
+  };
+}
+
+export function RestoredChatComposerFallbackSlot(props: {
+  readonly visible: boolean;
+}): ReactNode {
   const owner = use(RestoredComposerContext);
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -305,6 +401,7 @@ export function RestoredChatComposerFallbackSlot(): ReactNode {
   return (
     <div
       ref={slot}
+      hidden={!props.visible}
       className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
     />
   );
@@ -326,13 +423,14 @@ function matchesRestoredTile(
 
 export function RestoredChatComposerSnapshot(props: {
   readonly tile: StartupChatTile;
-  readonly loaded: boolean;
+  readonly verdict: "pending" | "writable" | "refused";
 }): null {
   const owner = use(RestoredComposerContext);
-  const { loaded, tile } = props;
+  const { verdict, tile } = props;
   useLayoutEffect(() => {
-    if (loaded && matchesRestoredTile(owner, tile)) owner.settled();
-  }, [owner, tile, loaded]);
+    if (verdict !== "pending" && matchesRestoredTile(owner, tile))
+      owner.settle(verdict === "writable");
+  }, [owner, tile, verdict]);
   return null;
 }
 
@@ -342,6 +440,7 @@ export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {
   const hostId = useTabHostId();
   if (
     !matchesRestoredTile(owner, tile) ||
+    owner.refused ||
     owner.binding.hostId !== hostId ||
     props.editingQueueItemId !== null
   )

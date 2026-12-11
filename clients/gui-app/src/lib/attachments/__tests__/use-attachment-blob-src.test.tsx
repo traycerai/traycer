@@ -34,27 +34,25 @@ import {
 } from "./artifact-attachment-fixtures";
 
 const mocks = vi.hoisted(() => ({
+  hasOpenEpic: true,
   snapshotLoaded: false,
   hasAttachmentBytes: vi.fn((hash: string) => hash === "present-hash"),
   // One object for the file: the image fetcher is memoized on its identity.
   lanesHandle: {
     epicId: "epic-1",
     store: {
-      getState: () => ({ installedArm: "lanes" }),
+      getState: () => ({
+        installedArm: "lanes",
+        snapshotLoaded: mocks.snapshotLoaded,
+        hasAttachmentBytes: mocks.hasAttachmentBytes,
+      }),
       subscribe: () => () => undefined,
     },
   },
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => mocks.lanesHandle,
-  useOpenEpicHandle: () => ({
-    store: {
-      getState: () => ({
-        hasAttachmentBytes: mocks.hasAttachmentBytes,
-      }),
-    },
-  }),
+  useMaybeOpenEpicHandle: () => (mocks.hasOpenEpic ? mocks.lanesHandle : null),
 }));
 
 // What a lane-arm replica holds for an artifact image: nothing.
@@ -62,16 +60,18 @@ vi.mock("@/lib/epic-replica-reads", () => ({
   readHeldEpicAttachmentBytes: () => Promise.resolve(null),
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicSnapshotLoaded: () => mocks.snapshotLoaded,
-}));
-
 afterEach(() => {
+  mocks.hasOpenEpic = true;
   mocks.snapshotLoaded = false;
   mocks.hasAttachmentBytes.mockClear();
 });
 
 describe("useEpicAttachmentBytesPresence", () => {
+  it("returns no predicate when the restored editor has no open task", () => {
+    mocks.hasOpenEpic = false;
+    expect(renderHook(() => useEpicAttachmentBytesPresence()).result.current).toBeNull();
+  });
+
   it("returns no predicate until the root snapshot is loaded", () => {
     const { result, rerender } = renderHook(() =>
       useEpicAttachmentBytesPresence(),

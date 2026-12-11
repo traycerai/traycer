@@ -40,6 +40,7 @@ import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { Button } from "@/components/ui/button";
 import {
   POOL_HOST_ID,
@@ -98,11 +99,20 @@ export function EpicShell(props: EpicShellProps) {
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, epicId),
   );
-  const pendingEditorVisible = active && !snapshotFailed && failure === null;
+  const desktopOwnershipClaimed =
+    presentation?.desktopOwnershipClaimed === true;
+  const targetHostId = presentation?.targetHostId ?? null;
+  const openingHost = useHostDirectoryEntry(
+    !sessionReady && desktopOwnershipClaimed ? targetHostId : null,
+  );
+  const openingHostId = openingHost?.kind === "local" ? targetHostId : null;
+  const pendingEditorVisible =
+    desktopOwnershipClaimed && active && !snapshotFailed && failure === null;
   const ownedDraft = useOwnedRestoredDraft(
     epicId,
     tabId,
     pendingEditorVisible && !snapshotLoaded,
+    desktopOwnershipClaimed,
   );
 
   const surface = (
@@ -114,12 +124,15 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
-      {!snapshotFailed && !hasActiveHandoff && failure === null ? (
+      {(sessionReady || (active && openingHostId !== null)) &&
+      !snapshotFailed &&
+      !hasActiveHandoff &&
+      failure === null ? (
         <ChatStreamPrewarm
           epicId={epicId}
           tabId={tabId}
           snapshotLoaded={snapshotLoaded}
-          taskOpening={!sessionReady}
+          openingHostId={openingHostId}
         />
       ) : null}
       <EpicSessionGate
@@ -163,7 +176,9 @@ export function EpicShell(props: EpicShellProps) {
           <EpicRepointOverlays successor={successor} failure={failure} />
         </>
       </EpicSessionGate>
-      <RestoredChatComposerFallbackSlot />
+      <RestoredChatComposerFallbackSlot
+        visible={pendingEditorVisible && ownedDraft?.mayEdit() === true}
+      />
     </div>
   );
   return (
@@ -192,10 +207,10 @@ function EpicRestoredComposer(props: {
   readonly children: ReactNode;
 }) {
   const { binding, children, visible } = props;
-  if (binding === null || !binding.canRetain()) return children;
-  const showPending = visible && binding.mayEdit();
+  const retained = binding?.canRetain() === true ? binding : null;
+  const showPending = visible && retained?.mayEdit() === true;
   return (
-    <RestoredChatComposerOwner binding={binding} showPending={showPending}>
+    <RestoredChatComposerOwner binding={retained} showPending={showPending}>
       {children}
     </RestoredChatComposerOwner>
   );
@@ -246,6 +261,7 @@ function useOwnedRestoredDraft(
   epicId: string,
   tabId: string,
   pending: boolean,
+  desktopOwnershipClaimed: boolean,
 ): BoundRestoredChatDraft | null {
   const restored = use(SelectedRestoredChatDraftContext);
   const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
@@ -257,7 +273,21 @@ function useOwnedRestoredDraft(
   ) {
     setOwned(restored);
   }
-  return owned;
+  const boundOwner = useMemo(() => {
+    if (owned === null) return null;
+    const stillClaimed = () =>
+      getEpicSessionController().readTabSnapshot(epicId, tabId)
+        .desktopOwnershipClaimed;
+    return {
+      ...owned,
+      canRetain: () => stillClaimed() && owned.canRetain(),
+      mayConfirm: () => stillClaimed() && owned.mayConfirm(),
+      mayEdit: () => stillClaimed() && owned.mayEdit(),
+    };
+  }, [epicId, owned, tabId]);
+  return desktopOwnershipClaimed && boundOwner?.canRetain() === true
+    ? boundOwner
+    : null;
 }
 
 function EpicShellSessionBody(

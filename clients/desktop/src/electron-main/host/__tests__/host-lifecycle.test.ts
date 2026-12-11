@@ -523,6 +523,67 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     }
   });
 
+  it("publishes a compatible host that appears while a no-install verdict is pending", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
+    const layout = lifecycleTestLayout(dir);
+    const { server, port } = await listenOnEphemeralPort();
+    const statusRead = Promise.withResolvers<HostControllerStatus>();
+    const getStatus = vi.fn(() => statusRead.promise);
+    const lifecycle = new HostLifecycle({
+      layout,
+      bundledBinaryPath: null,
+      label: PRODUCTION_LABEL,
+      readyTimeoutMs: 15_000,
+      reachabilityProbe: undefined,
+    });
+    const restoreLiveness = useIndeterminateProcessLiveness();
+    const changes: Array<string | null> = [];
+    let bootstrapTimeout: NodeJS.Timeout | undefined;
+    lifecycle.on("change", (snapshot) =>
+      changes.push(snapshot?.hostId ?? null),
+    );
+    lifecycle.on("error", () => undefined);
+    try {
+      const bootstrap = bootstrapHostWithInstallState(lifecycle, {
+        getStatus,
+      });
+      await vi.waitFor(() => expect(getStatus).toHaveBeenCalledOnce());
+      expect(lifecycle.getSnapshot()).toBeNull();
+
+      await writeFile(
+        layout.pidMetadataFile,
+        JSON.stringify({
+          hostId: "late-answering-local-host",
+          websocketUrl: `ws://127.0.0.1:${port}/rpc`,
+          version: config.version,
+          pid: 12345,
+        }),
+        "utf8",
+      );
+      statusRead.resolve(statusForInstalledVersion(null));
+
+      await Promise.race([
+        bootstrap,
+        new Promise((_, reject) => {
+          bootstrapTimeout = setTimeout(
+            () => reject(new Error("bootstrap missed the late host")),
+            1_000,
+          );
+        }),
+      ]);
+
+      expect(lifecycle.getSnapshot()?.hostId).toBe("late-answering-local-host");
+      expect(changes).toContain("late-answering-local-host");
+    } finally {
+      if (bootstrapTimeout !== undefined) clearTimeout(bootstrapTimeout);
+      statusRead.resolve(statusForInstalledVersion(null));
+      restoreLiveness();
+      lifecycle.dispose();
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads install state for a down host and skips readiness when none is installed", async () => {
     const parent = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
     const rootDir = join(parent, "host");

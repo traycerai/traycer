@@ -7,7 +7,7 @@
  */
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
@@ -204,9 +204,6 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
 }));
@@ -355,6 +352,7 @@ const RESTORED_BINDING: BoundRestoredChatDraft = {
   tile: TILE,
   hostId: answers.tabHostId,
   canRetain: () => true,
+  mayConfirm: () => true,
   mayEdit: () => true,
 };
 
@@ -367,7 +365,6 @@ let TileContext: ContextModule["ComposerStartupTileContext"];
 let draftStore: DraftStoreModule;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
-let resumeComposerDraftMirror: DraftMirrorModule["resumeComposerDraftMirror"];
 let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
 let useAuthStore: AuthStoreModule["useAuthStore"];
 let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
@@ -396,7 +393,7 @@ beforeEach(async () => {
   draftStore = await import("@/stores/composer/composer-draft-store");
   ({ resetDraftMirrorCoordinatorForTests } =
     await import("@/lib/drafts/draft-mirror-coordinator"));
-  ({ bindComposerDraftHost, resumeComposerDraftMirror } =
+  ({ bindComposerDraftHost } =
     await import("@/lib/drafts/draft-mirror-coordinator"));
   ({ chatDraftKey } = await import("@/lib/drafts/chat-draft-address"));
   ({ useAuthStore } = await import("@/stores/auth/auth-store"));
@@ -446,7 +443,6 @@ function surfaceProps(
         readonly canAct?: boolean;
         readonly pendingInterview?: PendingInterviewView | null;
         readonly restoredDraft?: RestoredChatDraft | null;
-        readonly confirmsRestoredDraft?: boolean;
       }
     | undefined,
 ): SurfaceProps {
@@ -458,7 +454,6 @@ function surfaceProps(
     runtime: {
       snapshotLoaded,
       restoredDraft: snapshotLoaded ? null : (options?.restoredDraft ?? null),
-      confirmsRestoredDraft: options?.confirmsRestoredDraft,
     },
     access: {
       isCopy: false,
@@ -584,6 +579,7 @@ function restoredPlacementUi(
   snapshotLoaded: boolean,
   hasLiveSlot: boolean,
   showPending: boolean,
+  writable = hasLiveSlot,
 ): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -592,15 +588,16 @@ function restoredPlacementUi(
           binding={RESTORED_BINDING}
           showPending={showPending}
         >
-          <RestoredChatComposerFallbackSlot />
-          <RestoredChatComposerSnapshot tile={TILE} loaded={snapshotLoaded} />
+          <RestoredChatComposerFallbackSlot visible />
+          <RestoredChatComposerSnapshot
+            tile={TILE}
+            verdict={
+              snapshotLoaded ? (writable ? "writable" : "refused") : "pending"
+            }
+          />
           {hasLiveSlot ? (
             <TileContext value={TILE}>
-              <Surfaces
-                {...surfaceProps(snapshotLoaded, {
-                  confirmsRestoredDraft: hasLiveSlot,
-                })}
-              />
+              <Surfaces {...surfaceProps(snapshotLoaded, undefined)} />
             </TileContext>
           ) : null}
         </RestoredChatComposerOwner>
@@ -625,13 +622,6 @@ function savedText(): string {
   return JSON.stringify(draft?.content ?? null);
 }
 
-function savedSelection() {
-  return draftStore.selectComposerDraft(
-    draftStore.useComposerDraftStore.getState().drafts,
-    address,
-  )?.selection;
-}
-
 function keyEvent(
   type: "keydown" | "keyup",
   key: string,
@@ -651,7 +641,7 @@ function composerText(): string {
 }
 
 describe("text typed before the chat's host answers", () => {
-  it("moves the restored editor from its fallback into the live tile slot without replacing its draft or caret", async () => {
+  it("moves the restored editor into the live tile slot while keeping the text in the editor", async () => {
     const user = userEvent.setup();
     draftStore.useComposerDraftStore.getState().setSnapshot(
       address,
@@ -669,9 +659,8 @@ describe("text typed before the chat's host answers", () => {
 
     await user.click(editor);
     await user.keyboard(" + unsent");
-    await waitFor(() => expect(savedText()).toContain("saved + unsent"));
-    const selectionBefore = savedSelection();
-    expect(selectionBefore).not.toBeNull();
+    expect(editor.textContent).toContain("saved + unsent");
+    expect(savedText()).not.toContain("unsent");
 
     view.rerender(restoredPlacementUi(true, true, true));
 
@@ -679,56 +668,78 @@ describe("text typed before the chat's host answers", () => {
     expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
     expect(editor.textContent).toContain("saved + unsent");
     expect(savedText()).toContain("saved + unsent");
-    expect(savedSelection()).toEqual(selectionBefore);
     expect(answers.submit?.sendDisabled).toBe(false);
   });
 
-  it("retires the pending placement when refusal leaves no live composer slot, keeping the text unsent", async () => {
+  it("discards window-local input when access is refused", async () => {
     const user = userEvent.setup();
     const view = render(restoredPlacementUi(false, false, true));
     const editor = await screen.findByRole("textbox");
 
     await user.click(editor);
     await user.keyboard("unsent after refusal");
-    await waitFor(() => expect(savedText()).toContain("unsent after refusal"));
+    expect(editor.textContent).toContain("unsent after refusal");
 
     view.rerender(restoredPlacementUi(true, false, true));
 
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(savedText()).toContain("unsent after refusal");
-    expect(savedDraft()?.awaitingHostConfirmation).toBe(true);
+    expect(savedDraft()).toBeUndefined();
     expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
     expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
-  it("holds a pre-verdict edit out of mirror writes until the original host's live slot confirms", async () => {
+  it("admits the pending document as the later ordinary edit after another window edits the same chat", async () => {
     const user = userEvent.setup();
     const view = render(restoredPlacementUi(false, false, true));
     const editor = await screen.findByRole("textbox");
 
     await user.click(editor);
     await user.keyboard("local until confirmed");
-    await waitFor(() => expect(savedText()).toContain("local until confirmed"));
-    expect(savedDraft()?.ownerHostId).toBe(answers.tabHostId);
-    expect(savedDraft()?.awaitingHostConfirmation).toBe(true);
+    expect(editor.textContent).toContain("local until confirmed");
+    expect(savedDraft()).toBeUndefined();
 
     bindComposerDraftHost(address, answers.tabHostId);
     expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
-    resumeComposerDraftMirror(address, "different-host");
-    expect(savedDraft()?.awaitingHostConfirmation).toBe(true);
-    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    expect(answers.authoredEdits).toEqual([]);
+    act(() => {
+      draftStore.useComposerDraftStore.getState().replaceDraft(
+        address,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "other window" }],
+            },
+          ],
+        },
+        null,
+      );
+    });
+    expect(savedText()).toContain("other window");
+    expect(editor.textContent).toContain("local until confirmed");
 
     view.rerender(restoredPlacementUi(true, true, true));
     expect(await screen.findByRole("textbox")).toBe(editor);
-    await waitFor(() =>
-      expect(savedDraft()?.awaitingHostConfirmation).toBeUndefined(),
-    );
-    const dirty = draftStore.collectComposerDirtyWrites();
-    expect(dirty).toHaveLength(1);
-    expect(dirty[0]?.address).toEqual(address);
-    expect(JSON.stringify(dirty[0]?.draft.content)).toContain(
-      "local until confirmed",
-    );
+    expect(savedText()).toContain("local until confirmed");
+    expect(editor.textContent).toContain("local until confirmed");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
+  it("admits the draft when the writable chat temporarily replaces its editor", async () => {
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi(false, false, true));
+    const editor = await screen.findByRole("textbox");
+    await user.click(editor);
+    await user.keyboard("draft before interview");
+    expect(savedDraft()).toBeUndefined();
+
+    view.rerender(restoredPlacementUi(true, false, true, true));
+
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(savedText()).toContain("draft before interview");
+    expect(answers.authoredEdits).toEqual([address]);
+    expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
   it("keeps one durable owner draft editor through live admission and leaves it unsent on refusal", async () => {
@@ -751,12 +762,11 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.submit?.sendDisabled).toBe(true);
     await user.click(editor);
     await user.keyboard(" + unsent");
-    await waitFor(() => expect(savedText()).toContain("saved + unsent"));
+    expect(editor.textContent).toContain("saved + unsent");
+    expect(savedText()).not.toContain("unsent");
     expect(answers.submit?.sendDisabled).toBe(true);
 
-    view.rerender(
-      tileUi(TILE, true, { canAct: true, confirmsRestoredDraft: true }),
-    );
+    view.rerender(tileUi(TILE, true, { canAct: true }));
     expect(await screen.findByRole("textbox")).toBe(editor);
     expect(answers.submit?.sendDisabled).toBe(false);
 
@@ -783,33 +793,39 @@ describe("text typed before the chat's host answers", () => {
 
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByTestId("interview-card")).toBeTruthy();
-    expect(savedText()).toContain("saved + unsent");
+    expect(savedText()).not.toContain("unsent");
     expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
   it("lets a clear from another window replace the pending text before live admission", async () => {
-    const user = userEvent.setup();
-    const view = render(restoredPlacementUi(false, false, true));
-    const editor = await screen.findByRole("textbox");
+    const { DesktopStateTestMain } =
+      await import("@/lib/persist/__tests__/desktop-state-test-bridge");
+    const { openDesktopPreferences } =
+      await import("@/lib/persist/preference-storage");
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi(false, false, true));
+      const editor = await screen.findByRole("textbox");
 
-    await user.click(editor);
-    await user.keyboard("unsent text");
-    await waitFor(() => expect(savedText()).toContain("unsent text"));
+      await user.click(editor);
+      await user.keyboard("unsent text");
+      expect(editor.textContent).toContain("unsent text");
 
-    // A clear delivered from another window reaches this shared draft store;
-    // it must beat text still being authored in this pending editor.
-    draftStore.useComposerDraftStore.getState().clearDraft(address);
-    await waitFor(() => expect(editor.textContent).toBe(""));
-    expect(savedText()).not.toContain("unsent text");
+      await act(async () => {
+        await main.openWindow("window-2").clear({ requestId: "clear" });
+      });
+      await waitFor(() => expect(editor.textContent).toBe(""));
 
-    view.rerender(restoredPlacementUi(true, true, true));
-    expect(await screen.findByRole("textbox")).toBe(editor);
-    expect(composerText()).toBe("");
-    expect(savedDraft()?.awaitingHostConfirmation).toBeUndefined();
-    expect(
-      JSON.stringify(draftStore.collectComposerDirtyWrites()[0]?.draft.content),
-    ).not.toContain("unsent text");
-    expect(answers.submit?.sendDisabled).toBe(false);
+      view.rerender(restoredPlacementUi(true, true, true));
+      expect(await screen.findByRole("textbox")).toBe(editor);
+      expect(composerText()).toBe("");
+      expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+      expect(answers.authoredEdits).toEqual([]);
+    } finally {
+      await main.close();
+    }
   });
 
   it("lands in the composer when the chat loads, and typing goes on after it", async () => {

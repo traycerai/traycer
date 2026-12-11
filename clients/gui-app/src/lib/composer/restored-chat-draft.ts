@@ -27,13 +27,14 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 
 export interface RestoredChatDraft {
   readonly mayEdit: () => boolean;
-  readonly maySettleAttachment?: () => boolean;
+  readonly onConfirmation?: (confirm: () => void) => () => void;
 }
 
 export interface BoundRestoredChatDraft extends RestoredChatDraft {
   readonly tile: StartupChatTile;
   readonly hostId: string;
   readonly canRetain: () => boolean;
+  readonly mayConfirm: () => boolean;
 }
 
 export const SelectedRestoredChatDraftContext =
@@ -122,22 +123,21 @@ export function useRestoredChatDraft(
         accountWriteLifetimeCurrent(lifetime)
       );
     };
+    const mayConfirm = (): boolean =>
+      canRetain() &&
+      provesDraftOwner(
+        useEpicCanvasStore.getState().canvasByTabId[viewTabId]
+          ?.tilesByInstanceId[tileInstanceId],
+        restored,
+        admittedUser,
+      );
     return {
       tile: restored.tile,
       hostId: restored.localHostId,
       canRetain,
-      maySettleAttachment: canRetain,
-      mayEdit: () => {
-        if (!canRetain()) return false;
-        const focus = focusedChatTile();
-        const currentTile =
-          useEpicCanvasStore.getState().canvasByTabId[viewTabId]
-            ?.tilesByInstanceId[tileInstanceId];
-        return (
-          matchesRestoredTile(restored.tile, focus) &&
-          provesDraftOwner(currentTile, restored, admittedUser)
-        );
-      },
+      mayConfirm,
+      mayEdit: () =>
+        mayConfirm() && matchesRestoredTile(restored.tile, focusedChatTile()),
     };
   }, [
     admittedUser,

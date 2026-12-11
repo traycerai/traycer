@@ -397,13 +397,19 @@ export class HostLifecycle extends EventEmitter {
           typeof options.hostInstalled === "function"
             ? await options.hostInstalled()
             : options.hostInstalled;
-        if (hostInstalled && !this.isCompatible(this.currentSnapshot)) {
-          await this.waitForReady();
-        } else if (!hostInstalled) {
-          log.info(
-            "[host] no host installed on this machine yet - skipping the readiness wait",
-          );
+        if (!hostInstalled) {
+          this.armPidWatch();
+          // An agent can publish while the install record read is in flight.
+          // Read behind the watcher so either this probe or the watch sees it.
+          await this.reloadSnapshot();
+          if (!this.isCompatible(this.currentSnapshot)) {
+            log.info(
+              "[host] no host installed on this machine yet - skipping the readiness wait",
+            );
+          }
+          return;
         }
+        if (!this.isCompatible(this.currentSnapshot)) await this.waitForReady();
       }
       this.armPidWatch();
     } catch (cause) {

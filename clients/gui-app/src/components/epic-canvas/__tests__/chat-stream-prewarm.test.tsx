@@ -23,7 +23,6 @@ const testState = vi.hoisted(() => ({
   mobile: false,
   visible: true,
   parked: false,
-  hostKinds: new Map<string, "local" | "remote">(),
   pending: new Set<string>(),
   deleted: new Set<string>(),
   calls: [] as Array<{ chatId: string; hostId: string; enabled: boolean }>,
@@ -48,13 +47,6 @@ vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
 
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => testState.mobile,
-}));
-
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string | null) => {
-    const kind = hostId === null ? undefined : testState.hostKinds.get(hostId);
-    return kind === undefined ? null : { kind };
-  },
 }));
 
 vi.mock("@/lib/epics/epic-parking", () => ({
@@ -195,7 +187,6 @@ function resetMocks(): void {
   testState.mobile = false;
   testState.visible = true;
   testState.parked = false;
-  testState.hostKinds = new Map();
   testState.pending = new Set();
   testState.deleted = new Set();
   testState.calls = [];
@@ -364,15 +355,12 @@ describe("chat stream prewarm", () => {
       },
       "right",
     );
-    testState.hostKinds.set("host-remote", "remote");
-    testState.hostKinds.set("host-local", "local");
-
     const prewarm = render(
       <ChatStreamPrewarm
         epicId="epic-1"
         tabId="tab-1"
         snapshotLoaded={false}
-        taskOpening
+        openingHostId="host-local"
       />,
     );
 
@@ -397,15 +385,11 @@ describe("chat stream prewarm", () => {
         epicId="epic-1"
         tabId="tab-1"
         snapshotLoaded={false}
-        taskOpening
+        openingHostId="host-local"
       />,
     );
 
-    expect(testState.calls.at(-1)).toEqual({
-      chatId: "chat-left",
-      hostId: "host-remote",
-      enabled: false,
-    });
+    expect(testState.calls.map((call) => call.hostId)).toEqual(["host-local"]);
     expect(testState.leases.has("host-remote\u0000chat-left")).toBe(false);
   });
 

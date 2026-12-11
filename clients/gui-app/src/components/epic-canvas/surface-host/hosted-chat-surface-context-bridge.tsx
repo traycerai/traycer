@@ -24,6 +24,7 @@ import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surfa
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 
 export function HostedChatSurfaceContextBridge(props: {
   readonly environment: ReadyTileSurfaceEnvironment;
@@ -73,7 +74,16 @@ export function HostedChatSurfaceContextBridge(props: {
                           <MobileTileOpenTargetContext
                             value={environment.services.mobileOpenTarget}
                           >
-                            <HostedChatSurfaceBody environment={environment} />
+                            <RestoredComposerContext
+                              value={
+                                environment.services.restoredComposerOwner ??
+                                null
+                              }
+                            >
+                              <HostedChatSurfaceBody
+                                environment={environment}
+                              />
+                            </RestoredComposerContext>
                           </MobileTileOpenTargetContext>
                         </TabBodySelectedContext.Provider>
                       </PanePortalContainerContext.Provider>

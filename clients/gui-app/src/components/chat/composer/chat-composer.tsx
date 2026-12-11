@@ -33,6 +33,13 @@ import {
 import { useStore } from "zustand";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import {
+  appliedClearCount,
+  currentDesktopClearRevision,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   GuiHarnessId,
@@ -227,7 +234,6 @@ export interface ChatComposerProps {
    */
   readonly sendDisabledHint: string | null | undefined;
   readonly restoredDraft?: RestoredChatDraft | undefined;
-  readonly confirmsRestoredDraft?: boolean | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
    * The folder alias routes are read in for this chat's next run, or `null` when
@@ -704,9 +710,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      const maySettle =
-        restoredDraft?.maySettleAttachment ?? restoredDraft?.mayEdit;
-      if (maySettle?.() === false) return;
+      // The editor's own attachment settlement keeps a pending insertion in
+      // that editor. Its normal unmounted fallback would write a shared row.
+      if (restoredDraft !== undefined) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -754,6 +760,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const workspaceBlocked = !workspaceComposerCanStart(workspaceAvailability);
 
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const clears = useAppliedClearCount();
+  const [pendingImages, setPendingImages] = useState<{
+    readonly clearCount: number;
+    readonly content: JsonContent;
+  } | null>(null);
+  const pendingEdit = useRef<{
+    readonly clearCount: number;
+    readonly clearRevision: number;
+    readonly draftGeneration: number;
+    selection: { from: number; to: number };
+  } | null>(null);
+  const hasPendingEdit = useCallback(() => pendingEdit.current !== null, []);
   const epicImagePresence = useEpicAttachmentBytesPresence();
   const hasPastedImageBytes = useCallback(
     (hash: string) => {
@@ -805,12 +823,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
   const chatTitle = useMaybeEpicStore(selectChatTitle, null);
   const epicTitle = useRegisteredEpicTitle(currentEpicId);
-  const restoredDraftHeld = useComposerDraftStore(
-    (state) =>
-      selectComposerDraft(state.drafts, draftAddress)
-        ?.awaitingHostConfirmation === true,
-  );
-
   const {
     initialContent,
     initialSelection,
@@ -825,10 +837,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     hostId: tabHostId,
     awaitingRestoredChat: restoredDraft !== undefined,
-    canConfirmRestoredDraft:
-      props.confirmsRestoredDraft === true &&
-      onSubmitMessage !== null &&
-      sendDisabled !== true,
+    hasPendingEdit,
     editorRef,
     editorReadyTick,
     chatTitle,
@@ -998,7 +1007,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
     defaultAccountReady,
-    sendDisabled: restoredDraftHeld || sendDisabled,
+    sendDisabled,
     sendDisabledHint,
   });
   const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
@@ -1147,19 +1156,65 @@ function ChatComposerImpl(props: ChatComposerProps) {
     address: draftAddress,
     tabHostId,
   });
+  useLayoutEffect(
+    () =>
+      restoredDraft?.onConfirmation?.(() => {
+        const editor = editorRef.current;
+        const edit = pendingEdit.current;
+        pendingEdit.current = null;
+        if (editor === null || edit === null || !editor.isReady()) return;
+        const clearRevision = currentDesktopClearRevision();
+        if (
+          appliedClearCount() !== edit.clearCount ||
+          editor.draftGeneration() !== edit.draftGeneration ||
+          (clearRevision !== null && clearRevision !== edit.clearRevision)
+        )
+          return;
+        authority.noteEdit();
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
+        recordComposerAuthoredEdit(draftAddress);
+      }),
+    [authority, draftAddress, restoredDraft],
+  );
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
   const handleAuthoredDocumentChange = useCallback(() => {
-    if (restoredDraft?.mayEdit() === false) return;
+    if (restoredDraft !== undefined) return;
     recordComposerAuthoredEdit(draftAddress);
   }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (restoredDraft?.mayEdit() === false) return;
-      if (restoredDraft !== undefined) deferredPrestartChatId.current = taskId;
-      authority.noteEdit();
-      handleDocumentChange(content, selection);
+      if (restoredDraft !== undefined) {
+        const editor = editorRef.current;
+        if (editor === null) return;
+        const generation = editor.draftGeneration();
+        const edit = pendingEdit.current;
+        if (edit === null || edit.draftGeneration !== generation) {
+          pendingEdit.current = {
+            clearCount: appliedClearCount(),
+            clearRevision: preferenceStorage.editClearRevision(),
+            draftGeneration: generation,
+            selection,
+          };
+        } else {
+          edit.selection = selection;
+        }
+        const images = imageAttachmentNodes(content);
+        setPendingImages((previous) =>
+          replaceEqualDeep(previous, {
+            clearCount: appliedClearCount(),
+            content: { type: "doc", content: images },
+          }),
+        );
+        deferredPrestartChatId.current = taskId;
+      } else {
+        authority.noteEdit();
+        handleDocumentChange(content, selection);
+      }
       // The document is the queue, and mount-time re-entry cannot see a node
       // that did not exist at mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters
@@ -1172,6 +1227,10 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const saveEditorSelection = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
       if (restoredDraft?.mayEdit() === false) return;
+      if (restoredDraft !== undefined && pendingEdit.current !== null) {
+        pendingEdit.current.selection = selection;
+        return;
+      }
       handleSelectionChange(selection, documentChanged);
     },
     [handleSelectionChange, restoredDraft],
@@ -1429,6 +1488,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
+                      pendingContent={
+                        restoredDraft !== undefined &&
+                        pendingImages?.clearCount === clears
+                          ? pendingImages.content
+                          : undefined
+                      }
                       hostId={tabHostId}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
@@ -1570,11 +1635,15 @@ function ChatComposerDraftAttachmentsStrip(
   props: Omit<
     ComponentProps<typeof ChatComposerAttachmentsStrip>,
     "content" | "draftAddress"
-  > & { readonly draftAddress: ChatDraftAddress },
+  > & {
+    readonly draftAddress: ChatDraftAddress;
+    readonly pendingContent: JsonContent | undefined;
+  },
 ) {
-  const { draftAddress, ...strip } = props;
+  const { draftAddress, pendingContent, ...strip } = props;
   const content = useComposerDraftStore(
     (state) =>
+      pendingContent ??
       selectComposerDraft(state.drafts, draftAddress)?.content ??
       EMPTY_COMPOSER_DRAFT.content,
   );
@@ -1585,6 +1654,12 @@ function ChatComposerDraftAttachmentsStrip(
       content={content}
     />
   );
+}
+
+/** The pending editor owns the document. Project just the strip's image nodes. */
+function imageAttachmentNodes(content: JsonContent): JsonContent[] {
+  if (content.type === "imageAttachment") return [content];
+  return content.content?.flatMap(imageAttachmentNodes) ?? [];
 }
 
 // Narrowed props for `ProviderReauthBanner`, resolved once so neither the

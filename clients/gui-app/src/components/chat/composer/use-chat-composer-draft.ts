@@ -22,7 +22,6 @@ import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
-  resumeComposerDraftMirror,
   unbindComposerDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
@@ -39,7 +38,7 @@ interface UseChatComposerDraftArgs {
   readonly address: ChatDraftAddress;
   readonly hostId: string;
   readonly awaitingRestoredChat?: boolean;
-  readonly canConfirmRestoredDraft?: boolean;
+  readonly hasPendingEdit?: () => boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
@@ -58,7 +57,7 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const { awaitingRestoredChat, hostId } = args;
+  const { awaitingRestoredChat, hasPendingEdit, hostId } = args;
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
@@ -98,14 +97,12 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      const drafts = useComposerDraftStore.getState();
-      if (awaitingRestoredChat === true) {
-        drafts.setRestoredSnapshot(args.address, hostId, content, selection);
-      } else {
-        drafts.setSnapshot(args.address, content, selection);
-      }
+      if (awaitingRestoredChat === true) return;
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(args.address, content, selection);
     },
-    [args.address, awaitingRestoredChat, hostId],
+    [args.address, awaitingRestoredChat],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -113,10 +110,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
-      if (documentChanged) return;
+      if (documentChanged || awaitingRestoredChat === true) return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
-    [args.address, args.hostId, setSelectionInStore],
+    [args.address, args.hostId, awaitingRestoredChat, setSelectionInStore],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
@@ -158,6 +155,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
         draft?.selection ?? EMPTY_COMPOSER_SELECTION,
       );
     } else {
+      if (awaitingRestoredChat === true && hasPendingEdit?.() === true) return;
       if ((draft?.resetEpoch ?? -1) === appliedResetEpochRef.current) return;
       if (draft === undefined)
         editor.resetContent(
@@ -169,7 +167,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       }
     }
     appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
-  }, [editorRef, address]);
+  }, [editorRef, address, awaitingRestoredChat, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
@@ -181,10 +179,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       unbindComposerDraftHost(address, hostId);
     };
   }, [address, awaitingRestoredChat, hostId]);
-  useEffect(() => {
-    if (awaitingRestoredChat !== true && args.canConfirmRestoredDraft === true)
-      resumeComposerDraftMirror(address, hostId);
-  }, [address, args.canConfirmRestoredDraft, awaitingRestoredChat, hostId]);
 
   // Kept out of the bind effect above for two reasons: a title arriving late
   // would tear down and re-register the host binding, and the setter is a
@@ -198,12 +192,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     (state) => selectComposerDraft(state.drafts, args.address)?.draftId ?? null,
   );
   useEffect(() => {
-    if (draftId === null) return;
+    if (draftId === null || awaitingRestoredChat === true) return;
     setComposerDraftTitles(args.address, args.chatTitle, args.epicTitle);
   }, [
     args.address,
     args.chatTitle,
     args.epicTitle,
+    awaitingRestoredChat,
     draftId,
     setComposerDraftTitles,
   ]);

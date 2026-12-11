@@ -1,10 +1,12 @@
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 
 export const MAX_CLOUD_DRAFT_HEAD_READS = 8;
 
 interface HeadRead {
   readonly identity: CloudChatIdentity;
+  readonly ownerHostId: string;
   readonly signal: AbortSignal;
   readonly run: () => Promise<void>;
 }
@@ -16,23 +18,26 @@ let running = 0;
 let scheduled = false;
 let releaseFirstInput: (() => void) | null = null;
 
-/** Give the first restored-editor input a turn before bulk inventory. */
+/** Let the restored editor receive its first input before bulk inventory. */
 export function preferFirstRestoredDraftInput(): () => void {
   releaseFirstInput?.();
+  const onInput = (event: Event): void => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-composer-editor]") !== null
+    )
+      release();
+  };
   const release = (): void => {
     if (releaseFirstInput !== release) return;
     releaseFirstInput = null;
     clearTimeout(deadline);
-    document.removeEventListener("beforeinput", release, true);
+    document.removeEventListener("beforeinput", onInput, true);
     scheduleHeadReads();
   };
-  // Inventory also serves people who open a task to read it.
   const deadline = setTimeout(release, 500);
   releaseFirstInput = release;
-  document.addEventListener("beforeinput", release, {
-    capture: true,
-    once: true,
-  });
+  document.addEventListener("beforeinput", onInput, true);
   return release;
 }
 
@@ -53,18 +58,7 @@ function scheduleHeadReads(): void {
     return;
   scheduled = true;
   queueMicrotask(() => {
-    const focused = focusedChatTile();
-    for (const read of pending) {
-      if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
-      if (read.signal.aborted) {
-        pending.delete(read);
-      } else if (
-        focused?.epicId === read.identity.taskId &&
-        focused.chatId === read.identity.chatId
-      ) {
-        startHeadRead(read);
-      }
-    }
+    startFocusedHeadReads();
     if (
       pending.size === 0 ||
       running >= MAX_CLOUD_DRAFT_HEAD_READS ||
@@ -86,8 +80,25 @@ function scheduleHeadReads(): void {
   });
 }
 
+function startFocusedHeadReads(): void {
+  const focused = focusedChatTile();
+  const draft = focused === null ? null : readComposerDraftSnapshot(focused);
+  for (const read of pending) {
+    if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
+    if (read.signal.aborted) {
+      pending.delete(read);
+    } else if (
+      draft?.draftId === read.identity.chatId &&
+      draft.ownerHostId === read.ownerHostId
+    ) {
+      startHeadRead(read);
+    }
+  }
+}
+
 function drainBackgroundHeadReads(): void {
   scheduled = false;
+  startFocusedHeadReads();
   if (releaseFirstInput !== null) return;
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;

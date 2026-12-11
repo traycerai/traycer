@@ -211,7 +211,6 @@ export interface ChatLowerInteractionSurfacesProps {
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
   readonly restoredDraft?: RestoredChatDraft | null;
-  readonly confirmsRestoredDraft?: boolean;
 }
 
 export interface ChatLowerAccessState {
@@ -1796,7 +1795,6 @@ function LiveChatComposer(props: {
       sendDisabled={restoredDraft !== null || sendGate.disabled}
       sendDisabledHint={restoredDraft === null ? sendGate.hint : null}
       restoredDraft={restoredDraft ?? undefined}
-      confirmsRestoredDraft={model.runtime.confirmsRestoredDraft}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}

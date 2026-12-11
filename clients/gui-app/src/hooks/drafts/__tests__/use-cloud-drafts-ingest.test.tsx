@@ -5,6 +5,8 @@ import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import { appLogger } from "@/lib/logger";
 import type { CloudDraftHeadAbandonCause } from "@/lib/drafts/draft-mirror-coordinator";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 const directoryMock = vi.hoisted(() => ({
   chats: [] as ReadonlyArray<CloudChatSummary>,
@@ -285,6 +287,10 @@ afterEach(() => {
   directoryMock.snapshotSeq = 0;
   directoryMock.visible = true;
   focusMock.tile = null;
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
   readMock.read.mockReset();
   reserveMock.reserve.mockReset();
   sweepFenceMock.reserve.mockReset();
@@ -371,7 +377,7 @@ describe("useCloudDraftsIngest", () => {
     });
   });
 
-  it("starts the focused row first, drains every row through eight deferred reads, and settles them all", async () => {
+  it("re-samples focus at idle, starts its late focused row first, and drains every row through eight deferred reads", async () => {
     const originalIdle = Object.getOwnPropertyDescriptor(
       globalThis,
       "requestIdleCallback",
@@ -396,23 +402,59 @@ describe("useCloudDraftsIngest", () => {
         return nextIdleId;
       },
     });
-    const rows = [
-      "background-1",
-      "background-2",
-      "selected",
-      ...Array.from({ length: 9 }, (_, index) => `background-${index + 3}`),
-    ].map((chatId) =>
-      summary(DIGEST_ONE, {
-        identity: { taskId: "scp_1", chatId, ownerUserId: "user-1" },
-      }),
-    );
-    directoryMock.chats = rows;
-    focusMock.tile = {
-      epicId: "scp_1",
-      chatId: "selected",
-      viewTabId: "tab-1",
-      tileInstanceId: "tile-selected",
+    const focusedAddress = {
+      epicId: "focused-application-epic",
+      chatId: "focused-application-chat",
     };
+    useComposerDraftStore.getState().setSnapshot(
+      focusedAddress,
+      {
+        type: "doc",
+        content: [{ type: "paragraph" }],
+      },
+      null,
+    );
+    const focusedDraft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(focusedAddress)];
+    if (focusedDraft?.draftId === null || focusedDraft === undefined)
+      throw new Error("focused composer did not create a durable draft ID");
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [chatDraftKey(focusedAddress)]: {
+          ...focusedDraft,
+          ownerHostId: OWNER_HOST_ID,
+        },
+      },
+    }));
+    const rows = [
+      summary(DIGEST_ONE, {
+        ownerHostId: "different-owner-host",
+        identity: {
+          taskId: "scp_personal_drafts",
+          chatId: focusedDraft.draftId,
+          ownerUserId: "user-1",
+        },
+      }),
+      ...Array.from({ length: 10 }, (_, index) =>
+        summary(DIGEST_ONE, {
+          identity: {
+            taskId: "scp_personal_drafts",
+            chatId: `background-${index + 1}`,
+            ownerUserId: "user-1",
+          },
+        }),
+      ),
+      summary(DIGEST_ONE, {
+        identity: {
+          taskId: "scp_personal_drafts",
+          chatId: focusedDraft.draftId,
+          ownerUserId: "user-1",
+        },
+      }),
+    ];
+    directoryMock.chats = rows;
+    focusMock.tile = null;
     const deferredReads: Array<() => void> = [];
     const resolvedReads = new Set<number>();
     let inFlight = 0;
@@ -436,11 +478,16 @@ describe("useCloudDraftsIngest", () => {
     try {
       renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
-      await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(idleCallbacks.length).toBeGreaterThan(0));
+      expect(readMock.read).not.toHaveBeenCalled();
+      focusMock.tile = {
+        ...focusedAddress,
+        viewTabId: "tab-1",
+        tileInstanceId: "tile-focused-application-chat",
+      };
       idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
       await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(8));
-      expect(reserveMock.reserve.mock.calls[0]?.[0]).toBe("selected");
+      expect(reserveMock.reserve.mock.calls[0]?.[0]).toBe(focusedDraft.draftId);
       expect(maxInFlight).toBe(8);
 
       for (let settled = 0; settled < rows.length; settled += 1) {
@@ -450,6 +497,11 @@ describe("useCloudDraftsIngest", () => {
         await vi.waitFor(() =>
           expect(ingestMock.ingest).toHaveBeenCalledTimes(settled + 1),
         );
+        if (settled === 0) {
+          expect(ingestMock.ingest.mock.calls[0]?.[0].summary).toEqual(
+            rows.at(-1),
+          );
+        }
         const expectedStarted = Math.min(8 + settled + 1, rows.length);
         if (expectedStarted > readMock.read.mock.calls.length) {
           await vi.waitFor(() =>
