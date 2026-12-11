@@ -1,5 +1,9 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import type { ResourceOwnerKindWireV14 } from "@traycer/protocol/host/resources/subscribe";
 import type { ResourcesScopeSupport } from "@traycer-clients/shared/host-transport/resources-stream-client";
 import {
@@ -96,6 +100,15 @@ class ResourcesRegistry {
   private globalVersion = 0;
   /** Holders currently asking for interactive global cadence. */
   private interactiveGlobalDemands = 0;
+  /**
+   * Every store is suspended while this window cannot be seen
+   * (`isDocumentVisible`: covered, minimised, hidden or on another Space; a
+   * visible window without focus still counts as seen). No frame arrives and
+   * the host holds no sampling for it, the last projection stays on screen,
+   * and the window's return reopens each stream, whose snapshot replaces it.
+   */
+  private windowVisible = true;
+  private stopVisibilityTracking: (() => void) | null = null;
   private globalProjectionCache: {
     readonly version: number;
     readonly projection: GlobalResourceProjection;
@@ -338,7 +351,7 @@ class ResourcesRegistry {
       // rebuild against the new client, preserving the outstanding lease count.
       existing.unsubscribeStore();
       existing.handle.dispose();
-      const handle = factory();
+      const handle = this.adopt(factory());
       const unsubscribeStore = this.subscribeEntry(handle);
       existing.handle = handle;
       existing.clientToken = clientToken;
@@ -349,7 +362,7 @@ class ResourcesRegistry {
       this.notifyGlobal();
       return handle;
     }
-    const handle = factory();
+    const handle = this.adopt(factory());
     this.entries.set(epicId, {
       handle,
       clientToken,
@@ -411,7 +424,7 @@ class ResourcesRegistry {
       }
       this.globalEntry.unsubscribeStore();
       this.globalEntry.handle.dispose();
-      const handle = factory();
+      const handle = this.adopt(factory());
       const unsubscribeStore = this.subscribeEntry(handle);
       this.globalEntry.handle = handle;
       this.globalEntry.clientToken = clientToken;
@@ -422,7 +435,7 @@ class ResourcesRegistry {
       this.notifyGlobal();
       return handle;
     }
-    const handle = factory();
+    const handle = this.adopt(factory());
     this.globalEntry = {
       handle,
       clientToken,
@@ -458,7 +471,33 @@ class ResourcesRegistry {
     this.notifyGlobal();
   }
 
+  private trackVisibility(): void {
+    if (this.stopVisibilityTracking !== null) return;
+    this.windowVisible = isDocumentVisible();
+    this.stopVisibilityTracking = subscribeDocumentVisibility(() => {
+      const visible = isDocumentVisible();
+      if (visible === this.windowVisible) return;
+      this.windowVisible = visible;
+      const handles = [...this.entries.values()].map((entry) => entry.handle);
+      if (this.globalEntry !== null) handles.push(this.globalEntry.handle);
+      for (const handle of handles) {
+        if (visible) handle.resume();
+        else handle.suspend();
+      }
+    });
+  }
+
+  /** A store built for an entry starts suspended in a window nobody sees. */
+  private adopt(handle: ResourcesStoreHandle): ResourcesStoreHandle {
+    this.trackVisibility();
+    if (!this.windowVisible) handle.suspend();
+    return handle;
+  }
+
   disposeAll(): void {
+    this.stopVisibilityTracking?.();
+    this.stopVisibilityTracking = null;
+    this.windowVisible = true;
     if (this.entries.size === 0 && this.globalEntry === null) return;
     for (const entry of this.entries.values()) {
       entry.unsubscribeStore();

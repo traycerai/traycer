@@ -126,6 +126,13 @@ export interface ResourcesStoreHandle {
   readonly scope: ResourcesStreamScope;
   readonly store: UseBoundStore<StoreApi<ResourcesState>>;
   readonly setDemand: (demand: ResourcesSubscribeDemand) => void;
+  /**
+   * Closes the stream and keeps the last projection; {@link resume} opens a
+   * fresh one, whose snapshot replaces it. While suspended no frame arrives and
+   * the host holds no sampling demand for this store.
+   */
+  readonly suspend: () => void;
+  readonly resume: () => void;
   readonly dispose: () => void;
 }
 
@@ -379,7 +386,12 @@ export function createResourcesStore(
   options: ResourcesStoreOptions,
 ): ResourcesStoreHandle {
   let disposed = false;
+  let suspended = false;
   let streamClient: ResourcesStreamClientHandle | null = null;
+  // Each opened client's callbacks carry the generation they were opened
+  // under, so a closed client's late frames and its own close are ignored.
+  let generation = 0;
+  let demand: ResourcesSubscribeDemand = "background";
   const key =
     options.scope.kind === "global" ? "__global__" : options.scope.epicId;
 
@@ -419,20 +431,33 @@ export function createResourcesStore(
     }));
   };
 
-  const callbacks: ResourcesStreamCallbacks = {
-    onSnapshot: applyProjection,
-    onUpdate: applyProjection,
+  const callbacksFor = (opened: number): ResourcesStreamCallbacks => ({
+    onSnapshot: (payload) => {
+      if (opened === generation) applyProjection(payload);
+    },
+    onUpdate: (payload) => {
+      if (opened === generation) applyProjection(payload);
+    },
     onConnectionStatus: (
       status: StreamConnectionStatus,
       _reason: StreamCloseReason | null,
     ) => {
-      if (disposed) return;
+      if (disposed || opened !== generation) return;
       store.setState({ connectionStatus: status });
     },
     onScopeSupport: (support: ResourcesScopeSupport) => {
-      if (disposed) return;
+      if (disposed || opened !== generation) return;
       store.setState({ scopeSupport: support });
     },
+  });
+
+  const open = (): void => {
+    generation += 1;
+    streamClient = options.streamClientFactory(
+      options.scope,
+      callbacksFor(generation),
+    );
+    if (demand !== "background") streamClient.setDemand(demand);
   };
 
   // Opened only AFTER the initial state is installed, never from inside the
@@ -444,16 +469,30 @@ export function createResourcesStore(
   // state object the initializer's own `return` then overwrites - and a
   // terminal close has nothing following it to republish the verdict, so the
   // surface waits forever on a host that already answered.
-  streamClient = options.streamClientFactory(options.scope, callbacks);
+  open();
 
   return {
     key,
     scope: options.scope,
     store,
     // The client already ignores a demand it is holding, so there is nothing
-    // to dedupe here.
-    setDemand: (demand) => {
-      streamClient?.setDemand(demand);
+    // to dedupe here. Remembered so a resumed stream asks for the same tier.
+    setDemand: (next) => {
+      demand = next;
+      streamClient?.setDemand(next);
+    },
+    suspend: () => {
+      if (disposed || suspended) return;
+      suspended = true;
+      generation += 1;
+      const client = streamClient;
+      streamClient = null;
+      client?.close();
+    },
+    resume: () => {
+      if (disposed || !suspended) return;
+      suspended = false;
+      open();
     },
     dispose: () => {
       store.getState().dispose();
