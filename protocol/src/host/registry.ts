@@ -1069,6 +1069,10 @@ import {
   epicDeletedArtifactsListV20,
   epicDeletedArtifactsReadV20,
   epicDeletedArtifactsReviveV20,
+  epicKeptFilesListV10,
+  epicKeptFilesReadV10,
+  epicKeptFilesRemoveV10,
+  epicKeptFilesRestoreV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
   epicArtifactVersionSettingsSetRetentionPolicyV10,
@@ -10842,6 +10846,58 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicDeletedArtifactsReviveV20,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.list": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.restore": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesRestoreV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.remove": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },

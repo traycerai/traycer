@@ -58,6 +58,7 @@ const ownership = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
   useWindowHostOwnership: () => ownership.value,
+  usePhysicalHostOwnership: () => ownership.value,
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

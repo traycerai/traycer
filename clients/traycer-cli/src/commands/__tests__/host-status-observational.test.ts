@@ -380,22 +380,20 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
 
   describe("the last handed-off command", () => {
     const FAILED = {
+      kind: "accepted",
       command: "host restart",
-      message: "The host has work in progress.",
+      message: "Completion is unconfirmed.",
     };
 
-    it("shows one line, and carries the receipt in the payload, when it did not finish", async () => {
+    it("shows an accepted hand-off with unconfirmed completion", async () => {
       mocks.readHandoffFailureMock.mockResolvedValue(FAILED);
 
       const result = await hostStatusCommand(makeCtx(makeRuntime({})));
 
       expect(result.data).toMatchObject({ lastHandoffFailure: FAILED });
-      const lines = (result.human ?? "")
-        .split("\n")
-        .filter((line) => line.includes("did not finish"));
-      expect(lines).toEqual([
-        "The last `traycer host restart` did not finish: The host has work in progress.",
-      ]);
+      expect(result.human).toContain(
+        "The last `traycer host restart`: Completion is unconfirmed.",
+      );
     });
 
     it("reports a completed command that did not relaunch without calling it unfinished", async () => {
@@ -411,24 +409,6 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
         "finished without relaunching: host is now down pending activation",
       );
       expect(result.human).not.toContain("did not finish");
-    });
-
-    it("shows nothing, in the text or the payload, when the last one ran or none was handed off", async () => {
-      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
-
-      expect(result.human).not.toContain("did not finish");
-      expect(result.data).not.toHaveProperty("lastHandoffFailure");
-    });
-
-    it("is cleared by the next successful hand-off, which removes the receipt", async () => {
-      mocks.readHandoffFailureMock.mockResolvedValueOnce(FAILED);
-      const before = await hostStatusCommand(makeCtx(makeRuntime({})));
-      mocks.readHandoffFailureMock.mockResolvedValueOnce(null);
-
-      const after = await hostStatusCommand(makeCtx(makeRuntime({})));
-
-      expect(before.human).toContain("did not finish");
-      expect(after.human).not.toContain("did not finish");
     });
   });
 
@@ -518,9 +498,7 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       outcome: "complete",
       message: null,
     } as const;
-    const write = (
-      attempt: Omit<HostUpdateLastAttempt, "recordedAt">,
-    ): Promise<boolean> =>
+    const write = (attempt: Omit<HostUpdateLastAttempt, "recordedAt">) =>
       writeHostUpdateLastAttempt(hostHomeDir("production"), attempt, {
         info: vi.fn(),
       });

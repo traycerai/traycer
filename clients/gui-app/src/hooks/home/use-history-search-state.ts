@@ -20,9 +20,11 @@ export interface HistorySearchController {
  * Route-owned history search/filter/sort controller.
  *
  * `/epics` is the canonical, deep-linkable surface, so its search state stays in
- * that route's validated search params and updates navigate the route-local URL.
- * This hook deliberately does not subscribe to `useHistorySearchStore`; ambient
- * modal/home state must not wake the route tree.
+ * that route's validated search params and updates replace the current history
+ * entry in place (so typing, filtering, sorting, and clearing never accumulate
+ * per-keystroke entries in navigation history). This hook deliberately does not
+ * subscribe to `useHistorySearchStore`; ambient modal/home state must not wake
+ * the route tree.
  */
 export function useRouteHistorySearchState(
   routeSearch: HistorySearchState,
@@ -45,6 +47,7 @@ export function useRouteHistorySearchState(
     (patch: HistorySearchPatch): void => {
       void router.navigate({
         to: ".",
+        replace: true,
         search: (prev) => {
           const next = patchHistorySearch(parseHistorySearch(prev), patch);
           return {
@@ -60,6 +63,7 @@ export function useRouteHistorySearchState(
   const clear = useCallback((): void => {
     void router.navigate({
       to: ".",
+      replace: true,
       search: (prev) => clearHistorySearchParams(prev),
     });
   }, [router]);

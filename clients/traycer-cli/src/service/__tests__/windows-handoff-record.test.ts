@@ -2,15 +2,11 @@ import { describe, expect, it } from "vitest";
 import { newMigrationId } from "@traycer/protocol/config/data-migration-contracts";
 import {
   handoffIdSchema,
-  handoffOutcomeReceiptSchema,
-  handoffOutcomeSchema,
   handoffRecordSchema,
   handoffRequestSchema,
   hostHandoffFailureReceiptSchema,
-  windowsHandoffErrorOutcome,
   windowsHostStopCommand,
 } from "../windows-handoff-record";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 
 describe("the commands that can be handed off", () => {
   it.each([
@@ -59,16 +55,28 @@ describe("the hand-off record", () => {
     imageSha256: "a".repeat(64),
     callerPid: 4_242,
     callerStartIdentity: "133500000000000000",
-    mode: "exit",
   };
 
   it("accepts a well-formed record", () => {
     expect(handoffRecordSchema.parse(record)).toEqual(record);
   });
 
+  it("ignores superseded fields from older records and receipts", () => {
+    expect(handoffRecordSchema.parse({ ...record, mode: "exit" })).toEqual(
+      record,
+    );
+    const receipt = {
+      command: "host restart",
+      message: "The command finished.",
+      supersededDeadWorkerIds: ["123e4567-e89b-42d3-a456-426614174000"],
+    };
+    expect(hostHandoffFailureReceiptSchema.parse(receipt)).toEqual({
+      command: receipt.command,
+      message: receipt.message,
+    });
+  });
+
   it.each([
-    { name: "an unknown field", change: { extra: true } },
-    { name: "an unknown mode", change: { mode: "later" } },
     { name: "a short image digest", change: { imageSha256: "abc" } },
     {
       name: "an uppercase image digest",
@@ -135,95 +143,17 @@ describe("the hand-off record", () => {
   });
 });
 
-describe("the worker's outcome and receipt", () => {
-  it("turns a typed error into an outcome that keeps its code, message and exit code", () => {
-    const outcome = windowsHandoffErrorOutcome(
-      cliError({
-        code: CLI_ERROR_CODES.HOST_BUSY,
-        message: "The host has work in progress.",
-        details: { reason: "terminal" },
-        exitCode: 3,
-      }),
-    );
+describe("the reduced hand-off status", () => {
+  it("reads an accepted status without accepting command arguments", () => {
+    const status = {
+      kind: "accepted",
+      command: "host restart",
+      message: "Completion is unconfirmed.",
+    };
 
-    expect(outcome).toEqual({
-      exitCode: 3,
-      error: {
-        code: CLI_ERROR_CODES.HOST_BUSY,
-        message: "The host has work in progress.",
-        details: { reason: "terminal" },
-      },
-      data: null,
-      text: [],
-    });
-    expect(handoffOutcomeSchema.parse(outcome)).toEqual(outcome);
-  });
-
-  it("refuses an outcome with a negative exit code or an unknown error code", () => {
-    const outcome = { exitCode: 0, error: null, data: null, text: [] };
-
+    expect(hostHandoffFailureReceiptSchema.parse(status)).toEqual(status);
     expect(
-      handoffOutcomeSchema.safeParse({ ...outcome, exitCode: -1 }).success,
-    ).toBe(false);
-    expect(
-      handoffOutcomeSchema.safeParse({
-        ...outcome,
-        error: { code: "E_MADE_UP", message: "x", details: null },
-      }).success,
-    ).toBe(false);
-  });
-
-  describe("the worker's receipt", () => {
-    const outcome = { exitCode: 0, error: null, data: null, text: [] };
-
-    it.each([
-      ["outside-slot", true],
-      ["outside-slot", false],
-      ["no-live-slot", null],
-    ] as const)(
-      "carries the ancestry verdict %s and the job diagnostic %s with the result",
-      (workerAncestry, workerInJob) => {
-        const receipt = { ...outcome, workerAncestry, workerInJob };
-
-        expect(handoffOutcomeReceiptSchema.parse(receipt)).toEqual(receipt);
-      },
-    );
-
-    it.each([
-      { name: "an unknown verdict", extra: { workerAncestry: "anywhere" } },
-      { name: "a non-boolean job diagnostic", extra: { workerInJob: "yes" } },
-      { name: "a field it does not define", extra: { argv: ["--token"] } },
-    ])("refuses $name", ({ extra }) => {
-      expect(
-        handoffOutcomeReceiptSchema.safeParse({
-          ...outcome,
-          workerAncestry: "outside-slot",
-          workerInJob: null,
-          ...extra,
-        }).success,
-      ).toBe(false);
-    });
-
-    it("needs both diagnostics: a bare outcome is not a receipt", () => {
-      expect(handoffOutcomeReceiptSchema.safeParse(outcome).success).toBe(
-        false,
-      );
-    });
-  });
-
-  it("reads a legacy failure receipt and rejects command arguments", () => {
-    expect(
-      hostHandoffFailureReceiptSchema.parse({
-        command: "host stop",
-        message: "busy",
-      }),
-    ).toEqual({ command: "host stop", message: "busy" });
-    expect(
-      hostHandoffFailureReceiptSchema.safeParse({
-        command: "host stop",
-        message: "busy",
-        argv: ["--token", "x"],
-      }).success,
-    ).toBe(false);
+      hostHandoffFailureReceiptSchema.parse({ ...status, args: ["--token"] }),
+    ).toEqual(status);
   });
 });

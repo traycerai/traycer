@@ -954,9 +954,7 @@ describe("sandbox usage resource subscriptions", () => {
     if (daily === null) throw new Error("Missing daily cost section");
     expect(within(daily).getByText("Unavailable")).toBeDefined();
     expect(within(daily).queryByTestId("usage-daily-chart")).toBeNull();
-    expect(
-      screen.getByText(/Latest daily estimate \(UTC\)/).textContent,
-    ).toContain("$1.234");
+    expect(screen.getByText(/Estimated today/).textContent).toContain("$1.234");
     expect(screen.queryByText("Sandbox information unavailable.")).toBeNull();
   });
 
@@ -1458,7 +1456,7 @@ describe("sandbox usage resource subscriptions", () => {
     expect(within(last).getByText("$2.50")).toBeDefined();
   });
 
-  it("shows partial daily values with gaps for unknown dates and preserves explicit zero", async () => {
+  it("shows available daily charges while catching up and leaves unknown dates unavailable", async () => {
     fake.dailyCharges = {
       coverage: "partial",
       windowDays: 7,
@@ -1476,7 +1474,9 @@ describe("sandbox usage resource subscriptions", () => {
     });
     const section = heading.parentElement;
     if (section === null) throw new Error("Missing daily cost section");
-    expect(within(section).getByText("Partial coverage")).toBeDefined();
+    expect(
+      within(section).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
     const table = await within(section).findByRole("table", {
       name: "Settled sandbox charges",
     });
@@ -1709,12 +1709,10 @@ describe("sandbox usage resource subscriptions", () => {
       currentRateMillicreditsPerHour: 12345,
     });
     mountUsage("sleeping", false, "task");
-    expect(
-      await screen.findByText(/Latest daily estimate \(UTC\)/),
-    ).toBeDefined();
-    expect(
-      screen.getByText(/Latest daily estimate \(UTC\)/).textContent,
-    ).toContain("$12.345");
+    expect(await screen.findByText(/Estimated today/)).toBeDefined();
+    expect(screen.getByText(/Estimated today/).textContent).toContain(
+      "$12.345",
+    );
     expect(screen.getByText(/Charged since/).textContent).toContain("$12.345");
     expect(screen.getByText(/Current rate/).textContent).toContain("$12.345");
   });
