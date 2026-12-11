@@ -112,6 +112,8 @@ interface ServedFile {
 interface PlayProbe {
   readonly ready: boolean;
   readonly serve: (url: string) => Promise<ServedFile>;
+  /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
+  readonly addPointThread: () => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -243,6 +245,41 @@ function elementThread(threadId: string, artboard: string): CommentThreadWire {
 }
 const THREAD_A = elementThread("thread-a", BOARD_A_PATH);
 const THREAD_B = elementThread("thread-b", BOARD_B_PATH);
+// Pinned on empty canvas. It numbers before the board threads, so it is added
+// by `addPointThread` only for the test that needs it, not seeded. At the
+// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
+// edges, where a zoom-out would cut it off if its container clipped.
+const POINT_THREAD_X = 2200;
+const POINT_THREAD_Y = 1270;
+const THREAD_POINT: CommentThreadWire = {
+  threadId: "thread-point",
+  resolved: false,
+  createdAt: 1,
+  comments: [
+    {
+      commentId: "thread-point-c1",
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "about empty canvas" }],
+          },
+        ],
+      },
+      createdAt: 1,
+      updatedAt: null,
+      author: { userId: "user-1", fallbackHandle: "You" },
+    },
+  ],
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "canvas-point",
+    page: "page",
+    x: POINT_THREAD_X,
+    y: POINT_THREAD_Y,
+  },
+};
 
 // A local-homed epic needs no cloud verdict for comment reads or writes
 // (`isLocalHomedEpicHandle`), and an open records lane makes its seeded
@@ -434,6 +471,14 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 probeWindow.__playProbe = {
   ready: true,
   serve: (url) => artifactBridge.serve(url),
+  addPointThread: () =>
+    epicHandle.store.setState({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [THREAD_A, THREAD_B, THREAD_POINT],
+        },
+      },
+    }),
 };
 
 /** Holds the canvas back until the host client has its request context. */
