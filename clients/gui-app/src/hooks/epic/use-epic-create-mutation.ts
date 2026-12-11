@@ -99,6 +99,7 @@ interface CreateEpicMutationContext {
 export interface EpicCreateDeadline {
   readonly signal: AbortSignal | undefined;
   readonly pastDeadline: () => boolean;
+  readonly canDispatch: () => boolean;
 }
 
 interface EpicCreateVariables {
@@ -113,7 +114,7 @@ function clientForCreate(
   if (deadline === null) return client;
   const dispatchSignal = guardHostDispatch(
     new AbortController().signal,
-    () => !deadline.pastDeadline(),
+    () => deadline.canDispatch(),
   );
   return new Proxy(client, {
     get(target, property) {

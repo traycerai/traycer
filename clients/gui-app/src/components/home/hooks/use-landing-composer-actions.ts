@@ -1088,6 +1088,7 @@ export function useLandingComposerActions(
                   : {
                       signal: landingSendDeadlineSignal(epicId),
                       pastDeadline: () => landingSend.pastDeadline(),
+                      canDispatch: () => landingSend.canDispatch(),
                     },
               hostId: activeHostId,
               title: epicTitle,
