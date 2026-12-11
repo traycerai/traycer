@@ -1,3 +1,4 @@
+import { keylessSessionPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -380,6 +381,7 @@ let nextIdentitySeq = 0;
 function freshIdentity(): RemoteSessionIdentity {
   nextIdentitySeq += 1;
   return {
+    ...keylessSessionPq,
     hostId: `authz-loss-host-${nextIdentitySeq}`,
     userId: `authz-loss-user-${nextIdentitySeq}`,
     hostPublicKey: `authz-loss-pubkey-${nextIdentitySeq}`,

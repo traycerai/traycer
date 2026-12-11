@@ -25,6 +25,7 @@ export interface JsonFileStore<T> {
  * write. `save` remains best-effort for existing consumers.
  */
 export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
+  loadStrict(): Promise<T>;
   saveStrict(value: T): Promise<void>;
 }
 
@@ -110,6 +111,16 @@ export function createJsonFileStore<T>(
   }
 
   return {
+    async loadStrict() {
+      let raw: string;
+      try {
+        raw = await readFile(filePath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+        throw error;
+      }
+      return parse(JSON.parse(raw));
+    },
     async load() {
       try {
         const raw = await readFile(filePath, "utf8");

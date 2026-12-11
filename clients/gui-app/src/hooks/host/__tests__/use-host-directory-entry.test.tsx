@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -158,6 +159,7 @@ describe("useHostDirectoryEntry", () => {
 
   it("(R-1) returns a new reference when a remote host's public key rotates, even though every base field stays identical", () => {
     const remoteEntry: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: "remote-host-a",
       label: "Remote Host A",
       kind: "remote",
@@ -206,6 +208,7 @@ describe("useHostDirectoryEntry", () => {
     // forever - recovery dials permitted indefinitely past the documented
     // cap.
     const remoteEntry: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: "remote-host-fuse",
       label: "Remote Host Fuse",
       kind: "remote",

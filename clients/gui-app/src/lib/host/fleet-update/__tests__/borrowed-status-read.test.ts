@@ -1,3 +1,4 @@
+import { keylessSessionPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostStatusUpdateOperationV2 } from "@traycer/protocol/host/status/index";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -244,9 +245,10 @@ const BORROW_READ_POLICY: RemoteSessionAcquirePolicy = {
 
 function remoteIdentity(hostId: string): RemoteSessionIdentity {
   return {
+    ...keylessSessionPq,
     hostId,
     userId: "user-1",
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: "11".repeat(32),
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

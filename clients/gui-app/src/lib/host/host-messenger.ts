@@ -223,6 +223,7 @@ export function buildRawHostMessengerForTarget<
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {

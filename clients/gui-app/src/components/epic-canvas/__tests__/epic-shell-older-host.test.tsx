@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -427,6 +428,7 @@ function remoteRow(
   appVersion: string,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId,
     label: hostId,
     kind: "remote",
@@ -1191,9 +1193,11 @@ describe("a task tab whose computer falls below the minimum host version", () =>
           .filter((call) => call.method === method)
           .map((call) => call.hostId),
       ).toEqual([WINDOW_HOST_ID]);
-      expect(
-        relay.unaryRequests.filter((request) => request.method === method),
-      ).toHaveLength(1);
+      await waitFor(() => {
+        expect(
+          relay.unaryRequests.filter((request) => request.method === method),
+        ).toHaveLength(1);
+      });
     }
   });
 

@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -825,6 +826,7 @@ function directoryEntry(
   overrides: Partial<RemoteHostDirectoryEntry> | undefined,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId,
     label: hostId,
     kind: "remote",

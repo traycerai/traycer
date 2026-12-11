@@ -7,12 +7,18 @@ import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capabi
 import type { FatalErrorDetails } from "@traycer/protocol/framework/index";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   generateStaticKeyPair,
   DEFAULT_REPLAY_WINDOW_SIZE,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseHandshakeState,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   MuxFrameType,
   NOISE_PROLOGUE,
@@ -163,6 +169,11 @@ export function credentialUpdateOf(
 export class FakeRelayHost {
   readonly received = new ReceivedMessages();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
+  private readonly hostPqKeys = generateXWingKeyPair();
+  /** Length of each Noise message 0 a client sent, in arrival order. */
+  readonly firstMessageLengths: number[] = [];
+  /** The payload an old-handshake answer carries: the key digest of A2 rule 2. Null answers empty. */
+  v1ReplyPayload: Uint8Array | null = null;
   private readonly connections: FakeConnection[] = [];
   readonly attachGrants: string[] = [];
   readonly relayControlFrames: string[] = [];
@@ -256,6 +267,15 @@ export class FakeRelayHost {
 
   get hostStaticPublicKey(): Uint8Array {
     return this.hostKeys.publicKey;
+  }
+
+  get hostPqPublicKeyBytes(): Uint8Array {
+    return this.hostPqKeys.publicKey;
+  }
+
+  /** The host's X-Wing public key `K` in its published wire form. */
+  get hostPqPublicKeyWire(): string {
+    return btoa(String.fromCharCode(...this.hostPqKeys.publicKey));
   }
 
   readonly factory: IStreamWebSocketFactory = {
@@ -490,12 +510,28 @@ export class FakeRelayHost {
       return;
     }
     if (connection.noise === null) {
-      const handshake = await createResponderHandshake(
-        this.hostKeys,
-        NOISE_PROLOGUE,
-      );
+      this.firstMessageLengths.push(data.byteLength);
+      // The responder is chosen by the exact length of message 0, as the host does.
+      const handshake =
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES
+          ? await createResponderHandshakeV2(
+              this.hostKeys,
+              {
+                publicKey: this.hostPqKeys.publicKey,
+                decapsulate: (ciphertext) =>
+                  Promise.resolve(
+                    xwingDecapsulate(this.hostPqKeys.seed, ciphertext),
+                  ),
+              },
+              NOISE_PROLOGUE,
+            )
+          : await createResponderHandshake(this.hostKeys, NOISE_PROLOGUE);
       await handshake.readMessage(data);
-      const msg1 = await handshake.writeMessage(new Uint8Array(0));
+      const msg1 = await handshake.writeMessage(
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES
+          ? new Uint8Array(0)
+          : (this.v1ReplyPayload ?? new Uint8Array(0)),
+      );
       connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(
         handshake,

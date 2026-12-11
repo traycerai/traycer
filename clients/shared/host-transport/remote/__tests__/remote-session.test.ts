@@ -17,6 +17,8 @@ import {
   type MockInstance,
 } from "vitest";
 import { z } from "zod";
+import { cursorStreamRegistry } from "./cursor-stream-registry";
+import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { deflateSync } from "fflate";
 import {
   defineFallbackMethodDegrade,
@@ -247,30 +249,6 @@ async function advanceNoiseUntil(
 // test never dispatches a method, and an empty manifest is trivially
 // compatible with the fake host echoing an empty manifest back.
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
-const cursorStreamRegistry = defineVersionedStreamRpcRegistry({
-  "cursor.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineStreamRpcContract({
-            method: "cursor.subscribe",
-            schemaVersion: { major: 1, minor: 0 },
-            openRequestSchema: z.object({ cursor: z.number().nullable() }),
-            serverFrameSchema: z.object({
-              kind: z.literal("snapshot"),
-              hasBinaryPayload: z.literal(false),
-            }),
-            clientFrameSchema: z.object({
-              kind: z.literal("noop"),
-              hasBinaryPayload: z.literal(false),
-            }),
-          }),
-        },
-      },
-    },
-  },
-});
 const dualMajorCursorStreamRegistry = defineVersionedStreamRpcRegistry({
   "cursor.subscribe": {
     1: {
@@ -614,6 +592,7 @@ function buildSessionOptions(
     hostId: "host-1",
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok" as const,
@@ -5212,7 +5191,8 @@ describe("RemoteSession wake", () => {
     const identity: RemoteSessionIdentity = {
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
-      hostPublicKey: "public-key",
+      hostPublicKey: staticKeyHex("reconnect-all-sweep"),
+      hostPqPublicKey: null,
       relayAttachUrl: "wss://relay.test/attach",
       authRecovery: "revalidate",
       authEpoch: "epoch-1",
@@ -10896,6 +10876,7 @@ describe("RemoteSession host-dialer traffic accounting (protocol base class, tas
       showsNobodySignedIn: false,
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: null,
       grantProvider: () =>
         Promise.resolve({
           kind: "ok" as const,

@@ -1,3 +1,9 @@
+import {
+  NOISE_SUITE_V1,
+  NOISE_SUITE_V2,
+  type NoiseSuite,
+} from "@traycer/protocol/crypto/noise";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -34,6 +40,8 @@ interface FakeSession extends IRemoteSession<
 > {
   readonly closeCalls: number;
   ready: boolean;
+  /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
+  suite: NoiseSuite | null;
   closedUnderneath: boolean;
 }
 
@@ -44,11 +52,11 @@ function fakeSession(): FakeSession {
       return closeCalls;
     },
     ready: false,
+    suite: NOISE_SUITE_V1,
     closedUnderneath: false,
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
     isReady: () => session.ready,
-    noiseSuite: () => (session.ready ? 1 : null),
     // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: vi.fn(async () => ({}) as never),
@@ -80,6 +88,7 @@ function fakeSession(): FakeSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
+    noiseSuite: () => session.suite,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;
@@ -94,7 +103,8 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

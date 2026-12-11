@@ -1,3 +1,20 @@
+import {
+  NOISE_SUITE_V1,
+  NOISE_SUITE_V2,
+  type NoiseSuite,
+} from "@traycer/protocol/crypto/noise";
+import {
+  mayHaveReachedHost,
+  wasRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostTransportFailureError } from "../../host-messenger";
+import type { StreamCloseReason } from "../../i-stream-session";
+import { createInertStreamSession } from "../../ws-stream-client";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "../../../host-client/host-key-pin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type {
@@ -62,7 +79,8 @@ interface FakeSession extends IRemoteSession<
    */
   readonly wakeProbes: ReadonlyArray<WakeProbeTuning | null>;
   ready: boolean;
-  suite: 1 | 2 | null;
+  /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
+  suite: NoiseSuite | null;
   /**
    * Mirrors a session-level fatal: the real `RemoteSession` flips itself to
    * closed IN PLACE (no consumer called the view's `close()`), which is
@@ -72,6 +90,7 @@ interface FakeSession extends IRemoteSession<
   fatalCode: string | null;
   silentFor: boolean;
   emitClosed(): void;
+  emitAvailabilityRecovered(): void;
 }
 
 function fakeSession(): FakeSession {
@@ -82,6 +101,7 @@ function fakeSession(): FakeSession {
   const methodSchemaVersion: SchemaVersion = { major: 1, minor: 0 };
   const wakeProbes: Array<WakeProbeTuning | null> = [];
   const closedListeners = new Set<() => void>();
+  const recoveredListeners = new Set<() => void>();
   const session: FakeSession = {
     get closeCalls() {
       return closeCalls;
@@ -95,20 +115,19 @@ function fakeSession(): FakeSession {
     // Mirrors the real `RemoteSession`: not ready until it has actually
     // connected, so a fresh fake never masquerades as evidence of liveness.
     ready: false,
-    suite: 1,
+    suite: NOISE_SUITE_V1,
     closedUnderneath: false,
     fatalCode: null,
     silentFor: false,
     emitClosed: () => {
       for (const listener of [...closedListeners]) listener();
     },
+    emitAvailabilityRecovered: () => {
+      for (const listener of [...recoveredListeners]) listener();
+    },
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
     isReady: () => session.ready,
-    noiseSuite: () =>
-      session.ready && closeCalls === 0 && !session.closedUnderneath
-        ? session.suite
-        : null,
     isSilentFor: () => session.silentFor,
     sendUnary: vi.fn(async () => ({}) as never),
     subscribe: vi.fn(() => {
@@ -141,7 +160,12 @@ function fakeSession(): FakeSession {
       closedListeners.add(listener);
       return () => closedListeners.delete(listener);
     },
-    subscribeAvailabilityRecovered: () => () => undefined,
+    subscribeAvailabilityRecovered: (listener) => {
+      recoveredListeners.add(listener);
+      return () => {
+        recoveredListeners.delete(listener);
+      };
+    },
     subscribeReadinessLost: () => () => undefined,
     isHostAttached: () => session.ready,
     subscribeHostAttached: () => () => undefined,
@@ -153,6 +177,10 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () =>
+      session.ready && closeCalls === 0 && !session.closedUnderneath
+        ? session.suite
+        : null,
     terminalFatal: () =>
       session.fatalCode === null
         ? null
@@ -176,7 +204,8 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",
@@ -263,8 +292,12 @@ describe("acquireRemoteSession", () => {
   it.each(["relay loss", "handoff"])(
     "extends linger only while the matching park survives %s",
     (outcome) => {
-      const identity = freshIdentity();
+      const identity: RemoteSessionIdentity = {
+        ...freshIdentity(),
+        hostPqPublicKey: pqKeyWire("return-park"),
+      };
       const session = fakeSession();
+      session.suite = NOISE_SUITE_V2;
       const observers = new Set<(parked: boolean) => void>();
       session.observeRelayPark = (listener) => {
         observers.add(listener);
@@ -285,10 +318,21 @@ describe("acquireRemoteSession", () => {
       } else {
         session.ready = true;
         refreshReturnParks((id) => (id === identity ? "serving" : null));
-        const active = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+        const active = acquireRemoteSession(
+          {
+            ...identity,
+            hostPublicKey: Buffer.from(identity.hostPublicKey, "hex").toString(
+              "base64",
+            ),
+          },
+          ELIGIBLE_POLICY,
+          factory,
+        );
         expect(active.isReady()).toBe(true);
         expect(factory).toHaveBeenCalledTimes(1);
         refreshReturnParks(() => null);
+        expireLinger();
+        expect(session.closeCalls).toBe(0);
         active.close();
         vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
         expect(session.closeCalls).toBe(1);
@@ -574,11 +618,13 @@ describe("acquireRemoteSession", () => {
     // an identity change (`hostTransportKey`/`remoteTransportKey`).
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-a",
+      hostPublicKey: staticKeyHex("pubkey-a"),
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-b",
+      hostPublicKey: staticKeyHex("pubkey-b"),
+      hostPqPublicKey: null,
     };
     const sessionForKeyA = fakeSession();
     const sessionForKeyB = fakeSession();
@@ -622,15 +668,109 @@ describe("acquireRemoteSession", () => {
     expect(sessionForKeyB.closeCalls).toBe(1);
   });
 
+  it("a session cached under (S, null) is not reused for (S, K), is closed when K is known, and (S, K) is reused for (S, K)", () => {
+    const base = freshIdentity();
+    const classical: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("pubkey-s"),
+      hostPqPublicKey: null,
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: pqKeyWire("pq-k"),
+    };
+    expect(remoteSessionCacheKey(hybrid)).not.toBe(
+      remoteSessionCacheKey(classical),
+    );
+    const classicalSession = fakeSession();
+    const hybridSession = fakeSession();
+    hybridSession.suite = NOISE_SUITE_V2;
+    hybridSession.ready = true;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(classicalSession)
+      .mockReturnValueOnce(hybridSession);
+
+    const classicalView = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const hybridView = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(createSession).toHaveBeenCalledTimes(2);
+
+    const hybridAgain = acquireRemoteSession(
+      { ...hybrid },
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(remoteSessionRefCountForTest(hybrid)).toBe(2);
+    // The no-K entry was closed when K became known; it is not reused.
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(remoteSessionRefCountForTest(classical)).toBe(0);
+
+    classicalView.close();
+    hybridView.close();
+    hybridAgain.close();
+    expireLinger();
+  });
+
+  it("closes a session made without K the moment K becomes known for that host and S, even while a consumer still holds it", () => {
+    const base = freshIdentity();
+    const classical: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("pubkey-s"),
+      hostPqPublicKey: null,
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: pqKeyWire("pq-k"),
+    };
+    const classicalSession = fakeSession();
+    const hybridSession = fakeSession();
+    hybridSession.suite = NOISE_SUITE_V2;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(classicalSession)
+      .mockReturnValueOnce(hybridSession);
+    const heldView = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(classicalSession.closeCalls).toBe(0);
+
+    const hybridView = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+
+    // Closed now, with its owner still holding it: the owner re-acquires.
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(hybridSession.closeCalls).toBe(0);
+
+    heldView.close();
+    hybridView.close();
+    expireLinger();
+  });
+
   it("refuses to ADOPT a superseded-but-held entry: a re-acquire of that key displaces it and builds fresh, and the displaced holder's release closes the old session outright", () => {
     const base = freshIdentity();
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-a",
+      hostPublicKey: staticKeyHex("pubkey-a"),
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-b",
+      hostPublicKey: staticKeyHex("pubkey-b"),
+      hostPqPublicKey: null,
     };
     const oldSession = fakeSession();
     const newKeySession = fakeSession();
@@ -680,6 +820,78 @@ describe("acquireRemoteSession", () => {
     expireLinger();
     expect(freshSession.closeCalls).toBe(1);
     expect(newKeySession.closeCalls).toBe(1);
+  });
+
+  it("closes a displaced, still-held keyless session when K is first learned for its host and S, and rejects its late work", async () => {
+    const base = freshIdentity();
+    const identityKeyA: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("displaced-a"),
+      hostPqPublicKey: null,
+    };
+    const identityKeyB: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("displaced-b"),
+      hostPqPublicKey: null,
+    };
+    const oldSession = fakeSession();
+    const sessionB = fakeSession();
+    const replacementA = fakeSession();
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(oldSession)
+      .mockReturnValueOnce(sessionB)
+      .mockReturnValueOnce(replacementA);
+    const heldOldView = acquireRemoteSession(
+      identityKeyA,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const viewB = acquireRemoteSession(
+      identityKeyB,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    // Re-acquiring A displaces the marked entry; its first holder still holds it.
+    const reacquiredView = acquireRemoteSession(
+      identityKeyA,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(oldSession.closeCalls).toBe(0);
+
+    expect(
+      acceptHostPqKeyForDial(
+        identityKeyA.hostId,
+        identityKeyA.hostPublicKey,
+        pqKeyWire("displaced-a"),
+      ),
+    ).toBe(true);
+
+    // Asserted before any release: the displaced session and A's replacement
+    // are both retired by the observation, and the other S's session is not.
+    expect(oldSession.closeCalls).toBe(1);
+    expect(replacementA.closeCalls).toBe(1);
+    expect(sessionB.closeCalls).toBe(0);
+    const sendsBefore = vi.mocked(oldSession.sendUnary).mock.calls.length;
+    await expect(
+      heldOldView.sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      ),
+    ).rejects.toThrow();
+    expect(vi.mocked(oldSession.sendUnary).mock.calls.length).toBe(sendsBefore);
+
+    heldOldView.close();
+    reacquiredView.close();
+    viewB.close();
+    expireLinger();
   });
 
   it("(review finding #3) release() targets the entry captured at acquire time, not a key-string relookup - a stale release after a full teardown+re-acquire cycle never corrupts the successor's refCount", () => {
@@ -769,7 +981,10 @@ describe("hasReadyRemoteSession", () => {
     view.close();
     expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
 
-    const rotated = { ...identity, hostPublicKey: "pubkey-rotated" };
+    const rotated = {
+      ...identity,
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
+    };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -795,7 +1010,10 @@ describe("hasReadyRemoteSession", () => {
       () => stale,
     );
 
-    const rotated = { ...identity, hostPublicKey: "pubkey-rotated" };
+    const rotated = {
+      ...identity,
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
+    };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -952,7 +1170,8 @@ describe("auth-recovery policy is part of the session identity", () => {
     // a different policy from the lingering entry's.
     const rotatedDurable: RemoteSessionIdentity = {
       ...oneShot,
-      hostPublicKey: "pubkey-rotated",
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
+      hostPqPublicKey: null,
       authRecovery: "revalidate",
     };
     const dialing = fakeSession();
@@ -1558,7 +1777,7 @@ describe("wakeHeldRemoteSessions", () => {
       () => superseded,
     );
     const successor = acquireRemoteSession(
-      { ...supersededIdentity, hostPublicKey: "rotated" },
+      { ...supersededIdentity, hostPublicKey: staticKeyHex("rotated") },
       ELIGIBLE_POLICY,
       fakeSession,
     );
@@ -1615,3 +1834,823 @@ describe("RemoteStreamClient reconnectAll routing", () => {
     ]);
   });
 });
+
+// A real 32-byte S, so the process-held key state (keyed by decoded S) applies.
+const NEGOTIATED_S_HEX = "cd".repeat(32);
+
+describe("negotiated suite and key observation (rule 4)", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+    retireAllRemoteSessions();
+  });
+
+  function keyedIdentity(): RemoteSessionIdentity {
+    return {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: pqKeyWire("negotiated-suite"),
+    };
+  }
+
+  it("a ready session whose negotiated suite does not match its keyed identity is neither ready nor reusable; the matching suite is both", () => {
+    const identity = keyedIdentity();
+    const session = fakeSession();
+    session.ready = true;
+    session.suite = NOISE_SUITE_V1;
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, createSession);
+
+    expect(view.isReady()).toBe(false);
+    expect(hasReadyRemoteSession(identity.hostId)).toBe(false);
+
+    session.suite = NOISE_SUITE_V2;
+    expect(view.isReady()).toBe(true);
+    expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
+
+    view.close();
+    expireLinger();
+  });
+
+  it("a pool-bearer session has no Noise suite and stays ready and reusable", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "pool-bearer",
+      hostPqPublicKey: null,
+    };
+    const session = fakeSession();
+    session.ready = true;
+    session.suite = null;
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, createSession);
+    const again = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+
+    expect(view.isReady()).toBe(true);
+    expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(session.closeCalls).toBe(0);
+
+    view.close();
+    again.close();
+    expireLinger();
+  });
+
+  it("evicting a session of the wrong suite does not orphan a replacement a close listener acquires re-entrantly", () => {
+    const identity = keyedIdentity();
+    const stale = fakeSession();
+    stale.suite = NOISE_SUITE_V1;
+    stale.ready = true;
+    const replacement = fakeSession();
+    replacement.suite = NOISE_SUITE_V2;
+    replacement.ready = true;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(stale)
+      .mockReturnValueOnce(replacement);
+    const first = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const staleClose = stale.close;
+    const reentrant: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    stale.close = () => {
+      staleClose();
+      reentrant.push(
+        acquireRemoteSession({ ...identity }, ELIGIBLE_POLICY, createSession),
+      );
+    };
+
+    const second = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+
+    expect(stale.closeCalls).toBe(1);
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(replacement.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(identity)).toBe(2);
+
+    first.close();
+    second.close();
+    for (const view of reentrant) view.close();
+    expireLinger();
+  });
+
+  it("shares one pending keyed handshake and becomes ready only on suite 2", () => {
+    const identity = keyedIdentity();
+    const pending = fakeSession();
+    const create = vi.fn().mockReturnValue(pending);
+    const first = acquireRemoteSession(identity, ELIGIBLE_POLICY, create);
+    const second = acquireRemoteSession(identity, ELIGIBLE_POLICY, create);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(first.isReady()).toBe(false);
+    expect(second.isReady()).toBe(false);
+    pending.suite = NOISE_SUITE_V2;
+    pending.ready = true;
+    expect(first.isReady()).toBe(true);
+    expect(second.isReady()).toBe(true);
+    first.close();
+    second.close();
+  });
+
+  it("never reuses a ready keyed session with a null suite", () => {
+    const identity = keyedIdentity();
+    const stale = fakeSession();
+    stale.ready = true;
+    stale.suite = null;
+    const replacement = fakeSession();
+    const create = vi
+      .fn()
+      .mockReturnValueOnce(stale)
+      .mockReturnValueOnce(replacement);
+    const first = acquireRemoteSession(identity, ELIGIBLE_POLICY, create);
+    expect(first.isReady()).toBe(false);
+    const second = acquireRemoteSession(identity, ELIGIBLE_POLICY, create);
+    expect(stale.closeCalls).toBe(1);
+    expect(create).toHaveBeenCalledTimes(2);
+    first.close();
+    second.close();
+  });
+
+  it.each([NOISE_SUITE_V1, null] as const)(
+    "retires a keyed session that reaches ready with suite %s",
+    async (suite) => {
+      const identity = keyedIdentity();
+      const pending = fakeSession();
+      const view = acquireRemoteSession(
+        identity,
+        ELIGIBLE_POLICY,
+        () => pending,
+      );
+      pending.suite = suite;
+      pending.ready = true;
+      pending.emitAvailabilityRecovered();
+      expect(pending.closeCalls).toBe(1);
+      expect(view.isReady()).toBe(false);
+      await expect(
+        view.sendUnary(
+          "m" as never,
+          {} as never,
+          null,
+          null,
+          null,
+          1000,
+          false,
+          null,
+        ),
+      ).rejects.toThrow();
+      expect(pending.sendUnary).not.toHaveBeenCalled();
+      view.close();
+    },
+  );
+
+  it("creates one shared replacement after a pending session closes", async () => {
+    const identity = keyedIdentity();
+    const pending = fakeSession();
+    const replacement = fakeSession();
+    const create = vi
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockReturnValueOnce(replacement);
+    const first = acquireRemoteSession(identity, ELIGIBLE_POLICY, create);
+    pending.closedUnderneath = true;
+    const [second, third] = await Promise.all([
+      Promise.resolve().then(() =>
+        acquireRemoteSession(identity, ELIGIBLE_POLICY, create),
+      ),
+      Promise.resolve().then(() =>
+        acquireRemoteSession(identity, ELIGIBLE_POLICY, create),
+      ),
+    ]);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(second.isReady()).toBe(false);
+    expect(third.isReady()).toBe(false);
+    first.close();
+    second.close();
+    third.close();
+  });
+
+  it("learning K for a held keyless session retires it with no successor acquired: it closes, and its late results and new stream work are fenced", async () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+    };
+    const session = fakeSession();
+    const pending = deferredResponse();
+    session.sendUnary = vi.fn(() => pending.promise as never);
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+    const inFlight = view.sendUnary(
+      "m" as never,
+      {} as never,
+      null,
+      null,
+      null,
+      undefined,
+      false,
+      null,
+    );
+    const outcome = inFlight.then(
+      () => "resolved",
+      () => "rejected",
+    );
+
+    expect(
+      acceptHostPqKeyForDial(
+        keyless.hostId,
+        keyless.hostPublicKey,
+        pqKeyWire("observed"),
+      ),
+    ).toBe(true);
+
+    expect(session.closeCalls).toBe(1);
+    pending.resolve({});
+    expect(await outcome).toBe("rejected");
+
+    const sendsBefore = vi.mocked(session.sendUnary).mock.calls.length;
+    await expect(
+      view.sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      ),
+    ).rejects.toThrow();
+    expect(vi.mocked(session.sendUnary).mock.calls.length).toBe(sendsBefore);
+    view.subscribe("s" as never, {} as never);
+    expect(vi.mocked(session.subscribe)).not.toHaveBeenCalled();
+
+    view.close();
+  });
+
+  it("retiring keyless siblings on key observation survives a close that throws: every sibling closes, nothing escapes, and a successor a close listener acquires is kept", () => {
+    const keyed = pqKeyWire("negotiated-suite-sibling");
+    const base: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+    };
+    const siblingIdentity: RemoteSessionIdentity = {
+      ...base,
+      authRecovery: "terminal",
+    };
+    const first = fakeSession();
+    const second = fakeSession();
+    const successor = fakeSession();
+    successor.suite = NOISE_SUITE_V2;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+      .mockReturnValueOnce(successor);
+    const firstView = acquireRemoteSession(
+      base,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const secondView = acquireRemoteSession(
+      siblingIdentity,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const successorViews: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    const firstClose = first.close;
+    first.close = () => {
+      firstClose();
+      if (first.closeCalls > 1) return;
+      successorViews.push(
+        acquireRemoteSession(
+          { ...base, hostPqPublicKey: keyed },
+          ELIGIBLE_POLICY,
+          createSession,
+        ),
+      );
+      throw new Error("a status listener threw");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    expect(() =>
+      acceptHostPqKeyForDial(base.hostId, NEGOTIATED_S_HEX, keyed),
+    ).not.toThrow();
+
+    expect(first.closeCalls).toBe(1);
+    expect(second.closeCalls).toBe(1);
+    expect(successor.closeCalls).toBe(0);
+    expect(
+      remoteSessionRefCountForTest({ ...base, hostPqPublicKey: keyed }),
+    ).toBe(1);
+
+    firstView.close();
+    secondView.close();
+    for (const view of successorViews) view.close();
+    expireLinger();
+  });
+
+  it.each(["ordinary linger", "return handoff"])(
+    "withdraws a keyless sibling's %s and park observer before the first close listener re-enters",
+    (phase) => {
+      const keyless = freshIdentity();
+      const keyed: RemoteSessionIdentity = {
+        ...keyless,
+        hostPqPublicKey: pqKeyWire("retired-return-park"),
+      };
+      const first = fakeSession();
+      const parked = fakeSession();
+      const successor = fakeSession();
+      successor.suite = NOISE_SUITE_V2;
+      const observers = new Set<(parked: boolean) => void>();
+      parked.observeRelayPark = (listener) => {
+        observers.add(listener);
+        listener(true);
+        return () => {
+          observers.delete(listener);
+          // Model a final synchronous park-loss notification during detach.
+          listener(false);
+        };
+      };
+      const firstView = acquireRemoteSession(
+        { ...keyless, authRecovery: "terminal" },
+        ELIGIBLE_POLICY,
+        () => first,
+      );
+      const parkedView = acquireRemoteSession(
+        keyless,
+        ELIGIBLE_POLICY,
+        () => parked,
+      );
+      const beforeLinger = vi.getTimerCount();
+      refreshReturnParks((identity) =>
+        identity === keyless ? "departed" : null,
+      );
+      parkedView.close();
+      if (phase === "return handoff") {
+        expireLinger();
+        parked.ready = true;
+        refreshReturnParks((identity) =>
+          identity === keyless ? "serving" : null,
+        );
+      }
+      expect(parked.closeCalls).toBe(0);
+      expect(observers.size).toBe(1);
+      expect(vi.getTimerCount()).toBe(beforeLinger + 1);
+
+      const closeState = vi.fn();
+      const successorViews: Array<
+        IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+      > = [];
+      const unsubscribe = first.onClosed(() => {
+        closeState(observers.size, vi.getTimerCount(), parked.closeCalls);
+        for (const notify of observers) notify(false);
+        refreshReturnParks((identity) =>
+          identity === keyless ? "departed" : null,
+        );
+        successorViews.push(
+          acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => successor),
+        );
+      });
+      const closeFirst = first.close;
+      first.close = () => {
+        closeFirst();
+        first.emitClosed();
+      };
+
+      expect(
+        acceptHostPqKeyForDial(
+          keyless.hostId,
+          Buffer.from(keyless.hostPublicKey, "hex").toString("base64"),
+          keyed.hostPqPublicKey,
+        ),
+      ).toBe(true);
+      unsubscribe();
+      expect(closeState).toHaveBeenCalledExactlyOnceWith(0, beforeLinger, 0);
+      expect(first.closeCalls).toBe(1);
+      expect(parked.closeCalls).toBe(1);
+      expect(observers.size).toBe(0);
+      expect(remoteSessionRefCountForTest(keyed)).toBe(1);
+      expireLinger();
+      expect(successor.closeCalls).toBe(0);
+      expect(parked.closeCalls).toBe(1);
+
+      firstView.close();
+      for (const view of successorViews) view.close();
+      expireLinger();
+    },
+  );
+
+  it("observing K under another spelling of the same S retires the keyless session, and leaves a pool-bearer session of that host alone", () => {
+    const hostId = freshIdentity().hostId;
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x40 + index);
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const sBase64 = Buffer.from(s32).toString("base64");
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostId,
+      hostPublicKey: sHex,
+      hostPqPublicKey: null,
+    };
+    const pool: RemoteSessionIdentity = {
+      ...keyless,
+      openAuth: "pool-bearer",
+    };
+    const keylessSession = fakeSession();
+    const poolSession = fakeSession();
+    poolSession.suite = null;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(keylessSession)
+      .mockReturnValueOnce(poolSession);
+    const keylessView = acquireRemoteSession(
+      keyless,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const poolView = acquireRemoteSession(pool, ELIGIBLE_POLICY, createSession);
+
+    expect(acceptHostPqKeyForDial(hostId, sBase64, pqKeyWire("spelling"))).toBe(
+      true,
+    );
+
+    expect(keylessSession.closeCalls).toBe(1);
+    expect(poolSession.closeCalls).toBe(0);
+
+    keylessView.close();
+    poolView.close();
+    expireLinger();
+  });
+
+  it("evicting a wrong-suite session survives a throwing close, with a synchronous reacquire kept", () => {
+    const keyed: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: pqKeyWire("changed-k-before"),
+    };
+    const stale = fakeSession();
+    stale.suite = NOISE_SUITE_V1;
+    stale.ready = true;
+    const replacement = fakeSession();
+    replacement.suite = NOISE_SUITE_V2;
+    replacement.ready = true;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(stale)
+      .mockReturnValueOnce(replacement);
+    const held = acquireRemoteSession(keyed, ELIGIBLE_POLICY, createSession);
+    const staleClose = stale.close;
+    const reacquired: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    stale.close = () => {
+      staleClose();
+      if (stale.closeCalls > 1) return;
+      reacquired.push(
+        acquireRemoteSession({ ...keyed }, ELIGIBLE_POLICY, createSession),
+      );
+      throw new Error("a status listener threw");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const views: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    expect(() => {
+      views.push(acquireRemoteSession(keyed, ELIGIBLE_POLICY, createSession));
+    }).not.toThrow();
+
+    expect(stale.closeCalls).toBe(1);
+    expect(replacement.closeCalls).toBe(0);
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(remoteSessionRefCountForTest(keyed)).toBe(2);
+
+    held.close();
+    for (const view of views) view.close();
+    for (const entry of reacquired) entry.close();
+    expireLinger();
+  });
+
+  it("an acquire with no K for a host whose K is held is refused and retires nothing: the keyed session stays open and keeps delegating", async () => {
+    const keyed: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: pqKeyWire("missing-successor-k"),
+    };
+    const session = fakeSession();
+    session.suite = NOISE_SUITE_V2;
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(keyed, ELIGIBLE_POLICY, createSession);
+
+    expect(() =>
+      acquireRemoteSession(
+        { ...keyed, hostPqPublicKey: null },
+        ELIGIBLE_POLICY,
+        createSession,
+      ),
+    ).toThrow();
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(session.closeCalls).toBe(0);
+    await view.sendUnary(
+      "m" as never,
+      {} as never,
+      null,
+      null,
+      null,
+      undefined,
+      false,
+      null,
+    );
+    expect(vi.mocked(session.sendUnary)).toHaveBeenCalledTimes(1);
+
+    view.close();
+    expireLinger();
+  });
+
+  it("a session a close listener acquires for the retiring key's host, now keyed, is a new entry the retirement leaves open", () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+    };
+    const learned = pqKeyWire("reentrant-new-entry");
+    const keyed: RemoteSessionIdentity = {
+      ...keyless,
+      hostPqPublicKey: learned,
+    };
+    const old = fakeSession();
+    const fresh = fakeSession();
+    fresh.suite = NOISE_SUITE_V2;
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(old)
+      .mockReturnValueOnce(fresh);
+    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+    const oldClose = old.close;
+    const reacquired: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    old.close = () => {
+      oldClose();
+      if (old.closeCalls > 1) return;
+      reacquired.push(
+        acquireRemoteSession({ ...keyed }, ELIGIBLE_POLICY, createSession),
+      );
+    };
+
+    acceptHostPqKeyForDial(keyless.hostId, NEGOTIATED_S_HEX, learned);
+
+    expect(old.closeCalls).toBe(1);
+    expect(fresh.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(keyed)).toBe(1);
+
+    view.close();
+    for (const entry of reacquired) entry.close();
+    expireLinger();
+  });
+
+  it("compares the admitted S, not its spelling: two spellings of one S share a cache key and one session, and neither supersedes the other", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x10 + index);
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const base: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: sHex,
+      hostPqPublicKey: null,
+    };
+    const respelled: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: Buffer.from(s32).toString("base64"),
+    };
+    const session = fakeSession();
+    const createSession = vi.fn().mockReturnValue(session);
+
+    expect(remoteSessionCacheKey(respelled)).toBe(remoteSessionCacheKey(base));
+    const first = acquireRemoteSession(base, ELIGIBLE_POLICY, createSession);
+    const second = acquireRemoteSession(
+      respelled,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(session.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(base)).toBe(2);
+
+    first.close();
+    second.close();
+    expireLinger();
+  });
+
+  it("late work on a key-retired view fails with the existing closed-session errors: not-sent before dispatch, possibly dispatched when in flight, and an already-closed stream", async () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: staticKeyHex("retired-copy"),
+      hostPqPublicKey: null,
+    };
+    const session = fakeSession();
+    const pending = deferredResponse();
+    session.sendUnary = vi.fn(() => pending.promise as never);
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+    const inFlight = view
+      .sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    acceptHostPqKeyForDial(
+      keyless.hostId,
+      keyless.hostPublicKey,
+      pqKeyWire("retired-copy"),
+    );
+    pending.resolve({ ok: true });
+    const afterDispatch = await inFlight;
+    const beforeDispatch = await view
+      .sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    const stream = view.subscribe("s" as never, {} as never);
+    const closes: StreamCloseReason[] = [];
+    const statuses: string[] = [];
+    const closeNotified = new Promise<void>((resolve) => {
+      stream.onStatusChange((status, reason) => {
+        statuses.push(status);
+        if (reason !== null) closes.push(reason);
+        resolve();
+      });
+    });
+    await closeNotified;
+
+    expect(afterDispatch).toBeInstanceOf(HostTransportFailureError);
+    expect(afterDispatch).toMatchObject({
+      message: "Remote session is closed",
+    });
+    // Public classification only: a failure with no fatal details and no
+    // not-sent mark is read as possibly dispatched. The not-sent mark itself
+    // is independent and absent here, while it is present before dispatch.
+    expect(mayHaveReachedHost(afterDispatch)).toBe(true);
+    expect(
+      afterDispatch instanceof HostTransportFailureError &&
+        wasRequestNotSent(afterDispatch),
+    ).toBe(false);
+    expect(beforeDispatch).toBeInstanceOf(HostTransportFailureError);
+    expect(beforeDispatch).toMatchObject({
+      message: "Remote session is closed",
+    });
+    expect(mayHaveReachedHost(beforeDispatch)).toBe(false);
+    expect(
+      beforeDispatch instanceof HostTransportFailureError &&
+        wasRequestNotSent(beforeDispatch),
+    ).toBe(true);
+    expect(closes).toHaveLength(1);
+    expect(statuses).toEqual(["closed"]);
+    expect(closes[0]).toMatchObject({
+      kind: "fatalError",
+      details: {
+        code: "CLIENT_CLOSED",
+        reason: "stream client was already closed (unknown)",
+      },
+    });
+
+    view.close();
+  });
+
+  it("a stream opened before key retirement comes from the session, which the retirement closes; a stream requested after comes back already closed and never reaches the session", async () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+    };
+    const session = fakeSession();
+    const live = createInertStreamSession("opened before retirement");
+    session.subscribe = vi.fn(() => live);
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+
+    expect(view.subscribe("s" as never, {} as never)).toBe(live);
+    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
+    expect(session.closeCalls).toBe(0);
+
+    acceptHostPqKeyForDial(
+      keyless.hostId,
+      keyless.hostPublicKey,
+      pqKeyWire("stream-retirement"),
+    );
+
+    expect(session.closeCalls).toBe(1);
+    const late = view.subscribe("s" as never, {} as never);
+    expect(late).not.toBe(live);
+    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
+    const statuses: string[] = [];
+    late.onStatusChange((status) => statuses.push(status));
+    await Promise.resolve();
+    expect(statuses).toEqual(["closed"]);
+
+    view.close();
+  });
+
+  it("ordinary auth-epoch supersession of a held session still delegates and keeps an in-flight unary's outcome", async () => {
+    const first: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+    };
+    const next: RemoteSessionIdentity = { ...first, authEpoch: "lease-2" };
+    const session = fakeSession();
+    const pending = deferredResponse();
+    session.sendUnary = vi.fn(() => pending.promise as never);
+    const live = createInertStreamSession("held");
+    session.subscribe = vi.fn(() => live);
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(session)
+      .mockReturnValueOnce(fakeSession());
+    const view = acquireRemoteSession(first, ELIGIBLE_POLICY, createSession);
+    const inFlight = view.sendUnary(
+      "m" as never,
+      {} as never,
+      null,
+      null,
+      null,
+      undefined,
+      false,
+      null,
+    );
+
+    const successor = acquireRemoteSession(
+      next,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(session.closeCalls).toBe(0);
+
+    pending.resolve({ ok: true });
+    await expect(inFlight).resolves.toEqual({ ok: true });
+    expect(view.subscribe("s" as never, {} as never)).toBe(live);
+    await view
+      .sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      )
+      .catch(() => undefined);
+    expect(vi.mocked(session.sendUnary)).toHaveBeenCalledTimes(2);
+
+    view.close();
+    successor.close();
+    expireLinger();
+  });
+});
+
+function deferredResponse(): {
+  readonly promise: Promise<unknown>;
+  readonly resolve: (value: unknown) => void;
+} {
+  let resolve = (_value: unknown): void => undefined;
+  const promise = new Promise<unknown>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}

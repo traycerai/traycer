@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
  * `RuntimeHostMessenger`'s ready-boundary forwarding for a PICKER-selected
  * remote host - the one host scope nothing else holds a session for (the
@@ -247,6 +248,7 @@ const REMOTE_HOST_ID = "remote-host-b";
 const LOCAL_HOST_ID = "local-host-a";
 
 const remoteEntry: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: REMOTE_HOST_ID,
   label: "Remote B",
   kind: "remote",

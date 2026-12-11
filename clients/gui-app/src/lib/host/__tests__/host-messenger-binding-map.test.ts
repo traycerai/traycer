@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
  * `RuntimeHostMessenger` keeps one remote binding per target: the server
  * pool's, and ONE host's. A request for a different remote host replaces the
@@ -108,6 +109,7 @@ function remoteEntry(
   publicKey: string,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId,
     label: hostId,
     kind: "remote",
