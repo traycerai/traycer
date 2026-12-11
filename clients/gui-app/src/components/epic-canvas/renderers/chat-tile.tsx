@@ -554,6 +554,8 @@ import {
 } from "./chat-tile-runtime-gate";
 import { PublishedChatNotice } from "./published-chat-notice";
 import { publishedChatLockReason } from "./published-chat-lock-reason";
+import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -1530,10 +1532,18 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId === undefined ? null : ownerHostId,
     epicId,
   );
+  const unlabelled = useUnlabelledCloudChat({
+    epicId,
+    ownerUserId: ownerUserId ?? null,
+    chatId: input.chatId,
+  });
+  const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
   if (ownerUserId === undefined || appHostId === POOL_HOST_ID) return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
+    unlabelled,
+    ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
     ownerRefusesStore,

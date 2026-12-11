@@ -88,3 +88,10 @@ export const NOT_UPDATED_ROW_LINE = "Not updated yet";
 export function teammateUnlabelledNotice(ownerName: string | null): string {
   return `This chat is ${collaboratorReference(ownerName)}'s and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.`;
 }
+
+/**
+ * The step an offline copy of the person's own unlabelled chat adds when its
+ * computer is known to run a current Traycer: it labels the task's chats once
+ * the task opens there.
+ */
+export const OPEN_TASK_THERE_SENTENCE = "Open this task there to update it.";

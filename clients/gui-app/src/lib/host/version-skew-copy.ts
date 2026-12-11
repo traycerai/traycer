@@ -140,6 +140,22 @@ export function hostIsBehindClient(input: {
   );
 }
 
+/**
+ * Whether both versions are known and the host's is not behind this app's:
+ * the proof that {@link hostIsBehindClient}'s `false` does not give, since
+ * that is also its answer for a version it cannot read.
+ */
+export function hostIsNotBehindClient(input: {
+  readonly hostAppVersion: string | null;
+  readonly clientAppVersion: string | null;
+}): boolean {
+  const comparison = compareAppVersions(
+    input.hostAppVersion,
+    input.clientAppVersion,
+  );
+  return comparison !== null && comparison !== "host-behind";
+}
+
 export function hostAppVersionFromDirectoryEntry(
   entry: HostDirectoryEntry | null,
 ): string | null {
