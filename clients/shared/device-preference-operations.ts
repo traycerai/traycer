@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  BOT_BOX_DRAFTS_ROUTE_KEY,
   COMPOSER_DRAFTS_KEY,
   draftEntryOperationSchemas,
 } from "./draft-entry-operations";
@@ -270,7 +269,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:new-conversation-drafts": [
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
-  [BOT_BOX_DRAFTS_ROUTE_KEY]: [operations("accounts")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

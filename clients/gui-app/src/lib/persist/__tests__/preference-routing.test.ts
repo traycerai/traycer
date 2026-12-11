@@ -15,7 +15,7 @@ import {
 import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
-/** Routed records a module writes itself, through no zustand persist store. */
+/** Routes without a zustand persist store, including the retained legacy route. */
 const OWN_WRITER_KEYS: ReadonlySet<string> = new Set([
   THEME_KEY,
   BOT_BOX_DRAFTS_ROUTE_KEY,
