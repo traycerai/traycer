@@ -25,10 +25,6 @@ import type {
  * the closed toast stays closed is a fact about sonner, not about our call.
  */
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn<(destination: unknown) => Promise<void>>(),
   openStreamTransport: vi.fn<(hostId: string) => unknown>(),

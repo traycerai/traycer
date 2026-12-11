@@ -27,6 +27,8 @@ import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -215,6 +217,7 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
+          fixture.section === "permissions",
         );
 
         // The context the contract is judged by must be the shell the panel
@@ -255,6 +258,7 @@ function mountInShell(
   context: SettingsAvailabilityContext,
   panel: ReactNode,
   onContext: (context: SettingsAvailabilityContext) => void,
+  needsHostRuntime: boolean,
 ): HTMLElement {
   setMobileApp(context.mobileApp);
   setPhoneLayoutOnly(context.phoneLayout);
@@ -273,16 +277,25 @@ function mountInShell(
       {panel}
     </>
   );
+  const shellTree =
+    context.runnerHost === null ? (
+      tree
+    ) : (
+      <RunnerHostProvider runnerHost={context.runnerHost}>
+        {tree}
+      </RunnerHostProvider>
+    );
+  const panelTree = needsHostRuntime ? (
+    <HostRuntimeTestProvider>
+      <RunnerHostContext.Provider value={context.runnerHost}>
+        {shellTree}
+      </RunnerHostContext.Provider>
+    </HostRuntimeTestProvider>
+  ) : (
+    shellTree
+  );
   return render(
-    <QueryClientProvider client={queryClient}>
-      {context.runnerHost === null ? (
-        tree
-      ) : (
-        <RunnerHostProvider runnerHost={context.runnerHost}>
-          {tree}
-        </RunnerHostProvider>
-      )}
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{panelTree}</QueryClientProvider>,
   ).container;
 }
 

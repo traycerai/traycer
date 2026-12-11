@@ -85,24 +85,39 @@ const BOARD_B_SHA = "b".repeat(64);
 function boardHtml(
   name: string,
   link: { readonly href: string; readonly label: string } | null,
+  withControls: boolean,
 ): string {
   const anchor =
     link === null
       ? ""
       : `<a href="${link.href}" data-tid="link">${link.label}</a>`;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}</style></head><body><div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());</script></body></html>`;
+  // Pinned to separate corners so a click on the board's centre, which
+  // several specs use to focus the frame, never lands on a control, and the
+  // two controls never share a hit-test target in the scaled fullscreen frame.
+  const controls = withControls
+    ? `<input data-tid="field" type="text" aria-label="Field" style="position:absolute;top:0;left:0"><input data-tid="check" type="checkbox" aria-label="Check" style="position:absolute;top:0;left:240px;width:24px;height:24px">`
+    : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}</style></head><body>${controls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());</script></body></html>`;
 }
 // A's link carries a query so a click exercises the query-reload path
 // (`canvas-bootstrap.ts`'s "navigate" handler); B's carries none, so the
 // trip back never needs one.
-const BOARD_A_HTML = boardHtml(BOARD_A_TITLE, {
-  href: "b.html?step=2",
-  label: "Go to B",
-});
-const BOARD_B_HTML = boardHtml(BOARD_B_TITLE, {
-  href: "a.html",
-  label: "Go to A",
-});
+const BOARD_A_HTML = boardHtml(
+  BOARD_A_TITLE,
+  {
+    href: "b.html?step=2",
+    label: "Go to B",
+  },
+  true,
+);
+const BOARD_B_HTML = boardHtml(
+  BOARD_B_TITLE,
+  {
+    href: "a.html",
+    label: "Go to A",
+  },
+  false,
+);
 
 interface ServedFile {
   readonly status: number;
@@ -112,6 +127,8 @@ interface ServedFile {
 interface PlayProbe {
   readonly ready: boolean;
   readonly serve: (url: string) => Promise<ServedFile>;
+  /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
+  readonly addPointThread: () => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -243,6 +260,41 @@ function elementThread(threadId: string, artboard: string): CommentThreadWire {
 }
 const THREAD_A = elementThread("thread-a", BOARD_A_PATH);
 const THREAD_B = elementThread("thread-b", BOARD_B_PATH);
+// Pinned on empty canvas. It numbers before the board threads, so it is added
+// by `addPointThread` only for the test that needs it, not seeded. At the
+// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
+// edges, where a zoom-out would cut it off if its container clipped.
+const POINT_THREAD_X = 2200;
+const POINT_THREAD_Y = 1270;
+const THREAD_POINT: CommentThreadWire = {
+  threadId: "thread-point",
+  resolved: false,
+  createdAt: 1,
+  comments: [
+    {
+      commentId: "thread-point-c1",
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "about empty canvas" }],
+          },
+        ],
+      },
+      createdAt: 1,
+      updatedAt: null,
+      author: { userId: "user-1", fallbackHandle: "You" },
+    },
+  ],
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "canvas-point",
+    page: "page",
+    x: POINT_THREAD_X,
+    y: POINT_THREAD_Y,
+  },
+};
 
 // A local-homed epic needs no cloud verdict for comment reads or writes
 // (`isLocalHomedEpicHandle`), and an open records lane makes its seeded
@@ -434,6 +486,14 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 probeWindow.__playProbe = {
   ready: true,
   serve: (url) => artifactBridge.serve(url),
+  addPointThread: () =>
+    epicHandle.store.setState({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [THREAD_A, THREAD_B, THREAD_POINT],
+        },
+      },
+    }),
 };
 
 /** Holds the canvas back until the host client has its request context. */

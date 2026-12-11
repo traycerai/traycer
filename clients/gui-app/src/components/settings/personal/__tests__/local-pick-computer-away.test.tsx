@@ -714,7 +714,7 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly name: string;
   readonly section: SettingsSectionId;
 }> = [
-  { name: "MCP servers", section: "mcp-servers" },
+  { name: "Connectors", section: "mcp-servers" },
   { name: "Skills", section: "skills" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },

@@ -1521,8 +1521,14 @@ export class SandboxBridgeHost {
     }
     this.options.events.onStatus("ready");
     // What changed while the page loaded (`updateHostContext` waits for
-    // ready): a fullscreen entered then must still reach its bootstrap.
-    const missed = changedContext(this.options.hostContext, this.hostContext);
+    // ready): a fullscreen entered then must still reach its bootstrap. The
+    // bootstrap is handed the theme at mount but always starts inline, so a
+    // frame that mounts fullscreen (a canvas stepping to a board not yet
+    // running) says so too.
+    const missed = changedContext(
+      { ...this.options.hostContext, displayMode: "inline" },
+      this.hostContext,
+    );
     if (Object.keys(missed).length > 0) {
       this.post({
         jsonrpc: "2.0",

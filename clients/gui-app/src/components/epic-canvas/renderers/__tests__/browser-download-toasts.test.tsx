@@ -18,10 +18,6 @@ import type {
   BrowserViewTileKey,
 } from "@traycer-clients/shared/platform/browser-view";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 const TILE_A: BrowserViewTileKey = {
   viewTabId: "view-1",
   paneId: "pane-1",

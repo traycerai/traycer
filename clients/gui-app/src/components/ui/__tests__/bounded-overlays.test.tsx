@@ -633,7 +633,6 @@ describe("overlay cap and scroll classes", () => {
         onAdd={() => undefined}
         onRemove={() => undefined}
         onCenterBoard={() => undefined}
-        onMoveBoard={() => undefined}
       />,
     );
     await user.click(screen.getByRole("button", { name: "Pages" }));

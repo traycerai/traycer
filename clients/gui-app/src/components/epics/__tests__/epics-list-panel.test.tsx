@@ -7,10 +7,6 @@ import type { TaskOrganization } from "@traycer/protocol/host/organization/schem
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 // The in-progress lift (`useInProgressHistoryItems`) backfills a running task
 // no listed page carries through `epic.getTaskContexts`, which needs a host
 // runtime this suite deliberately does not mount. Inert here: nothing is

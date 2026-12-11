@@ -13,10 +13,6 @@ import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 // The in-progress lift (`useInProgressHistoryItems`) backfills a running task
 // no listed page carries through `epic.getTaskContexts`, which needs a host
 // runtime this suite deliberately does not mount. Inert here: nothing is
