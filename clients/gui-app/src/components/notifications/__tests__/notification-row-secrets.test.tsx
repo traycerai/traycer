@@ -108,6 +108,7 @@ function renderRow(row: MergedNotificationRow): HTMLElement {
         highlightRelocation={false}
         onActivate={vi.fn()}
         onAcknowledge={vi.fn()}
+        virtual={undefined}
       />
     </ul>,
   );

@@ -22,7 +22,14 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NotificationFilterMenu } from "@/components/notifications/notification-filter-menu";
-import { NotificationRow } from "@/components/notifications/notification-row";
+import {
+  NotificationFeedWindow,
+  type NotificationFeedWindowBindings,
+} from "@/components/notifications/notification-feed-window";
+import {
+  useAttentionFeedItems,
+  useRecentFeedItems,
+} from "@/hooks/notifications/use-notification-feed-items";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import {
   useNeedsYouItems,
@@ -51,16 +58,10 @@ import { useNotificationFeedKeyboardNavigation } from "@/hooks/notifications/use
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
 import { cn } from "@/lib/utils";
 import {
-  temporalGroupForTimestamp,
-  type NotificationTemporalGroup,
-} from "@/lib/notifications/notification-temporal-group";
-import { useSampledNow } from "@/lib/relative-time";
-import {
   type MergedNotificationRow,
   useAttentionNotificationIds,
   useCloudModeHostUnreadCount,
   useMergedNotificationOccurrenceEntries,
-  useMergedNotificationRow,
   useMergedNotificationUnreadCount,
   useMergedNotificationsActions,
   useNotificationCenterHostState,
@@ -129,14 +130,6 @@ interface NotificationFeedStatusPresentation {
    */
   readonly tone: "neutral" | "degraded";
 }
-
-const TEMPORAL_GROUP_LABEL: Readonly<
-  Record<NotificationTemporalGroup, string>
-> = {
-  today: "Today",
-  yesterday: "Yesterday",
-  earlier: "Earlier",
-};
 
 // A cursor with more attention rows to load must keep the section (and its
 // Load-more control) visible even once every currently loaded row has left
@@ -444,8 +437,32 @@ export function NotificationsPopover(
   } = useNotificationCenterScrollAnchor({ orderedFeedIds });
   // Feed traversal is bound to the shell, not the scrollport, so Up/Down also
   // enter the list from the header - including the heading a keyboard or chord
-  // open focuses.
-  useNotificationFeedKeyboardNavigation(shellRef);
+  // open focuses. The id list is the whole feed, including rows the window
+  // has not mounted.
+  const traversal = useNotificationFeedKeyboardNavigation(
+    shellRef,
+    orderedFeedIds,
+  );
+  // The anchor hook owns the ref. The window also needs the element itself:
+  // an ancestor ref assigned during this commit is still null in the list's
+  // own layout effect.
+  const [feedScrollElement, setFeedScrollElement] =
+    useState<HTMLDivElement | null>(null);
+  const assignFeedScroll = useCallback(
+    (node: HTMLDivElement | null) => {
+      feedScrollRef.current = node;
+      setFeedScrollElement(node);
+    },
+    [feedScrollRef],
+  );
+  const feedWindow = useMemo(
+    (): NotificationFeedWindowBindings => ({
+      scrollElement: feedScrollElement,
+      pendingFocusRef: traversal.pendingFocusRef,
+      registerScroller: traversal.registerScroller,
+    }),
+    [feedScrollElement, traversal.pendingFocusRef, traversal.registerScroller],
+  );
 
   // Full, unfiltered occurrence order is the identity source for live-arrival
   // detection, so a Recent filter can never blind the arrival set to a row it
@@ -680,7 +697,7 @@ export function NotificationsPopover(
         />
 
         <div
-          ref={feedScrollRef}
+          ref={assignFeedScroll}
           className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
           data-testid="notifications-feed-scrollport"
         >
@@ -716,6 +733,7 @@ export function NotificationsPopover(
               onActivate={handleActivate}
               onAcknowledge={handleAcknowledge}
               onResetFilters={resetFilters}
+              feedWindow={feedWindow}
             />
           </NotificationsFeedContent>
         </div>
@@ -767,6 +785,7 @@ interface NotificationsFeedSectionsProps {
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   readonly onResetFilters: () => void;
+  readonly feedWindow: NotificationFeedWindowBindings;
 }
 
 function NotificationsFeedSections(
@@ -777,6 +796,7 @@ function NotificationsFeedSections(
     props.recentIds,
   );
   const shouldReduceMotion = useReducedMotion() === true;
+  const attentionItems = useAttentionFeedItems(props.attentionIds);
   return (
     <LayoutGroup id="notifications-feed">
       {props.needsYou}
@@ -793,23 +813,13 @@ function NotificationsFeedSections(
             className="overflow-hidden px-4 pt-3"
           >
             <SectionLabel>{props.attentionLabel}</SectionLabel>
-            {/* -mx-4 breaks the row list out of the section's inset so each
-            row's bottom divider reaches the popover's true edges; rows
-            restore the same visual inset as their own content padding (see
-            notification-row.tsx). */}
-            <ul className="-mx-4 flex flex-col">
-              <AnimatePresence initial={false}>
-                {props.attentionIds.map((id) => (
-                  <NotificationRow
-                    key={id}
-                    feedId={id}
-                    highlightRelocation={false}
-                    onActivate={props.onActivate}
-                    onAcknowledge={props.onAcknowledge}
-                  />
-                ))}
-              </AnimatePresence>
-            </ul>
+            <NotificationFeedWindow
+              items={attentionItems}
+              bindings={props.feedWindow}
+              preserveRowExit
+              onActivate={props.onActivate}
+              onAcknowledge={props.onAcknowledge}
+            />
             {props.canLoadMoreAttention ? (
               <LoadMoreButton
                 label="Load more attention"
@@ -836,6 +846,7 @@ function NotificationsFeedSections(
           onActivate={props.onActivate}
           onAcknowledge={props.onAcknowledge}
           onResetFilters={props.onResetFilters}
+          feedWindow={props.feedWindow}
         />
       </m.section>
     </LayoutGroup>
@@ -1165,14 +1176,17 @@ interface RecentSectionBodyProps {
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   readonly onResetFilters: () => void;
+  readonly feedWindow: NotificationFeedWindowBindings;
 }
 
 function RecentSectionBody(props: RecentSectionBodyProps): ReactNode {
+  const items = useRecentFeedItems(props.recentIds, props.relocatedIds);
   if (props.recentIds.length > 0) {
     return (
-      <RecentRowList
-        ids={props.recentIds}
-        relocatedIds={props.relocatedIds}
+      <NotificationFeedWindow
+        items={items}
+        bindings={props.feedWindow}
+        preserveRowExit={false}
         onActivate={props.onActivate}
         onAcknowledge={props.onAcknowledge}
       />
@@ -1188,75 +1202,6 @@ function RecentSectionBody(props: RecentSectionBodyProps): ReactNode {
     >
       Nothing here yet.
     </p>
-  );
-}
-
-interface RecentRowListProps {
-  readonly ids: ReadonlyArray<string>;
-  readonly relocatedIds: ReadonlySet<string>;
-  readonly onActivate: (row: MergedNotificationRow) => void;
-  readonly onAcknowledge: (row: MergedNotificationRow) => void;
-}
-
-/** Inserts a temporal separator whenever the calendar-day group changes
- * along the already-chronological Recent projection. `-mx-4` breaks the row
- * list out of the section's inset so each row's bottom divider reaches the
- * popover's true edges - rows restore the same visual inset via their own
- * content padding (see notification-row.tsx). */
-function RecentRowList(props: RecentRowListProps): ReactNode {
-  const now = useSampledNow();
-  return (
-    <ul className="-mx-4 flex flex-col">
-      {props.ids.map((id, index) => (
-        <RecentRow
-          key={id}
-          feedId={id}
-          highlightRelocation={props.relocatedIds.has(id)}
-          previousFeedId={index === 0 ? null : props.ids[index - 1]}
-          now={now}
-          onActivate={props.onActivate}
-          onAcknowledge={props.onAcknowledge}
-        />
-      ))}
-    </ul>
-  );
-}
-
-interface RecentRowProps {
-  readonly feedId: string;
-  readonly highlightRelocation: boolean;
-  readonly previousFeedId: string | null;
-  readonly now: number;
-  readonly onActivate: (row: MergedNotificationRow) => void;
-  readonly onAcknowledge: (row: MergedNotificationRow) => void;
-}
-
-function RecentRow(props: RecentRowProps): ReactNode {
-  const row = useMergedNotificationRow(props.feedId);
-  const previousRow = useMergedNotificationRow(props.previousFeedId ?? "");
-  if (row === null) return null;
-  const group = temporalGroupForTimestamp(row.createdAt, props.now);
-  const previousGroup =
-    previousRow !== null
-      ? temporalGroupForTimestamp(previousRow.createdAt, props.now)
-      : null;
-  return (
-    <>
-      {group !== previousGroup && (
-        <li
-          data-testid="notification-temporal-separator"
-          className="sticky top-5 z-10 bg-popover px-4 py-1 text-micro text-muted-foreground/60 first:mt-0"
-        >
-          {TEMPORAL_GROUP_LABEL[group]}
-        </li>
-      )}
-      <NotificationRow
-        feedId={props.feedId}
-        highlightRelocation={props.highlightRelocation}
-        onActivate={props.onActivate}
-        onAcknowledge={props.onAcknowledge}
-      />
-    </>
   );
 }
 

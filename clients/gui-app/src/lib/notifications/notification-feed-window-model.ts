@@ -1,0 +1,221 @@
+import {
+  temporalGroupForTimestamp,
+  type NotificationTemporalGroup,
+} from "@/lib/notifications/notification-temporal-group";
+
+/** Estimated height of one notification row, used until the row is measured. */
+export const NOTIFICATION_FEED_ROW_ESTIMATE_PX = 76;
+
+/** Estimated height of a Today / Yesterday / Earlier separator. */
+export const NOTIFICATION_FEED_SEPARATOR_ESTIMATE_PX = 28;
+
+/**
+ * Rows mounted on each side of the viewport. Fixed so a long history cannot
+ * grow the window.
+ */
+export const NOTIFICATION_FEED_ROW_OVERSCAN = 6;
+
+/**
+ * Viewport used when the scrollport has not been measured yet (jsdom reports
+ * 0). Tall enough that the small feeds the existing tests render are mounted
+ * in full, and short of mounting a 1,500-row history.
+ */
+export const NOTIFICATION_FEED_UNMEASURED_VIEWPORT_PX = 2400;
+
+/** Matches the separator's `top-5` (1.25rem at a 16px root). */
+export const NOTIFICATION_FEED_SEPARATOR_STICKY_PX = 20;
+
+export const NOTIFICATION_FEED_UNMEASURED_WIDTH_PX = 320;
+
+export const TEMPORAL_GROUP_LABEL: Readonly<
+  Record<NotificationTemporalGroup, string>
+> = {
+  today: "Today",
+  yesterday: "Yesterday",
+  earlier: "Earlier",
+};
+
+export interface NotificationFeedRowItem {
+  readonly kind: "row";
+  readonly key: string;
+  readonly feedId: string;
+  readonly departing: boolean;
+  readonly highlightRelocation: boolean;
+}
+
+export interface NotificationFeedSeparatorItem {
+  readonly kind: "separator";
+  readonly key: string;
+  readonly group: NotificationTemporalGroup;
+}
+
+export type NotificationFeedItem =
+  | NotificationFeedRowItem
+  | NotificationFeedSeparatorItem;
+
+export interface NotificationFeedRowPlacement {
+  readonly indexByFeedId: ReadonlyMap<string, number>;
+  readonly positionByFeedId: ReadonlyMap<string, number>;
+  readonly setSize: number;
+}
+
+export function attentionFeedItems(
+  ids: readonly string[],
+): readonly NotificationFeedItem[] {
+  return ids.map((feedId) => ({
+    kind: "row",
+    key: feedId,
+    feedId,
+    departing: false,
+    highlightRelocation: false,
+  }));
+}
+
+/**
+ * Recent rows in the order given, with a separator wherever the calendar-day
+ * group changes. A row whose timestamp is missing is still emitted, and does
+ * not open or close a group.
+ */
+export function recentFeedItems(
+  ids: readonly string[],
+  createdAtByFeedId: ReadonlyMap<string, number>,
+  now: number,
+  relocatedIds: ReadonlySet<string>,
+): readonly NotificationFeedItem[] {
+  const items: NotificationFeedItem[] = [];
+  let previousGroup: NotificationTemporalGroup | null = null;
+  for (const feedId of ids) {
+    const createdAt = createdAtByFeedId.get(feedId);
+    if (createdAt !== undefined) {
+      const group = temporalGroupForTimestamp(createdAt, now);
+      if (group !== previousGroup) {
+        items.push({
+          kind: "separator",
+          key: `separator:${group}:${feedId}`,
+          group,
+        });
+        previousGroup = group;
+      }
+    }
+    items.push({
+      kind: "row",
+      key: feedId,
+      feedId,
+      departing: false,
+      highlightRelocation: relocatedIds.has(feedId),
+    });
+  }
+  return items;
+}
+
+function rowsToHold(
+  previous: readonly NotificationFeedItem[],
+  nextKeys: ReadonlySet<string>,
+  mountedKeys: ReadonlySet<string>,
+): NotificationFeedRowItem[] {
+  const held: NotificationFeedRowItem[] = [];
+  for (const item of previous) {
+    if (item.kind !== "row" || nextKeys.has(item.key)) continue;
+    if (!item.departing && !mountedKeys.has(item.key)) continue;
+    held.push({
+      kind: "row",
+      key: item.key,
+      feedId: item.feedId,
+      departing: true,
+      highlightRelocation: false,
+    });
+  }
+  return held;
+}
+
+/** The nearest earlier item that is still in the next list, if any. */
+function survivingAnchor(
+  previous: readonly NotificationFeedItem[],
+  key: string,
+  nextKeys: ReadonlySet<string>,
+): string | null {
+  const index = previous.findIndex((item) => item.key === key);
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const candidate = previous[cursor];
+    if (nextKeys.has(candidate.key)) return candidate.key;
+  }
+  return null;
+}
+
+/**
+ * Keeps rows that were on screen and have just left the list, in the slot
+ * they occupied, so their exit can play. Rows that were not mounted — scrolled
+ * out of the window — are dropped immediately. Returns `next` itself when
+ * nothing is leaving.
+ */
+export function holdDepartingRows(
+  previous: readonly NotificationFeedItem[],
+  next: readonly NotificationFeedItem[],
+  mountedKeys: ReadonlySet<string>,
+): readonly NotificationFeedItem[] {
+  const nextKeys = new Set(next.map((item) => item.key));
+  const held = rowsToHold(previous, nextKeys, mountedKeys);
+  if (held.length === 0) return next;
+  const after = new Map<string | null, NotificationFeedRowItem[]>();
+  for (const row of held) {
+    const anchor = survivingAnchor(previous, row.key, nextKeys);
+    const group = after.get(anchor);
+    if (group === undefined) after.set(anchor, [row]);
+    else group.push(row);
+  }
+  const placed: NotificationFeedItem[] = [];
+  const leading = after.get(null);
+  if (leading !== undefined) placed.push(...leading);
+  for (const item of next) {
+    placed.push(item);
+    const followers = after.get(item.key);
+    if (followers !== undefined) placed.push(...followers);
+  }
+  return placed;
+}
+
+/**
+ * The calendar group whose in-flow separator has scrolled off the mounted
+ * window and would be stuck under the section header. `null` when that
+ * separator is still mounted (it sticks on its own) or none has reached the
+ * sticky line.
+ *
+ * `itemStartPx` is parallel to `items` and uses the same coordinate space as
+ * `scrollOffsetPx`. A short array means measurements are incomplete.
+ */
+export function stuckTemporalGroup(input: {
+  readonly items: readonly NotificationFeedItem[];
+  readonly mountedKeys: ReadonlySet<string>;
+  readonly itemStartPx: readonly number[] | null;
+  readonly scrollOffsetPx: number;
+  readonly stickyOffsetPx: number;
+}): NotificationTemporalGroup | null {
+  const starts = input.itemStartPx;
+  if (starts === null || starts.length < input.items.length) return null;
+  const line = input.scrollOffsetPx + input.stickyOffsetPx;
+  let active: NotificationFeedSeparatorItem | null = null;
+  for (let index = 0; index < input.items.length; index += 1) {
+    const start = starts[index];
+    if (start > line) break;
+    const item = input.items[index];
+    if (item.kind === "separator") active = item;
+  }
+  if (active === null || input.mountedKeys.has(active.key)) return null;
+  return active.group;
+}
+
+/** Index and 1-based set position of every row that is still in the list. */
+export function feedRowPlacement(
+  items: readonly NotificationFeedItem[],
+): NotificationFeedRowPlacement {
+  const indexByFeedId = new Map<string, number>();
+  const positionByFeedId = new Map<string, number>();
+  let setSize = 0;
+  items.forEach((item, index) => {
+    if (item.kind !== "row" || item.departing) return;
+    setSize += 1;
+    indexByFeedId.set(item.feedId, index);
+    positionByFeedId.set(item.feedId, setSize);
+  });
+  return { indexByFeedId, positionByFeedId, setSize };
+}
