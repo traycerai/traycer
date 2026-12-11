@@ -3195,6 +3195,264 @@ describe("a preferred host whose row is withheld for its K", () => {
   });
 });
 
+describe("a push never establishes that a host left the account", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  /**
+   * The preferred host was a personal host, and is now a team's: the personal
+   * push omits it, the bearer read has not yet listed it under the team, and
+   * the registry has held it throughout.
+   */
+  async function preferredPersonalHost() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const moving = buildHostListItem("moving-host");
+    const other = buildHostListItem("other-host");
+    let rows: HostListItem[] = [moving, other];
+    const identity = new FakeIdentitySource("user-a", 0);
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: rows },
+      }),
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "moving-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    // The real subscription, as selection-authority-ipc wires it.
+    const streamClient = new FakeStreamClient(true);
+    const subscription = startLocalHostInventorySubscription({
+      localHost: () => ({
+        hostId: "local-host",
+        websocketUrl: "ws://local-host",
+        version: MINIMUM_HOST_VERSION,
+      }),
+      onLocalHostChanged: () => () => undefined,
+      identity: () => ({
+        userId: identity.current().identityKey,
+        generation: identity.current().generation,
+      }),
+      onAuthChanged: () => () => undefined,
+      openStreamClient: () => streamClient,
+      onRows: (read) => {
+        void fleet.acceptPushedRows(read);
+      },
+      onLegacySnapshot: () => undefined,
+      onPushActiveChanged: () => undefined,
+      log: silentLog,
+    });
+    const session = streamClient.sessions[0];
+    if (session === undefined) throw new Error("no session opened");
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+    const pushed = vi.fn();
+    const stopPushes = fleet.onChanged(pushed);
+    return {
+      engine,
+      fleet,
+      preferredStore,
+      other,
+      moving,
+      setRegistry: (next: HostListItem[]) => {
+        rows = next;
+      },
+      /** The push the local host sends, without the moved host. */
+      pushWithout: async (stale: boolean) => {
+        const before = pushed.mock.calls.length;
+        session.emit(
+          {
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            hosts: [other],
+            fetchedAtMs: 2_000,
+            stale,
+          },
+          null,
+        );
+        await vi.waitFor(() => {
+          expect(pushed.mock.calls.length).toBeGreaterThan(before);
+        });
+        setNow(3_000);
+      },
+      dispose: () => {
+        stopPushes.dispose();
+        subscription.dispose();
+        engine.dispose();
+        fleet.dispose();
+      },
+    };
+  }
+
+  it.each([false, true])(
+    "keeps the preference through a personal push that omits the host (stale: %s), until a complete bearer read does",
+    async (stale) => {
+      const world = await preferredPersonalHost();
+
+      await world.pushWithout(stale);
+
+      expect(
+        fleetConfirmsHostAbsent(
+          world.engine.snapshot().fleetMembership,
+          "moving-host",
+        ),
+      ).toBe(false);
+      expect(world.preferredStore.load("user-a")).toBe("moving-host");
+
+      // The bearer read sees it under the team: still in the registry.
+      world.setRegistry([
+        world.other,
+        {
+          ...world.moving,
+          owner: { kind: "team", id: "team-1", name: "Platform" },
+        },
+      ]);
+      await world.fleet.refresh();
+      expect(world.preferredStore.load("user-a")).toBe("moving-host");
+
+      // Only a complete bearer read that leaves it out removes it.
+      world.setRegistry([world.other]);
+      await world.fleet.refresh();
+      expect(
+        fleetConfirmsHostAbsent(
+          world.engine.snapshot().fleetMembership,
+          "moving-host",
+        ),
+      ).toBe(true);
+      expect(world.preferredStore.load("user-a")).toBeNull();
+      world.dispose();
+    },
+  );
+});
+
+describe("a bearer read overtaken by a newer push", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("does not establish that a host left the account while the newer push is still being admitted", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const moving = buildHostListItem("moving-host");
+    const other = buildHostListItem("other-host");
+    const keyed: HostListItem = {
+      ...buildHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host"),
+    };
+    const pinRead = deferred<string | null>();
+    const pinReadStarted = deferred<void>();
+    let holdKeyedRead = false;
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => staticKeyHex(hostId),
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: (hostId) => {
+          if (!holdKeyedRead || hostId !== "keyed-host") {
+            return Promise.resolve(null);
+          }
+          pinReadStarted.resolve();
+          return pinRead.promise;
+        },
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const polls: Array<() => Promise<HostListFetchResult>> = [
+      async () => ({ kind: "ok", response: { hosts: [moving, other] } }),
+    ];
+    const pollStarted = deferred<void>();
+    const overtakenPoll = deferred<HostListFetchResult>();
+    polls.push(() => {
+      pollStarted.resolve();
+      return overtakenPoll.promise;
+    });
+    polls.push(async () => ({ kind: "ok", response: { hosts: [other] } }));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: () => {
+        const next = polls.shift();
+        if (next === undefined) throw new Error("no poll answer queued");
+        return next();
+      },
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "moving-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    setNow(1_000);
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    holdKeyedRead = true;
+    setNow(2_000);
+    const poll = fleet.refresh();
+    await pollStarted.promise;
+    // A newer push starts and parks in key admission, behind the poll.
+    setNow(3_000);
+    const push = fleet.acceptPushedRows({
+      response: { hosts: [other, keyed] },
+      readAtMs: 3_000,
+      openedAtGeneration: 0,
+    });
+    await pinReadStarted.promise;
+
+    // The older poll finishes first, without the moved host.
+    overtakenPoll.resolve({ kind: "ok", response: { hosts: [other] } });
+    await poll;
+
+    expect(
+      fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, "moving-host"),
+    ).toBe(false);
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    pinRead.resolve(null);
+    await push;
+    // Once nothing newer is pending, a complete bearer read settles it.
+    setNow(4_000);
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBeNull();
+    engine.dispose();
+    fleet.dispose();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // DesktopHostFleetSource: the registry merged by scope (personal / team)
 // ---------------------------------------------------------------------------

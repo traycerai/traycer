@@ -23,6 +23,8 @@ const writeFault = vi.hoisted(() => ({
   failSync: false,
   writes: 0,
   completedSyncs: 0,
+  syncGate: null as Promise<void> | null,
+  onSyncEntered: null as (() => void) | null,
 }));
 const installedStore = vi.hoisted(() => ({
   current: null as
@@ -81,6 +83,10 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
     syncDirectory: async (path: string) => {
       if (writeFault.failSync)
         throw new Error("injected directory sync failure");
+      if (writeFault.syncGate !== null) {
+        writeFault.onSyncEntered?.();
+        await writeFault.syncGate;
+      }
       await original.syncDirectory(path);
       writeFault.completedSyncs += 1;
     },
@@ -120,6 +126,8 @@ beforeEach(() => {
   writeFault.failSync = false;
   writeFault.writes = 0;
   writeFault.completedSyncs = 0;
+  writeFault.syncGate = null;
+  writeFault.onSyncEntered = null;
   installDesktopHostKeyPins();
 });
 
@@ -130,6 +138,54 @@ afterEach(() => {
 });
 
 describe("desktop host key pins with the real JSON file store", () => {
+  it("does not block a hybrid admission on another host's in-flight pin write", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    const key = pqKeyWire("in-flight-admission");
+    const row = hostRow(key);
+    await store.pin(row.hostId, row.publicKey);
+    await store.pinPq(row.hostId, row.publicKey, key);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    writeFault.syncGate = gate.promise;
+    writeFault.onSyncEntered = entered.resolve;
+    const writing = store.pin("other-host", staticKeyHex("other-host"));
+    await entered.promise;
+    try {
+      let admitted: HostListItem[] | null = null;
+      const admission = applyHostKeyPins([row]).then((rows) => {
+        admitted = rows;
+      });
+      await vi.waitFor(() => expect(admitted).not.toBeNull());
+      await admission;
+      expect(admitted).toEqual([row]);
+    } finally {
+      gate.resolve();
+      await writing;
+      writeFault.syncGate = null;
+      writeFault.onSyncEntered = null;
+    }
+  });
+  it("does not report a renamed K as durable until the directory sync recovers", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    const hostId = "read-sync-host";
+    const staticKey = staticKeyHex("read-sync-host-s");
+    const pqKey = pqKeyWire("read-sync-host-k");
+    await store.pin(hostId, staticKey);
+    writeFault.failSync = true;
+    await expect(store.pinPq(hostId, staticKey, pqKey)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    const writesAfterRename = writeFault.writes;
+    await expect(store.readPq(hostId, staticKey)).rejects.toThrow(
+      "injected directory sync failure",
+    );
+    expect(writeFault.writes).toBe(writesAfterRename);
+    writeFault.failSync = false;
+    await expect(store.readPq(hostId, staticKey)).resolves.toBe(pqKey);
+    expect(writeFault.writes).toBe(writesAfterRename);
+  });
   it.each(["static", "pq"] as const)(
     "retries a failed directory sync for an incumbent %s pin without rewriting",
     async (kind) => {

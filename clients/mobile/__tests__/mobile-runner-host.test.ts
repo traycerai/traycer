@@ -38,6 +38,14 @@ import {
   clearHostKeyPinStore,
   observeHostPqKeySignals,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  createDevHostRegistryMemory,
+  fleetRowsOf,
+  readDevHostDiscovery,
+  type DevHostRegistrySource,
+} from "../src/web/dev-host-discovery";
 import {
   pqKeyWire,
   staticKeyHex,
@@ -1950,6 +1958,75 @@ describe("MobileRunnerHost", () => {
       window.localStorage.removeItem(PREFERRED_KEY);
     });
 
+    /*
+     * A same-user credential commit does not move the identity generation, so
+     * only the credential can tell a listing read with the old bearer from one
+     * read with the new. The write is started a counted number of turns after
+     * the refresh begins and is judged from the turn its commit lands, which
+     * the token store announces; a publication made before it is the old
+     * bearer's own valid answer, so counts that land the commit before the
+     * listing's token check or after its publication prove nothing either way
+     * and are left in on purpose.
+     */
+    it.each(Array.from({ length: 15 }, (_, turns) => turns))(
+      "refreshHostFleet does not complete the registry for a bearer replaced by a commit landing after %i turns",
+      async (turns) => {
+        window.localStorage.setItem(PREFERRED_KEY, "preferred-host");
+        const { host, setRegistry } = await signedInOverRegistry([
+          registryRow("preferred-host", "connectable", null),
+          registryRow("a-host", "connectable", null),
+        ]);
+        // The old bearer's complete listing leaves the preferred host out.
+        setRegistry([
+          registryRow("a-host", "connectable", null),
+          registryRow("b-host", "connectable", null),
+        ]);
+        let committed = false;
+        const subscribe: unknown = Reflect.get(
+          host.tokenStore,
+          "subscribeCommits",
+        );
+        if (typeof subscribe !== "function")
+          throw new Error("commit subscription is missing");
+        Reflect.apply(subscribe, host.tokenStore, [
+          (commit: { readonly credentials: StoredCredentials | null }) => {
+            if (commit.credentials?.token === "access-token-2")
+              committed = true;
+          },
+        ]);
+        const completedAfterCommit: string[][] = [];
+        const published = host.selectionFleet.onChanged((snapshot) => {
+          if (committed && snapshot.registryComplete === true)
+            completedAfterCommit.push([...(snapshot.registryHostIds ?? [])]);
+        });
+        const write = (remaining: number): Promise<void> => {
+          if (remaining > 0)
+            return Promise.resolve().then(() => write(remaining - 1));
+          return host.tokenStore
+            .signIn(
+              { token: "access-token-2", refreshToken: "refresh-token-2" },
+              { id: "user-1", email: "user@example.com", name: "User" },
+            )
+            .then(() => undefined);
+        };
+        try {
+          const refreshing = host.refreshHostFleet();
+          const writing = write(turns);
+          await Promise.all([refreshing, writing]);
+
+          // Complete, with the old bearer's answer: it must not be published.
+          expect(
+            completedAfterCommit.filter(
+              (ids) =>
+                ids.includes("b-host") && !ids.includes("preferred-host"),
+            ),
+          ).toEqual([]);
+        } finally {
+          published.dispose();
+        }
+      },
+    );
+
     it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
       window.localStorage.setItem(PREFERRED_KEY, "preferred-host");
       const preferred: HostListItem = {
@@ -2082,6 +2159,118 @@ describe("MobileRunnerHost", () => {
         }
       },
     );
+  });
+
+  describe("the dev entry's discovery feeding the fleet", () => {
+    afterEach(() => {
+      clearHostKeyPinStore();
+    });
+
+    const devEntry: HostDirectoryEntry = {
+      hostId: "dev-host",
+      label: "Local dev host",
+      kind: "local",
+      websocketUrl: "ws://127.0.0.1:41234/ws",
+      version: "dev",
+      transportDialability: "dialable",
+    };
+    const remoteS = staticKeyHex("mobile-dev-remote");
+
+    /** A host whose dev fleet is its discovery's rows, as the dev entry wires it. */
+    function devFleet(
+      answers: Array<() => Promise<HostListFetchResult>>,
+    ): MobileRunnerHost {
+      const memory = createDevHostRegistryMemory();
+      const registry: DevHostRegistrySource = {
+        signIn: async () => ({
+          bearerToken: "dev-bearer",
+          accountId: "user-1",
+        }),
+        listRegisteredHosts: () => {
+          const next = answers.shift();
+          if (next === undefined) throw new Error("no registry answer queued");
+          return next();
+        },
+        relayBaseUrl: "ws://localhost:8787/attach",
+        memory,
+      };
+      return runnerWithFleet(async () =>
+        fleetRowsOf(
+          await readDevHostDiscovery(
+            async () => ({ kind: "hosts", entries: [devEntry] }),
+            registry,
+          ),
+        ),
+      );
+    }
+
+    const remote = (pqPublicKey: string | null): HostListItem => ({
+      ...registryRow("remote-host", "connectable", null),
+      publicKey: remoteS,
+      pqPublicKey,
+    });
+    const listing = (row: HostListItem): Promise<HostListFetchResult> =>
+      Promise.resolve({ kind: "ok", response: { hosts: [row] } });
+    const unreachable = (): Promise<HostListFetchResult> =>
+      Promise.resolve({ kind: "network-error" });
+    const fleetHostIds = (host: MobileRunnerHost): string[] =>
+      host.selectionFleet
+        .snapshot()
+        .hosts.map((entry) => entry.hostId)
+        .sort();
+
+    it("does not serve a retained keyless remote once its K is held", async () => {
+      const host = devFleet([() => listing(remote(null)), unreachable]);
+      await host.refreshHostFleet();
+      expect(fleetHostIds(host)).toEqual(["dev-host", "remote-host"]);
+
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "remote-host",
+        publicKey: remoteS,
+        pqPublicKey: pqKeyWire("mobile-dev-remote"),
+      });
+      // Discovery falls back to the rows it retained, which are keyless.
+      await host.refreshHostFleet();
+
+      expect(fleetHostIds(host)).toEqual(["dev-host"]);
+    });
+
+    it("does not serve a retained keyed remote once its host is fenced", async () => {
+      const host = devFleet([
+        () => listing(remote(pqKeyWire("mobile-dev-remote"))),
+        unreachable,
+      ]);
+      await host.refreshHostFleet();
+      expect(fleetHostIds(host)).toEqual(["dev-host", "remote-host"]);
+
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "remote-host",
+        publicKey: remoteS,
+      });
+      await host.refreshHostFleet();
+
+      expect(fleetHostIds(host)).toEqual(["dev-host"]);
+    });
+
+    it("does not serve a keyless listing whose K was learned while it was being read", async () => {
+      const read = Promise.withResolvers<HostListFetchResult>();
+      const host = devFleet([() => read.promise]);
+
+      const refreshing = host.refreshHostFleet();
+      // Another listing taught this process the K while the read was pending.
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "remote-host",
+        publicKey: remoteS,
+        pqPublicKey: pqKeyWire("mobile-dev-remote"),
+      });
+      read.resolve({ kind: "ok", response: { hosts: [remote(null)] } });
+      await refreshing;
+
+      expect(fleetHostIds(host)).toEqual(["dev-host"]);
+    });
   });
 
   it("listRegisteredHosts publishes nothing for a listing that matches the fleet", async () => {

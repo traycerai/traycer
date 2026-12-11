@@ -387,6 +387,7 @@ describe("fleetRowsOf", () => {
       },
       {
         hostId: SANDBOX_HOST_ID,
+        hostKey: { publicKey: SANDBOX_ROW.publicKey, pqPublicKey: null },
         sandbox: true,
         teamOwned: false,
         route: "relay",

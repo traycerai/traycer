@@ -2126,8 +2126,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * at different times: the preferred host is no longer in the account's
    * fleet. Deregistering it while the app runs and finding it already gone at
    * startup both land here, and both clear to null so nothing can re-assert a
-   * stale id. A remote team host is cleared the same way; this machine's
-   * physical team host is permitted by the same rule `activate` uses.
+   * stale id. An explicit registry observation retains a present host even
+   * if ownership keeps it out of the current automatic-selection candidates.
    *
    * Only complete membership can establish absence. Keep the preference
    * while registry membership is still loading.
@@ -2150,14 +2150,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     ) {
       return false;
     }
-    // A registered host can be withheld from routing by key admission. That
-    // is not evidence that it was deregistered.
-    if (
-      this.fleet.registryHostIds?.includes(preferredHostId) === true &&
-      !this.fleet.hosts.some((entry) => entry.hostId === preferredHostId)
-    ) {
+    // Key admission or a change of ownership can make a registered host
+    // unavailable for selection without proving it was deregistered.
+    if (this.fleet.registryHostIds?.includes(preferredHostId) === true)
       return false;
-    }
     this.preferredHostId = null;
     this.options.preferredStore.save(this.identityKey, null);
     return true;
