@@ -1501,7 +1501,10 @@ function ComputerLandingComposer(
 
   /** Whether the submit went ahead. */
   const submitDraft = useCallback(
-    (capturedToolbar: LandingSubmitToolbar | null) => {
+    (
+      capturedToolbar: LandingSubmitToolbar | null,
+      settled: ((dispatched: boolean) => void) | null,
+    ) => {
       const staged = readStagedSandbox(composerSurfaceKey);
       if (
         capturedToolbar === null &&
@@ -1551,7 +1554,7 @@ function ComputerLandingComposer(
         slashCatalog: pickerStore.getState().knownSlashCommands,
         toolbar,
         owner: introDraftOwnerNow(draftId, placementOwner),
-        settled: null,
+        settled,
       });
       // Nothing was created when a refusal comes back - the draft, its content
       // and its staged workspace are exactly as the user left them, and the
@@ -1658,7 +1661,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit) return false;
-    return admitThenSend(() => submitDraft(null));
+    return admitThenSend(() => submitDraft(null, null));
   }, [admitThenSend, canSubmit, submitDraft]);
 
   const introPlaceholder = useIntroChoiceSubmit({
@@ -1683,28 +1686,38 @@ function ComputerLandingComposer(
       ) {
         return false;
       }
-      if (stagedChatLaunch === null) return handleSubmit();
-      if (stagedModel === null) {
+      if (stagedChatLaunch !== null && stagedModel === null) {
         return canRetryStagedModel ? "not-sent" : false;
       }
-      const settings = { ...stagedChatLaunch.settings, model: stagedModel };
-      return admitThenSend(() =>
-        submitDraft({
-          selection: selectionFromChatRunSettings(settings),
-          reasoning: reasoningFromChatRunSettings(settings),
-          serviceTier: serviceTierFromChatRunSettings(settings),
-          permission: permissionFromChatRunSettings(settings),
-          ultracode: settings.ultracode,
-          accountChosen: stagedChatLaunch.accountChosen,
-          profileIdForHistory: stagedChatLaunch.profileIdForHistory,
-        }),
+      if (stagedChatLaunch === null && !canSubmit) return false;
+      const settings =
+        stagedChatLaunch === null || stagedModel === null
+          ? null
+          : { ...stagedChatLaunch.settings, model: stagedModel };
+      const toolbar =
+        settings === null || stagedChatLaunch === null
+          ? null
+          : {
+              selection: selectionFromChatRunSettings(settings),
+              reasoning: reasoningFromChatRunSettings(settings),
+              serviceTier: serviceTierFromChatRunSettings(settings),
+              permission: permissionFromChatRunSettings(settings),
+              ultracode: settings.ultracode,
+              accountChosen: stagedChatLaunch.accountChosen,
+              profileIdForHistory: stagedChatLaunch.profileIdForHistory,
+            };
+      return admitThenSend(
+        () =>
+          new Promise<boolean>((resolve) => {
+            if (!submitDraft(toolbar, resolve)) resolve(false);
+          }),
       );
     };
   }, [
     admitThenSend,
+    canSubmit,
     canRetryStagedModel,
     composerSurfaceKey,
-    handleSubmit,
     stagedChatLaunch,
     stagedModel,
     submitDraft,
