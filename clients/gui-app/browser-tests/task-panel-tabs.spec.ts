@@ -4,11 +4,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The task panel's tab row. In the phone's drawer each tab carries its name,
 // is 44px tall, and the row scrolls sideways with its edges faded, as the tab
-// switcher's categories do; the shown view's name sits at the row's end only
-// for a More view, since then no tab is chosen. In the desktop column the tabs
-// stay icon tiles named by a tooltip, in a row that does not scroll. Agents
-// draws its own icon in both, no longer the one Threads has. Sizes and
-// scrolling are the claims, so a real browser.
+// switcher's categories do, and the shown tab is brought into the row's view
+// without moving the focus. In the desktop column the tabs stay icon tiles
+// named by a tooltip, in a row that does not scroll. Sizes and scrolling are
+// the claims, so a real browser; which icon a tab draws and when the view's
+// name shows at the row's end are DOM facts, pinned in
+// `task-panel-agents-tab.test.tsx`.
 
 declare global {
   interface Window {
@@ -35,6 +36,20 @@ async function openPanel(page: Page, drawer: boolean): Promise<void> {
   await nextFrames(page, 4);
 }
 
+/** The panel opened on `view`, as a reveal or the menu would leave it. */
+async function openPanelOn(
+  page: Page,
+  drawer: boolean,
+  view: string,
+): Promise<void> {
+  await page.goto(
+    `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}`,
+  );
+  await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
+  await expect(tab(page, "open")).toBeAttached();
+  await nextFrames(page, 4);
+}
+
 function tab(page: Page, id: string): Locator {
   return page.getByTestId(`task-panel-tab-${id}`);
 }
@@ -57,13 +72,6 @@ function scrollingOf(list: Locator): Promise<Scrolling> {
     scrollHeight: node.scrollHeight,
     clientHeight: node.clientHeight,
   }));
-}
-
-function iconClass(target: Locator): Promise<string> {
-  return target
-    .locator("svg")
-    .first()
-    .evaluate((node) => node.getAttribute("class") ?? "");
 }
 
 for (const width of [360, 390] as const) {
@@ -110,32 +118,36 @@ for (const width of [360, 390] as const) {
       }
     });
 
-    test("Agents and Threads draw different icons", async ({ page }) => {
-      await openPanel(page, true);
-
-      expect(await iconClass(tab(page, "agents"))).toContain(
-        "lucide-bot-message-square",
-      );
-      expect(await iconClass(tab(page, "threads"))).toContain(
-        "lucide-messages-square",
-      );
-    });
-
-    test("the view's name shows at the row's end only for a More view", async ({
+    test("a panel opened on the last tab brings it into the row's view, without moving focus or the drawer", async ({
       page,
     }) => {
-      await openPanel(page, true);
-      const name = page.getByTestId("task-panel-view-name");
+      await openPanelOn(page, true, "open");
 
-      await expect(name).toHaveCount(0);
+      await expect(tab(page, "open")).toBeInViewport({ ratio: 0.9 });
+      const shownLast = await tabList(page).evaluate((node) => node.scrollLeft);
+      expect(shownLast).toBeGreaterThan(0);
+      // Only the row scrolled: the focus is not on the tab, and the drawer,
+      // the page and the drawer's own scroll are where they were.
+      expect(
+        await tab(page, "open").evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(false);
+      const column = page.getByTestId("task-panel-column");
+      expect((await column.boundingBox())?.x).toBe(0);
+      expect(await column.evaluate((node) => node.scrollLeft)).toBe(0);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollLeft),
+      ).toBe(0);
+
       await page.evaluate(() => {
-        window.__taskPanelProbe?.showView("files");
+        window.__taskPanelProbe?.showView("bots");
       });
-      await expect(name).toHaveText("Files");
-      await page.evaluate(() => {
-        window.__taskPanelProbe?.showView("agents");
-      });
-      await expect(name).toHaveCount(0);
+      await expect(tab(page, "bots")).toBeInViewport({ ratio: 0.9 });
+      // Back near the row's start: Bots is brought in, not left behind.
+      expect(
+        await tabList(page).evaluate((node) => node.scrollLeft),
+      ).toBeLessThan(shownLast);
     });
   });
 }
@@ -164,14 +176,11 @@ test.describe("desktop column", () => {
     }
   });
 
-  test("Agents draws its own icon, not Threads'", async ({ page }) => {
-    await openPanel(page, false);
+  test("a panel opened on the last tab leaves the row where it was", async ({
+    page,
+  }) => {
+    await openPanelOn(page, false, "open");
 
-    expect(await iconClass(tab(page, "agents"))).toContain(
-      "lucide-bot-message-square",
-    );
-    expect(await iconClass(tab(page, "threads"))).toContain(
-      "lucide-messages-square",
-    );
+    expect(await tabList(page).evaluate((node) => node.scrollLeft)).toBe(0);
   });
 });

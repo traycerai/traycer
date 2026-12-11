@@ -133,7 +133,7 @@ export function HeaderFixture(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <EpicSessionContext value={SESSION}>
-        <div className="flex h-dvh w-full flex-col bg-background text-foreground">
+        <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
           <CourierThreadHeader
             taskId={EPIC_ID}
             chatId="thread-header-thread"

@@ -22,6 +22,11 @@ import type {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
+import {
+  createUsageHostClient,
+  hostBucket,
+  response as usageSummaryResponse,
+} from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import {
   Dialog,
@@ -201,9 +206,27 @@ const router = createRouter({
   routeTree: createRootRoute(),
   history: createMemoryHistory(),
 });
+/**
+ * `?usage=1` gives the task's Usage dialog a host that answers its summary, so
+ * its overview has figures and its footer the export buttons, and adds the
+ * open buttons `?native=1` has.
+ */
+const USAGE = new URLSearchParams(window.location.search).get("usage") === "1";
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
+const usageClient = USAGE
+  ? createUsageHostClient(
+      () =>
+        usageSummaryResponse({
+          servedBy: "cloud",
+          hostBuckets: [hostBucket("usage-host", 2.5)],
+        }),
+      null,
+    ).client
+  : null;
+
 const taskHosts = {
   epicId: EPIC,
   view: {
@@ -244,7 +267,7 @@ export function Surface(): ReactNode {
           />
         </div>
       ))}
-      {NATIVE ? (
+      {NATIVE || USAGE ? (
         <div className="flex gap-2">
           <button
             type="button"
@@ -276,7 +299,7 @@ export function Surface(): ReactNode {
       </Dialog>
       <EpicUsageDialog
         epicId={EPIC}
-        client={null}
+        client={usageClient}
         open={overviewOpen || request !== null}
         onOpenChange={(open) => {
           setOverviewOpen(open);

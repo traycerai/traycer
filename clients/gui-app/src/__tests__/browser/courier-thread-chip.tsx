@@ -139,7 +139,7 @@ export function ChipFixture(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <EpicSessionContext value={SESSION}>
-        <div className="flex h-dvh w-full flex-col gap-2 bg-background p-4 text-foreground">
+        <div className="flex h-safe-dvh w-full flex-col gap-2 bg-background p-4 text-foreground">
           <CourierThreadChip
             scope={{
               taskId: EPIC_ID,

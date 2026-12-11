@@ -50,7 +50,7 @@ window.__questionProbe = probe;
 export function Fixture(): ReactNode {
   return (
     <TooltipProvider>
-      <div className="flex h-dvh w-full flex-col justify-end bg-background text-foreground">
+      <div className="flex h-safe-dvh w-full flex-col justify-end bg-background text-foreground">
         <div className="flex min-h-0 flex-1 items-start p-4 text-ui-sm text-muted-foreground">
           The conversation above the card.
         </div>

@@ -28,6 +28,21 @@ async function openPanel(
   await nextFrames(page, 4);
 }
 
+/** The panel at the app's default 15px interface size (the page's is 16px). */
+async function openPanelAtDefaultFont(
+  page: Page,
+  view: string,
+  drawer: boolean,
+): Promise<void> {
+  await page.goto(
+    `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}&font=15`,
+  );
+  await page.waitForFunction(
+    () => document.querySelector("[data-testid^='task-panel-tab-']") !== null,
+  );
+  await nextFrames(page, 4);
+}
+
 function artifactMenu(page: Page): Locator {
   return page.getByRole("button", {
     name: "Artifact actions for Release plan",
@@ -36,6 +51,38 @@ function artifactMenu(page: Page): Locator {
 
 function opacityOf(target: Locator): Promise<number> {
   return target.evaluate((node) => Number(getComputedStyle(node).opacity));
+}
+
+function terminalMenu(page: Page): Locator {
+  return page.locator('[data-testid^="epic-terminal-sidebar-more-"]').first();
+}
+
+async function boxOf(target: Locator) {
+  const found = await target.boundingBox();
+  if (found === null) throw new Error("the element has no box");
+  return found;
+}
+
+/**
+ * The right edge of the box that holds the row's text, the furthest of them:
+ * a truncated title's own box ends where it is cut, though its text runs on.
+ */
+function labelRight(row: Locator): Promise<number> {
+  return row.evaluate((node) => {
+    let right = 0;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (
+      let text = walker.nextNode();
+      text !== null;
+      text = walker.nextNode()
+    ) {
+      if ((text.textContent ?? "").trim() === "") continue;
+      const holder = text.parentElement;
+      if (holder === null) continue;
+      right = Math.max(right, holder.getBoundingClientRect().right);
+    }
+    return right;
+  });
 }
 
 function terminalRow(page: Page): Locator {
@@ -98,6 +145,21 @@ for (const width of [360, 390] as const) {
         page.getByRole("menuitem", { name: /Rename/u }),
       ).toBeVisible();
     });
+
+    test("a terminal row's menu is a finger-sized target and a long title ends before it, at the default 15px size", async ({
+      page,
+    }) => {
+      await openPanelAtDefaultFont(page, "open", true);
+      await expect(terminalRow(page)).toBeVisible();
+
+      const trigger = await boxOf(terminalMenu(page));
+      expect(trigger.width).toBeGreaterThanOrEqual(43.5);
+      expect(trigger.height).toBeGreaterThanOrEqual(43.5);
+      // The title is long enough to run under the menu; it is cut before it.
+      expect(await labelRight(terminalRow(page))).toBeLessThanOrEqual(
+        trigger.x + 0.5,
+      );
+    });
   });
 }
 
@@ -135,3 +197,24 @@ test.describe("desktop column with a mouse", () => {
       .toBe(1);
   });
 });
+
+for (const [name, width, height] of [
+  ["a 390 window with a mouse", 390, 740],
+  ["desktop at 1280", 1280, 800],
+] as const) {
+  test.describe(`${name}, the terminal row's menu`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("stays 24px, in a 28px row", async ({ page }) => {
+      await openPanel(page, "open", width === 390);
+      await expect(terminalRow(page)).toBeVisible();
+
+      const trigger = await boxOf(terminalMenu(page));
+      expect(Math.abs(trigger.width - 24)).toBeLessThanOrEqual(1);
+      expect(Math.abs(trigger.height - 24)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs((await boxOf(terminalRow(page))).height - 28),
+      ).toBeLessThanOrEqual(1);
+    });
+  });
+}

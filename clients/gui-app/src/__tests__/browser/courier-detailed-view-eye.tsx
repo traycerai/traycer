@@ -136,7 +136,7 @@ export function EyeFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <div
-          className="relative flex h-dvh w-full flex-col items-end gap-2 bg-background p-4 pt-4 text-foreground"
+          className="relative flex h-safe-dvh w-full flex-col items-end gap-2 bg-background p-4 pt-4 text-foreground"
           data-testid="eye-chat"
         >
           <MobileHeaderChatContext value={HEADER_CHAT}>

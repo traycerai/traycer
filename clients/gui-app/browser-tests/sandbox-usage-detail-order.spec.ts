@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { settled } from "./support/settled.ts";
+import { fixture } from "./support/fixtures.ts";
 
 // A sandbox's own usage detail, opened from its card in the task's Usage
 // dialog. Stacked (the phone's sheet) the chosen sandbox's numbers come before
@@ -33,7 +34,8 @@ async function openDetail(page: Page): Promise<void> {
   await expect(
     dialog.getByRole("heading", { name: DETAIL, exact: true }),
   ).toBeVisible();
-  await nextFrames(page, 3);
+  // The dialog zooms in from 95%: measure it at rest, not mid-zoom.
+  await settled(dialog);
 }
 
 async function positions(page: Page) {

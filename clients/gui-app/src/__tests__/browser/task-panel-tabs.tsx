@@ -87,7 +87,7 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
         status: "running",
         exitCode: null,
         createdAt: NOW - 90_000,
-        title: null,
+        title: "Integration test watcher running in the release worktree",
         currentCwd: "/home/fixture/work",
         lifecycleOwner: "manager",
       },
@@ -195,6 +195,13 @@ SESSION.store.setState({
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+// `?font=15` sets the root font to the app's default 15px interface size, in
+// which rem-based padding is smaller than at the page's 16px.
+const ROOT_FONT_PX = new URLSearchParams(window.location.search).get("font");
+if (ROOT_FONT_PX !== null) {
+  document.documentElement.style.fontSize = `${ROOT_FONT_PX}px`;
+}
+
 const OPENING_VIEW = new URLSearchParams(window.location.search).get("view");
 if (OPENING_VIEW !== null) {
   useTaskPanelStore
@@ -262,7 +269,7 @@ export function TabsFixture(): ReactNode {
           <EpicViewTabContext value={VIEW_TAB_ID}>
             <TabHostContext value={HOST_ID}>
               <BrowserSessionsProvider epicId={EPIC_ID}>
-                <div className="h-dvh w-full bg-canvas text-canvas-foreground">
+                <div className="h-safe-dvh w-full bg-canvas text-canvas-foreground">
                   <Panel />
                 </div>
               </BrowserSessionsProvider>

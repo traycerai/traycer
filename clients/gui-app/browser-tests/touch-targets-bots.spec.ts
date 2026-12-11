@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { settled } from "./support/settled.ts";
 
 // The bots' small controls get a finger-sized target on touch and stay as
 // they were with a mouse at desktop width. Three kinds, each with the phone
@@ -146,6 +147,8 @@ const SURFACES: readonly Surface[] = [
         .getByRole("button", { name: "View usage for Alpha" })
         .click();
       await expect(page.getByRole("dialog")).toBeVisible();
+      // The dialog zooms in from 95%: probe it at rest, not mid-zoom.
+      await settled(page.getByRole("dialog"));
     },
     target: (page) =>
       page

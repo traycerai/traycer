@@ -143,7 +143,7 @@ export function WorkingLineFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <TabHostContext value={HOST_ID}>
-          <div className="flex h-dvh w-full flex-col justify-end bg-background p-4 text-foreground">
+          <div className="flex h-safe-dvh w-full flex-col justify-end bg-background p-4 text-foreground">
             <CourierWorkingLine
               epicId={EPIC_ID}
               chatId={BOT_ID}
