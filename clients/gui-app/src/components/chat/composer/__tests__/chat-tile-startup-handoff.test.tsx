@@ -587,13 +587,59 @@ function restoredPlacementUi(
           <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
           {hasLiveSlot ? (
             <TileContext value={TILE}>
-              <Surfaces {...surfaceProps(verdict !== "pending", undefined)} />
+              <Surfaces
+                {...surfaceProps(verdict !== "pending", {
+                  restoredDraft: { mayEdit: () => true },
+                })}
+              />
             </TileContext>
           ) : null}
         </RestoredChatComposerOwner>
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+/**
+ * Chromium's `moveBefore` as the packaged cold start shows it: the focused
+ * editor keeps its DOM and its focus but loses its range, and a task queued
+ * by the move itself collapses the caret to offset 0 afterwards. A repair made
+ * right after the move is undone by that task; only one that runs after it
+ * holds.
+ */
+function installCaretDroppingMoveBefore(): () => void {
+  const original = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "moveBefore",
+  );
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(
+      this: Element,
+      node: Element,
+      child: Node | null,
+    ): void {
+      const focused = document.activeElement;
+      const carriesFocus = focused !== null && node.contains(focused);
+      this.insertBefore(node, child);
+      if (!carriesFocus || !(focused instanceof HTMLElement)) return;
+      focused.focus({ preventScroll: true });
+      window.getSelection()?.removeAllRanges();
+      queueMicrotask(() => {
+        const firstText = document
+          .createTreeWalker(focused, NodeFilter.SHOW_TEXT)
+          .nextNode();
+        window.getSelection()?.collapse(firstText ?? focused, 0);
+      });
+    },
+  });
+  return () => {
+    if (original === undefined) {
+      Reflect.deleteProperty(Element.prototype, "moveBefore");
+    } else {
+      Object.defineProperty(Element.prototype, "moveBefore", original);
+    }
+  };
 }
 
 const queryClient = new QueryClient();
@@ -659,6 +705,26 @@ describe("text typed before the chat's host answers", () => {
     expect(editor.textContent).toContain("saved + unsent");
     expect(savedText()).toContain("saved + unsent");
     expect(answers.submit?.sendDisabled).toBe(false);
+  });
+
+  it("keeps the caret after the typed text when the pending editor moves into the tile slot, whatever the move queues after it", async () => {
+    const restoreMoveBefore = installCaretDroppingMoveBefore();
+    try {
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi("pending", false));
+      const editor = await screen.findByRole("textbox");
+      await user.click(editor);
+      await user.keyboard("unsent");
+
+      view.rerender(restoredPlacementUi("pending", true));
+
+      expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
+      expect(document.activeElement).toBe(editor);
+      await user.keyboard(" and more");
+      expect(editor.textContent).toBe("unsent and more");
+    } finally {
+      restoreMoveBefore();
+    }
   });
 
   it("discards window-local input when access is refused", async () => {

@@ -156,17 +156,90 @@ function pendingComposerInput(
   };
 }
 
+function selectionEndpointStillValid(
+  element: HTMLElement,
+  node: Node,
+  offset: number,
+  text: string | null,
+): boolean {
+  return (
+    element.contains(node) &&
+    node.nodeValue === text &&
+    offset <= (text?.length ?? node.childNodes.length)
+  );
+}
+
 function putComposerIn(element: HTMLElement, slot: HTMLElement): void {
   if (element.parentElement === slot) return;
   if (
-    element.isConnected &&
-    slot.isConnected &&
-    typeof slot.moveBefore === "function"
+    !element.isConnected ||
+    !slot.isConnected ||
+    typeof slot.moveBefore !== "function"
   ) {
-    slot.moveBefore(element, null);
-  } else {
     slot.append(element);
+    return;
   }
+
+  const document = element.ownerDocument;
+  const active = document.activeElement;
+  const selection = element.contains(active) ? document.getSelection() : null;
+  const anchor = selection?.anchorNode ?? null;
+  const focus = selection?.focusNode ?? null;
+  const caret =
+    selection !== null &&
+    anchor !== null &&
+    focus !== null &&
+    element.contains(anchor) &&
+    element.contains(focus)
+      ? {
+          anchor,
+          focus,
+          anchorOffset: selection.anchorOffset,
+          focusOffset: selection.focusOffset,
+          anchorText: anchor.nodeValue,
+          focusText: focus.nodeValue,
+        }
+      : null;
+  slot.moveBefore(element, null);
+  if (caret === null) return;
+
+  // Chromium keeps focus on the editor but can drop its range during the
+  // move. Restore the range after the placement commit and before fresh input.
+  queueMicrotask(() => {
+    if (
+      document.activeElement !== active ||
+      element.parentElement !== slot ||
+      !selectionEndpointStillValid(
+        element,
+        caret.anchor,
+        caret.anchorOffset,
+        caret.anchorText,
+      ) ||
+      !selectionEndpointStillValid(
+        element,
+        caret.focus,
+        caret.focusOffset,
+        caret.focusText,
+      )
+    ) {
+      return;
+    }
+    const current = document.getSelection();
+    if (
+      current !== null &&
+      (current.anchorNode !== caret.anchor ||
+        current.anchorOffset !== caret.anchorOffset ||
+        current.focusNode !== caret.focus ||
+        current.focusOffset !== caret.focusOffset)
+    ) {
+      current.setBaseAndExtent(
+        caret.anchor,
+        caret.anchorOffset,
+        caret.focus,
+        caret.focusOffset,
+      );
+    }
+  });
 }
 
 function createComposerPlacement(
