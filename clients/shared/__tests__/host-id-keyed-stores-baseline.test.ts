@@ -153,6 +153,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Host IDs deduplicated during one account departure from streams carrying its jar with removal acknowledgement support. The copied list routes late removals for that account.",
     },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::cachedRemote":
+    {
+      class: "NOT-AN-ANSWER",
+      reason: "Directory rows (registry), not a host answer",
+    },
   "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::next":
     {
       class: "NOT-AN-ANSWER",
@@ -277,6 +282,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "A desktop host-controller operation in flight, local to this process",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "In-flight local host-key-pin file writes in this desktop process, deleted in finally; holds no host or mint answer",
+  },
   "desktop/src/electron-main/ipc/runner-ipc-bridge.ts::hostQuitListeningWindowIds":
     {
       class: "NOT-AN-ANSWER",
@@ -410,6 +420,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "HOST-ID-LIFETIME",
     reason: "One connection record and reconnect engine per host id",
     ref: "desktop-v1.5.4:clients/shared/host-client/host-connection-registry.ts:127",
+  },
+  "shared/host-client/host-key-pin.ts::pqReadsInFlight": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "In-flight local pin-store PQ reads keyed by (hostId, publicKey) so concurrent dials share the first durable read; deleted when the last reader finishes and holds no host or mint answer",
   },
   "shared/host-selection/selection-authority-engine.ts::evidence": {
     class: "HOST-ID-LIFETIME",

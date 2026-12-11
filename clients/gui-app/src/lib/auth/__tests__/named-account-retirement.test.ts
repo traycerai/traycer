@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -306,6 +307,11 @@ async function openWindow(
       }
       return slot.service;
     },
+    useHostDirectory: () => ({
+      isRefreshing: () => false,
+      hasFailedDiscovery: () => false,
+      refreshForEra: () => Promise.resolve([]),
+    }),
   }));
   vi.doMock("@/providers/windows-bridge-context", () => ({
     useWindowsBridge: () => ({ authSession }),
@@ -323,11 +329,15 @@ async function openWindow(
   const stopEdge = edge.startAccountPreferenceEdge({
     onLaterEdge: () => undefined,
   });
+  const queryClient = new QueryClient();
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
-      createElement(windows.WindowsBridgeAuthSessionBridge, {
-        children: createElement("div"),
+      createElement(QueryClientProvider, {
+        client: queryClient,
+        children: createElement(windows.WindowsBridgeAuthSessionBridge, {
+          children: createElement("div"),
+        }),
       }),
     );
   });
@@ -343,6 +353,7 @@ async function openWindow(
     unmount: () => {
       stopEdge();
       view?.unmount();
+      queryClient.clear();
       service.dispose();
     },
   };

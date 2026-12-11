@@ -144,6 +144,14 @@ describe("the Memory act: the host is picked while a save is running", () => {
     await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
     await pickOtherHost();
+    await waitFor(() => {
+      const methods = methodsSentTo(OTHER_HOST.hostId);
+      expect(methods).toContain("environment.status");
+      expect(methods).toContain("config.agentMemories.get");
+      expect(methods).toContain("providers.list");
+    });
+    await readsAnswered();
+    const otherMethodsBeforeResolve = methodsSentTo(OTHER_HOST.hostId);
     act(() => world.setGate?.resolve());
     await writesAnswered();
     await settled();
@@ -154,9 +162,7 @@ describe("the Memory act: the host is picked while a save is running", () => {
     );
     expect(cloudPuts()).toHaveLength(1);
     expect(paramsOf("config.agentMemories.set")).toEqual([]);
-    expect(methodsSentTo(OTHER_HOST.hostId)).not.toContain(
-      "environment.status",
-    );
+    expect(methodsSentTo(OTHER_HOST.hostId)).toEqual(otherMethodsBeforeResolve);
     expect(useOnboardingStore.getState().step).toBe(2);
     expect(currentStepId()).toBe("agent-memories");
   });

@@ -666,7 +666,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     const poolHandle = await waitForCanvasHandle(node, "pool");
     expect(poolHandle.servingHostId).toBe(POOL_ID);
-    expect(contextReader).not.toHaveBeenCalled();
+    // The bound remote owner stream transport reads credentials once; the missing pool row does not.
+    expect(contextReader).toHaveBeenCalledTimes(1);
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions.activeCount()).toBe(4);
@@ -674,6 +675,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     // Existing host/owner observers include the bound computer reachability read.
     expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
 
+    contextReader.mockClear();
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();

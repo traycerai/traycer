@@ -1028,6 +1028,8 @@ jobs:
             /^clients\/gui-app\/src\/stores\/(composer\/composer-(harness-memory|run-settings)|epics\/(git-panel|left-panel|pr-panel)|layout\/layout|onboarding\/onboarding|workspace\/workspace-folders|worktree\/worktree-intent-(memory|staging))-persisted\.ts$/ ||
             /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
+            /^protocol\/src\/crypto\/noise\// ||
+            /^protocol\/src\/crypto\/pq\/index\.ts$/ ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
             /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
@@ -1043,7 +1045,7 @@ jobs:
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/(chunking|mux|remote\/(logical-stream|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
             /^patches\/app-builder-lib@/ ||
