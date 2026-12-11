@@ -772,7 +772,8 @@ describe("a Variables page while its own write is in flight", () => {
     );
     expect(within(status).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByLabelText("New variable name")).toBeNull();
-    expect(screen.getByText("one")).toBeTruthy();
+    const newVariable = screen.getByRole("listitem", { name: "NEW_VAR" });
+    expect(within(newVariable).getByText("one")).toBeTruthy();
     expect(screen.queryByText("No variables.")).toBeNull();
 
     // Another read observes it: a real row replaces the accepted line.

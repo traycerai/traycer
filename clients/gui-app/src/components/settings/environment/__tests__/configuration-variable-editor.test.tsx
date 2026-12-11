@@ -685,6 +685,12 @@ describe("Variables and shells service variables", () => {
     });
     let items = [saved, occupied];
     const puts: unknown[] = [];
+    let resolvePutStarted: (value: void | PromiseLike<void>) => void = () => {
+      throw new Error("The mocked PUT handler has not started");
+    };
+    const putStarted = new Promise<void>((resolve) => {
+      resolvePutStarted = resolve;
+    });
     const source = poolSource("editor");
     const harness = mountTeamPage(source, {
       "environment.configuration.items": () => ({ items }),
@@ -693,6 +699,7 @@ describe("Variables and shells service variables", () => {
       "PUT /api/v3/environments/env-a/items/variable",
       (request) => {
         puts.push(request.body);
+        resolvePutStarted(undefined);
         return authnAnswer(409, {
           code: "revision_conflict",
           current: {
@@ -718,7 +725,8 @@ describe("Variables and shells service variables", () => {
     });
     fireEvent.change(name, { target: { value: "NEXT_ENV" } });
     fireEvent.blur(name);
-    await waitFor(() => expect(puts).toHaveLength(1));
+    await putStarted;
+    expect(puts).toHaveLength(1);
     await waitFor(() =>
       expect(screen.getByLabelText("Name for NODE_ENV")).toHaveProperty(
         "value",

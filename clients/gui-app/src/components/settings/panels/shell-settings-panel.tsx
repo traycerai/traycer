@@ -811,32 +811,40 @@ function TerminalShellGroup(
 }
 
 /** The program and flags are one form; each source supplies its own program control. */
-function ShellProgramAndFlags(props: {
-  readonly kind: "computer" | "service";
-  readonly compact: boolean;
-  readonly showWslCaption: boolean;
-  readonly args: readonly string[];
-  readonly pending: boolean;
-  readonly onAddFlag: (flag: string) => void;
-  readonly onRemoveFlag: (index: number) => void;
-  readonly programLabel: ReactNode;
-  readonly program: ReactNode;
-  readonly programAfter: ReactNode;
-  readonly flagsLabel: ReactNode;
-  readonly flagsAfter: ReactNode;
-}): ReactNode {
+function ShellProgramAndFlags(
+  props: {
+    readonly args: readonly string[];
+    readonly pending: boolean;
+    readonly onAddFlag: (flag: string) => void;
+    readonly onRemoveFlag: (index: number) => void;
+    readonly program: ReactNode;
+  } & (
+    | {
+        readonly kind: "computer";
+        readonly compact: boolean;
+        readonly showWslCaption: boolean;
+        readonly programLabel: ReactNode;
+        readonly programAfter: ReactNode;
+        readonly flagsLabel: ReactNode;
+        readonly flagsAfter: ReactNode;
+      }
+    | { readonly kind: "service" }
+  ),
+): ReactNode {
   const computer = props.kind === "computer";
   return (
     <>
       <div
-        className={cn(
+        className={
           computer
-            ? "flex flex-wrap justify-between gap-4 border-t border-border/40"
-            : "contents",
-          computer && (props.showWslCaption ? "items-start" : "items-center"),
-          computer && SETTINGS_ROW_STACK.container,
-          computer && (props.compact ? "px-4 py-2.5" : "px-5 py-4"),
-        )}
+            ? cn(
+                "flex flex-wrap justify-between gap-4 border-t border-border/40",
+                props.showWslCaption ? "items-start" : "items-center",
+                SETTINGS_ROW_STACK.container,
+                props.compact ? "px-4 py-2.5" : "px-5 py-4",
+              )
+            : "contents"
+        }
       >
         {computer ? (
           <div
@@ -853,17 +861,19 @@ function ShellProgramAndFlags(props: {
           }
         >
           {props.program}
-          {props.programAfter}
+          {computer ? props.programAfter : null}
         </div>
       </div>
       <div
-        className={cn(
+        className={
           computer
-            ? "flex flex-wrap items-start justify-between gap-4 border-t border-border/40"
-            : "contents",
-          computer && SETTINGS_ROW_STACK.container,
-          computer && (props.compact ? "px-4 py-2.5" : "px-5 py-4"),
-        )}
+            ? cn(
+                "flex flex-wrap items-start justify-between gap-4 border-t border-border/40",
+                SETTINGS_ROW_STACK.container,
+                props.compact ? "px-4 py-2.5" : "px-5 py-4",
+              )
+            : "contents"
+        }
       >
         {computer ? (
           <div
@@ -886,7 +896,7 @@ function ShellProgramAndFlags(props: {
             onAdd={props.onAddFlag}
             onRemove={props.onRemoveFlag}
           />
-          {props.flagsAfter}
+          {computer ? props.flagsAfter : null}
         </div>
       </div>
     </>
@@ -1365,13 +1375,10 @@ function ServiceShellFields(props: ServiceShellEditor): ReactNode {
         <>
           <ShellProgramAndFlags
             kind="service"
-            compact={false}
-            showWslCaption={false}
             args={props.args}
             pending={props.pending}
             onAddFlag={props.onAddFlag}
             onRemoveFlag={props.onRemoveFlag}
-            programLabel={null}
             program={
               <Input
                 aria-label="Shell path"
@@ -1381,9 +1388,6 @@ function ServiceShellFields(props: ServiceShellEditor): ReactNode {
                 onChange={(event) => props.onPath(event.target.value)}
               />
             }
-            programAfter={null}
-            flagsLabel={null}
-            flagsAfter={null}
           />
           {props.hasItem ? (
             <Button
