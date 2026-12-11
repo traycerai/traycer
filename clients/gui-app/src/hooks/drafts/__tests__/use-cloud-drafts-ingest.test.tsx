@@ -5,6 +5,11 @@ import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import { appLogger } from "@/lib/logger";
 import type { CloudDraftHeadAbandonCause } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  CLOUD_DRAFT_READ_ADMISSION_LIMIT,
+  resetCloudDraftReadAdmissionForTests,
+} from "@/lib/drafts/cloud-draft-read-admission";
+import { MAX_CLOUD_DRAFT_HEAD_READS } from "@/hooks/drafts/cloud-draft-head-reads";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
@@ -21,6 +26,9 @@ const focusMock = vi.hoisted(() => ({
     readonly viewTabId: string;
     readonly tileInstanceId: string;
   } | null,
+}));
+const projectionMock = vi.hoisted(() => ({
+  accountLifetime: null as number | null,
 }));
 const readMock = vi.hoisted(() => ({
   read: vi.fn<() => Promise<{ kind: string; record: unknown }>>(),
@@ -152,10 +160,11 @@ vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => {
   return {
     captureDraftMirrorApplyLifetime: () => () => true,
-    readDesktopDraftMirrorAccountLifetime: () => null,
+    readDesktopDraftMirrorAccountLifetime: () => projectionMock.accountLifetime,
     subscribeDraftMirrorSessions: () => () => undefined,
     cloudDraftHeadKey: (summary: CloudChatSummary): string =>
       `${summary.ownerHostId}:${summary.identity.taskId}:${summary.identity.ownerUserId}:${summary.identity.chatId}:${summary.headSha256}`,
+    cloudDraftListingSuperseded: (): boolean => false,
     cloudDraftHeadSettled: (summary: CloudChatSummary): boolean =>
       settledMock.settled(summary),
     cloudDraftHeadReading: (summary: CloudChatSummary): boolean =>
@@ -282,6 +291,8 @@ afterEach(() => {
   // Unmount first, so a teardown's calls land before the mocks are reset
   // rather than leaking into the next test's counts.
   cleanup();
+  resetCloudDraftReadAdmissionForTests();
+  projectionMock.accountLifetime = null;
   directoryMock.chats = [];
   directoryMock.settled = true;
   directoryMock.snapshotSeq = 0;
@@ -377,7 +388,8 @@ describe("useCloudDraftsIngest", () => {
     });
   });
 
-  it("re-samples focus at idle, starts its late focused row first, and drains every row through eight deferred reads", async () => {
+  it("starts the late focused desktop draft first, with eight head jobs and four transport turns", async () => {
+    projectionMock.accountLifetime = 0;
     const originalIdle = Object.getOwnPropertyDescriptor(
       globalThis,
       "requestIdleCallback",
@@ -473,6 +485,8 @@ describe("useCloudDraftsIngest", () => {
           });
         }),
     );
+    const firstApply = Promise.withResolvers<void>();
+    ingestMock.ingest.mockReturnValueOnce(firstApply.promise);
     ingestMock.ingest.mockResolvedValue(undefined);
 
     try {
@@ -486,12 +500,20 @@ describe("useCloudDraftsIngest", () => {
         tileInstanceId: "tile-focused-application-chat",
       };
       idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
-      await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(8));
+      const transportLimit = CLOUD_DRAFT_READ_ADMISSION_LIMIT;
+      await vi.waitFor(() =>
+        expect(readMock.read).toHaveBeenCalledTimes(transportLimit),
+      );
       expect(reserveMock.reserve.mock.calls[0]?.[0]).toBe(focusedDraft.draftId);
-      expect(maxInFlight).toBe(8);
+      expect(reserveMock.reserve).toHaveBeenCalledTimes(
+        MAX_CLOUD_DRAFT_HEAD_READS,
+      );
+      expect(maxInFlight).toBe(transportLimit);
 
       for (let settled = 0; settled < rows.length; settled += 1) {
-        expect(deferredReads).toHaveLength(Math.min(8 + settled, rows.length));
+        expect(deferredReads).toHaveLength(
+          Math.min(transportLimit + settled, rows.length),
+        );
         const resolveRead = deferredReads[settled];
         resolveRead();
         await vi.waitFor(() =>
@@ -501,8 +523,20 @@ describe("useCloudDraftsIngest", () => {
           expect(ingestMock.ingest.mock.calls[0]?.[0].summary).toEqual(
             rows.at(-1),
           );
+          // The first apply holds a head-job slot, but its transport slot
+          // admits another read before the apply completes.
+          await vi.waitFor(() =>
+            expect(readMock.read).toHaveBeenCalledTimes(transportLimit + 1),
+          );
+          expect(reserveMock.reserve).toHaveBeenCalledTimes(
+            MAX_CLOUD_DRAFT_HEAD_READS,
+          );
+          firstApply.resolve();
         }
-        const expectedStarted = Math.min(8 + settled + 1, rows.length);
+        const expectedStarted = Math.min(
+          transportLimit + settled + 1,
+          rows.length,
+        );
         if (expectedStarted > readMock.read.mock.calls.length) {
           await vi.waitFor(() =>
             expect(idleCallbacks.length).toBeGreaterThan(0),
@@ -517,13 +551,14 @@ describe("useCloudDraftsIngest", () => {
         }
       }
 
-      expect(maxInFlight).toBe(8);
+      expect(maxInFlight).toBe(transportLimit);
       expect(
         ingestMock.ingest.mock.calls
           .map(([args]) => args.summary.identity.chatId)
           .sort(),
       ).toEqual(rows.map(({ identity }) => identity.chatId).sort());
     } finally {
+      firstApply.resolve();
       for (const resolveRead of deferredReads) resolveRead();
       if (originalIdle === undefined) {
         Reflect.deleteProperty(globalThis, "requestIdleCallback");
@@ -656,6 +691,7 @@ describe("useCloudDraftsIngest", () => {
   });
 
   it("a retry whose claim a newer head displaced stops before the ingest fence: no reserve, no read, no release, and the key is given back", async () => {
+    projectionMock.accountLifetime = 0;
     vi.useFakeTimers();
     readMock.read.mockRejectedValueOnce(new Error("transient read failure"));
     const row = summary(DIGEST_ONE, null);
@@ -711,6 +747,7 @@ describe("useCloudDraftsIngest", () => {
   });
 
   it("a retry of a failed apply whose claim was displaced stops the same way", async () => {
+    projectionMock.accountLifetime = 0;
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
     readMock.read.mockResolvedValue({ kind: "ok", record: HEAD });
@@ -747,6 +784,7 @@ describe("useCloudDraftsIngest", () => {
   });
 
   it("a retry whose claim still stands reserves the fence and reads again", async () => {
+    projectionMock.accountLifetime = 0;
     vi.useFakeTimers();
     readMock.read
       .mockRejectedValueOnce(new Error("transient read failure"))
@@ -777,6 +815,7 @@ describe("useCloudDraftsIngest", () => {
   });
 
   it("a retry whose claim was dropped with nobody holding the head claims it again and reads", async () => {
+    projectionMock.accountLifetime = 0;
     vi.useFakeTimers();
     readMock.read
       .mockRejectedValueOnce(new Error("transient read failure"))
@@ -817,6 +856,7 @@ describe("useCloudDraftsIngest", () => {
   });
 
   it("a retry of a failed apply whose claim was dropped claims the head again", async () => {
+    projectionMock.accountLifetime = 0;
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
     readMock.read.mockResolvedValue({ kind: "ok", record: HEAD });
@@ -883,7 +923,9 @@ describe("useCloudDraftsIngest", () => {
     );
     // Only the foreign row (owned by another host) is head-ingested; the
     // own-host row is already live via `drafts.subscribe`.
-    expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("nudges absent own rows with a flush once per settled snapshot, excluding ids already nudged for it", async () => {

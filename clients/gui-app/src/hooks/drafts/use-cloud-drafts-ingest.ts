@@ -27,6 +27,7 @@ import {
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
+  cloudDraftListingSuperseded,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
@@ -39,6 +40,12 @@ import {
   subscribeDraftMirrorSessions,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { cloudDraftIdentityKey } from "@/lib/drafts/cloud-draft-identity";
+import {
+  claimCloudDraftTurn,
+  cloudDraftWorkPriority,
+  waitCloudDraftTurn,
+} from "@/lib/drafts/cloud-draft-read-admission";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
 import {
   MAX_CLOUD_DRAFT_HEAD_READS,
@@ -120,10 +127,11 @@ export function useCloudDraftsIngest(
     // flight would otherwise let it hand a stale record to the global draft
     // stores. The same lifetime guards both the read and the eventual install.
     const scope = new AbortController();
+    const isDesktopProjection = accountLifetime !== null;
     const port = createHostCloudChatReadPort(
       client,
       () => authorizesCloudCapability(useAuthStore.getState().status),
-      scope.signal,
+      isDesktopProjection ? scope.signal : undefined,
     );
     const accountIsCurrent = captureDraftMirrorApplyLifetime();
     const readIsCurrent = () =>
@@ -256,82 +264,74 @@ export function useCloudDraftsIngest(
       const settle = (): void => {
         unsettledKeys.delete(key);
       };
+      const failureLabel = {
+        read: "[cloud-drafts] head read failed",
+        apply: "[cloud-drafts] head apply failed",
+      } as const;
+      // Teardown owns the claim once the scope is gone. While this mount is
+      // still current, a drop has to release the claim taken before the
+      // queue: a newer head already replaced the record (the digest does not
+      // match, so this is a no-op), and a drop of this head would otherwise
+      // leave the row "reading" with nobody to finish it.
+      const dropCancelledClaim = (): void => {
+        if (!readIsCurrent()) return;
+        settle();
+        abandonCloudDraftHeadRead(summary, "released");
+      };
       const enqueue = (attempt: number): void => {
+        if (!isDesktopProjection) {
+          void attemptRead(attempt, false);
+          return;
+        }
         queueCloudDraftHeadRead(
           {
             identity: summary.identity,
             ownerHostId: summary.ownerHostId,
             signal: scope.signal,
-            run: () => attemptRead(attempt),
+            run: (focused) => attemptRead(attempt, focused),
           },
           bulkIngest && attempt === 0,
         );
       };
-      const attemptRead = async (attempt: number): Promise<void> => {
+      // The store is the only projection this row has on this device, so a
+      // failed read or apply is retried on the same bounded schedule; nothing
+      // else would re-run this effect. Out of attempts, give the claim back
+      // so a later run asks again. Abandoned, not merely released: a mount
+      // bound to another host reads it through its own pipe now. This
+      // mount's own wake is ignored (`exhaustedKeys`).
+      const failAttempt = (
+        attempt: number,
+        error: unknown,
+        phase: keyof typeof failureLabel,
+      ): void => {
         if (!readIsCurrent()) return;
-        // A queued read or retry can outlive its claim. Two ways, told apart
-        // by what the guard says about the
-        // head now. A newer head's read displaced it and is applying: the
-        // retry must not advance the ingest fence below, because that fence
-        // is also the apply's supersession check, and advancing it would
-        // abandon the newer head's apply and then install this older one
-        // over it; the guard answers settled (the listing is older than the
-        // record) and the retry stops. Or the claim was dropped under this
-        // mount - a torn-down mount's apply, superseded by this very claim's
-        // fence reservation, released the row by digest - and nothing holds
-        // the head: the guard answers not settled, and the retry claims it
-        // again rather than leaving the head to nobody.
-        if (!cloudDraftHeadReading(summary)) {
-          if (cloudDraftHeadSettled(summary)) {
-            settle();
-            return;
-          }
-          beginCloudDraftHeadRead(summary);
-        }
-        // Reserved BEFORE the head read: another mount's older directory
-        // snapshot settling during the read must not sweep the mirror this
-        // head is about to refresh (and clear its active surface with it).
-        reserveCloudDraftIngestFence(summary.identity.chatId);
-        const readAdmission =
-          accountLifetime === null
-            ? { readOwner: currentDraftBlobOwnerId() }
-            : { readIsCurrent };
-        let outcome: CloudDraftReadOutcome;
-        try {
-          outcome = await readCloudDraft({
-            identity: summary.identity,
-            port,
-            sha256Hex: webCryptoSha256Hex,
+        const nextAttempt = attempt + 1;
+        if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
+          settle();
+          exhaustedKeys.add(exhaustedKeyOf(summary));
+          abandonCloudDraftHeadRead(summary, "exhausted");
+          appLogger.warn(failureLabel[phase], {
+            attempts: nextAttempt,
+            error: describeLogError(error),
           });
-        } catch (error: unknown) {
-          // Teardown owns the claim once the scope is aborted - see above.
-          if (!readIsCurrent()) return;
-          const nextAttempt = attempt + 1;
-          if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
-            // Out of attempts. Give the claim back so a later run of this
-            // effect can ask again, rather than leaving the row hidden for
-            // good. Abandoned in the coordinator, not merely released: a
-            // mount bound to another host reads it through its own pipe now.
-            // This mount's own wake is ignored (`exhaustedKeys`).
-            settle();
-            exhaustedKeys.add(exhaustedKeyOf(summary));
-            abandonCloudDraftHeadRead(summary, "exhausted");
-            appLogger.warn("[cloud-drafts] head read failed", {
-              attempts: nextAttempt,
-              error: describeLogError(error),
-            });
-            return;
-          }
-          const timer = setTimeout(
-            () => {
-              pendingTimers.delete(timer);
-              enqueue(nextAttempt);
-            },
-            HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
-          );
-          pendingTimers.add(timer);
           return;
         }
+        const timer = setTimeout(
+          () => {
+            pendingTimers.delete(timer);
+            enqueue(nextAttempt);
+          },
+          HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
+        );
+        pendingTimers.add(timer);
+      };
+      const finishAdmittedRead = async (
+        outcome: CloudDraftReadOutcome,
+        attempt: number,
+        readAdmission:
+          | { readonly readOwner: string | null }
+          | { readonly readIsCurrent: () => boolean },
+      ): Promise<void> => {
         if (!readIsCurrent()) return;
         // A SETTLED refusal - unpublished, corrupt, needs-newer-app - is
         // settled in the coordinator rather than retried: it is terminal for
@@ -360,7 +360,8 @@ export function useCloudDraftsIngest(
         }
         const document = draftDocumentFromCloudHead(summary, outcome.record);
         // The key stays unsettled through the apply, so a teardown that
-        // interrupts it still abandons the claim.
+        // interrupts it still abandons the claim. Called from the read's own
+        // continuation, so this starts before that continuation yields.
         try {
           await ingestCloudDraftSummary({
             hostId,
@@ -370,34 +371,92 @@ export function useCloudDraftsIngest(
           });
           if (readMaySettle()) settle();
         } catch (error: unknown) {
-          // Re-read through the scope: the earlier check narrowed the
-          // property, and the await above may have torn the effect down.
-          if (!readIsCurrent()) return;
-          // The store is the only projection this row has on this device, so
-          // a failed apply (a blob read or write that threw) is retried on
-          // the same bounded schedule as a failed head read; nothing else
-          // would re-run this effect. Out of attempts, give the claim back so
-          // a later run asks again.
-          const nextAttempt = attempt + 1;
-          if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
+          failAttempt(attempt, error, "apply");
+        }
+      };
+      const attemptRead = async (
+        attempt: number,
+        focused: boolean,
+      ): Promise<void> => {
+        if (!readIsCurrent()) return;
+        if (isDesktopProjection && cloudDraftListingSuperseded(summary)) {
+          dropCancelledClaim();
+          return;
+        }
+        // A queued desktop read or retry can outlive its claim.
+        // The guard distinguishes two cases for the
+        // head now. A newer head's read displaced it and is applying: the
+        // retry must not advance the ingest fence below, because that fence
+        // is also the apply's supersession check, and advancing it would
+        // abandon the newer head's apply and then install this older one
+        // over it; the guard answers settled (the listing is older than the
+        // record) and the retry stops. Or the claim was dropped under this
+        // mount - a torn-down mount's apply, superseded by this very claim's
+        // fence reservation, released the row by digest - and nothing holds
+        // the head: the guard answers not settled, and the retry claims it
+        // again rather than leaving the head to nobody.
+        if (
+          (isDesktopProjection || attempt > 0) &&
+          !cloudDraftHeadReading(summary)
+        ) {
+          if (cloudDraftHeadSettled(summary)) {
             settle();
-            exhaustedKeys.add(exhaustedKeyOf(summary));
-            abandonCloudDraftHeadRead(summary, "exhausted");
-            appLogger.warn("[cloud-drafts] head apply failed", {
-              attempts: nextAttempt,
-              error: describeLogError(error),
-            });
             return;
           }
-          const timer = setTimeout(
-            () => {
-              pendingTimers.delete(timer);
-              enqueue(nextAttempt);
-            },
-            HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
-          );
-          pendingTimers.add(timer);
+          beginCloudDraftHeadRead(summary);
         }
+        // Reserved BEFORE the head read: another mount's older directory
+        // snapshot settling during the read must not sweep the mirror this
+        // head is about to refresh (and clear its active surface with it).
+        reserveCloudDraftIngestFence(summary.identity.chatId);
+        const readAdmission =
+          accountLifetime === null
+            ? { readOwner: currentDraftBlobOwnerId() }
+            : { readIsCurrent };
+        const priority = cloudDraftWorkPriority({
+          chatId: summary.identity.chatId,
+          hash: null,
+        });
+        const turnInput = {
+          chatId: summary.identity.chatId,
+          identityKey: cloudDraftIdentityKey(summary),
+          headSha256: summary.headSha256,
+          hash: null,
+          priority: focused ? ("foreground" as const) : priority,
+          isCurrent: () =>
+            readIsCurrent() && !cloudDraftListingSuperseded(summary),
+        };
+        // A free slot is taken here, so the read below starts on this turn.
+        const turn =
+          claimCloudDraftTurn(turnInput) ??
+          (await waitCloudDraftTurn(turnInput));
+        if (turn.status === "cancelled") {
+          dropCancelledClaim();
+          return;
+        }
+        // A queued grant can become stale before this continuation runs.
+        if (isDesktopProjection && !turnInput.isCurrent()) {
+          turn.release();
+          dropCancelledClaim();
+          return;
+        }
+        let outcome: CloudDraftReadOutcome;
+        try {
+          // Awaited directly so the result is applied on the read's own
+          // turn. A wrapper promise lets a remount abandon the claim first.
+          outcome = await readCloudDraft({
+            identity: summary.identity,
+            port,
+            sha256Hex: webCryptoSha256Hex,
+          });
+        } catch (error: unknown) {
+          turn.release();
+          failAttempt(attempt, error, "read");
+          return;
+        }
+        // Applying a draft can acquire another shared turn for its images.
+        turn.release();
+        await finishAdmittedRead(outcome, attempt, readAdmission);
       };
       enqueue(0);
     };
@@ -423,7 +482,12 @@ export function useCloudDraftsIngest(
     // claimed it first).
     const unsubscribeAbandoned = subscribeCloudDraftHeadAbandoned(
       (abandoned, cause) => {
-        if (!readIsCurrent()) return;
+        // A phone account change leaves this effect mounted: `accountLifetime`
+        // stays null, so `readIsCurrent` stays true, and the queue drop
+        // abandons the claim so the row is not stuck "reading". This wake is
+        // for a mount that skipped a head another mount gave up. It is not
+        // a way back onto a head the ended account had queued.
+        if (!readIsCurrent() || !accountIsCurrent()) return;
         const abandonedKey = cloudDraftHeadKey(abandoned);
         // What THIS run lists under the head's key, which is what it would
         // read, and whose publication is what it may have exhausted.
@@ -456,7 +520,13 @@ export function useCloudDraftsIngest(
         // walk and read each once. A mount torn down alone (a tab closed)
         // still wakes the survivors, one microtask later.
         queueMicrotask(() => {
-          if (!readIsCurrent() || ignored() || guardMaySkip(listed)) return;
+          if (
+            !readIsCurrent() ||
+            !accountIsCurrent() ||
+            ignored() ||
+            guardMaySkip(listed)
+          )
+            return;
           startRead(listed);
         });
       },

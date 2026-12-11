@@ -38,9 +38,16 @@ import {
   dialableHostEndpoint,
   remoteAwareOwnerIdentityKey,
 } from "@/lib/host/transport-key";
+import {
+  OTHER_ORIGIN_FEED_DIAL_LIMIT,
+  otherOriginDialsInFlight,
+  resetOtherOriginFeedAdmissionForTests,
+  tryAcquireOtherOriginDial,
+} from "@/providers/other-origin-feed-admission";
 
 afterEach(() => {
   readySessionHosts.value = new Set();
+  resetOtherOriginFeedAdmissionForTests();
 });
 
 function entry(overrides: Partial<HostDirectoryEntry>): HostDirectoryEntry {
@@ -385,6 +392,40 @@ function offlineHostListItem(lastSeenAt: string): HostListItem {
     updatePolicy: "manual",
   };
 }
+
+describe("launch admission does not queue a transport dial behind other-origin feeds", () => {
+  function fillOtherOriginSlots(): void {
+    for (let index = 0; index < OTHER_ORIGIN_FEED_DIAL_LIMIT; index += 1) {
+      expect(tryAcquireOtherOriginDial(`feed-${String(index)}`)).toBe(true);
+    }
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+  }
+
+  it("dials fuse grace, an indeterminate listing, and a ready session immediately, and still refuses confirmed-offline past fuse grace", () => {
+    fillOtherOriginSlots();
+    const recentLastSeen = new Date(Date.now() - 60_000).toISOString();
+    const fuseGrace = hostListItemToDirectoryEntry(
+      offlineHostListItem(recentLastSeen),
+      "wss://relay.example.test/attach",
+    );
+    const indeterminate = remoteWithConnectivity("unknown");
+    const pastFuse = remoteWithConnectivity("offline");
+
+    // The key is the dial decision, and it is synchronous: a full feed
+    // queue does not hold it. Nothing here takes a feed slot.
+    expect(hostTransportKey(fuseGrace)).not.toBeNull();
+    expect(dialableHostEndpoint(fuseGrace)).not.toBeNull();
+    expect(hostTransportKey(indeterminate)).not.toBeNull();
+    expect(dialableHostEndpoint(indeterminate)).not.toBeNull();
+    expect(hostTransportKey(pastFuse)).toBeNull();
+    expect(dialableHostEndpoint(pastFuse)).toBeNull();
+
+    readySessionHosts.value = new Set([pastFuse.hostId]);
+    expect(hostTransportKey(pastFuse)).not.toBeNull();
+    expect(dialableHostEndpoint(pastFuse)).not.toBeNull();
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+  });
+});
 
 describe("F7 relay fuse grace - recovery dial on a lease-lapse offline entry", () => {
   it("attempts the dial (non-null key and endpoint) for an offline entry still within the relay fuse grace", () => {

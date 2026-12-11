@@ -8,11 +8,11 @@ interface HeadRead {
   readonly identity: CloudChatIdentity;
   readonly ownerHostId: string;
   readonly signal: AbortSignal;
-  readonly run: () => Promise<void>;
+  readonly run: (focused: boolean) => Promise<void>;
 }
 
-// The directory can be mounted on several hosts in one window. Apply one
-// bound through both the read and its draft apply, including retries.
+// Desktop head jobs share this bound through draft apply. The transport
+// turn inside each job is shared with images and released before apply.
 const pending = new Set<HeadRead>();
 let running = 0;
 let scheduled = false;
@@ -46,7 +46,7 @@ export function queueCloudDraftHeadRead(
   background: boolean,
 ): void {
   if (!background && running < MAX_CLOUD_DRAFT_HEAD_READS) {
-    startHeadRead(read);
+    startHeadRead(read, false);
     return;
   }
   pending.add(read);
@@ -91,7 +91,7 @@ function startFocusedHeadReads(): void {
       draft?.draftId === read.identity.chatId &&
       draft.ownerHostId === read.ownerHostId
     ) {
-      startHeadRead(read);
+      startHeadRead(read, true);
     }
   }
 }
@@ -103,16 +103,16 @@ function drainBackgroundHeadReads(): void {
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
     if (read.signal.aborted) pending.delete(read);
-    else startHeadRead(read);
+    else startHeadRead(read, false);
   }
 }
 
-function startHeadRead(read: HeadRead): void {
+function startHeadRead(read: HeadRead, focused: boolean): void {
   pending.delete(read);
   running += 1;
   const release = (): void => {
     running -= 1;
     scheduleHeadReads();
   };
-  void read.run().then(release, release);
+  void read.run(focused).then(release, release);
 }
