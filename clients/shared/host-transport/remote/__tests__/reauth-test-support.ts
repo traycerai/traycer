@@ -18,6 +18,10 @@ export async function advanceFeedingHost(
   while (elapsed + FEED_STROKE_MS < earliestReauthMs) {
     await vi.advanceTimersByTimeAsync(FEED_STROKE_MS);
     elapsed += FEED_STROKE_MS;
+    await settleNoise();
+    // The step itself can finish the condition, and a host that has gone has
+    // no connection to feed.
+    if (condition()) return;
     await sendSignOfLife();
     await settleNoise();
   }
@@ -27,11 +31,12 @@ export async function advanceFeedingHost(
     await vi.advanceTimersByTimeAsync(1_000);
     elapsed += 1_000;
     sinceHostSpoke += 1_000;
+    await settleNoise();
+    if (condition()) return;
     if (sinceHostSpoke >= FEED_STROKE_MS) {
       sinceHostSpoke = 0;
       await sendSignOfLife();
     }
-    await settleNoise();
   }
   if (!condition()) throw new Error("condition was not reached in time");
 }

@@ -58,16 +58,23 @@ interface CountingSession extends IRemoteSession<
 > {
   readonly label: string;
   readonly closeCalls: number;
+  readonly startCalls: number;
 }
 
 function countingSession(label: string): CountingSession {
   let closeCalls = 0;
+  let startCalls = 0;
   return {
     label,
     get closeCalls() {
       return closeCalls;
     },
-    start: vi.fn(),
+    get startCalls() {
+      return startCalls;
+    },
+    start: () => {
+      startCalls += 1;
+    },
     isClosed: () => false,
     isReady: () => true,
     noiseSuite: () => 1,
@@ -328,6 +335,58 @@ describe("RuntimeHostMessenger binding map", () => {
     ]);
     expect(h.sessions.every((session) => session.closeCalls === 0)).toBe(true);
     h.dispose();
+  });
+
+  it("keeps the binding a nested request installed, and releases the outer build's session unstarted", async () => {
+    const h = harness();
+    const target = h.otherHost();
+    const sessionsBuilt: CountingSession[] = [];
+    const dispatched: string[] = [];
+    let builds = 0;
+    const nestedRequests: Promise<void>[] = [];
+    mocks.createRemoteHostTransport.mockImplementation(() => {
+      builds += 1;
+      const label = `build-${builds}`;
+      const session = countingSession(label);
+      sessionsBuilt.push(session);
+      // A listener the build's sweep runs dispatches through the same
+      // messenger, which builds and installs this host's binding first.
+      if (builds === 1) nestedRequests.push(h.request(target));
+      return {
+        session,
+        messenger: {
+          request: () => {
+            dispatched.push(label);
+            return Promise.resolve({});
+          },
+          requestWithResponseTimeout: () => {
+            dispatched.push(label);
+            return Promise.resolve({});
+          },
+        },
+        streamClient: {},
+      };
+    });
+
+    await h.request(target);
+    await Promise.all(nestedRequests);
+
+    expect(sessionsBuilt).toHaveLength(2);
+    const [outer, winner] = sessionsBuilt;
+    // Both requests went to the nested binding; the outer's view was
+    // released without ever being started.
+    expect(dispatched).toEqual(["build-2", "build-2"]);
+    expect(outer.closeCalls).toBe(1);
+    expect(outer.startCalls).toBe(0);
+    expect(winner.closeCalls).toBe(0);
+    expect(winner.startCalls).toBe(1);
+    // The binding stays: a later request builds nothing, and releasing it
+    // still closes the nested session.
+    await h.request(target);
+    expect(builds).toBe(2);
+    expect(dispatched).toEqual(["build-2", "build-2", "build-2"]);
+    h.dispose();
+    expect(winner.closeCalls).toBe(1);
   });
 
   it("rebuilds only the sandbox's binding on a transport-key change", async () => {

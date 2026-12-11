@@ -558,12 +558,17 @@ function installRemoteTransport(sessionsByKey: {
   );
 }
 
-/** A fake session that announces its close, as the real one does. */
+/**
+ * A fake session that announces its close, as the real one does, and is still
+ * dialing: not ready, with no negotiated suite.
+ */
 function closingRemoteSession(): FakeRemoteSession {
   const closed = new Set<() => void>();
   const session = fakeRemoteSession();
   return {
     ...session,
+    isReady: () => false,
+    noiseSuite: () => null,
     get closeCalls() {
       return session.closeCalls;
     },
@@ -1250,6 +1255,69 @@ describe("HostStreamProvider", () => {
       expect(result.current?.isClosed()).toBe(false);
       expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-a"))).toBe(1);
       expect(live.closeCalls).toBe(0);
+    });
+
+    it("adopts the winner its own build's sweep acquired, on the row it moved", () => {
+      const NEWER_ROUTE = `${RELAY_URL}-newer`;
+      const lingering = closingRemoteSession();
+      const lost = closingRemoteSession();
+      const winner = closingRemoteSession();
+      installRemoteTransportSequence([lost]);
+      const directory = new TestHostDirectory();
+      directory.publishUnannounced([remoteTarget("pubkey-a")]);
+      installDirectory(directory);
+      pointWindowAt(buildClient(directory), "remote-host-a");
+      // A lingering session of an older route, whose close listener moves the
+      // row to a newer route and acquires it: the sweep of the provider's own
+      // build runs it.
+      const olderRoute = {
+        ...remoteIdentity("pubkey-a"),
+        relayAttachUrl: `${RELAY_URL}-older`,
+      };
+      acquireRemoteSession(olderRoute, { proactiveWakeEligible: true }, () => {
+        return lingering;
+      }).close();
+      const winnerViews: IRemoteSession<
+        HostRpcRegistry,
+        HostStreamRpcRegistry
+      >[] = [];
+      lingering.onClosed(() => {
+        directory.publish([
+          { ...remoteTarget("pubkey-a"), websocketUrl: NEWER_ROUTE },
+        ]);
+        winnerViews.push(
+          acquireRemoteSession(
+            { ...remoteIdentity("pubkey-a"), relayAttachUrl: NEWER_ROUTE },
+            { proactiveWakeEligible: true },
+            () => winner,
+          ),
+        );
+      });
+
+      const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+
+      // The build for the old row came back closed; the rebuild is on the row
+      // the sweep moved, and takes the winner.
+      expect(lost.closeCalls).toBeGreaterThan(0);
+      const routes = mocks.createRemoteHostTransport.mock.calls.map(
+        (call: readonly { readonly relayAttachUrl: string }[]) =>
+          call[0]?.relayAttachUrl,
+      );
+      expect(routes[0]).toBe(RELAY_URL);
+      expect(routes.length).toBeGreaterThan(1);
+      expect(routes.slice(1).every((route) => route === NEWER_ROUTE)).toBe(
+        true,
+      );
+      expect(result.current).toBeInstanceOf(RemoteStreamClient);
+      expect(result.current?.isClosed()).toBe(false);
+      expect(winner.closeCalls).toBe(0);
+      expect(
+        remoteSessionRefCountForTest({
+          ...remoteIdentity("pubkey-a"),
+          relayAttachUrl: NEWER_ROUTE,
+        }),
+      ).toBeGreaterThanOrEqual(2);
+      for (const view of winnerViews) view.close();
     });
 
     it("rebuilds on the close when the session comes back held but superseded", () => {

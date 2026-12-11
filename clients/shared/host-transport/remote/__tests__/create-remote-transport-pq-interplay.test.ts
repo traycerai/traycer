@@ -978,7 +978,7 @@ describe("a leg already under way when its session is superseded", () => {
     return view;
   }
 
-  it("hands an acquire whose sweep started a newer route its held, superseded entry, which ends at its first send", async () => {
+  it("hands an acquire whose sweep started a newer route a closed view that dials nothing", async () => {
     const gate = await holdTheGate();
     const base: TransportInput = {
       ...gated("overtaken", gate.factory),
@@ -1006,22 +1006,14 @@ describe("a leg already under way when its session is superseded", () => {
       relayAttachUrl: "wss://third-relay.invalid/attach",
     });
 
-    // The outer acquire is held, not closed; the sibling is the live entry.
-    expect(lost.session.isClosed()).toBe(false);
-    expect(siblings).toHaveLength(1);
-    expect(siblings[0]?.session.isClosed()).toBe(false);
-    const statuses: string[] = [];
-    lost.session
-      .subscribe("cursor.subscribe", { cursor: null })
-      .onStatusChange((status) => statuses.push(status));
-
-    // Its first send is refused: no grant, no socket, and it ends.
-    lost.session.start();
-    await advanceSettling(2);
-
+    // Superseded by its own sweep before it was returned: already closed, with
+    // no verdict, and the newer route is the live one.
     expect(lost.session.isClosed()).toBe(true);
     expect(lost.session.terminalFatal()).toBeNull();
-    expect(statuses.at(-1)).toBe("closed");
+    expect(siblings).toHaveLength(1);
+    expect(siblings[0]?.session.isClosed()).toBe(false);
+    lost.session.start();
+    await advanceSettling(2);
     expect(vi.mocked(fetch).mock.calls.length).toBe(grantsBefore);
     expect(gate.built).not.toContain("wss://third-relay.invalid/attach");
     // A fresh acquire of the newer route shares the sibling, still live.

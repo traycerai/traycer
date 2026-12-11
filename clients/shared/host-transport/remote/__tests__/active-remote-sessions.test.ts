@@ -2668,6 +2668,73 @@ describe("an acquire whose own sweep learns a K that retires it", () => {
   });
 });
 
+describe("a pool acquire whose own sweep starts a newer auth epoch", () => {
+  it("returns a closed view that opens no pool socket, beside the live newer one", () => {
+    const timersAtStart = vi.getTimerCount();
+    const poolAt = (lease: string): RemoteSessionIdentity => ({
+      ...base,
+      authEpoch: lease,
+    });
+    const base: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: "",
+      hostPqPublicKey: null,
+      openAuth: "pool-bearer",
+    };
+    // A lingering pool session of the first epoch, whose close listener
+    // acquires the third: the sweep of the second runs it.
+    const old = fakeSession();
+    const closeOld = old.close;
+    old.close = () => {
+      closeOld();
+      old.emitClosed();
+    };
+    acquireRemoteSession(poolAt("lease-1"), ELIGIBLE_POLICY, () => old).close();
+    const newer = fakeSession();
+    const newerViews: IRemoteSession<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    >[] = [];
+    let acquiring = false;
+    old.onClosed(() => {
+      if (acquiring) return;
+      acquiring = true;
+      newerViews.push(
+        acquireRemoteSession(poolAt("lease-3"), ELIGIBLE_POLICY, () => newer),
+      );
+    });
+    const lost = fakeSession();
+    // As the real session's `start`, a no-op once it is closed.
+    let dials = 0;
+    lost.start = () => {
+      if (!lost.isClosed()) dials += 1;
+    };
+
+    const view = acquireRemoteSession(
+      poolAt("lease-2"),
+      ELIGIBLE_POLICY,
+      () => lost,
+    );
+
+    // Superseded before it was returned: closed, and it opens nothing.
+    expect(view.isClosed()).toBe(true);
+    expect(view.terminalFatal()).toBeNull();
+    view.start();
+    expect(dials).toBe(0);
+    // The newer epoch is the live one.
+    expect(newer.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(poolAt("lease-3"))).toBe(1);
+
+    view.close();
+    view.close();
+    expect(remoteSessionRefCountForTest(poolAt("lease-2"))).toBe(0);
+    expect(lost.isClosed()).toBe(true);
+    for (const newerView of newerViews) newerView.close();
+    expireLinger();
+    expect(vi.getTimerCount()).toBe(timersAtStart);
+  });
+});
+
 function deferredResponse(): {
   readonly promise: Promise<unknown>;
   readonly resolve: (value: unknown) => void;
