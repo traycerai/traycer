@@ -246,6 +246,7 @@ export function useSandboxStaging(input: {
   readonly memoryHostId: string | null;
   readonly hosts: readonly HostScopeOption[];
   readonly forkOnNew: ((target: NewStagedSandboxTarget) => void) | null;
+  readonly readsNewSandboxDefaults?: boolean;
 }): SandboxStaging | null {
   const { forkOnNew } = input;
   const { memoryHostId } = input;
@@ -255,6 +256,7 @@ export function useSandboxStaging(input: {
   const task = surface === null ? null : surface.task;
   const viewerUserId = useCloudChatViewerId();
   const teamBalanceMc = useTeamBundleBalances();
+  const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   // Neither read without a surface: nothing prices or shapes a stage.
   const reads = surface !== null;
   const {
@@ -262,7 +264,10 @@ export function useSandboxStaging(input: {
     catalogue,
     catalogueState,
     defaults: defaultsFor,
-  } = useNewSandboxRowInputs(reads);
+  } = useNewSandboxRowInputs(
+    reads,
+    sheetKey !== null || input.readsNewSandboxDefaults !== false,
+  );
   const computers = useMemo(
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
@@ -274,7 +279,6 @@ export function useSandboxStaging(input: {
   );
   const stage = useStagedSandbox(surfaceKey);
   const { openSettings } = useSystemTabModalActions();
-  const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   const setSheetKey = useCallback(
     (configurationKey: string | null): void => {
       setShapeSheet(surfaceKey, configurationKey);

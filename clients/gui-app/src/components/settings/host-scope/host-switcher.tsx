@@ -364,6 +364,7 @@ export function HostSwitcher(props: {
    * list. See `HostSwitcherComposerMode`.
    */
   readonly composer: HostSwitcherComposerMode | null;
+  readonly onPickerOpenChange?: (open: boolean) => void;
   /**
    * Resolves each row's environment label (Tracy Bots), or `null` for a
    * picker that does not say. Settings' host list is the one caller: the
@@ -379,6 +380,7 @@ export function HostSwitcher(props: {
   // restore the old filter and greet the user with "No hosts match".
   const setOpen = (next: boolean): void => {
     setOpenState(next);
+    props.onPickerOpenChange?.(next);
     if (!next) setSearch("");
   };
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =

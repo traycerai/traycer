@@ -60,13 +60,14 @@ interface NewSandboxRowInputs {
 
 export function useNewSandboxRowInputs(
   enabled: boolean,
+  readsDefaults: boolean = true,
 ): NewSandboxRowInputs & {
   readonly catalogueState: "loading" | "error" | null;
 } {
   const user = useAuthUser().data ?? null;
   const query = useSandboxCatalogue(enabled);
   const catalogue = query.data ?? null;
-  const defaults = useSandboxDefaultsLookup(enabled);
+  const defaults = useSandboxDefaultsLookup(enabled && readsDefaults);
   let catalogueState: "loading" | "error" | null = null;
   if (catalogue === null) {
     catalogueState = query.isError ? "error" : "loading";
