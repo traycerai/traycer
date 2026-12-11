@@ -64,6 +64,8 @@ function readMentionAttrs(attrs: unknown): MentionAttrs {
 }
 
 export interface CommentComposerProps {
+  readonly interactionBlocked?: boolean;
+  readonly canInteract?: () => boolean;
   /** Epic the composer is mounted under - drives the mention picker source. */
   readonly epicId: string;
   /** The host serving the surface this composer was mounted from - the tab's
@@ -150,6 +152,10 @@ export function CommentComposer(props: CommentComposerProps) {
   } = props;
 
   const sharedDraftRef = useRef(props.sharedDraft);
+  const canInteractRef = useRef(props.canInteract);
+  useLayoutEffect(() => {
+    canInteractRef.current = props.canInteract;
+  }, [props.canInteract]);
   useEffect(() => {
     sharedDraftRef.current = props.sharedDraft;
   }, [props.sharedDraft]);
@@ -240,6 +246,7 @@ export function CommentComposer(props: CommentComposerProps) {
             }).slice(),
           render: () => ({
             onStart(p) {
+              if (canInteractRef.current?.() === false) return;
               const attachment = editorOverlayAttachment(p.editor);
               if (submittingRef.current || attachment === null) return;
               setSuggestionState({
@@ -252,6 +259,7 @@ export function CommentComposer(props: CommentComposerProps) {
               });
             },
             onUpdate(p) {
+              if (canInteractRef.current?.() === false) return;
               const attachment = editorOverlayAttachment(p.editor);
               if (submittingRef.current || attachment === null) return;
               setSuggestionState({
@@ -264,6 +272,7 @@ export function CommentComposer(props: CommentComposerProps) {
               });
             },
             onKeyDown(p) {
+              if (canInteractRef.current?.() === false) return true;
               if (submittingRef.current) return false;
               if (p.event.key === "Escape") {
                 setSuggestionState(null);
@@ -313,6 +322,7 @@ export function CommentComposer(props: CommentComposerProps) {
           "aria-label": placeholder,
         },
         handleKeyDown(_view, event) {
+          if (canInteractRef.current?.() === false) return true;
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             void submitFromEditor();
@@ -487,10 +497,12 @@ export function CommentComposer(props: CommentComposerProps) {
       {suggestionState === null ? null : (
         <CommentMentionPortal
           editor={editor}
+          inert={props.interactionBlocked}
           ref={suggestionHandleRef}
           items={suggestionState.items}
           command={(attrs) => {
-            if (!submittingRef.current) suggestionState.command(attrs);
+            if (!submittingRef.current && props.canInteract?.() !== false)
+              suggestionState.command(attrs);
           }}
           getReferenceClientRect={suggestionState.clientRect}
         />

@@ -27,6 +27,7 @@ import type {
 } from "@/stores/epics/canvas/types";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import {
   chatTranscriptJumpKey,
@@ -142,6 +143,7 @@ describe("open-chat notification routing, same-id tile in the same canvas", () =
       params: { epicId: "epic-1", tabId: "view-tab-1" },
       search: {
         focusArtifactId: "chat-1",
+        focusAgentPublicId: undefined,
         focusPaneId: "pane-1",
         focusTileInstanceId: rightHostTile.instanceId,
       },
@@ -251,6 +253,7 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
       params: { epicId: "epic-1", tabId },
       search: {
         focusArtifactId: "chat-1",
+        focusAgentPublicId: undefined,
         focusPaneId: finalPaneId,
         focusTileInstanceId: reopenedB.instanceId,
       },
@@ -529,6 +532,80 @@ describe("prompt notifications for a chat already open on another host", () => {
         chatTranscriptJumpKey("host-A", "chat-C")
       ],
     ).toBeUndefined();
+  });
+});
+
+describe("chat notifications with a durable host, a chat with no tile here", () => {
+  function untitledChat(overrides: Partial<ChatProjection>): ChatProjection {
+    return {
+      id: "chat-1",
+      title: "",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: null,
+      ownedByViewer: true,
+      hostId: "host-B",
+      isTitleEditedByUser: false,
+      docResident: false,
+      pendingMove: false,
+      archivedAt: null,
+      settings: null,
+      ...overrides,
+    };
+  }
+
+  /** The name the chat's tile opens under, from the intent the route issues. */
+  function openedTileName(setup: () => void): string {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+    store.openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "other-chat",
+        instanceId: "other-chat-host-A",
+        type: "chat",
+        name: "Other chat",
+        hostId: "host-A",
+      }),
+    );
+    setup();
+    const routed = routeNotificationForHost(
+      vi.fn(),
+      { kind: "chat", epicId: "epic-1", chatId: "chat-1", hostId: "host-B" },
+      1_000,
+      { originHostId: null, effectiveHostId: "host-A" },
+    );
+    expect(routed).toBe(true);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const opened = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+      (tile) => tile?.id === "chat-1",
+    );
+    if (opened === undefined) throw new Error("expected the chat to open");
+    return opened.name;
+  }
+
+  function holdChat(chat: ChatProjection): void {
+    const session = newEmptyEpicSession("epic-1", "host-A");
+    session.store.setState({
+      chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+    });
+  }
+
+  it.each([
+    ["a bot", {}, "New bot"],
+    ["a thread", { chatKind: "thread" as const }, "New thread"],
+  ])(
+    "opens %s the task holds untitled under its kind's name",
+    (_label, overrides, expected) => {
+      expect(openedTileName(() => holdChat(untitledChat(overrides)))).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("opens it as Untitled agent when the task is not open here", () => {
+    expect(openedTileName(() => undefined)).toBe("Untitled agent");
   });
 });
 

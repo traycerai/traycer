@@ -14,7 +14,11 @@ import { NarrowOnlyTooltip } from "@/components/home/toolbar/narrow-only-tooltip
 import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Badge } from "@/components/ui/badge";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
+import {
+  focusRegisteredActiveComposer,
+  focusRegisteredComposerSurface,
+} from "@/lib/composer/composer-focus-registry";
 import { cn } from "@/lib/utils";
 import { useRegionValue } from "@/lib/layout-overrides";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
@@ -121,6 +125,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
     interactive,
     onOpenPermissionSettings,
   } = props;
+  const composerSurfaceId = useComposerFocusSurfaceId();
   // Set by the trailing Settings item for the close it causes. That close must
   // not hand focus back to the composer: the composer registry can name an
   // editor in another tab, and restoring focus there would pull that tab over
@@ -212,7 +217,11 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
             return;
           }
           if (closeFocus !== "composer") return;
-          if (focusActiveComposer()) event.preventDefault();
+          const focused =
+            composerSurfaceId !== null
+              ? focusRegisteredComposerSurface(composerSurfaceId)
+              : focusRegisteredActiveComposer();
+          if (focused) event.preventDefault();
         }}
       >
         <DropdownMenuRadioGroup

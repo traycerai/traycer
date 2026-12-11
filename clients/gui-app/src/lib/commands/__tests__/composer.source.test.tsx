@@ -202,8 +202,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 
 // The row itself is a boundary: what happens once `openDrafts` is called

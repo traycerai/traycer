@@ -14,9 +14,13 @@ import type { HostRpcRegistry } from "@/lib/host";
 import {
   describeFallbackOutcome,
   describeManualRungRefusal,
+  hostUnreachableLabel,
 } from "./fallback-copy";
 import type { ConfirmedManualActionPublisher } from "./use-confirmed-manual-action";
 import type { UnattendedFallbackOutcomePublisher } from "./use-unattended-fallback-outcome";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * The fallback verbs, as mutations.
@@ -127,10 +131,13 @@ export type FallbackActionResult<Method extends FallbackMethod> =
  * for twenty different refusals, which is the complaint the inline note
  * answers.
  */
-function toastFallbackOutcome(response: {
-  readonly outcome: FallbackActionOutcome;
-}): void {
-  const message = describeFallbackOutcome(response.outcome);
+function toastFallbackOutcome(
+  response: {
+    readonly outcome: FallbackActionOutcome;
+  },
+  chatKind: ChatTitleKind,
+): void {
+  const message = describeFallbackOutcome(response.outcome, chatKind);
   if (message === null) return;
   toast(message);
 }
@@ -153,6 +160,7 @@ export function useFallbackCancel(
    */
   onOutcome: (outcome: FallbackActionOutcome) => void,
 ): FallbackActionResult<"chat.fallback.cancel"> {
+  const chatKind = useChatTitleKind(chatId);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.cancel",
     mutationKey: chatFallbackMutationKeys.cancel(epicId, chatId),
@@ -162,7 +170,7 @@ export function useFallbackCancel(
     errorMessage: "Couldn't stop model routing.",
     invalidateMethods: [],
     onSuccess: (data) => {
-      toastFallbackOutcome(data);
+      toastFallbackOutcome(data, chatKind);
       onOutcome(data.outcome);
     },
     captureContext: undefined,
@@ -269,10 +277,11 @@ export function useFallbackChooseTarget(
   reporting: FallbackOutcomeReporting,
 ): FallbackActionResult<"chat.fallback.chooseTarget"> {
   const reportingRef = useFallbackOutcomeReporting(reporting);
+  const chatKind = useChatTitleKind(chatId);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.chooseTarget",
     mutationKey: chatFallbackMutationKeys.chooseTarget(epicId, chatId),
-    errorMessage: "Couldn't switch this chat.",
+    errorMessage: `Couldn't switch this ${chatNoun(chatKind)}.`,
     invalidateMethods: [],
     // NOT a toast, and not nothing either - the third channel (MF11).
     //
@@ -292,7 +301,7 @@ export function useFallbackChooseTarget(
     // frame that follows and the host's own durable notice are that outcome's
     // feedback, and the announcer already speaks the notice.
     onSuccess: (data) => {
-      const message = describeFallbackOutcome(data.outcome);
+      const message = describeFallbackOutcome(data.outcome, chatKind);
       if (message === null) return;
       if (reportingRef.current.inlineMenuOpen) return;
       reportingRef.current.publishUnattended(message);
@@ -392,6 +401,7 @@ function useManualRungMutation(
   useLayoutEffect(() => {
     recordRefusalRef.current = recordRefusal;
   });
+  const chatKind = useChatTitleKind(chat.chatId);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.runManualRung",
     mutationKey: chatFallbackMutationKeys.runManualRung(
@@ -440,6 +450,7 @@ function useManualRungMutation(
         detail: data.detail,
         rung: variables.rung,
         hostLabel: null,
+        chatKind,
       });
       if (copy === null || copy.text === null) return;
       reportingRef.current.publishUnattended(copy.text);
@@ -466,12 +477,15 @@ export function useFallbackProceed(
   epicId: string,
   chatId: string,
 ): FallbackActionResult<"chat.fallback.proceed"> {
+  const chatKind = useChatTitleKind(chatId);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.proceed",
     mutationKey: chatFallbackMutationKeys.proceed(epicId, chatId),
-    errorMessage: "Couldn't reach this chat's host just now.",
+    errorMessage: hostUnreachableLabel(chatKind),
     invalidateMethods: [],
-    onSuccess: toastFallbackOutcome,
+    onSuccess: (data) => {
+      toastFallbackOutcome(data, chatKind);
+    },
     captureContext: undefined,
   });
 }
@@ -481,6 +495,7 @@ export function useFallbackReturnToPreferred(
   epicId: string,
   chatId: string,
 ): FallbackActionResult<"chat.fallback.returnToPreferred"> {
+  const chatKind = useChatTitleKind(chatId);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.returnToPreferred",
     mutationKey: chatFallbackMutationKeys.returnToPreferred(epicId, chatId),
@@ -489,7 +504,9 @@ export function useFallbackReturnToPreferred(
     // `return_unavailable` MUST reach the user: the banner closes either way,
     // and without this the chat silently stays on the fallback after the user
     // asked it to move. That arm is the whole reason the outcome exists.
-    onSuccess: toastFallbackOutcome,
+    onSuccess: (data) => {
+      toastFallbackOutcome(data, chatKind);
+    },
     captureContext: undefined,
   });
 }

@@ -41,6 +41,8 @@ import { A2APeerPicture } from "./a2a-peer-picture";
 import { AgentHeaderLink } from "./agent-header-link";
 import { a2aSendRefusalSentence } from "./a2a-send-refusal";
 import { AgentMessageBody } from "./agent-message-body";
+import { AgentReferenceMarkdown } from "./agent-reference-markdown";
+import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
@@ -71,6 +73,7 @@ import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
+import { genericToolRowName } from "./tool-row-display";
 
 interface ToolSegmentProps {
   id: string;
@@ -180,6 +183,7 @@ function ToolBadge({ state, endState }: ToolBadgeProps) {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Tool running"
         className={undefined}
       />
@@ -293,6 +297,11 @@ export function ToolSegment(props: ToolSegmentProps) {
     );
   }
   if (props.agentMessageSend !== null) {
+    // A bot's message to the person reads as its own words in the Detailed
+    // view: plain text in the flow, with no card around it.
+    if (isMessageToPersonText(props.agentMessageSend, props.variant)) {
+      return <PersonMessageSegment {...props} send={props.agentMessageSend} />;
+    }
     return <A2ASendToolSegment {...props} send={props.agentMessageSend} />;
   }
   if (props.feedbackDraft !== null) {
@@ -546,9 +555,8 @@ function renderToolCardBody(
 }
 
 function GenericToolHeader(props: GenericToolHeaderProps) {
-  const browser = isTraycerBrowserReplToolName(props.toolName);
-  const Icon = browser ? Globe2 : Wrench;
-  const label = browser ? "Browser" : props.toolName;
+  const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
+  const label = genericToolRowName(props.toolName);
   const status = (
     <span className="ml-auto flex shrink-0 items-center gap-1.5">
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />
@@ -1002,6 +1010,115 @@ function A2ASendToolSegment(
       bodyFindUnitId={null}
       className={undefined}
     />
+  );
+}
+
+/** A message to the person outside an activity group's rows. */
+function isMessageToPersonText(
+  send: AgentMessageSend,
+  variant: ToolSegmentProps["variant"],
+): boolean {
+  return send.receiverAgentId === COURIER_PERSON_RECIPIENT && variant !== "row";
+}
+
+/**
+ * A bot's message to the person in the Detailed view: what the send card
+ * knew about its state, drawn as plain text (`PersonMessageText`) instead.
+ */
+function PersonMessageSegment(
+  props: ToolSegmentProps & { readonly send: AgentMessageSend },
+): ReactNode {
+  const { id, error, isStreaming, endState, send } = props;
+  const hasError = error !== null && error.length > 0;
+  const refusal = a2aSendRefusalSentence(error);
+  const showsFault = hasError && refusal === null;
+  const badgeState = resolveToolBadgeState({
+    hasError: showsFault,
+    isBackgroundComplete: false,
+    isStreaming,
+    isStopped: false,
+  });
+  const delivery = useA2ASendDeliveryPresentation(
+    props.agentMessageDelivery,
+    showsFault,
+  );
+  const settled = badgeState === "end-state" && endState === null;
+  return (
+    <PersonMessageText
+      message={send.message}
+      bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
+      isStreaming={isStreaming}
+      expectReply={send.expectReply}
+      srLabel={delivery.srLabel}
+      status={
+        settled ? null : <ToolBadge state={badgeState} endState={endState} />
+      }
+      deliveryBadge={delivery.badge}
+      deliveryNote={delivery.note}
+      refusalLine={
+        refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
+      }
+      fault={showsFault ? error : null}
+    />
+  );
+}
+
+/**
+ * A bot's message to the person, drawn as the assistant's own text is: the
+ * message in the same prose, quotable and read aloud with the turn, with no
+ * border, header or chevron. Below it, only when there is something to say,
+ * the small lines the card carried: still sending, failed or not delivered,
+ * refused, the error, and that a reply is expected.
+ */
+function PersonMessageText(props: {
+  readonly message: string;
+  readonly bodyFindUnitId: string;
+  readonly isStreaming: boolean;
+  readonly expectReply: boolean;
+  /** What the card told a screen reader: that this text was sent, and how it fared. */
+  readonly srLabel: string;
+  readonly status: ReactNode;
+  readonly deliveryBadge: ReactNode;
+  readonly deliveryNote: ReactNode;
+  readonly refusalLine: ReactNode;
+  readonly fault: string | null;
+}): ReactNode {
+  const statusLine =
+    props.status === null && props.deliveryBadge === null ? null : (
+      <div className="flex items-center gap-1.5">
+        {props.deliveryBadge}
+        {props.status}
+      </div>
+    );
+  return (
+    <div data-testid="person-message-text" className="flex flex-col gap-1">
+      <span className="sr-only">{props.srLabel}</span>
+      <div
+        data-chat-find-unit={props.bodyFindUnitId}
+        {...{ [SPOKEN_TEXT_ATTR]: "" }}
+        className="text-ui leading-7 text-foreground"
+      >
+        <AgentReferenceMarkdown
+          isStreaming={props.isStreaming}
+          markdown={props.message}
+          proseSize="normal"
+          quotable
+          components={null}
+        />
+      </div>
+      {statusLine}
+      {props.deliveryNote}
+      {props.refusalLine}
+      {props.fault === null ? null : (
+        <p
+          data-testid="person-message-error"
+          className="m-0 text-ui-xs leading-5 whitespace-pre-wrap text-destructive"
+        >
+          {props.fault}
+        </p>
+      )}
+      {props.expectReply ? <ReplyExpectedNote /> : null}
+    </div>
   );
 }
 

@@ -1717,13 +1717,14 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
  *
- * 1.51 is unreleased: no release tag speaks it. It was 1.50 until `main`
- * took 1.50 for the sandbox card; if `main` reaches its own 1.51 first, this
- * line is renumbered above main's at the merge, and this threshold moves with
- * it. Once a released host speaks 1.51, a new field needs a new minor, a
- * strip below it and a `COMPATIBILITY.md` entry.
+ * 1.52 is unreleased: no release tag speaks it. It was 1.50 until `main`
+ * took 1.50 for the sandbox card, and 1.51 until `main` took 1.51 for shells
+ * on another host; if `main` reaches its own 1.52 first, this line is
+ * renumbered above main's at the merge, and this threshold moves with it.
+ * Once a released host speaks 1.52, a new field needs a new minor, a strip
+ * below it and a `COMPATIBILITY.md` entry.
  */
-export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 51;
+export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
 
 /**
  * Older peers receive no `personWriteChanged` frame (dropped, never a floor)
@@ -1731,14 +1732,14 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 51;
  * host's answer to a person's write. A reader takes the keys' absence as
  * unknown, never as open.
  *
- * Rides the same unreleased 1.51 as
+ * Rides the same unreleased 1.52 as
  * {@link CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR}, under its rule: if
- * `main` reaches its own 1.51 first, this line is renumbered above main's at
+ * `main` reaches its own 1.52 first, this line is renumbered above main's at
  * the merge and this threshold moves with it; once a released host speaks
- * 1.51, a new field needs a new minor, a strip below it and a
+ * 1.52, a new field needs a new minor, a strip below it and a
  * `COMPATIBILITY.md` entry.
  */
-export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 51;
+export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
@@ -2135,7 +2136,10 @@ export function projectChatServerFrameForVersion(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
             projectSandboxSetupProposalFrame(
-              projectSandboxFrame(frame, negotiated),
+              projectSandboxFrame(
+                projectRemoteShellsFrame(frame, negotiated),
+                negotiated,
+              ),
               negotiated,
             ),
             negotiated,
@@ -2287,4 +2291,157 @@ function projectSandboxFrame(
     return { ...frame, event };
   }
   return projectTranscriptRows(frame, projectSandboxBlocks);
+}
+
+/** The first `chat.subscribe` minor that carries a shell on another host. */
+export const CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR = 51;
+
+function stripRemoteShellFieldsFromManagedCommandCard(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const hasHostId = "hostId" in value;
+  const hasLastStatus = "lastStatus" in value;
+  const hasDeleted = "deleted" in value;
+  if (!hasHostId && !hasLastStatus && !hasDeleted) return value;
+  const {
+    hostId: _hostId,
+    lastStatus: _lastStatus,
+    deleted: _deleted,
+    ...rest
+  } = value;
+  return rest;
+}
+
+function stripRemoteShellFieldsFromToolBlock(block: unknown): unknown {
+  if (!isRecord(block) || block.type !== "tool_call") return block;
+  if (!("managedCommand" in block) || block.managedCommand === null) {
+    return block;
+  }
+  const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+    block.managedCommand,
+  );
+  return managedCommand === block.managedCommand
+    ? block
+    : { ...block, managedCommand };
+}
+
+function stripRemoteShellFieldsFromRow(row: unknown): unknown {
+  if (
+    !isRecord(row) ||
+    row.role !== "assistant" ||
+    !Array.isArray(row.blocks)
+  ) {
+    return row;
+  }
+  const original = row.blocks;
+  const blocks = original.map(stripRemoteShellFieldsFromToolBlock);
+  return blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function stripRemoteShellFieldsFromContainer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+  const original = value.messages;
+  const messages = original.map(stripRemoteShellFieldsFromRow);
+  return messages.every((row, index) => row === original[index])
+    ? value
+    : { ...value, messages };
+}
+
+function projectManagedCommandsBeforeRemoteShells(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  let changed = false;
+  const projected: unknown[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      projected.push(item);
+      continue;
+    }
+    // A row names a host only when its shell runs on another one, and an
+    // older app would send that shell's id to the chat's host.
+    if (typeof item.hostId === "string" && item.hostId.length > 0) {
+      changed = true;
+      continue;
+    }
+    const hasNewFields =
+      "hostId" in item ||
+      "stopPending" in item ||
+      "starting" in item ||
+      "statusUnknown" in item;
+    if (!hasNewFields) {
+      projected.push(item);
+      continue;
+    }
+    changed = true;
+    const {
+      hostId: _hostId,
+      stopPending: _stopPending,
+      starting: _starting,
+      statusUnknown: _statusUnknown,
+      ...rest
+    } = item;
+    projected.push(rest);
+  }
+  return changed ? projected : value;
+}
+
+function projectRemoteShellsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+  ) {
+    return frame;
+  }
+  if (frame.kind === "managedCommandsChanged") {
+    const managedCommands = projectManagedCommandsBeforeRemoteShells(
+      frame.managedCommands,
+    );
+    return managedCommands === frame.managedCommands
+      ? frame
+      : { ...frame, managedCommands };
+  }
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "tool_call.completed" &&
+    "managedCommand" in frame.event &&
+    frame.event.managedCommand !== null
+  ) {
+    const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+      frame.event.managedCommand,
+    );
+    return managedCommand === frame.event.managedCommand
+      ? frame
+      : { ...frame, event: { ...frame.event, managedCommand } };
+  }
+  if (frame.kind === "range") {
+    const range = stripRemoteShellFieldsFromContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = stripRemoteShellFieldsFromContainer(original.chat);
+  const tail = stripRemoteShellFieldsFromContainer(original.tail);
+  const managedCommands =
+    "managedCommands" in original
+      ? projectManagedCommandsBeforeRemoteShells(original.managedCommands)
+      : original.managedCommands;
+  if (
+    chat === original.chat &&
+    tail === original.tail &&
+    managedCommands === original.managedCommands
+  ) {
+    return frame;
+  }
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  if (managedCommands !== original.managedCommands) {
+    snapshot.managedCommands = managedCommands;
+  }
+  return { ...frame, snapshot };
 }

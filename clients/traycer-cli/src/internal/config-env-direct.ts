@@ -3,7 +3,9 @@
 // at authn, whether or not a host is running: a host in an environment refuses
 // a change to it. A computer authn confirms is Local, one never enrolled, and
 // a command line with no person's sign-in keep today's way (the host, else the
-// shared file).
+// shared file). A machine whose sign-in is managed (a sandbox) asks its
+// running host alone, which sends the save on its own credential; the shared
+// file is never written there (`writeConfigViaRunningHost`).
 import { readdir, readFile } from "node:fs/promises";
 import {
   defaultShellArgs,
@@ -88,7 +90,7 @@ const ENVIRONMENT_HELD_MESSAGE =
 function hostRefusesEnvironmentSave(message: string): boolean {
   return (
     message === "Change this in the dashboard." ||
-    /^Change this in Settings( ▸ .+)?\.$/u.test(message)
+    /^Change this in Settings( \u25B8 .+)?\.$/u.test(message)
   );
 }
 
@@ -663,15 +665,21 @@ async function placedByHost<T>(
  * a host no longer copies its environment's values into that file, so the
  * file alone answers only where no host does. A placement this command cannot
  * read and authn unreachable stay the command's error. With no sign-in held it
- * is the shared file (`fromFile`), as no host can be asked.
+ * is the shared file (`fromFile`), as no host can be asked; a machine whose
+ * sign-in is managed asks its running host through the managed door
+ * (`viaHost(null)`) first, and reads the file only when no host is running or
+ * an older host's door does not take the read.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
-  readonly viaHost: (signIn: HostAuth) => Promise<T | null>;
+  readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
   readonly fromFile: () => Promise<T>;
 }): Promise<T> {
   const signIn = await commandSignIn();
-  if (signIn === null) return read.fromFile();
+  if (signIn === null) {
+    if (currentCliAuthMode() !== "managed") return read.fromFile();
+    return (await read.viaHost(null)) ?? (await read.fromFile());
+  }
   const answered = await read.viaHost(pinnedHostAuth(signIn));
   if (answered !== null) return answered;
   const placement = await environmentPlacement(signIn);

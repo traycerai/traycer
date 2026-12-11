@@ -88,10 +88,10 @@ An agent can create worktrees itself, for example when it splits work across [ch
 | Setting | What happens |
 |---|---|
 | **Allow** (default) | The agent creates the worktree. |
-| **Ask first** | The agent's chat shows a question naming each repository and branch. **Allow** creates the worktree; **Don't allow**, or a typed answer, refuses it and passes your words to the agent. |
+| **Ask first** | The agent asks a question naming each repository and branch. **Allow** creates the worktree; **Don't allow**, or a typed answer, refuses it and passes your words to the agent. |
 | **Never** | Agents aren't offered worktree creation at all, and keep working in the workspace they were given. |
 
-With **Ask first**, an agent that another agent started asks you the same way, in its own chat, and waits there until you answer.
+With **Ask first**, an agent that another agent started asks you the same way, in its own conversation, and waits there until you answer.
 
 The setting also covers `traycer worktree create` when an agent runs it in its own shell. There it is refused under **Never**, and under **Ask first** too, because the command has no way to ask you. Running the command yourself is unaffected.
 

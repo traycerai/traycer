@@ -387,6 +387,115 @@ describe("<BackgroundItemsPanel />", () => {
     expect(screen.getByText("parent-agent")).toBeTruthy();
   });
 
+  describe("header dot", () => {
+    const pulseInput = {
+      onItemClick: () => undefined,
+      onStopItem: () => null,
+      onStopAll: () => null,
+    };
+
+    it("rings while a task is running", () => {
+      const { container } = renderPanel({
+        ...pulseInput,
+        items: [
+          backgroundItem({
+            taskId: "agent-1",
+            kind: "subagent",
+            title: "Researcher",
+            blockId: "agent-1",
+            parentTaskId: null,
+            scheduledFor: null,
+          }),
+        ],
+      });
+      expect(screen.getByLabelText("Background activity")).not.toBeNull();
+      expect(container.querySelector(".status-ping")).not.toBeNull();
+    });
+
+    it("rings while a managed shell is running", () => {
+      const session = installManagedCommandChatSession({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+      });
+      session.setCommands([
+        managedCommand({
+          id: "cmd-1",
+          monitoring: false,
+          description: "dev server",
+        }),
+      ]);
+      try {
+        const { container } = renderPanel({ ...pulseInput, items: [] });
+        expect(container.querySelector(".status-ping")).not.toBeNull();
+      } finally {
+        session.dispose();
+        disposeManagedCommandChatSessions();
+      }
+    });
+
+    it("holds still for a wake alone", () => {
+      const { container } = renderPanel({
+        ...pulseInput,
+        items: [
+          backgroundItem({
+            taskId: "wake-1",
+            kind: "wakeup",
+            title: "Review status",
+            blockId: "wake-1",
+            parentTaskId: null,
+            scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+          }),
+        ],
+      });
+      expect(screen.getByLabelText("Background activity")).not.toBeNull();
+      expect(container.querySelector(".status-ping")).toBeNull();
+    });
+
+    it("holds still for a port forward alone", () => {
+      const session = installManagedCommandChatSession({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+      });
+      session.setCommands([]);
+      session.setPortForwards([forward({ forwardId: "forward-1" })]);
+      try {
+        const { container } = renderPanel({ ...pulseInput, items: [] });
+        expect(screen.getByLabelText("Background activity")).not.toBeNull();
+        expect(container.querySelector(".status-ping")).toBeNull();
+      } finally {
+        session.dispose();
+        disposeManagedCommandChatSessions();
+      }
+    });
+
+    it("holds still for a held shell alone", () => {
+      const session = installManagedCommandChatSession({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+      });
+      const held = managedCommand({
+        id: "cmd-held",
+        monitoring: true,
+        description: "deploy watcher",
+      });
+      session.setCommands([held]);
+      session.setHeldUpdates([
+        { commandId: held.id, description: held.description, heldAtMs: 10 },
+      ]);
+      try {
+        const { container } = renderPanel({ ...pulseInput, items: [] });
+        expect(screen.getByLabelText("Background activity")).not.toBeNull();
+        expect(container.querySelector(".status-ping")).toBeNull();
+      } finally {
+        session.dispose();
+        disposeManagedCommandChatSessions();
+      }
+    });
+  });
+
   it("renders wakeup rows with scheduled time and cancel affordance", () => {
     const onStopItem = vi.fn(() => null);
     const scheduledFor = new Date(2026, 0, 2, 9, 30).getTime();
@@ -1044,10 +1153,10 @@ describe("<BackgroundItemsPanel />", () => {
       fireEvent.pointerEnter(row);
       fireEvent.focus(row);
       const tooltip = screen.getByText(
-        /output that arrived as this chat was stopped is held back/,
+        /output that arrived as this agent was stopped is held back/,
       );
       expect(tooltip.textContent).toContain(
-        "output that arrived as this chat was stopped is held back",
+        "output that arrived as this agent was stopped is held back",
       );
       expect(tooltip.textContent).not.toContain("as you stopped this chat");
     } finally {

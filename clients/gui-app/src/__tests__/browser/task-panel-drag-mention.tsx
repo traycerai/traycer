@@ -205,6 +205,7 @@ const messengerFactory = createFixtureMessengerFactory({
       sessions: null,
       updatesExternallyManaged: null,
       previousExit: null,
+      recordsHub: false,
     }),
   },
 });
@@ -392,7 +393,6 @@ function MessageBox(props: {
             onDragOver={() => undefined}
             onDrop={() => undefined}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={() => undefined}
             onBlur={() => undefined}
             onEditorReady={null}

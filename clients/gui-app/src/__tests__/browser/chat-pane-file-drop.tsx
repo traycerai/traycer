@@ -250,7 +250,7 @@ export function Fixture(): ReactElement {
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
-    useMeasuredElementHeight();
+    useMeasuredElementHeight(false);
   const composerStatus = resolvedTurnStatus(
     state,
     composerTurnStatus(state.runStatus),
@@ -304,8 +304,10 @@ export function Fixture(): ReactElement {
         >
           <>
             <ChatSessionMessagesSurface
+              oldHistory={null}
               snapshotLoaded={state.snapshotLoaded}
               messageInput
+              layoutHandleRef={null}
               thinkingTokensSource={handle.store}
               connectionStatus="open"
               fatalClose={null}
@@ -391,7 +393,6 @@ export function Fixture(): ReactElement {
                     }}
                     topSpacing="normal"
                     topSlot={null}
-                    suggestedPrompt={undefined}
                     restingSandbox={null}
                   />
                 </div>

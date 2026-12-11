@@ -79,7 +79,7 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV18,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV110,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -1993,7 +1993,7 @@ describe("callHostRpc", () => {
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.FORBIDDEN,
       message:
-        "traycer: access denied for this epic - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
+        "traycer: access denied for this task - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
       details: null,
     });
   });
@@ -2819,11 +2819,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV110);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV18);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV19);
   });
 });

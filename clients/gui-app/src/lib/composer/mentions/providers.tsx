@@ -44,12 +44,14 @@ import {
   detailForSuggestion,
   epicIcon,
   agentCategoryIcon,
+  botCategoryIcon,
   folderIcon,
   gitIcon,
   iconForSuggestion,
   MENU_ICON_CLASS,
   previewForSuggestion,
   terminalCategoryIcon,
+  threadCategoryIcon,
   worktreeIcon,
 } from "./mention-entry-display";
 import {
@@ -78,6 +80,8 @@ export type MentionProviderId =
   | "pull-requests"
   | "issues"
   | "epic"
+  | "bots"
+  | "threads"
   | "chat"
   | "browser-tab"
   | "terminals"
@@ -274,6 +278,16 @@ export interface ComposerMentionProviderContext {
   readonly currentEpicId: string | null;
   /** Every referenceable Agent in the open Task. */
   readonly agentEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * The open Task's bots as its Bots tab lists them, less the composer's own
+   * bot. Each is one of `agentEntries` under its bot name.
+   */
+  readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * The open Task's threads as its Threads tab lists them, less the composer's
+   * own chat. Each is one of `agentEntries` under its thread name.
+   */
+  readonly threadEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
   /**
@@ -819,6 +833,96 @@ class EpicMentionProvider extends ComposerMentionProvider {
 }
 
 /**
+ * The **Bots** category: the open Task's bots, named and ordered as its Bots
+ * tab lists them, the composer's own bot left out. A bot is a chat of the
+ * Task, so a row inserts the same chat mention an Agents row does. No
+ * category while there is no bot to offer.
+ */
+class TaskBotMentionProvider extends ComposerMentionProvider {
+  readonly id = "bots" as const;
+  readonly rootOrder = 42;
+  protected readonly label = "Bots";
+  protected readonly description = "Task bots";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (context.currentEpicId === null || context.botEntries.length === 0)
+      return null;
+    return providerEntry({
+      id: "provider:bots",
+      label: this.label,
+      description: this.description,
+      icon: botCategoryIcon(),
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return listedSuggestionEntries(context.botEntries, context);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [
+      backEntry("Mentions"),
+      ...listedSuggestionEntries(context.botEntries, context),
+    ];
+  }
+
+  menuCopy(_step: MentionFlowStep): MentionMenuCopy {
+    return { header: "Bots", empty: "No bots available" };
+  }
+}
+
+/**
+ * The **Threads** category: the open Task's threads, grouped under their bot
+ * and newest first as its Threads tab lists them, the composer's own chat
+ * left out. A thread is a chat of the Task, so a row inserts the same chat
+ * mention an Agents row does.
+ */
+class TaskThreadMentionProvider extends ComposerMentionProvider {
+  readonly id = "threads" as const;
+  readonly rootOrder = 43;
+  protected readonly label = "Threads";
+  protected readonly description = "Task threads";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (context.currentEpicId === null || context.threadEntries.length === 0)
+      return null;
+    return providerEntry({
+      id: "provider:threads",
+      label: this.label,
+      description: this.description,
+      icon: threadCategoryIcon(),
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return listedSuggestionEntries(context.threadEntries, context);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [
+      backEntry("Mentions"),
+      ...listedSuggestionEntries(context.threadEntries, context),
+    ];
+  }
+
+  menuCopy(_step: MentionFlowStep): MentionMenuCopy {
+    return { header: "Threads", empty: "No threads available" };
+  }
+}
+
+/**
  * The one Agent category. Lists every Agent the current Task can reference.
  * The provider id stays `"chat"`: it is an internal step/registry identifier
  * on the compatibility boundary, not product copy.
@@ -844,7 +948,21 @@ class AgentMentionProvider extends ComposerMentionProvider {
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
     if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
-    return agentSuggestionEntries(context);
+    // A bot or thread the Bots and Threads categories already offer is found
+    // there by the root search, under its own name; listing it again here
+    // would put the same mention in the results twice. The Agents step itself
+    // still lists every chat.
+    const offeredElsewhere = new Set(
+      [...context.botEntries, ...context.threadEntries].map(
+        (entry) => entry.chatId,
+      ),
+    );
+    return agentSuggestionEntries({
+      ...context,
+      agentEntries: context.agentEntries.filter(
+        (entry) => !offeredElsewhere.has(entry.chatId),
+      ),
+    });
   }
 
   stepEntries(
@@ -1404,6 +1522,8 @@ export const mentionProviderRegistry = new MentionProviderRegistry([
   new GithubMentionProvider("pull-requests"),
   new GithubMentionProvider("issues"),
   new EpicMentionProvider(),
+  new TaskBotMentionProvider(),
+  new TaskThreadMentionProvider(),
   new AgentMentionProvider(),
   new BrowserTabMentionProvider(),
   new TerminalMentionProvider(),
@@ -1531,6 +1651,32 @@ function agentSuggestionEntries(
     context.query,
     context.limit,
   ).flatMap((entry) => suggestionEntry(entry));
+}
+
+/**
+ * Rows the Task's panel already orders (Bots, Threads): best label match
+ * first, and at equal match the panel's own order, so an empty query lists
+ * them exactly as the panel does.
+ */
+function listedSuggestionEntries(
+  entries: ReadonlyArray<EpicChatMentionEntry>,
+  context: ComposerMentionProviderContext,
+): ReadonlyArray<MentionMenuEntry> {
+  if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
+  const normalizedQuery = context.query.trim().toLowerCase();
+  return entries
+    .flatMap((entry, index) => {
+      const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
+      if (score === null) return [];
+      return [{ entry, score, index }];
+    })
+    .toSorted((left, right) =>
+      left.score === right.score
+        ? left.index - right.index
+        : left.score - right.score,
+    )
+    .slice(0, context.limit)
+    .flatMap((item) => suggestionEntry(item.entry));
 }
 
 function terminalSuggestionEntries(

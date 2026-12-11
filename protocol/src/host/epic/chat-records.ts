@@ -576,6 +576,39 @@ export { chatKindSchema };
 export type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 
 /**
+ * Where a conversation from before bots in tasks ends, as the chat's own host
+ * recorded it, so the app can fold that part away once the person writes
+ * again.
+ *
+ * - `never`: a chat made since bots in tasks that the host labelled later (one
+ *   made on a file the host was still holding): it never folds.
+ * - `unfolded`: an old chat the host labelled a bot, with nothing sent since;
+ *   the whole conversation is the old one.
+ * - `folded`: the person's first new message was accepted. `messageId` names
+ *   its row, and `at` is the host's row clock at that accept: every row created
+ *   before it belongs to the old conversation, a turn still running then
+ *   included. While no row named `messageId` exists (still queued, or rewound
+ *   away), `at` alone is the cut.
+ *
+ * It returns to `unfolded` only when that message is withdrawn before it ran.
+ * The host stores the same value, so `version` moves with any change of
+ * meaning; a value a reader cannot parse reads as absent.
+ */
+export const chatOldHistorySchema = lazySchema(() =>
+  z.discriminatedUnion("state", [
+    z.object({ version: z.literal(1), state: z.literal("never") }),
+    z.object({ version: z.literal(1), state: z.literal("unfolded") }),
+    z.object({
+      version: z.literal(1),
+      state: z.literal("folded"),
+      messageId: z.string().min(1),
+      at: z.number().int().nonnegative(),
+    }),
+  ]),
+);
+export type ChatOldHistory = z.infer<typeof chatOldHistorySchema>;
+
+/**
  * What a chat says about itself as a bot, on both row forks from
  * `epic.listChatRecords@1.10` and `host.chatRecords.subscribe@1.9`. Every key is
  * optional and absent on a chat that never set it, on a row from an older host
@@ -588,6 +621,8 @@ export type { ChatKind } from "@traycer/protocol/host/bot/schemas";
  * - `chatKind`: {@link chatKindSchema}, set when the chat is created and never
  *   changed. Absent on a chat created where the kind could not be stored, and
  *   on every chat created before the field existed.
+ * - `oldHistory`: {@link chatOldHistorySchema}. Absent when the chat's host
+ *   stated nothing about it.
  */
 const chatRecordBotFactsShape = {
   appearance: lazySchema(() => chatAppearanceSchema.optional()),
@@ -595,6 +630,7 @@ const chatRecordBotFactsShape = {
   anchorMessageId: lazySchema(() => z.string().min(1).optional()),
   anchorAt: lazySchema(() => z.number().int().nonnegative().optional()),
   chatKind: lazySchema(() => chatKindSchema.optional()),
+  oldHistory: lazySchema(() => chatOldHistorySchema.optional()),
 } as const;
 
 /**

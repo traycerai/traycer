@@ -1,0 +1,120 @@
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import type { ReactElement } from "react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import {
+  ChatMessages,
+  type ChatMessageScrollRequest,
+} from "@/components/chat/chat-messages";
+import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
+import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import {
+  CourierOldHistoryContext,
+  CourierSkinContext,
+} from "@/components/courier/courier-skin-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+/**
+ * The components of the `chat-messages-old-history-*` suites; their helpers,
+ * constants and transcript are in `chat-messages-old-history-helpers.ts`.
+ */
+
+/**
+ * An old chat's conversation in the bubble view's list: the real `ChatMessages`
+ * with its real rows, under the courier skin and the chat's recorded old
+ * history. Unfolded, the whole old conversation is drawn classic; once the
+ * person writes again it folds into one block, and every row from her message
+ * down is a bubble.
+ */
+
+export interface SceneProps {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly scrollRequest: ChatMessageScrollRequest | null;
+  readonly oldHistory: ChatOldHistory | null;
+  readonly messages: readonly ChatMessage[];
+  /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
+  readonly heightCap: number | null;
+}
+
+function Scene(props: SceneProps): ReactElement {
+  const drillIn = useSubagentDrillIn(true);
+  // The windowed line reads a host connection these tests do not provide.
+  const windowed = props.transcriptWindow !== null;
+  return (
+    <CourierSkinContext value>
+      <CourierOldHistoryContext value={props.oldHistory}>
+        <CourierConversationScope
+          taskId={props.epicId}
+          chatId={props.chatId}
+          sessionHostId={props.hostId}
+          messageInput
+          loaded
+          messages={props.messages}
+          transcriptWindow={props.transcriptWindow}
+        >
+          <div
+            data-chat-keyboard-scroll-scope
+            data-active="true"
+            data-group-id="pane-fold"
+            style={{ height: 700, width: 800 }}
+          >
+            <ElementHeightCapOverrideContext value={props.heightCap}>
+              <ChatMessages
+                taskTitle="Old bot"
+                taskId={props.chatId}
+                epicId={props.epicId}
+                hostId={windowed ? null : props.hostId}
+                payerHostId={windowed ? null : props.hostId}
+                messages={props.messages}
+                transcriptWindow={props.transcriptWindow}
+                onVisibleOrdinalRangeChange={() => undefined}
+                onFindReadOrdinalChange={() => undefined}
+                baselineEpoch={0}
+                hydrationSequence={0}
+                coldRewrittenMessageIds={new Set()}
+                backgroundItems={undefined}
+                getMessageActions={() => null}
+                nextStepActions={null}
+                instanceId="instance-fold"
+                visible
+                systemOverlayActive={false}
+                scrollRequest={props.scrollRequest}
+                onScrollRequestSettled={null}
+                onReaderMoved={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={80}
+                subagentDrillIn={drillIn}
+              />
+            </ElementHeightCapOverrideContext>
+          </div>
+        </CourierConversationScope>
+      </CourierOldHistoryContext>
+    </CourierSkinContext>
+  );
+}
+
+export interface SceneProvidersProps {
+  readonly client: QueryClient;
+  readonly handle: OpenEpicStoreHandle;
+  readonly scene: SceneProps;
+}
+
+/** The scene under the providers a list reads. */
+export function SceneProviders(props: SceneProvidersProps): ReactElement {
+  return (
+    <QueryClientProvider client={props.client}>
+      <TooltipProvider>
+        <EpicSessionContext value={props.handle}>
+          <Scene {...props.scene} />
+        </EpicSessionContext>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}

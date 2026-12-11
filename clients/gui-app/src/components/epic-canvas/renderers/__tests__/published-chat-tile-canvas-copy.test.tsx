@@ -8,7 +8,6 @@ import {
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import {
   chatSubscribeV17,
@@ -22,9 +21,28 @@ import * as poolReadiness from "@traycer-clients/shared/host-transport/remote";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 installPublishedChatTileHooks();
+
+/** Count listeners still attached after a render replaces the prior body. */
+function trackClientSubscriptions(client: HostClient<HostRpcRegistry>) {
+  const subscribe = client.onChange.bind(client);
+  const active = new Set<() => void>();
+  const registrations = vi
+    .spyOn(client, "onChange")
+    .mockImplementation((listener) => {
+      const unsubscribe = subscribe(listener);
+      active.add(unsubscribe);
+      return () => {
+        active.delete(unsubscribe);
+        unsubscribe();
+      };
+    });
+  return { activeCount: () => active.size, registrations };
+}
 
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();
@@ -114,7 +132,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     await waitFor(() =>
       expect(document.body.textContent).toContain(
-        "This chat could not be identified",
+        "This bot could not be identified",
       ),
     );
     expect(screen.queryByText("here is the change")).toBeNull();
@@ -127,7 +145,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       await fixtureState.queryClient.invalidateQueries();
     });
     expect(await screen.findByText("here is the change")).not.toBeNull();
-    expect(screen.queryByText("This chat could not be identified")).toBeNull();
+    expect(screen.queryByText("This bot could not be identified")).toBeNull();
 
     const reopenedNode = {
       ...OWNER_NODE,
@@ -345,13 +363,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
   });
 
   it("reports the refused pool close before applying status, then keeps the readable copy without a duplicate row", async () => {
-    const read = vi.spyOn(cloudChatReader, "readCloudChat");
-    onTestFinished(() => read.mockRestore());
     const pending = await startDeferredPoolCopyRead("deferred-readable-copy");
-    const readResult = read.mock.results.at(0);
-    if (readResult?.type !== "return") {
-      throw new Error("expected the published copy read to start");
-    }
     const fatalReason = pending.poolHandle.store.getState().fatalClose?.reason;
     if (fatalReason === undefined) {
       throw new Error("expected the pool incompatibility reason");
@@ -378,12 +390,9 @@ describe("TabGroupView with the live and published chat renderers", () => {
     if (fixture === null)
       throw new Error("expected the published chat fixture");
     // The fake list clock can advance before Web Crypto finishes the read.
-    await act(async () => {
-      pending.deferred.resolve(servingBehaviour(fixture).resolve());
-      await readResult.value;
-    });
-    expect(cloudPartRequests.length).toBeGreaterThan(0);
+    act(() => pending.deferred.resolve(servingBehaviour(fixture).resolve()));
     expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(cloudPartRequests.length).toBeGreaterThan(0);
     expect(cloudPartRequestsAtTimeout).toEqual([]);
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(
       notificationIdsAfterClose,
@@ -395,7 +404,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     if (binding === null) throw new Error("expected the host runtime binding");
     const entry = currentPoolDirectoryEntry();
     const contextReader = vi.spyOn(binding.hostClient, "getRequestContext");
-    const clientSubscriptions = vi.spyOn(binding.hostClient, "onChange");
+    const clientSubscriptions = trackClientSubscriptions(binding.hostClient);
     const capabilityReads = vi.spyOn(
       durablePoolTransport,
       "readReadyDurablePoolHandshake",
@@ -416,7 +425,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
-    expect(clientSubscriptions).toHaveBeenCalledTimes(4);
+    expect(clientSubscriptions.activeCount()).toBe(4);
+    expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
     // Nine existing host/owner capability observers do not depend on this row
     // (main's tenth is the standalone bots bridge, which left with Tracy).
     expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
@@ -424,7 +434,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(5);
+    expect(clientSubscriptions.activeCount()).toBe(5);
+    expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(5);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
   });
 
@@ -434,7 +445,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     const client = binding.hostClient;
     const entry = currentPoolDirectoryEntry();
     const contextReader = vi.spyOn(client, "getRequestContext");
-    const clientSubscriptions = vi.spyOn(client, "onChange");
+    const clientSubscriptions = trackClientSubscriptions(client);
     const capabilityReads = vi.spyOn(
       durablePoolTransport,
       "readReadyDurablePoolHandshake",
@@ -455,13 +466,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(poolHandle.servingHostId).toBe(POOL_ID);
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(4);
+    expect(clientSubscriptions.activeCount()).toBe(4);
+    expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(4);
+    expect(clientSubscriptions.activeCount()).toBe(4);
+    expect(clientSubscriptions.registrations).toHaveBeenCalledTimes(4);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
   });
 
@@ -474,7 +487,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => markCanvasChatSetAside());
     expect(
       await screen.findByText(
-        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+        "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
       ),
     ).not.toBeNull();
     pending.deferred.resolve(servingBehaviour(fixture).resolve());
@@ -497,7 +510,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => markCanvasChatSetAside());
     expect(
       await screen.findByText(
-        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+        "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
       ),
     ).not.toBeNull();
     const callbacksBeforeOwnerReturns = canvas.canvasStreamCallbacks.length;
@@ -545,7 +558,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => markCanvasChatSetAside());
     expect(
       await screen.findByText(
-        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+        "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
       ),
     ).not.toBeNull();
     const callbacksBeforeHandshake = canvas.canvasStreamCallbacks.length;

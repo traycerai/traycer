@@ -16,7 +16,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import {
   agentCountWords,
@@ -148,7 +148,7 @@ function OpenTabsListBody(props: {
       tiles.map((tile) => {
         const chatId = tileChatId(tile.ref);
         if (chatId === null) return null;
-        if (taskPanelChatList(state, chatId) === null) return null;
+        if (!isTaskBotOrThread(state, chatId)) return null;
         const chat = Object.hasOwn(state.chats.byId, chatId)
           ? state.chats.byId[chatId]
           : undefined;

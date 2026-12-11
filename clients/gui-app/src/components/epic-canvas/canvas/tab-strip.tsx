@@ -1,3 +1,5 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   readWriteFieldBusy,
@@ -50,7 +52,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import {
-  taskPanelChatList,
+  isTaskBotOrThread,
   useOwningBotChatId,
 } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
@@ -116,6 +118,7 @@ import { CommGraphTileIcon } from "@/components/epic-canvas/comm-graph/comm-grap
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
+  persistChatTileTitle,
   useEpicCanvasStore,
   useIsActivePane,
   useTabActivation,
@@ -260,6 +263,8 @@ function useTabElementRegistry() {
  * insertion index from the cursor x against rendered tab rects.
  */
 export function TabStrip(props: TabStripProps) {
+  const presentation = useContext(EpicSessionPresentationContext);
+  const readOnly = presentation !== null && presentation.kind !== "ready";
   const {
     epicId,
     tabId,
@@ -297,6 +302,7 @@ export function TabStrip(props: TabStripProps) {
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
+    disabled: readOnly,
   });
 
   // Auto-scroll active tab into view when it changes.
@@ -619,9 +625,7 @@ export function TabItemIcon(props: {
   // other chat in such a tile, a bot's agent, keeps its status.
   const botOrThread = useMaybeEpicStore(
     (state: OpenEpicState) =>
-      !props.taskPane &&
-      chatId !== null &&
-      taskPanelChatList(state, chatId) !== null,
+      !props.taskPane && chatId !== null && isTaskBotOrThread(state, chatId),
     false,
   );
   const existing =
@@ -910,19 +914,30 @@ function useTabRenameControl(args: {
     isTerminalTab && terminalTabUsesLegacyReads(terminalControl)
       ? resolvedHostClient
       : null;
+  const titleOwner = useChatTitleOwner(
+    tab.type === "chat" ? { epicId, chatId: tab.id, hostId: tab.hostId } : null,
+    tab.instanceId,
+    tab.type === "chat" ? tab.ownerUserId : undefined,
+  );
   const fallbackDisplayTitle = useEpicTabDisplayTitle(
     {
       id: tab.id,
       name: tab.name,
       type: tab.type,
       hostId: tabHostId(tab),
+      titleOwner,
     },
     epicId,
     terminalHostClient,
   );
   const threadTitle = useThreadTabTitle(epicId, tab);
-  const liveTitle = threadTitle ?? fallbackDisplayTitle;
-  useRecordTitleWriteThrough(tab, epicId, viewTabId, liveTitle);
+  const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
+  useRecordTitleWriteThrough(
+    tab,
+    epicId,
+    viewTabId,
+    threadTitle ?? fallbackDisplayTitle.saveable,
+  );
   const displayTitle =
     browserPresentation?.title ??
     (terminalControl?.mode === "capable" || terminalControl?.mode === "unknown"
@@ -967,8 +982,8 @@ function useTabRenameControl(args: {
  * is before its title is generated, and only an explicit rename touched it
  * afterwards: so every reader that has no live source (the drag overlay chip,
  * the strip before the projection hydrates) kept announcing "Untitled agent"
- * for the tile's life. Written through the same rename action an explicit
- * rename uses, held to the tile's own host, and only when the live answer is
+ * for the tile's life. Chat titles are written to the resolving instance.
+ * Other record-backed tiles use the artifact rename action. The live answer must be
  * a different non-empty title - the hook falls back to the snapshot itself,
  * so an unresolved title never writes. Terminal tiles are out: their snapshot
  * carries a title source the terminal rename path owns.
@@ -999,8 +1014,12 @@ function useRecordTitleWriteThrough(
   const hostId = tabHostId(tab);
   useEffect(() => {
     if (nextName === null) return;
+    if (tab.type === "chat") {
+      persistChatTileTitle(viewTabId, tab, nextName);
+      return;
+    }
     renameArtifactInTab(viewTabId, tab.id, nextName, hostId);
-  }, [hostId, nextName, renameArtifactInTab, tab.id, viewTabId]);
+  }, [hostId, nextName, renameArtifactInTab, tab, viewTabId]);
 }
 
 function canRenameCanvasTab(
@@ -1016,6 +1035,19 @@ function canRenameCanvasTab(
     return true;
   }
   return terminalControl.mode === "capable" && terminalControl.canMutate;
+}
+
+function useTabDragDisabled(): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return (
+    useDragSourceDisabled() ||
+    (presentation !== null && presentation.kind !== "ready")
+  );
+}
+
+function useTabDropDisabled(isDragging: boolean): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return isDragging || (presentation !== null && presentation.kind !== "ready");
 }
 
 function TabItemBody(
@@ -1063,7 +1095,7 @@ function TabItemBody(
     }),
     [epicId, groupId, isPreview, tab.instanceId, tabId],
   );
-  const dragDisabled = useDragSourceDisabled();
+  const dragDisabled = useTabDragDisabled();
   const {
     listeners,
     setNodeRef: dragRef,
@@ -1083,13 +1115,14 @@ function TabItemBody(
     }),
     [groupId, index, tab.instanceId, tabId],
   );
+  const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
     id: getArtifactTabDropId(groupId, tab.instanceId),
     data: dropData,
     // Keep the dimmed source frame as layout space, never as a drop target.
     // Otherwise provisional reordering can slide it beneath the pointer and
     // mask the adjacent tab that should drive the next insertion boundary.
-    disabled: isDragging,
+    disabled: dropDisabled,
   });
   const { onRename } = menuProps;
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
@@ -1794,7 +1827,6 @@ function BrowserTabAttentionIcon(props: {
   }
   return (
     <BrowserFavicon
-      faviconUrl={props.presentation?.faviconUrl ?? null}
       isolated={props.presentation?.isolated ?? false}
       className="size-3.5"
     />

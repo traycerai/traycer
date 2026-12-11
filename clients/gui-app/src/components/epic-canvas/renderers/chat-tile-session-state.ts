@@ -348,11 +348,12 @@ export function normalizeInlineEditForSession(
 }
 
 /**
- * `actions` with every write a person makes to the chat's conversation (a
- * send, an edit or deletion of messages, a queued edit or steer) refused
- * while `refused()` holds, read at the moment of each dispatch: what an agent's
- * chat takes from no person. One place, so no armed dialog or button can get
- * past it; each answers `null`, as any action the store refuses.
+ * `actions` with every write a person makes to the chat (a send, an edit or
+ * deletion of messages, a queued edit or steer, restoring a checkpoint or
+ * reverting files) refused while `refused()` holds, read at the moment of
+ * each dispatch: what a chat that takes no person's write refuses. One place,
+ * so no armed dialog or button can get past it; each answers `null`, as any
+ * action the store refuses.
  */
 export function refusingPersonWrites(
   actions: ChatActions,
@@ -378,6 +379,14 @@ export function refusingPersonWrites(
             restartConfirmed,
             origin,
           ),
+    restoreCheckpoint: (checkpointId, revertArtifacts) =>
+      refused()
+        ? null
+        : actions.restoreCheckpoint(checkpointId, revertArtifacts),
+    revertFileChanges: (fromMessageId, filePaths, revertArtifacts) =>
+      refused()
+        ? null
+        : actions.revertFileChanges(fromMessageId, filePaths, revertArtifacts),
   };
 }
 
@@ -688,11 +697,13 @@ export function inlineEditIsPending(
 
 export function chatMessageEditingForInlineEdit(input: {
   readonly editing: InlineEditState | null;
+  readonly isActive: boolean;
   readonly canModifyMessages: boolean;
   readonly editSettings: ChatRunSettings | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
+  readonly currentChatId: string;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -704,6 +715,7 @@ export function chatMessageEditingForInlineEdit(input: {
   const editing = input.editing;
   const pending = inlineEditIsPending(editing);
   return {
+    isActive: input.isActive,
     initialContent: editing.initialContent,
     currentContent: editing.currentContent,
     pending,
@@ -716,6 +728,7 @@ export function chatMessageEditingForInlineEdit(input: {
     mentionRoots: input.mentionRoots,
     fallbackToGlobalMentionRoots: input.fallbackToGlobalMentionRoots,
     currentEpicId: input.currentEpicId,
+    currentChatId: input.currentChatId,
     onSnapshot: input.onSnapshot,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,

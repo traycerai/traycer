@@ -582,6 +582,25 @@ const HOST_KIND_GLYPHS: Record<
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
   "access.readonly.retired": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  "collab.invited": { icon: UserPlus, colorClassName: INVITE_COLOR },
+  "collab.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
+  "collab.revoked": { icon: UserMinus, colorClassName: FAILURE_COLOR },
+  "collab.thread.created": {
+    icon: MessageSquarePlus,
+    colorClassName: NEUTRAL_COLOR,
+  },
+  "collab.comment.added": {
+    icon: MessageCircle,
+    colorClassName: NEUTRAL_COLOR,
+  },
+  "collab.thread.resolved": {
+    icon: CheckCircle2,
+    colorClassName: SUCCESS_COLOR,
+  },
+  "collab.thread.deleted": {
+    icon: MessageSquareX,
+    colorClassName: FAILURE_COLOR,
+  },
   // Never rendered: the merged rows drop the kind.
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,

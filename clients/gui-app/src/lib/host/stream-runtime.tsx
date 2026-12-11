@@ -31,7 +31,10 @@ import {
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { useCloudCapabilityRestored } from "@/hooks/host/use-cloud-capability-restored";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
-import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
+import {
+  recordStreamClientViewer,
+  StreamRuntimeContext,
+} from "@/lib/host/stream-runtime-context";
 import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useReactiveOwnerIdentityKey } from "@/hooks/host/use-reactive-owner-identity-key";
@@ -203,6 +206,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
       setValue(null);
       return;
     }
+    recordStreamClientViewer(wsStreamClient, requestContextUserId);
     appLogger.debug("[stream] app stream client created", {
       hostId: target.hostId,
       client: wsStreamClient.instanceId,

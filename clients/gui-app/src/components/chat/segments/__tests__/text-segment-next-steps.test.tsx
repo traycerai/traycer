@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -6,9 +7,12 @@ import {
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
+import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   openStoreForTest,
@@ -17,21 +21,14 @@ import {
 
 const KNOWN_AGENT_ID = "be923cf0-e487-4572-b76b-8c70cf6136dd";
 const KNOWN_ROLE_CLAIM_ID = "e901561e-f565-461f-8f45-b9bd1c3dd07d";
+const FIRST_AMBIGUOUS_ID = "abcdef12-1111-4111-8111-111111111111";
+const SECOND_AMBIGUOUS_ID = "abcdef12-2222-4222-8222-222222222222";
 const FIRST_NEXT_STEP = "Use /implementation-validation to validate the work";
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(),
+  openTileReportingPlacement: vi.fn<
+    EpicTileNavigation["openTileReportingPlacement"]
+  >(() => ({ target: null, placement: TILE_NOT_PLACED })),
 }));
-const agentReferenceHostState = vi.hoisted(() => ({
-  ownerHostId: "host-1" as string | null,
-  ownerUserId: "user-1" as string | null,
-  sessionHostId: "host-session" as string | null,
-  reachabilityStatus: "reachable" as
-    | "checking"
-    | "reachable"
-    | "unreachable"
-    | "host-starting",
-}));
-
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return {
@@ -46,7 +43,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
         hostId: "host-1",
       },
       {
-        id: "abcdef12-1111-4111-8111-111111111111",
+        id: FIRST_AMBIGUOUS_ID,
         parentId: null,
         name: "First ambiguous agent",
         type: "chat",
@@ -54,7 +51,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
         hostId: "host-1",
       },
       {
-        id: "abcdef12-2222-4222-8222-222222222222",
+        id: SECOND_AMBIGUOUS_ID,
         parentId: null,
         name: "Second ambiguous agent",
         type: "chat",
@@ -63,25 +60,16 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
       },
     ],
     useEpicChatHarnessId: () => null,
-    useEpicNodeHostId: () => agentReferenceHostState.ownerHostId,
-    useEpicNodeOwnerUserId: () => agentReferenceHostState.ownerUserId,
   };
 });
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({
-    status: agentReferenceHostState.reachabilityStatus,
-    hostLabel: agentReferenceHostState.ownerHostId ?? "unknown host",
-    unavailability:
-      agentReferenceHostState.reachabilityStatus === "unreachable"
-        ? "offline"
-        : null,
+    status: "reachable",
+    hostLabel: "host-1",
+    unavailability: null,
     basis: "directory",
   }),
-}));
-
-vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
-  useEpicSessionHostId: () => agentReferenceHostState.sessionHostId,
 }));
 
 vi.mock("@/components/ui/tooltip-wrapper", () => ({
@@ -92,7 +80,7 @@ vi.mock("@/components/ui/tooltip-wrapper", () => ({
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTile: tileNavigationMocks.openTile,
+    openTileReportingPlacement: tileNavigationMocks.openTileReportingPlacement,
   }),
 }));
 
@@ -121,11 +109,19 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 let epicHandle: OpenedStoreForTest;
 
 function render(ui: ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
   return testingRender(ui, {
     wrapper: ({ children }) => (
-      <EpicSessionContext.Provider value={epicHandle}>
-        {children}
-      </EpicSessionContext.Provider>
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={epicHandle}>
+          {children}
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>
     ),
   });
 }
@@ -167,11 +163,21 @@ describe("TextSegment next steps rendering", () => {
         },
       },
     });
-    tileNavigationMocks.openTile.mockClear();
-    agentReferenceHostState.ownerHostId = "host-1";
-    agentReferenceHostState.ownerUserId = "user-1";
-    agentReferenceHostState.sessionHostId = "host-session";
-    agentReferenceHostState.reachabilityStatus = "reachable";
+    // The chip matches the task's chats from the list and the projection's
+    // chats, and the tree records only join a chat the projection holds: the
+    // task's projection lists each agent, owned by "user-1" on "host-1".
+    const projectedChats = [
+      chatProjection(KNOWN_AGENT_ID, "Planning Agent"),
+      chatProjection(FIRST_AMBIGUOUS_ID, "First ambiguous agent"),
+      chatProjection(SECOND_AMBIGUOUS_ID, "Second ambiguous agent"),
+    ].map((chat) => ({ ...chat, userId: "user-1", hostId: "host-1" }));
+    epicHandle.store.setState({
+      chats: {
+        allIds: projectedChats.map((chat) => chat.id),
+        byId: Object.fromEntries(projectedChats.map((chat) => [chat.id, chat])),
+      },
+    });
+    tileNavigationMocks.openTileReportingPlacement.mockClear();
     const clipboard = {
       writeText: vi.fn((value: string) => {
         copiedText = value;
@@ -438,7 +444,7 @@ describe("TextSegment next steps rendering", () => {
       );
     }
     fireEvent.click(roleReferences[0]);
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         node: expect.objectContaining({
           id: KNOWN_AGENT_ID,
@@ -454,39 +460,6 @@ describe("TextSegment next steps rendering", () => {
     );
     expect(screen.queryByText(KNOWN_ROLE_CLAIM_ID)).toBeNull();
     expect(screen.queryByText(KNOWN_ROLE_CLAIM_ID.slice(0, 8))).toBeNull();
-  });
-
-  it("opens an unreachable referenced chat as the published copy served by the session host", () => {
-    agentReferenceHostState.ownerHostId = "host-owner";
-    agentReferenceHostState.ownerUserId = "user-owner";
-    agentReferenceHostState.reachabilityStatus = "unreachable";
-
-    render(
-      <TextSegment
-        findUnitId={null}
-        markdown={`Agent ${KNOWN_AGENT_ID.slice(0, 8)} accepted the handoff.`}
-        isStreaming={false}
-        nextStepActions={null}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Planning Agent" }));
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        node: expect.objectContaining({
-          type: "published-chat",
-          hostId: "host-session",
-          taskId: "epic-1",
-          chatId: KNOWN_AGENT_ID,
-          ownerHostId: "host-owner",
-          ownerUserId: "user-owner",
-        }) as EpicCanvasTileRef,
-        target: { epicId: "epic-1" },
-        // The chip is a button, so it pins the tile.
-        gesture: "explicit",
-      }),
-      "user",
-    );
   });
 
   it("leaves ambiguous UUID prefixes as plain text", () => {

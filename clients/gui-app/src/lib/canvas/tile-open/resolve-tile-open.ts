@@ -4,7 +4,12 @@
  * Pure: everything it reads is an argument, so the whole placement contract is
  * table-testable and the executor stays a dumb dispatcher.
  */
-import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
+import {
+  findAddressTile,
+  findPaneTabForRef,
+  type PaneTabLocation,
+  type TileIdentity,
+} from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
@@ -333,20 +338,58 @@ function opensIntoMobileSecondary(
 }
 
 /**
- * What a tile already on the canvas answers. A middle-click is explicitly asking
- * for a SECOND, fresh background tab, so it never dedupes (B4). `null` is no hit.
+ * The tile already on `canvas` that an open lands on instead of placing its
+ * own: the dedupe step of {@link resolveTileOpen}, and the only one. A
+ * middle-click is explicitly asking for a SECOND, fresh background tab, so it
+ * never dedupes (B4). `null` is no hit.
  */
+export function openTileHit(
+  open: TileOpenProbe,
+  canvas: EpicCanvasState,
+): PaneTabLocation | null {
+  const owner = open.addressOwnerUserId;
+  if (owner !== undefined) {
+    const held = findAddressTile(canvas, open.node, owner);
+    if (held.foreign) return null;
+    if (!open.dedupe || (open.modifiers ?? NO_MODIFIERS).middle) return null;
+    return held.hit;
+  }
+  if (!open.dedupe || (open.modifiers ?? NO_MODIFIERS).middle) return null;
+  return findPaneTabForRef(canvas, open.node);
+}
+
+interface TileOpenProbe {
+  readonly node: TileIdentity;
+  readonly dedupe: boolean;
+  readonly modifiers: TileOpenModifiers | null;
+  readonly addressOwnerUserId?: string;
+}
+
+/**
+ * Whether an open by address finds a tile at its address tagged with another
+ * owner than the one its answer verified: it then lands on nothing and opens
+ * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
+ */
+function addressHeldByOtherOwner(
+  open: TileOpenProbe,
+  canvas: EpicCanvasState,
+): boolean {
+  const owner = open.addressOwnerUserId;
+  return (
+    owner !== undefined && findAddressTile(canvas, open.node, owner).foreign
+  );
+}
+
+/** What a tile already on the canvas answers ({@link openTileHit}). */
 function resolveDedupeHit(args: {
   readonly intent: TileOpenIntent;
   readonly canvas: EpicCanvasState;
-  readonly modifiers: TileOpenModifiers;
   readonly mode: TileOpenMode;
   readonly mobileSlots: MobileTileOpenSlots | null;
   readonly tabId: string;
 }): TileOpenPlan | null {
-  const { intent, canvas, modifiers, mode, mobileSlots, tabId } = args;
-  if (!intent.dedupe || modifiers.middle) return null;
-  const existing = findPaneTabForRef(canvas, intent.node);
+  const { intent, canvas, mode, mobileSlots, tabId } = args;
+  const existing = openTileHit(intent, canvas);
   if (existing === null) return null;
   // A background open of an already-open tile changes nothing at all: it
   // must not pull focus to the existing instance.
@@ -391,11 +434,12 @@ export function resolveTileOpen(input: {
   // promotes it.
   const mode = resolveMode(intent.gesture, modifiers);
 
-  // 3. Dedupe.
+  // 3. Dedupe. An open by address whose address another owner's tile holds
+  // places nothing.
+  if (addressHeldByOtherOwner(intent, canvas)) return { kind: "noop" };
   const hit = resolveDedupeHit({
     intent,
     canvas,
-    modifiers,
     mode,
     mobileSlots,
     tabId,

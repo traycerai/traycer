@@ -36,7 +36,7 @@ import {
 } from "@/components/home-focus/home-focus-task-groups";
 import { useFocusActions } from "@/hooks/home-focus/use-focus-actions";
 import { useFocusModel } from "@/hooks/home-focus/use-focus-model";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import {
   selectTaskGroups,
   selectTaskSections,
@@ -1003,7 +1003,7 @@ function HomeFocusEmptyState(): ReactNode {
           variant="link"
           size="sm"
           onClick={() => {
-            navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
+            startNewTask({ replace: false });
           }}
           data-testid="home-focus-empty-new-task"
         >

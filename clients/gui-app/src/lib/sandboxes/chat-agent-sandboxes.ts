@@ -2,6 +2,10 @@ import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxStatePill,
+  type SandboxStatusPill,
+} from "@/lib/sandboxes/sandbox-status-row";
 
 /**
  * The sandboxes one chat's agent created, as the dock's Sandboxes member
@@ -9,7 +13,7 @@ import type {
  *
  * `createdByAgentId` is the creating chat's id, and a chat id is not unique
  * across tasks, so only a row that names this task is this chat's: a row that
- * names none could be another task's, and its Stop would act on it. A
+ * names none could be another task's, and its actions would act on it. A
  * destroyed row is gone; a failed one stays until it is destroyed.
  *
  * Oldest first, so a row keeps its place while the agent creates more.
@@ -57,6 +61,58 @@ export function chatAgentSandboxCounts(
     else if (isMoving(sandbox.state)) moving += 1;
   }
   return { total: sandboxes.length, awake, moving };
+}
+
+export interface ChatAgentSandboxStateCount {
+  readonly pill: SandboxStatusPill;
+  readonly count: number;
+}
+
+/** Awake first, then the way down to rest and out. */
+const STATE_ORDER: ReadonlyArray<SandboxSummary["state"]> = [
+  "awake",
+  "creating",
+  "resuming",
+  "starting",
+  "suspending",
+  "suspended",
+  "stopping",
+  "stopped",
+  "released",
+  "destroying",
+  "destroyed",
+  "failed",
+];
+
+/**
+ * How many of the chat's sandboxes are in each state, each in its row's
+ * pill: the header's `2 awake · 1 suspended`. Rows are grouped by the word
+ * their pill says, so the header and the rows under it cannot name a state
+ * differently.
+ */
+export function chatAgentSandboxStateCounts(
+  sandboxes: ReadonlyArray<SandboxSummary>,
+): ReadonlyArray<ChatAgentSandboxStateCount> {
+  const byWord = new Map<
+    string,
+    { pill: SandboxStatusPill; count: number; rank: number }
+  >();
+  for (const sandbox of sandboxes) {
+    const pill = sandboxStatePill(sandbox);
+    const seen = byWord.get(pill.word);
+    if (seen === undefined) {
+      byWord.set(pill.word, {
+        pill,
+        count: 1,
+        rank: STATE_ORDER.indexOf(sandbox.state),
+      });
+    } else {
+      seen.count += 1;
+    }
+  }
+  return [...byWord.values()]
+    .sort((left, right) => left.rank - right.rank)
+    .map(({ pill, count }) => ({ pill, count }));
 }
 
 function isMoving(state: SandboxSummary["state"]): boolean {

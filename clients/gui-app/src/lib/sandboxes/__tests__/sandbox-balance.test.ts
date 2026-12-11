@@ -170,6 +170,7 @@ describe("sandboxCostTodayMc", () => {
       todayMillicredits: 0,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
   }
 

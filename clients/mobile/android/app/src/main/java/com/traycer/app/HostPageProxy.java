@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +40,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class HostPageProxy {
     static final String TAG = "HostPageView";
+    /**
+     * What the host page view sends through this proxy, as WebView bypass rules
+     * under reverse bypass ({@code HostPageActivity}): this computer's loopback
+     * names, and the unspecified addresses a server listening on every interface
+     * prints, which the host dials on its own loopback. {@link Target#isLoopback}
+     * admits the same hosts ({@code HostPageProxyTest} keeps the two in step);
+     * everything else goes direct.
+     */
+    static final List<String> PROXIED_HOST_RULES = Collections.unmodifiableList(Arrays.asList(
+        "localhost", "*.localhost", "127.0.0.1", "[::1]", "0.0.0.0", "[::]"));
     private static final int MAX_HEAD_BYTES = 64 * 1024;
     private static final int MAX_CHUNK_LINE_BYTES = 8192;
     private static final int HEAD_TIMEOUT_MS = 15_000;
@@ -273,7 +285,8 @@ final class HostPageProxy {
 
         boolean isLoopback() {
             return host.equals("localhost") || host.endsWith(".localhost")
-                || host.equals("127.0.0.1") || host.equals("[::1]");
+                || host.equals("127.0.0.1") || host.equals("[::1]")
+                || host.equals("0.0.0.0") || host.equals("[::]");
         }
 
         boolean sameAs(Target other) {

@@ -22,7 +22,9 @@ import {
 import {
   focusActiveComposer,
   focusRegisteredActiveComposer,
+  registerComposerFocus,
 } from "@/lib/composer/composer-focus-registry";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
@@ -39,6 +41,7 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 
 // Slightly longer than the card's ~110ms highlight-then-advance window.
 const ADVANCE_MS = 200;
@@ -582,6 +585,7 @@ describe("PendingInterviewCard navigation highlight", () => {
 describe("PendingInterviewCard keyboard navigation", () => {
   afterEach(() => {
     cleanup();
+    setDraftLocalEditListener(null);
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
@@ -2355,6 +2359,49 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ]);
   });
 
+  it("does not persist draft state when keyboard navigation is already at an edge", () => {
+    const questions = [
+      singleSelect("q1", "First question", ["Alpha"]),
+      singleSelect("q2", "Last question", ["Beta"]),
+    ];
+    const address = epic1Chat("chat-1");
+    useInterviewDraftStore.getState().saveDraft(address, "interview-1", {
+      pageIndex: 0,
+      answers: [
+        { selected: ["Alpha"], otherText: "", otherSelected: false },
+        { selected: [], otherText: "", otherSelected: false },
+      ],
+    });
+    renderCard(questions, vi.fn(), null);
+    const readDraft = () =>
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(address)
+      ]?.["interview-1"] ?? null;
+
+    const atFirstQuestion = readDraft();
+    const notified: string[] = [];
+    setDraftLocalEditListener((draftId) => notified.push(draftId));
+    fireEvent.keyDown(screen.getByText("First question"), {
+      key: "ArrowLeft",
+    });
+    expect(readDraft()).toBe(atFirstQuestion);
+    expect(notified).toEqual([]);
+
+    fireEvent.keyDown(screen.getByText("First question"), {
+      key: "ArrowRight",
+    });
+    expect(screen.getByText("Last question")).toBeTruthy();
+    const atLastQuestion = readDraft();
+    expect(atLastQuestion).not.toBeNull();
+    notified.length = 0;
+
+    fireEvent.keyDown(screen.getByText("Last question"), {
+      key: "ArrowRight",
+    });
+    expect(readDraft()).toBe(atLastQuestion);
+    expect(notified).toEqual([]);
+  });
+
   it("downgrades legacy label-only drafts to neutral selection evidence", () => {
     useInterviewDraftStore
       .getState()
@@ -2689,6 +2736,62 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     expect(focusRegisteredActiveComposer()).toBe(false);
     expect(document.activeElement).not.toBe(cardEl);
+  });
+
+  it("does not steal focus into an inactive split partner when mounted with isActive in an unfocused pane", () => {
+    vi.useFakeTimers();
+    const externalControl = document.createElement("button");
+    const partner = document.createElement("textarea");
+    document.body.append(externalControl, partner);
+    externalControl.focus();
+    const partnerFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "inactive-split-partner",
+      {
+        focus: (isCurrent) => {
+          partnerFocus();
+          if (isCurrent()) partner.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === partner,
+        isEligible: () => partner.isConnected,
+      },
+      false,
+      () => true,
+    );
+
+    try {
+      render(
+        <PaneFocusProbeContext.Provider value={() => false}>
+          <TooltipProvider>
+            <PendingInterviewCard
+              epicId="epic-1"
+              chatId="chat-1"
+              blockId="unfocused-split-mount"
+              questions={[singleSelect("q", "Question?", ["Alpha", "Beta"])]}
+              isActive
+              isBusy={false}
+              onSubmit={vi.fn()}
+              onSkip={null}
+              onFork={null}
+              navigationHighlighted={false}
+            />
+          </TooltipProvider>
+        </PaneFocusProbeContext.Provider>,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+
+      expect(partnerFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(externalControl);
+    } finally {
+      unregisterPartner();
+      externalControl.remove();
+      partner.remove();
+      resetPrimaryFocusCoordinatorForTests();
+      vi.useRealTimers();
+    }
   });
 
   // Deliberately NOT the shape of the `?`'s accessible name (`Beta details`):

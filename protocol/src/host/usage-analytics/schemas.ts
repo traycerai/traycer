@@ -340,7 +340,10 @@ export const usageOwnerScopeSchema = lazySchema(() =>
     z.object({ kind: z.literal("none") }),
   ]),
 );
-export type UsageOwnerScope = z.infer<typeof usageOwnerScopeSchema>;
+const usageDashboardOwnerScopeSchema = lazySchema(() =>
+  usageOwnerScopeSchema.or(z.object({ kind: z.literal("mine") })),
+);
+export type UsageOwnerScope = z.infer<typeof usageDashboardOwnerScopeSchema>;
 
 /**
  * `@3.0`: the read names its owner.
@@ -363,8 +366,18 @@ export const hostUsageSummaryRequestSchemaV30 = lazySchema(() =>
     })
     .strict(),
 );
-export type HostUsageSummaryRequest = z.infer<
+export type HostUsageSummaryRequestV30 = z.infer<
   typeof hostUsageSummaryRequestSchemaV30
+>;
+
+/** Account-wide personal usage across the caller's personal environment and account history. */
+export const hostUsageSummaryRequestSchemaV40 = lazySchema(() =>
+  hostUsageSummaryRequestSchemaV30.extend({
+    owner: usageDashboardOwnerScopeSchema.nullable(),
+  }),
+);
+export type HostUsageSummaryRequest = z.infer<
+  typeof hostUsageSummaryRequestSchemaV40
 >;
 
 /**
@@ -382,4 +395,47 @@ export const hostUsageSummaryResponseSchemaV10 = lazySchema(() =>
 );
 export type HostUsageSummaryResponseV10 = z.infer<
   typeof hostUsageSummaryResponseSchemaV10
+>;
+
+export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
+  z
+    .object({
+      epicId: z.string().min(1).max(191).nullable(),
+      owner: usageDashboardOwnerScopeSchema.nullable(),
+      timezone: z.string().min(1).max(100),
+      windowDays: z.number().int().positive(),
+      window: z.literal("epic").optional(),
+    })
+    .strict(),
+);
+export type HostSandboxUsageSummaryRequest = z.infer<
+  typeof hostSandboxUsageSummaryRequestSchema
+>;
+
+export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
+  z.object({
+    window: z.object({
+      fromAtMs: nonNegativeIntSchema,
+      toAtMs: nonNegativeIntSchema,
+    }),
+    coverage: z.enum(["complete", "partial", "unavailable"]),
+    sandboxes: z.array(
+      z.object({
+        sandboxId: z.string().min(1).max(36),
+        settledAmountMc: z.number().int().nullable(),
+        awakeMinutes: nonNegativeIntSchema.nullable(),
+        suspendedMinutes: nonNegativeIntSchema.nullable(),
+        lifetimeAwakeMinutes: nonNegativeIntSchema.nullable(),
+        days: z.array(
+          z.object({
+            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            settledAmountMc: z.number().int(),
+          }),
+        ),
+      }),
+    ),
+  }),
+);
+export type HostSandboxUsageSummaryResponse = z.infer<
+  typeof hostSandboxUsageSummaryResponseSchema
 >;

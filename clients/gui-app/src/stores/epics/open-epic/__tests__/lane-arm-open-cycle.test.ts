@@ -1168,6 +1168,19 @@ describe("pool status retry followed by confirmed access loss", () => {
     rig.openLanes();
     await settle(rig.handle);
 
+    const admitted = {
+      snapshotLoaded: true,
+      poolTaskStatus: "status-ready",
+      permissionRole: "editor",
+      accessLost: false,
+      recordsTransportStatus: "open",
+    };
+    expect(rig.handle.store.getState()).toMatchObject({
+      ...admitted,
+      controlTransportStatus: "open",
+      snapshotFetchError: null,
+    });
+
     rig.emitStatusFatal({
       code: "EPIC_ACCESS_DENIED",
       reason: "The task is no longer available to this viewer",
@@ -1177,9 +1190,11 @@ describe("pool status retry followed by confirmed access loss", () => {
     });
     await settle(rig.handle);
 
-    expect(rig.handle.store.getState().accessLost).toBe(false);
-    expect(rig.handle.store.getState().permissionRole).toBe("editor");
-    expect(rig.handle.store.getState().poolTaskStatus).toBeNull();
+    expect(rig.handle.store.getState()).toMatchObject({
+      ...admitted,
+      controlTransportStatus: "closed",
+      snapshotFetchError: { code: "EPIC_ACCESS_DENIED" },
+    });
     rig.handle.dispose();
   });
 });

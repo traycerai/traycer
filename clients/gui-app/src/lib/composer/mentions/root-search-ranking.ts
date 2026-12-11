@@ -46,6 +46,10 @@ const PROVIDER_SCORE_BOOSTS: Readonly<
   "pull-requests": 0.9,
   issues: 0.9,
   epic: 0.9,
+  // A bot's or thread's name is the same deliberate chat title an Agents row
+  // ranks on.
+  bots: 0.9,
+  threads: 0.9,
   chat: 0.9,
   "browser-tab": 0.9,
   terminals: 0.9,

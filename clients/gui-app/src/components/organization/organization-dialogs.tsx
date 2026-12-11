@@ -1,6 +1,14 @@
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useMutation } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   useId,
   useRef,
@@ -41,6 +49,7 @@ import {
   useOrganizationTasks,
   useOrganizationView,
   useTaskOrganization,
+  type OrganizationCommandAction,
 } from "@/hooks/organization/organization-context";
 import { OrganizationDot, OrganizationSyncNote } from "./organization-metadata";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -55,9 +64,10 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
+import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
 
 export type OrganizationDialog =
-  | { kind: "labels"; taskId: string; canEdit: boolean }
+  | { kind: "labels"; taskId: string; canEdit: boolean; poolFallback?: boolean }
   | { kind: "new-group"; taskId: string }
   | { kind: "manage-labels" };
 
@@ -106,6 +116,14 @@ function OrganizationDialogBody({
 }) {
   switch (dialog.kind) {
     case "labels":
+      if (dialog.poolFallback)
+        return (
+          <TabLabelsEditor
+            key={dialog.taskId}
+            taskId={dialog.taskId}
+            canEdit={dialog.canEdit}
+          />
+        );
       return (
         <TaskLabelsEditor
           key={dialog.taskId}
@@ -288,46 +306,63 @@ function LabelEditor(props: {
         l.labelId !== props.editor.label.labelId),
   );
   const reserved = normalized === "imported" || normalized === "automation";
-  const saveLabel = useMutation({
-    mutationKey: organizationKeys.workflow("save-label"),
-    mutationFn: async (reuse: boolean) => {
-      if (organization === null) return;
-      const editor = props.editor;
-      let labelId: string = crypto.randomUUID();
-      if (editor.kind === "edit") labelId = editor.label.labelId;
-      if (reuse && collision) labelId = collision.labelId;
-      if (editor.kind === "copy")
-        await organization.command({
-          kind: "catalog",
-          command: {
-            operation: "copy",
-            taskId: editor.taskId,
-            sourceOwnerId: editor.label.ownerId,
-            sourceLabelId: editor.label.labelId,
-            choice: reuse
-              ? { kind: "reuse", labelId }
-              : { kind: "create", labelId, name: name.trim() },
-          },
-        });
-      else
-        await organization.command({
-          kind: "catalog",
-          command: {
-            operation: editor.kind === "edit" ? "update" : "create",
-            labelId,
-            name: name.trim(),
-            color,
-          },
-        });
-      if (props.applyTaskId !== null && editor.kind === "create")
-        await organization.command({
-          kind: "labels",
-          taskId: props.applyTaskId,
-          operations: [{ operation: "attach", labelId }],
-        });
-      props.onClose();
+  const capturePress = useWritePress();
+  const saveLabel = usePressCapturedMutation<void, Error, boolean, WritePress>(
+    capturePress,
+    {
+      mutationKey: organizationKeys.workflow("save-label"),
+      mutationFn: async (reuse, write) => {
+        if (organization === null) return;
+        // A new label is attached once it exists: both go out only on the
+        // sign-in the person saved on.
+        const command = (action: OrganizationCommandAction): Promise<void> => {
+          let started = false;
+          return sendOnPress(write, "organization.command", null, () => {
+            started = true;
+            return organization.command(action);
+          }).catch((error: unknown) => {
+            if (!started && error instanceof SettingsSaveSignInEndedError)
+              toastFromHostError(error, "Couldn't save organization changes.");
+            throw error;
+          });
+        };
+        const editor = props.editor;
+        let labelId: string = crypto.randomUUID();
+        if (editor.kind === "edit") labelId = editor.label.labelId;
+        if (reuse && collision) labelId = collision.labelId;
+        if (editor.kind === "copy")
+          await command({
+            kind: "catalog",
+            command: {
+              operation: "copy",
+              taskId: editor.taskId,
+              sourceOwnerId: editor.label.ownerId,
+              sourceLabelId: editor.label.labelId,
+              choice: reuse
+                ? { kind: "reuse", labelId }
+                : { kind: "create", labelId, name: name.trim() },
+            },
+          });
+        else
+          await command({
+            kind: "catalog",
+            command: {
+              operation: editor.kind === "edit" ? "update" : "create",
+              labelId,
+              name: name.trim(),
+              color,
+            },
+          });
+        if (props.applyTaskId !== null && editor.kind === "create")
+          await command({
+            kind: "labels",
+            taskId: props.applyTaskId,
+            operations: [{ operation: "attach", labelId }],
+          });
+        props.onClose();
+      },
     },
-  });
+  );
   const pending = saveLabel.isPending;
   function save(reuse: boolean) {
     if (
@@ -412,6 +447,26 @@ function LabelEditor(props: {
         </SaveButton>
       </DialogFooter>
     </form>
+  );
+}
+
+function TabLabelsEditor(props: {
+  readonly taskId: string;
+  readonly canEdit: boolean;
+}) {
+  const poolWithoutComputer = usePoolWithoutComputer();
+  const hasLabels = useOrganizationView(
+    (view) => view?.taskLabels[props.taskId] !== undefined,
+    Object.is,
+  );
+  // The pool checks this task's grant before returning label state; the server
+  // uses the same permission to read and change its organization.
+  const poolCanEdit = poolWithoutComputer && hasLabels;
+  return (
+    <TaskLabelsEditor
+      taskId={props.taskId}
+      canEdit={props.canEdit || poolCanEdit}
+    />
   );
 }
 

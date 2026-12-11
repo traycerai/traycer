@@ -10,13 +10,12 @@ import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   applyLandingHostDocument,
-  rememberLandingBlobsOnHost,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
 import { startImageRestore } from "@/lib/composer/landing-image-store";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ClosedHeaderTab } from "./history";
 
@@ -66,18 +65,15 @@ export async function prepareSavedDraft(
   if (item.hostId === null) return false;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), item.hostId);
   if (client === null) throw new Error("The draft's host is unavailable.");
+  const params = { draftIds: [item.draftId] };
   const listed = await queryClient.fetchQuery({
     queryKey: hostQueryKeys.method<HostRpcRegistry, "drafts.list">(
       item.hostId,
       "drafts.list",
-      {},
+      params,
     ),
     queryFn: () =>
-      client.requestAsVersion(
-        "drafts.list",
-        {},
-        RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-      ),
+      client.requestAsVersion("drafts.list", params, DRAFT_LIST_OPTIONS),
     staleTime: 0,
     retry: false,
   });
@@ -162,11 +158,12 @@ async function prepareHostDraft(
         )
       )
         return false;
-      rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
     }
     return true;
   } finally {
     reservation.release();
+    // The installed draft names what was restored, or nothing will.
+    restore.end();
     scheduleLandingImageReconcile();
   }
 }

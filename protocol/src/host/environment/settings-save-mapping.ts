@@ -17,8 +17,6 @@ import type {
 import {
   environmentItemKindSchema,
   environmentOsSchema,
-  type EnvironmentAgentDefinitionsDeleteRequest,
-  type EnvironmentAgentDefinitionsPutRequest,
   type EnvironmentOs,
   type EnvironmentSetupPutRequest,
 } from "@traycer/protocol/host/environment-schemas";
@@ -102,14 +100,6 @@ export type SettingsSave =
   | {
       readonly method: "environment.setup.put";
       readonly request: EnvironmentSetupPutRequest;
-    }
-  | {
-      readonly method: "environment.agentDefinitions.put";
-      readonly request: EnvironmentAgentDefinitionsPutRequest;
-    }
-  | {
-      readonly method: "environment.agentDefinitions.delete";
-      readonly request: EnvironmentAgentDefinitionsDeleteRequest;
     };
 
 export type SettingsSaveMethod = SettingsSave["method"];
@@ -363,6 +353,7 @@ export function settingsSaveBaseAddress(
       };
     case "providers.nativeMutate": {
       const mutation = save.request.mutation;
+      if (save.request.providerId === "antigravity") return null;
       if (mutation.kind !== "mcp" || mutation.scope !== "global") return null;
       const action = mutation.mutation;
       if (action.action === "toggleTool")
@@ -381,8 +372,6 @@ export function settingsSaveBaseAddress(
     case "config.browser.set":
     case "providers.fallbackPolicy.set":
     case "environment.setup.put":
-    case "environment.agentDefinitions.put":
-    case "environment.agentDefinitions.delete":
       return null;
   }
 }
@@ -404,6 +393,7 @@ function nativeMutateEdit(
       : LOCAL_ONLY;
   }
   if (mutation.kind !== "mcp") return LOCAL_ONLY;
+  if (request.providerId === "antigravity") return LOCAL_ONLY;
   const action = mutation.mutation;
   if (action.action === "remove") {
     return mcpEdit(request.providerId, action, action.name, base);
@@ -642,11 +632,5 @@ function itemEditOf(
       return put({ kind: "setup_script", key: "setup" }, save.request.os, {
         text: save.request.text,
       });
-    case "environment.agentDefinitions.put":
-      return put({ kind: "agent_definition", key: save.request.name }, null, {
-        text: save.request.text,
-      });
-    case "environment.agentDefinitions.delete":
-      return remove({ kind: "agent_definition", key: save.request.name }, null);
   }
 }

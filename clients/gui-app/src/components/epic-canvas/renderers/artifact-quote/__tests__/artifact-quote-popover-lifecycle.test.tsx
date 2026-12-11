@@ -66,7 +66,7 @@ const onDone = vi.fn();
 const onSendToChat = vi.fn();
 const onSendToNewChat = vi.fn();
 
-function QuotePickerHost() {
+function QuotePickerHost(props: { readonly blocked?: boolean }) {
   const [editorViewMounted, setEditorViewMounted] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(true);
   return (
@@ -84,6 +84,8 @@ function QuotePickerHost() {
           viewTabId={VIEW_TAB_ID}
           editor={editor}
           snapshot={quoteSnapshot}
+          inert={props.blocked}
+          canAct={() => props.blocked !== true}
           onSendToChat={onSendToChat}
           onSendToNewChat={onSendToNewChat}
           onDone={() => {
@@ -145,6 +147,48 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
     epicHandle.dispose();
   });
 
+  it("keeps its quote anchor on the same text after a handoff", async () => {
+    render(
+      <EpicSessionContext.Provider value={epicHandle}>
+        <QuotePickerHost />
+      </EpicSessionContext.Provider>,
+    );
+    await screen.findByRole("menu");
+    const coords = vi
+      .spyOn(editor.view, "coordsAtPos")
+      .mockReturnValue({ left: 0, right: 0, top: 0, bottom: 0 });
+    const paragraph = editor.schema.nodes.paragraph.create(
+      null,
+      editor.schema.text("Peer block"),
+    );
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insert(0, paragraph));
+    });
+    expect(onDone).not.toHaveBeenCalled();
+    const reference = floatingHarness.autoUpdate.mock.calls.at(-1)?.[0];
+    expect(reference).toBeDefined();
+    if (reference !== undefined && "getBoundingClientRect" in reference)
+      reference.getBoundingClientRect();
+    expect(coords).toHaveBeenCalledWith(13);
+    expect(editor.state.doc.textBetween(13, 15)).toBe("qu");
+  });
+
+  it("keeps a blocked picker open without sending to chat", async () => {
+    render(
+      <EpicSessionContext.Provider value={epicHandle}>
+        <QuotePickerHost blocked />
+      </EpicSessionContext.Provider>,
+    );
+    const menu = await screen.findByRole("menu", { hidden: true });
+    expect(menu.closest("[inert]")).not.toBeNull();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "New agent", hidden: true }),
+    );
+    expect(onSendToNewChat).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(document.body.contains(menu)).toBe(true);
+  });
+
   it("removes the actual Radix portal when the view unmounts and stays closed on remount", async () => {
     render(
       <EpicSessionContext.Provider value={epicHandle}>
@@ -159,7 +203,7 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
     expect(window.getComputedStyle(menu).visibility).toBe("visible");
     expect(window.getComputedStyle(menu).display).not.toBe("none");
     expect(document.body.querySelector('[role="menu"]')).toBe(menu);
-    const newChat = screen.getByRole("menuitem", { name: "New chat" });
+    const newChat = screen.getByRole("menuitem", { name: "New agent" });
     expect(window.getComputedStyle(newChat).visibility).toBe("visible");
 
     fireEvent.click(

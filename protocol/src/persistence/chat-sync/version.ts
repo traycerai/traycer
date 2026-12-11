@@ -215,10 +215,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // 1.16 carries the optional sandbox setup proposal stamp in a tool block.
 // Older readers preserve it in the message's raw envelope; no reader floor changes.
 // 1.17 carries the sandbox creation stamp; the reader floor is unchanged.
-// 1.18 carries an optional `quotedPersonMessage` on a tool call block: the
+// 1.18 carries a shell card's host, last status and deleted mark; the reader
+// floor is unchanged.
+// 1.19 carries an optional `quotedPersonMessage` on a tool call block: the
 // person's message a send to them answers. No reader floor: an older reader
 // keeps the raw block and its preserved variant re-emits it verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 18 } as const;
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 19 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

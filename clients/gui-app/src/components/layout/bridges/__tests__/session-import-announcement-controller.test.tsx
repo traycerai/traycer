@@ -110,6 +110,7 @@ function readinessController(
     // narrator-owned kind (loading-host) suppresses the toast behind its
     // dead-pointer-events overlay rather than blocking the app from mounting.
     hasBeenDefaultHostReady: true,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -305,7 +306,7 @@ describe("<SessionImportAnnouncementController />", () => {
     render(<>{await lastToastContent()}</>);
 
     expect(
-      screen.getByText("Import chats from other coding agents"),
+      screen.getByText("Import sessions from other coding agents"),
     ).toBeTruthy();
     expect(screen.queryByText("Bring your work with you")).toBeNull();
   });

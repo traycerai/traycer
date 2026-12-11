@@ -1,10 +1,20 @@
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import {
   newChatDraftTakeSource,
   recordNewChatAuthoredEdit,
+  readNewConversationAnnotations,
+  setNewConversationAnnotations,
+  useNewConversationAnnotations,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
+  accountWriteLifetimeCurrent,
   applyAccountWrite,
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
@@ -35,7 +45,12 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  type Mutation,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   mintNewEpicTerminalTile,
   type TerminalLaunchTarget,
@@ -66,6 +81,7 @@ import {
 import {
   hashOnlyImageHashes,
   inlineHashOnlyImageBytes,
+  stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import {
   captureComposerSubmitGeneration,
@@ -140,6 +156,12 @@ import {
   type LatestConversationWorkspaceSeed,
 } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import { useOwnerWorkspaceInheritanceSeed } from "@/hooks/worktree/use-owner-workspace-inheritance-seed";
+import { takeNewChatLaunchIds } from "@/lib/epics/new-chat-prestart";
+import {
+  newConversationLaunch,
+  newConversationPrestartKey,
+  useNewConversationPrestart,
+} from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -155,6 +177,7 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { isProjectingDraftRecord } from "@/lib/persist/preference-storage";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
@@ -191,16 +214,12 @@ import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import {
   sessionAnnotationImageAtoms,
-  type AnnotationImageAtom,
+  resolveAnnotationImageAtoms,
 } from "@/lib/composer/annotation-image-atoms";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { hostCreatesChatWithAnnotations } from "@/lib/host/read-negotiated-method-version";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
-import {
-  readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
-} from "@/stores/epics/new-conversation-annotation-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
   confirmAttachmentsByHash,
@@ -215,7 +234,7 @@ import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/wor
 import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
 import { shouldDeferWorktreeProvisioning } from "@/lib/worktree/defer-worktree-provisioning";
 import { markEpicCreateSeedPending } from "@/lib/worktree/pending-epic-create-seeds";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { epicMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { cn } from "@/lib/utils";
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -275,7 +294,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  registerFirstMessageHandoff,
+  registerInitialChatHandoff,
   type RegisterInitialChatHandoffInput,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -283,6 +302,7 @@ import {
   createEmptyNewConversationContent,
   NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
+  type NewConversationModalDraftPatch,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -316,14 +336,12 @@ import {
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import {
   restingTargetFor,
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
-import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 
 /** Nothing confirmed: below `epic.createChat@1.2`, or an upload that failed. */
 const NO_CONFIRMED_HASHES: ReadonlySet<string> = new Set<string>();
@@ -368,22 +386,152 @@ async function confirmCreateAttachmentHashes(input: {
    * an empty set and the whole surface falls back to inlining.
    */
   readonly ownerUserId: string | null;
+  readonly press: WritePress;
 }): Promise<ReadonlySet<string>> {
   // No progress surface here: the modal disables its own Send and shows the
   // attachment strip, and a create from it carries far fewer images than a
   // landing submit does.
   const confirmed = await confirmAttachmentsByHash({
     ...input,
+    client: blobClientOnPress(input.press, input.client),
     onProgress: null,
   });
   return confirmed.byHash;
 }
 
-const NO_ANNOTATIONS: readonly never[] = [];
+type PendingHostDraftProjection = {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly bodyChanged: boolean;
+  readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
+  readonly resetHistory: boolean;
+};
 
-/** A staged sandbox's create carries no sidecar, so a capture cannot ride it. */
-const STAGED_SANDBOX_CAPTURE_UNAVAILABLE =
-  "A chat waiting for a sandbox can't start with a capture. Remove the capture to send.";
+function sameDraftSelection(
+  left: NewConversationModalDraftPatch["selection"] | undefined,
+  right: NewConversationModalDraftPatch["selection"],
+): boolean {
+  return left?.from === right?.from && left?.to === right?.to;
+}
+
+type HostSelectionIntent = {
+  readonly selectionNeedsProjection: boolean;
+  readonly independentSelectionNeedsProjection: boolean;
+};
+
+/** Carry selection work across a draft identity change. */
+function carriedHostSelection(
+  before: NewConversationModalDraftPatch | undefined,
+  pending: PendingHostDraftProjection | null,
+  identityChanged: boolean,
+): HostSelectionIntent {
+  const firstIdentity = before === undefined || before.draftId === null;
+  return {
+    selectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity ||
+        pending?.bodyChanged === true ||
+        pending?.selectionChanged === true),
+    independentSelectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity || pending?.independentSelectionChanged === true),
+  };
+}
+
+/** Merge a host selection change with work that has not reached the editor. */
+function mergedHostSelection(
+  before: NewConversationModalDraftPatch["selection"] | undefined,
+  after: NewConversationModalDraftPatch["selection"],
+  options: HostSelectionIntent & {
+    readonly pending: PendingHostDraftProjection | null;
+  },
+): {
+  readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
+} {
+  const selectionDiffers = !sameDraftSelection(before, after);
+  return {
+    selectionChanged:
+      options.selectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.selectionChanged === true,
+    independentSelectionChanged:
+      options.independentSelectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.independentSelectionChanged === true,
+  };
+}
+
+/** Keep a pending host body through metadata edits, but not a local body edit. */
+function pendingAfterLocalDraftChange(
+  pending: PendingHostDraftProjection | null,
+  before: NewConversationModalDraftPatch,
+  after: NewConversationModalDraftPatch,
+): PendingHostDraftProjection | null {
+  if (pending === null || before.generation === after.generation)
+    return pending;
+  if (before.content !== after.content) return null;
+  return { ...pending, revision: after.revision };
+}
+
+function isAcceptedHostDraftTransition(
+  before: NewConversationModalDraftPatch | undefined,
+  after: NewConversationModalDraftPatch,
+): after is NewConversationModalDraftPatch & {
+  readonly draftId: string;
+  readonly content: JsonContent;
+} {
+  return (
+    after.draftId !== null &&
+    after.content !== null &&
+    after.generation === (before?.generation ?? 0) &&
+    after.generation <= after.syncedGeneration &&
+    (after.draftId !== before?.draftId || after.revision !== before.revision)
+  );
+}
+
+function acceptedHostDraftProjection(
+  before: NewConversationModalDraftPatch | undefined,
+  after: NewConversationModalDraftPatch,
+  fallbackContent: () => JsonContent,
+  options: HostSelectionIntent & {
+    readonly pending: PendingHostDraftProjection | null;
+    readonly identityChanged: boolean;
+  },
+): PendingHostDraftProjection | null {
+  if (!isAcceptedHostDraftTransition(before, after)) return null;
+  const { pending, identityChanged } = options;
+  const previousContent =
+    before?.draftId !== after.draftId
+      ? fallbackContent()
+      : (before.content ?? fallbackContent());
+  const bodyChanged =
+    !sameDraftHostContent(previousContent, after.content) ||
+    pending?.bodyChanged === true;
+  const { selectionChanged, independentSelectionChanged } = mergedHostSelection(
+    before?.selection,
+    after.selection,
+    options,
+  );
+  const resetHistory = identityChanged || pending?.resetHistory === true;
+  if (!bodyChanged && !selectionChanged && !resetHistory) return null;
+  return {
+    draftId: after.draftId,
+    revision: after.revision,
+    bodyChanged,
+    selectionChanged,
+    independentSelectionChanged,
+    resetHistory,
+  };
+}
+
+function captureReadyForPress<T>(
+  capture: T | null,
+  press: WritePress,
+): capture is T {
+  return capture !== null && !writePressEnded(press);
+}
 
 /**
  * The Epic remembers the workspace its new agent was created in, so the next
@@ -424,7 +572,7 @@ function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
     hostId === null || userId === null || draftDeliveries === undefined
       ? null
       : { hostId, accountId: userId, epicId, chatId };
-  const saved = registerFirstMessageHandoff(handoff);
+  const saved = registerInitialChatHandoff(handoff);
   const registered =
     saved &&
     trackDesktopChatDraftSend(scope, messageId, draftDeliveries, handoff);
@@ -443,7 +591,9 @@ function modalInitialMessage(
   return {
     messageId: handoff.messageId,
     clientActionId: handoff.clientActionId,
-    content: handoff.content,
+    content: attachmentsByHash
+      ? stripInlineImageHashes(handoff.content)
+      : handoff.content,
     sender: { type: "user", userId: handoff.userId },
     settings: handoff.settings,
     accountContext: handoff.accountContext,
@@ -455,47 +605,64 @@ function modalInitialMessage(
   };
 }
 
-function hostCreatesChatWithAnnotations(hostId: string): boolean {
-  const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
-  return (
-    version !== null &&
-    version !== false &&
-    version.major === 1 &&
-    version.minor >= 5
+/** Whether a create in this epic carries one of the draft's capture cards. */
+function createCarriesCapture(
+  mutation: Mutation,
+  epicId: string,
+  capture: readonly BrowserAnnotationRecord[],
+): boolean {
+  const variables = mutation.state.variables;
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("epicId" in variables) ||
+    variables.epicId !== epicId ||
+    !("initialMessage" in variables)
+  )
+    return false;
+  const message = variables.initialMessage;
+  if (
+    typeof message !== "object" ||
+    message === null ||
+    !("browserAnnotations" in message) ||
+    !Array.isArray(message.browserAnnotations)
+  )
+    return false;
+  const sent: readonly unknown[] = message.browserAnnotations;
+  return sent.some(
+    (record) =>
+      typeof record === "object" &&
+      record !== null &&
+      "annotationId" in record &&
+      capture.some(({ annotationId }) => annotationId === record.annotationId),
   );
 }
 
-/**
- * The browser-annotation sidecar a create carries, or why it cannot. The
- * records need `epic.createChat@1.5` on the host the chat is created on -
- * below it they would be stripped on the wire and the message would arrive
- * without its cards - and each crop must still be in this window's image
- * store, since it rides as an inline image atom the record's hash names.
- */
-function annotationSidecarForCreate(
-  epicId: string,
-  hostId: string,
-):
-  | {
-      readonly kind: "ready";
-      readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
-      readonly atoms: ReadonlyArray<AnnotationImageAtom>;
-    }
-  | { readonly kind: "refused"; readonly message: string } {
-  const browserAnnotations = readNewConversationAnnotations(epicId);
-  if (browserAnnotations.length > 0 && !hostCreatesChatWithAnnotations(hostId))
-    return {
-      kind: "refused",
-      message: "Update the host to start a chat with this capture.",
-    };
-  const atoms = sessionAnnotationImageAtoms(browserAnnotations);
-  if (atoms === null)
-    return {
-      kind: "refused",
-      message:
-        "The capture's image is missing. Send it from the artifact again.",
-    };
-  return { kind: "ready", browserAnnotations, atoms };
+function registerDeferredChatWorkspace(input: {
+  readonly deferred: boolean;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly messageId: string;
+  readonly queryClient: QueryClient;
+}): void {
+  const { deferred, epicId, chatId, hostId, messageId, queryClient } = input;
+  if (!deferred) return;
+  // The tile may open before the deferred create publishes its workspace.
+  markEpicCreateSeedPending(epicId, chatId, {
+    hostId,
+    seededMessageId: messageId,
+    seedRows: false,
+    heldForDeferredCreate: false,
+    release: () => {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.method<
+          HostRpcRegistry,
+          "worktree.listBindingsForEpic"
+        >(hostId, "worktree.listBindingsForEpic", { epicId }),
+      });
+    },
+  });
 }
 
 /** A card alone is a message, as it is in a chat composer. */
@@ -508,9 +675,7 @@ function useHasSubmittableContent(
       state.draftPatchesByEpicId[epicId]?.content ?? seed.content,
     ),
   );
-  const hasCards = useNewConversationAnnotationStore(
-    (state) => (state.byEpicId[epicId]?.length ?? 0) > 0,
-  );
+  const hasCards = useNewConversationAnnotations(epicId).length > 0;
   return hasText || hasCards;
 }
 
@@ -552,9 +717,7 @@ function NewConversationModalAttachmentStrip(props: {
     props.hostId,
   );
   // The cards a selection sent to "New chat" brought along, beside the images.
-  const annotations = useNewConversationAnnotationStore(
-    (state) => state.byEpicId[props.epicId] ?? NO_ANNOTATIONS,
-  );
+  const annotations = useNewConversationAnnotations(props.epicId);
   const annotationImageFetcher = useLandingImageFetcher();
   return (
     <>
@@ -570,11 +733,17 @@ function NewConversationModalAttachmentStrip(props: {
                 <BrowserAnnotationCard
                   key={record.annotationId}
                   record={record}
-                  onRemove={(annotationId) =>
-                    useNewConversationAnnotationStore
-                      .getState()
-                      .remove(props.epicId, annotationId)
-                  }
+                  onRemove={(annotationId) => {
+                    const viewer = signedInUserId();
+                    if (viewer === null) return;
+                    setNewConversationAnnotations(
+                      props.epicId,
+                      viewer,
+                      readNewConversationAnnotations(props.epicId).filter(
+                        (capture) => capture.annotationId !== annotationId,
+                      ),
+                    );
+                  }}
                   imageFetcher={annotationImageFetcher}
                   sessionObjectUrl={sessionObjectUrl}
                 />
@@ -797,11 +966,12 @@ export function NewConversationModalHost(props: {
   // sees the body's events. React still routes events from the body's DOM
   // (nested inside the dialog's node) through the dialog's React capture, so
   // plain clicks in the body are fine - but an overlay the body opens that
-  // portals to `document.body`, such as the model picker, is neither in the
-  // dialog's DOM nor in its React tree, and the dialog dismissed itself on
-  // every click in it. The body's React capture sees those (React capture
-  // follows portals), so it records the pointer-down here and the dialog
-  // declines to treat that same event as an outside interaction.
+  // portals to `document.body`, such as the @/slash menu and the GitHub filter
+  // it opens, is neither in the dialog's DOM nor in its React tree, and the
+  // dialog dismissed itself on every click in it. The body's React capture
+  // sees those (React capture follows portals), so it records the pointer-down
+  // here and the dialog declines to treat that same event as an outside
+  // interaction.
   const bodyPointerDownRef = useRef<Event | null>(null);
   const [overlayBoundaryEl, setOverlayBoundaryEl] =
     useState<HTMLElement | null>(null);
@@ -921,12 +1091,11 @@ function NewConversationModalDialog(props: {
   // (first Escape closes only the picker); once it's closed the call returns
   // false and Escape falls through to dismiss the dialog (second Escape).
   //
-  // The workspace controls' nested Branch/Location popovers portal to
-  // `document.body` by default, landing as a DOM sibling of this dialog - the
-  // dialog's scroll-lock then swallows wheel input over their scrollable
-  // lists even though the lists themselves scroll fine (see
-  // `DialogOverlayBoundaryContext`). Publishing this dialog's own content node
-  // lets those nested overlays portal inside it instead, so the lock
+  // The body's popovers (the model picker, the workspace controls) run no
+  // scroll-lock of their own. Portalled to `document.body` they land as a DOM
+  // sibling of this dialog, and the dialog's scroll-lock swallows wheel input
+  // over their lists (see `DialogOverlayBoundaryContext`). Publishing this
+  // dialog's own content node lets them portal inside it instead, so the lock
   // recognizes their content as its own.
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -938,18 +1107,18 @@ function NewConversationModalDialog(props: {
         // grew with the draft and, being `-translate-y-1/2`, spilled off BOTH
         // edges of the screen with nothing to scroll: on a phone the first
         // typed lines simply left the box. The scroll lives on the body
-        // wrapper below rather than here, because the workspace controls'
-        // popovers portal into THIS node (see `DialogOverlayBoundaryContext`)
+        // wrapper below rather than here, because the body's popovers portal
+        // into THIS node (see `DialogOverlayBoundaryContext`)
         // and an overflow container that is also their containing block - this
         // one is, it carries a transform - would clip them.
         className="flex max-h-[calc(var(--spacing-safe-dvh)-2rem)] w-[min(92vw,48rem)] max-w-[min(92vw,48rem,var(--safe-area-width))] flex-col overflow-visible sm:max-w-[min(92vw,48rem)]"
         data-testid="epic-sidebar-new-conversation-modal"
         data-leader-scope={LEADER_SCOPE_NEW_CONVERSATION_MODAL}
         // A pointer-down the body's React tree already saw is the body's own
-        // (the model picker's rows and effort slider portal to `document.body`
-        // and would otherwise read as outside; see `bodyPointerDownRef`). The
-        // host switcher's list mounts outside the body's tree as well as this
-        // dialog, so it keeps its own check. Dismissing on either would throw
+        // (the body's menus portal to `document.body` and would otherwise read
+        // as outside; see `bodyPointerDownRef`). The host switcher's list
+        // carries its own marker, so it reads as inside wherever it portalled
+        // (see `host-switcher-portal.ts`). Dismissing on either would throw
         // away the form someone is in the middle of filling, for the crime of
         // choosing a model or a host in it.
         onInteractOutside={(event) => {
@@ -1106,6 +1275,7 @@ function ComputerNewConversationModalBody(
     readonly sessionHostId: string | null;
   },
 ) {
+  const takeWritePress = useWritePress();
   const {
     epicId,
     tabId,
@@ -1125,7 +1295,6 @@ function ComputerNewConversationModalBody(
         opened = openActiveModelPickerForHarness(
           harnessId,
           newConversationSurfaceKey(epicId),
-          null,
         );
     };
     open();
@@ -1152,6 +1321,7 @@ function ComputerNewConversationModalBody(
   // for a wait that no document produces today, and the guard only has to stop
   // a second Enter from starting a second create for the same draft.
   const draftImagePrepFlight = useRef(false);
+  const captureImagePrepFlight = useRef(false);
   /**
    * The re-entry half of the submit generation guard.
    *
@@ -1189,7 +1359,10 @@ function ComputerNewConversationModalBody(
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  const submitReentryAccount = useRef<ComposerSubmitAccount | null>(null);
+  const submitReentryAccount = useRef<{
+    account: ComposerSubmitAccount;
+    press: WritePress;
+  } | null>(null);
   const startingReentry = useRef<ComposerSubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
@@ -1237,12 +1410,13 @@ function ComputerNewConversationModalBody(
   }, [epicId, sessionHostId]);
   const resolvedHostId = composerPlacement.target.resolvedHostId;
   const hostClient = composerPlacement.target.client;
-  // A harness a team sandbox does not offer is refused at Send.
-  const teamSandboxHarnessBlocked = useTeamSandboxHarnessGate({
-    hostId: resolvedHostId,
-    client: hostClient,
-  });
   const submitTarget = composerPlacement.submitTarget;
+  // Preparation can resume between a destination change and its passive
+  // effects. Publish the latest host in the layout phase.
+  const submitTargetRef = useRef(submitTarget);
+  useLayoutEffect(() => {
+    submitTargetRef.current = submitTarget;
+  }, [submitTarget]);
   const composerFollowsEffective = composerPlacement.followsEffective;
   const hostLabelFor = composerPlacement.hostLabelFor;
   // "Last created chat's host": every create in this modal writes the Epic's
@@ -1268,12 +1442,13 @@ function ComputerNewConversationModalBody(
       ),
     [olderHostIds],
   );
-  const latestWorkspaceSeed = useModalWorkspaceSeed({
-    epicId,
-    parentId,
-    resolvedHostId,
-    hostClient,
-  });
+  const { seed: latestWorkspaceSeed, settled: workspaceSeedSettled } =
+    useModalWorkspaceSeed({
+      epicId,
+      parentId,
+      resolvedHostId,
+      hostClient,
+    });
   const seed = useNewConversationModalSeed(
     epicId,
     resolvedHostId,
@@ -1455,6 +1630,8 @@ function ComputerNewConversationModalBody(
     profileId,
     mentionRoots,
     currentEpicId: epicId,
+    // The conversation is not created yet: it has no bot to leave out.
+    currentChatId: null,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -1463,6 +1640,19 @@ function ComputerNewConversationModalBody(
   // Creates bind to the SUBMIT client: host-frozen for the resolved host, so a
   // derivation move between two awaits cannot re-point later RPCs. Reads above stay on the mutable read client on purpose.
   const createChat = useEpicCreateChatForHostClient(submitTarget.client);
+  // Send closes the modal and keeps a captured draft until its create answers;
+  // a reopened modal waits on that create instead of sending the capture again.
+  const draftCapture = useNewConversationAnnotations(epicId);
+  const carriesDraftCapture = useCallback(
+    (mutation: Mutation) =>
+      createCarriesCapture(mutation, epicId, draftCapture),
+    [epicId, draftCapture],
+  );
+  const captureCreatePending =
+    useIsMutatingOf({
+      mutationKey: epicMutationKeys.createChat(),
+      predicate: carriesDraftCapture,
+    }) > 0;
   // Only for the deferred create's seed-hold release closure - this surface has
   // no query of its own. Captured here rather than inside the submit so the
   // closure the marker holds outlives this modal, which closes synchronously on
@@ -1474,7 +1664,7 @@ function ComputerNewConversationModalBody(
     placementHostId: resolvedHostId,
     sessionClient: sessionHostClient,
     placementClient: submitTarget.client,
-    otherCreatePending: createChat.isPending,
+    otherCreatePending: createChat.isPending || captureCreatePending,
   });
   const resolvedWorkspace = useResolvedWorkspaceFolders(
     draftWorkspace,
@@ -1525,6 +1715,17 @@ function ComputerNewConversationModalBody(
     openTerminalInstead,
   );
   useNewConversationReturnedSandbox(epicId, hostId);
+  const prestart = useNewConversationPrestart({
+    epicId,
+    hostId: submitTarget.resolvedHostId,
+    hasSubmittableContent,
+    stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
+    toolbarStore,
+    workspace: draftWorkspace,
+    workspaceSeed: latestWorkspaceSeed,
+    stagedIntent,
+    workspaceSeedSettled,
+  });
   const workspaceGate = useStagedWorkspaceGate(
     stagingSurfaceKey(sandboxStaging),
     workspaceAvailability,
@@ -1580,11 +1781,13 @@ function ComputerNewConversationModalBody(
     };
   });
   const projectedDraftChanged = useRef(false);
+  const hostDraftChanged = useRef<PendingHostDraftProjection | null>(null);
   const syncProjectedDraft = useCallback(() => {
     const editor = editorRef.current;
     if (!projectedDraftChanged.current || editor === null || !editor.isReady())
       return;
     projectedDraftChanged.current = false;
+    hostDraftChanged.current = null;
     const patch =
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
     editor.resetContent(
@@ -1592,29 +1795,94 @@ function ComputerNewConversationModalBody(
       patch?.selection ?? null,
     );
   }, [epicId, seed.content]);
+  const syncHostDraft = useCallback(() => {
+    const editor = editorRef.current;
+    const pending = hostDraftChanged.current;
+    if (pending === null || editor === null || !editor.isReady()) return;
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (
+      patch?.draftId !== pending.draftId ||
+      patch.content === null ||
+      patch.revision !== pending.revision
+    ) {
+      hostDraftChanged.current = null;
+      return;
+    }
+    if (
+      editor.projectHostDraft(
+        patch.content,
+        patch.selection,
+        pending.bodyChanged,
+        {
+          resetHistory: pending.resetHistory,
+          applySelection: pending.selectionChanged,
+          applySelectionIfEquivalent: pending.independentSelectionChanged,
+        },
+      ) &&
+      hostDraftChanged.current === pending
+    )
+      hostDraftChanged.current = null;
+  }, [epicId]);
   const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
+  const syncAcceptedHostDraft = useEffectEvent(syncHostDraft);
   useLayoutEffect(
     () =>
       useNewConversationModalStore.subscribe((state, previous) => {
         const before = previous.draftPatchesByEpicId[epicId];
         const after = state.draftPatchesByEpicId[epicId];
-        if (
-          !isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY) ||
-          before === after
-        )
+        if (before === after) return;
+        if (isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY)) {
+          projectedDraftChanged.current = true;
+          syncRetiredDraft();
           return;
-        projectedDraftChanged.current = true;
-        syncRetiredDraft();
+        }
+        const identityChanged = before?.draftId !== after?.draftId;
+        const selectionIntent = carriedHostSelection(
+          before,
+          hostDraftChanged.current,
+          identityChanged,
+        );
+        if (identityChanged) hostDraftChanged.current = null;
+        if (after === undefined) return;
+        if (before !== undefined)
+          hostDraftChanged.current = pendingAfterLocalDraftChange(
+            hostDraftChanged.current,
+            before,
+            after,
+          );
+        const projection = acceptedHostDraftProjection(
+          before,
+          after,
+          () =>
+            before?.draftId !== after.draftId
+              ? (editorRef.current?.getJSON() ?? initialContent)
+              : initialContent,
+          {
+            pending: hostDraftChanged.current,
+            ...selectionIntent,
+            identityChanged,
+          },
+        );
+        if (projection === null) return;
+        hostDraftChanged.current = projection;
+        syncAcceptedHostDraft();
       }),
-    [epicId],
+    [epicId, initialContent],
   );
   // A clear applied while the editor was being created removed the draft it
   // was created from: it starts afresh before its pending images are read.
   const handleEditorReady = useCallback(() => {
     catchUpOnClear();
     syncProjectedDraft();
+    syncHostDraft();
     reingestPendingImages();
-  }, [catchUpOnClear, reingestPendingImages, syncProjectedDraft]);
+  }, [
+    catchUpOnClear,
+    reingestPendingImages,
+    syncHostDraft,
+    syncProjectedDraft,
+  ]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,
@@ -1819,16 +2087,15 @@ function ComputerNewConversationModalBody(
   const clearSubmittedState = useCallback(
     (lifetime: AccountWriteLifetime): void => {
       if (mirrorLineShown) markMirrorLineSeen();
-      useNewConversationAnnotationStore.getState().clear(epicId);
       applyWorktreeStagingWrite(lifetime, (staging) => {
         staging.clearForAllHosts(stagingKey);
       });
     },
-    [epicId, markMirrorLineSeen, mirrorLineShown, stagingKey],
+    [markMirrorLineSeen, mirrorLineShown, stagingKey],
   );
   const cleanupAfterSubmit = useCallback(
-    (lifetime: AccountWriteLifetime): void => {
-      clearDraft(epicId);
+    (lifetime: AccountWriteLifetime, press: WritePress): void => {
+      clearDraft(epicId, press);
       clearSubmittedState(lifetime);
       editorRef.current?.clear();
       onSubmitted();
@@ -1844,6 +2111,73 @@ function ComputerNewConversationModalBody(
       }),
     [draftWorkspace, latestWorkspaceSeed, stagingKey],
   );
+  const preparePlacedCapture = useCallback(
+    (
+      editor: ComposerPromptEditorHandle,
+      lifetime: AccountWriteLifetime,
+      press: WritePress,
+    ) => {
+      if (writePressEnded(press)) return null;
+      const validatePlacement = () => {
+        const verdict = resolveLandingPlacement(submitTargetRef.current);
+        if (verdict.kind === "ready") return verdict.hostId;
+        raiseHostNotice({
+          kind: "refused",
+          message: verdict.message,
+          action: null,
+        });
+        return null;
+      };
+      const hostId = validatePlacement();
+      if (hostId === null) return null;
+      const records = readNewConversationAnnotations(epicId);
+      if (records.length > 0 && !hostCreatesChatWithAnnotations(hostId)) {
+        raiseHostNotice({
+          kind: "refused",
+          message: "Update the host to start an agent with this capture.",
+          action: null,
+        });
+        return null;
+      }
+      const crops = sessionAnnotationImageAtoms(records);
+      if (crops !== null) return { hostId, records, crops };
+      if (captureImagePrepFlight.current) return null;
+      captureImagePrepFlight.current = true;
+      const draft =
+        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+      return resolveAnnotationImageAtoms(records)
+        .then((resolved) => {
+          if (
+            writePressEnded(press) ||
+            !accountWriteLifetimeCurrent(lifetime) ||
+            readNewConversationAnnotations(epicId) !== records ||
+            useNewConversationModalStore.getState().draftPatchesByEpicId[
+              epicId
+            ] !== draft ||
+            submitTargetRef.current.resolvedHostId !== hostId ||
+            editorRef.current !== editor
+          )
+            return null;
+          if (validatePlacement() === null) return null;
+          if (resolved !== null && resolved !== "timed-out")
+            return { hostId, records, crops: resolved };
+          raiseHostNotice({
+            kind: "refused",
+            message:
+              resolved === "timed-out"
+                ? "The capture's image didn't load in time. The capture is kept. Try sending again."
+                : "The capture's image is missing. Send it from the artifact again.",
+            action: null,
+          });
+          return null;
+        })
+        .finally(() => {
+          captureImagePrepFlight.current = false;
+        });
+    },
+    [epicId, raiseHostNotice],
+  );
+
   /**
    * The create itself, over the document that is actually going to be sent.
    *
@@ -1855,7 +2189,7 @@ function ComputerNewConversationModalBody(
    * instead of being cleared unsent.
    */
   const submitPreparedDraft = useCallback(
-    (
+    async (
       liveContent: JsonContent,
       /**
        * Whether `liveContent` still carries hash-only image nodes for the host
@@ -1869,56 +2203,32 @@ function ComputerNewConversationModalBody(
        */
       attachmentsByHash: boolean,
       lifetime: AccountWriteLifetime,
+      press: WritePress,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
       // still has nothing to create from - and `cleanupAfterSubmit` below
       // reaches for the handle to clear it.
-      if (editorRef.current === null) return;
+      const submittedEditor = editorRef.current;
+      if (submittedEditor === null) return;
       const toolbar = toolbarStore.getState();
-      if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings(toolbar);
       if (settings.model.length === 0) return;
-      // Selection model §54, and the ORDERING is the point: re-validate the
-      // placement BEFORE any persistent write, because `cleanupAfterSubmit`
-      // below clears the draft and closes the modal synchronously, well before
-      // the create can fail. An existence check (`getActiveHostId() !== null`)
-      // was not enough - it passes for a pinned host that has gone offline, and
-      // for a following client that has moved off the host the chip is
-      // rendering. A refusal here leaves the draft, its staged workspace and the
-      // modal exactly as the user left them, with the reason inline.
-      const placementVerdict = resolveLandingPlacement(submitTarget);
-      if (placementVerdict.kind === "refused") {
-        raiseHostNotice({
-          kind: "refused",
-          message: placementVerdict.message,
-          action: null,
-        });
-        return;
-      }
-      // No render-vs-live drift check needed here (main's #1231 added one for
-      // the reactive-active-host shape): the staged key and this create both
-      // derive from the SAME captured submitTarget, and the verdict REFUSES
-      // rather than migrates when its frozen client no longer addresses it.
-      const activeHostId = placementVerdict.hostId;
-      // Before any write, like the placement check above: a refusal leaves the
-      // draft and its cards exactly as the user left them.
-      const sidecar = annotationSidecarForCreate(epicId, activeHostId);
-      if (sidecar.kind === "refused") {
-        raiseHostNotice({
-          kind: "refused",
-          message: sidecar.message,
-          action: null,
-        });
-        return;
-      }
-      const { browserAnnotations } = sidecar;
+      // Recheck placement after a capture read, before recording it or
+      // taking custody of the draft.
+      const capture = preparePlacedCapture(submittedEditor, lifetime, press);
+      const prepared = capture instanceof Promise ? await capture : capture;
+      if (!captureReadyForPress(prepared, press)) return;
+      const {
+        hostId: activeHostId,
+        records: browserAnnotations,
+        crops,
+      } = prepared;
       applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
       const content = buildSubmittedChatJSONContent(
-        appendImageAttachmentAtoms(liveContent, sidecar.atoms),
+        appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
       );
-      const chatId = uuidv4();
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
@@ -1929,120 +2239,114 @@ function ComputerNewConversationModalBody(
         draftWorkspaceFolderCount,
         worktreeIntent,
       );
-      const { patch: submittedDraft, delivery } = captureNewConversationDraft(
-        epicId,
+      // The chat id of the agent this modal started while the message was
+      // written, when it was started for exactly this launch, else a fresh
+      // one. Taking it takes its stream, which is this Send's until the create
+      // below is dispatched and closes it once settled: every other way out, a
+      // return or a throw, closes it in the `finally`. Not the draft's: on the
+      // desktop the draft outlives this Send.
+      const launchIds = takeNewChatLaunchIds(
+        newConversationPrestartKey(epicId),
         activeHostId,
+        newConversationLaunch({
+          epicId,
+          settings,
+          workspace: draftWorkspace,
+          worktreeIntent,
+        }),
       );
-      const handoff: ModalFirstMessageHandoff = {
-        hostId: activeHostId,
-        userId,
-        epicId,
-        chatId,
-        content,
-        browserAnnotations,
-        accountContext: useAccountContextStore.getState().accountContext,
-        settings,
-        worktreeIntent,
-        placement,
-        opensNewTask: false,
-        messageId,
-        clientActionId,
-        createdAt: now,
-        ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
-      };
-      // A message this device did not save is not sent; the draft stays.
-      const { scope: draftScope, registered } =
-        registerModalFirstMessage(handoff);
-      if (!registered) {
-        raiseHostNotice({
-          kind: "refused",
-          message: "Your message couldn't be saved. Try again.",
-          action: null,
-        });
-        return;
-      }
-      // Remember these settings as the epic's (and global) last-run so the next
-      // new-chat carries them forward, mirroring the chat-tile composer's
-      // on-send write. Keyed by the host the chat is actually created on
-      // (`activeHostId`: the pinned host, else the active one resolved above).
-      // A default account is nobody's last choice, so it is not remembered.
-      const lastRunSettings = withoutDefaultAccount(settings, toolbar);
-      applyAccountWrite(lifetime, () => {
-        setGlobalRunSettings(activeHostId, lastRunSettings, now);
-        setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
-      });
-      rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
-        rememberEpicIntent(epicId, activeHostId, intent, now),
-      );
-      const initialMessage = modalInitialMessage(
-        handoff,
-        attachmentsByHash,
-        browserAnnotations,
-      );
-      if (initialMessage !== null) {
-        useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
-      }
-      // The opt-in, on the same four facts as the landing composer (shared
-      // predicate, so the two surfaces cannot drift).
-      const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
-        hostId: activeHostId,
-        method: "epic.createChat",
-        hasInitialMessage: initialMessage !== null,
-        workspaceMode,
-        worktreeIntent,
-      });
-      // THE MODAL SEEDS NOTHING AND HOLDS NOTHING - it registers a RELEASE entry.
-      //
-      // It cannot seed the one row this window lacks (the new chat's worktree
-      // row): the host mints both the possibly-suffixed branch and the path, a
-      // selector row carries no owner, and rows dedupe on (hostId, runningDir),
-      // so an appended row would only duplicate. What it can do is give the
-      // epic's binding listing something to refetch on, because no publisher
-      // fires on a managed create - `writeBinding` publishes nothing and the
-      // freshness watcher is best-effort - so without this entry the worktree row
-      // would appear only at the next unrelated invalidation.
-      //
-      // ONLY when it deferred: a synchronous create has its row on the host at
-      // the response and the ordinary `onSuccess` refetch already lands it.
-      // Registered here, after the four facts exist and before `mutateAsync` (and
-      // before the handoff's eager tab open), in this same synchronous block, so
-      // the entry always precedes the tile that drives it.
-      if (deferWorktreeProvisioning) {
-        markEpicCreateSeedPending(epicId, chatId, {
+      const { chatId } = launchIds;
+      let createDispatched = false;
+      try {
+        const { patch: submittedDraft, delivery } = captureNewConversationDraft(
+          epicId,
+          activeHostId,
+        );
+        const handoff: ModalFirstMessageHandoff = {
           hostId: activeHostId,
-          seededMessageId: messageId,
-          seedRows: false,
-          heldForDeferredCreate: false,
-          release: () => {
-            void queryClient.invalidateQueries({
-              queryKey: hostQueryKeys.method<
-                HostRpcRegistry,
-                "worktree.listBindingsForEpic"
-              >(activeHostId, "worktree.listBindingsForEpic", { epicId }),
-            });
-          },
+          userId,
+          epicId,
+          chatId,
+          content,
+          browserAnnotations,
+          accountContext: useAccountContextStore.getState().accountContext,
+          settings,
+          worktreeIntent,
+          placement,
+          opensNewTask: false,
+          messageId,
+          clientActionId,
+          createdAt: now,
+          ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
+        };
+        // A message this device did not save is not sent; the draft stays.
+        const { scope: draftScope, registered } =
+          registerModalFirstMessage(handoff);
+        if (!registered) {
+          raiseHostNotice({
+            kind: "refused",
+            message: "Your message couldn't be saved. Try again.",
+            action: null,
+          });
+          return;
+        }
+        // Remember these settings as the epic's (and global) last-run so the next
+        // new-chat carries them forward, mirroring the chat-tile composer's
+        // on-send write. Keyed by the host the chat is actually created on
+        // (`activeHostId`: the pinned host, else the active one resolved above).
+        // A default account is nobody's last choice, so it is not remembered.
+        const lastRunSettings = withoutDefaultAccount(settings, toolbar);
+        applyAccountWrite(lifetime, () => {
+          setGlobalRunSettings(activeHostId, lastRunSettings, now);
+          setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
         });
-      }
-      // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
-      // the reason `use-epic-route-synchronization.ts` records for the sidebar's
-      // delete: TanStack Query v5 gates `mutateOptions` on the observer still
-      // having listeners, and `cleanupAfterSubmit()` below closes this modal
-      // SYNCHRONOUSLY - the dialog renders its body behind `props.open`, so the
-      // component holding this mutation is gone before any answer arrives. Both
-      // callbacks were therefore dead code, and the failure one is what took the
-      // eager-opened tab back down: without `markFailed` the handoff stayed
-      // non-terminal, `pendingCreateArtifactIds` kept the tile exempt from the
-      // record sweep, and a create the host had DEFINITIVELY rejected left an
-      // "Untitled agent" tab that spun for 15s and then told the user "that host
-      // hasn't answered" - about a host that had answered, with a refusal. Only
-      // `useInitialChatHandoff`'s 60s orphan deadline eventually cleared it, a
-      // backstop written for a host that says NOTHING.
-      //
-      // The landing composer already submits this way (`use-landing-composer-
-      // actions.ts`), and for the same reason: a surface that closes itself on
-      // submit cannot own its own completion through the observer.
-      void createChat
-        .mutateAsync({
+        rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
+          rememberEpicIntent(epicId, activeHostId, intent, now),
+        );
+        const initialMessage = modalInitialMessage(
+          handoff,
+          attachmentsByHash,
+          browserAnnotations,
+        );
+        if (initialMessage !== null) {
+          useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
+        }
+        // The opt-in, on the same four facts as the landing composer (shared
+        // predicate, so the two surfaces cannot drift).
+        const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
+          hostId: activeHostId,
+          method: "epic.createChat",
+          hasInitialMessage: initialMessage !== null,
+          workspaceMode,
+          worktreeIntent,
+        });
+        registerDeferredChatWorkspace({
+          deferred: deferWorktreeProvisioning,
+          epicId,
+          chatId,
+          hostId: activeHostId,
+          messageId,
+          queryClient,
+        });
+        // `mutateAsync` + a promise chain, NOT `mutate`'s per-call callbacks, for
+        // the reason `use-epic-route-synchronization.ts` records for the sidebar's
+        // delete: TanStack Query v5 gates `mutateOptions` on the observer still
+        // having listeners, and `cleanupAfterSubmit()` below closes this modal
+        // SYNCHRONOUSLY - the dialog renders its body behind `props.open`, so the
+        // component holding this mutation is gone before any answer arrives. Both
+        // callbacks were therefore dead code, and the failure one is what took the
+        // eager-opened tab back down: without `markFailed` the handoff stayed
+        // non-terminal, `pendingCreateArtifactIds` kept the tile exempt from the
+        // record sweep, and a create the host had DEFINITIVELY rejected left an
+        // "Untitled agent" tab that spun for 15s and then told the user "that host
+        // hasn't answered" - about a host that had answered, with a refusal. Only
+        // `useInitialChatHandoff`'s 60s orphan deadline eventually cleared it, a
+        // backstop written for a host that says NOTHING.
+        //
+        // The landing composer already submits this way (`use-landing-composer-
+        // actions.ts`), and for the same reason: a surface that closes itself on
+        // submit cannot own its own completion through the observer.
+        const created = createChat.mutateAsync({
           epicId,
           // The host the modal resolved its own client for, checked non-null
           // just above - the machine the user picked, not the app-wide active
@@ -2062,20 +2366,83 @@ function ComputerNewConversationModalBody(
           ...(deferWorktreeProvisioning
             ? { deferWorktreeProvisioning: true }
             : {}),
-        })
-        .then((response) => {
-          // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
-          // key on the ordinary response, so this arm runs for a create that
-          // did not happen - and its `chatId` names a chat the host never made.
-          // The teardown is the rejection arm's, and for the same reason: this
-          // modal opened a tab eagerly off the handoff and closed itself
-          // synchronously, so without it the tile spins on a chat that will
-          // never project and only the handoff's 60s orphan deadline - written
-          // for a host that says NOTHING - would clear it. The toast is the
-          // mutation's, which reads the host's own two sentences.
-          if (response.refusal !== undefined) {
-            settleDesktopChatDraftSend(draftScope, messageId, false);
+        });
+        // Once the create has reached the host, closing the stream releases
+        // nothing the chat uses: the host claimed its early agent, or refuses
+        // its late open.
+        createDispatched = true;
+        void created.then(launchIds.close, launchIds.close);
+        void created
+          .then((response) => {
+            // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
+            // key on the ordinary response, so this arm runs for a create that
+            // did not happen - and its `chatId` names a chat the host never made.
+            // The teardown is the rejection arm's, and for the same reason: this
+            // modal opened a tab eagerly off the handoff and closed itself
+            // synchronously, so without it the tile spins on a chat that will
+            // never project and only the handoff's 60s orphan deadline - written
+            // for a host that says NOTHING - would clear it. The toast is the
+            // mutation's, which reads the host's own two sentences.
+            if (response.refusal !== undefined) {
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+              useEpicCanvasStore.getState().clearChatTitlePending(chatId);
+              useInitialChatHandoffStore
+                .getState()
+                .markFailedByAction(
+                  { hostId: activeHostId, userId, epicId },
+                  chatId,
+                  clientActionId,
+                  "Couldn't create the agent.",
+                );
+              return;
+            }
+            if (browserAnnotations.length > 0 && delivery === null) {
+              applyAccountWrite(lifetime, () => {
+                if (
+                  useNewConversationModalStore.getState().draftPatchesByEpicId[
+                    epicId
+                  ] === submittedDraft &&
+                  readNewConversationAnnotations(epicId) === browserAnnotations
+                ) {
+                  clearDraft(epicId, press);
+                  clearSubmittedState(lifetime);
+                }
+              });
+            }
+            if (delivery !== null && initialMessage !== null) {
+              const current =
+                useNewConversationModalStore.getState().draftPatchesByEpicId[
+                  epicId
+                ];
+              if (current === undefined || current === submittedDraft)
+                applyAccountWrite(lifetime, () =>
+                  clearSubmittedState(lifetime),
+                );
+            }
+            if (response.initialTurnStarted === true) {
+              settleDesktopChatDraftSend(draftScope, messageId, true);
+              useInitialChatHandoffStore
+                .getState()
+                .markInitialTurnStarted(
+                  { hostId: activeHostId, userId, epicId },
+                  chatId,
+                );
+            }
+          })
+          .catch((error: unknown) => {
+            if (
+              error instanceof HostRpcError &&
+              hostWriteFailureOutcome(error, activeHostId) !== "unknown"
+            ) {
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+            }
             useEpicCanvasStore.getState().clearChatTitlePending(chatId);
+            // `markFailedByAction`, not `markFailed`: the handoff key is
+            // {user, epic} only, so a SECOND create in this epic replaces the
+            // entry while the first is still in flight - and now that this arm
+            // actually runs, an unguarded `markFailed` would close the second
+            // agent's tab when the first one's rejection landed. The by-action
+            // variant fails only the handoff still carrying these exact ids.
             useInitialChatHandoffStore
               .getState()
               .markFailedByAction(
@@ -2084,66 +2451,29 @@ function ComputerNewConversationModalBody(
                 clientActionId,
                 "Couldn't create the agent.",
               );
-            return;
-          }
-          if (delivery !== null && initialMessage !== null) {
-            const current =
-              useNewConversationModalStore.getState().draftPatchesByEpicId[
-                epicId
-              ];
-            if (current === undefined || current === submittedDraft)
-              applyAccountWrite(lifetime, () => clearSubmittedState(lifetime));
-          }
-          if (response.initialTurnStarted === true) {
-            settleDesktopChatDraftSend(draftScope, messageId, true);
-            useInitialChatHandoffStore
-              .getState()
-              .markInitialTurnStarted(
-                { hostId: activeHostId, userId, epicId },
-                chatId,
-              );
-          }
-        })
-        .catch((error: unknown) => {
-          if (
-            error instanceof HostRpcError &&
-            hostWriteFailureOutcome(error, activeHostId) !== "unknown"
-          ) {
-            settleDesktopChatDraftSend(draftScope, messageId, false);
-          }
-          useEpicCanvasStore.getState().clearChatTitlePending(chatId);
-          // `markFailedByAction`, not `markFailed`: the handoff key is
-          // {user, epic} only, so a SECOND create in this epic replaces the
-          // entry while the first is still in flight - and now that this arm
-          // actually runs, an unguarded `markFailed` would close the second
-          // agent's tab when the first one's rejection landed. The by-action
-          // variant fails only the handoff still carrying these exact ids.
-          useInitialChatHandoffStore
-            .getState()
-            .markFailedByAction(
-              { hostId: activeHostId, userId, epicId },
-              chatId,
-              clientActionId,
-              "Couldn't create the agent.",
-            );
-        });
-      // The toast (with the host's reason) is the shared create hook's, which
-      // is mutation-level and so survives this close.
-      if (delivery === null || initialMessage === null) {
-        cleanupAfterSubmit(lifetime);
-      } else {
-        onSubmitted();
+          });
+        // The toast (with the host's reason) is the shared create hook's, which
+        // is mutation-level and so survives this close.
+        if (
+          browserAnnotations.length === 0 &&
+          (delivery === null || initialMessage === null)
+        ) {
+          cleanupAfterSubmit(lifetime, press);
+        } else {
+          onSubmitted();
+        }
+      } finally {
+        if (!createDispatched) launchIds.close();
       }
     },
     [
       canSubmit,
       cleanupAfterSubmit,
+      clearDraft,
       clearSubmittedState,
       createChat,
-      // The placement this submit re-validates MUST be the current one: a stale
-      // closure would check a host the chip stopped showing renders ago.
-      submitTarget,
       pickerStore,
+      draftWorkspace,
       draftWorkspaceFolderCount,
       epicId,
       onSubmitted,
@@ -2151,6 +2481,7 @@ function ComputerNewConversationModalBody(
       placement,
       // Read by the deferred create's binding-seed release closure.
       queryClient,
+      preparePlacedCapture,
       raiseHostNotice,
       recordPlacement,
       rememberEpicIntent,
@@ -2173,20 +2504,6 @@ function ComputerNewConversationModalBody(
   useLayoutEffect(() => {
     submitPreparedDraftRef.current = submitPreparedDraft;
   }, [submitPreparedDraft]);
-  /**
-   * The LIVE destination, for the in-flight preparation to re-check.
-   *
-   * The picker stays usable while an upload runs, and a confirmation is a fact
-   * about ONE machine's draft-blob tier - so the flight has to be able to ask
-   * "is this still the host I confirmed against", which a value captured when
-   * the flight started cannot answer. LAYOUT-timed for the same reason the
-   * submit ref above is: the preparation resumes in a post-commit microtask,
-   * and a passive effect can still be pending then.
-   */
-  const submitTargetRef = useRef(submitTarget);
-  useLayoutEffect(() => {
-    submitTargetRef.current = submitTarget;
-  }, [submitTarget]);
   const stagedSubmitAttempt = useRef<symbol | null>(null);
   useEffect(
     () => () => {
@@ -2195,28 +2512,12 @@ function ComputerNewConversationModalBody(
     [],
   );
 
-  /**
-   * The staged create carries the message alone, with no sidecar, and the
-   * sandbox's host is not up to ask: a capture would arrive as a bare image
-   * without its card. Asked at Send and again at the handoff, because a
-   * capture can land during the sign-in check without moving the draft's
-   * revision, and the handoff clears the cards.
-   */
-  const refuseStagedCapture = useCallback((): boolean => {
-    if (readNewConversationAnnotations(epicId).length === 0) return false;
-    raiseHostNotice({
-      kind: "refused",
-      message: STAGED_SANDBOX_CAPTURE_UNAVAILABLE,
-      action: null,
-    });
-    return true;
-  }, [epicId, raiseHostNotice]);
-
   const submitStagedSandbox = useCallback(
     (
       stagedKey: string,
       staged: StagedSandbox,
       captured: JsonContent,
+      press: WritePress,
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
       const attempt = Symbol();
@@ -2230,12 +2531,12 @@ function ComputerNewConversationModalBody(
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
 
-      // An agent the sandbox does not offer is refused here,
-      // before anything is created or woken; the draft and the chip stay.
+      // Check the selected model and credits before creating or waking the sandbox.
       return stagedSignInCheck
         .beforeSend(staged)
         .then((signedOut) => {
           if (
+            writePressEnded(press) ||
             stagedSubmitAttempt.current !== attempt ||
             readStagedSandbox(stagedKey) !== staged ||
             signedInUserId() !== account ||
@@ -2249,7 +2550,6 @@ function ComputerNewConversationModalBody(
             raiseSendRefusal();
             return;
           }
-          if (refuseStagedCapture()) return;
           const content = buildSubmittedChatJSONContent(
             captured,
             pickerStore.getState().knownSlashCommands,
@@ -2259,11 +2559,19 @@ function ComputerNewConversationModalBody(
             submitTargetRef.current.resolvedHostId,
           );
           handStagedSandbox(stagedKey, staged, () => {
+            const browserAnnotations = readNewConversationAnnotations(epicId);
             const handed = handPendingSandboxSend({
               fromSurfaceKey: stagedKey,
               epicId,
               // The pane this modal was opened for, as the ordinary create takes it.
-              request: { kind: "chat", parentId, placement },
+              request: {
+                kind: "chat",
+                parentId,
+                placement,
+                ...(browserAnnotations.length > 0
+                  ? { browserAnnotations }
+                  : {}),
+              },
               content,
               ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
               text: composerDisplayPlainText(content),
@@ -2272,8 +2580,16 @@ function ComputerNewConversationModalBody(
               now: Date.now(),
             });
             if (handed !== null) {
-              if (delivery === null) cleanupAfterSubmit(lifetime);
-              else onSubmitted();
+              if (delivery === null) cleanupAfterSubmit(lifetime, press);
+              else {
+                const owner = signedInUserId();
+                if (
+                  owner !== null &&
+                  readNewConversationAnnotations(epicId) === browserAnnotations
+                )
+                  setNewConversationAnnotations(epicId, owner, []);
+                onSubmitted();
+              }
             }
           });
           return;
@@ -2291,7 +2607,6 @@ function ComputerNewConversationModalBody(
       pickerStore,
       placement,
       raiseSendRefusal,
-      refuseStagedCapture,
       stagedSignInCheck,
       toolbarStore,
     ],
@@ -2322,396 +2637,374 @@ function ComputerNewConversationModalBody(
    * verbatim. The await below exists only for a hash-only node, and everything
    * it changes about ordering is confined to the branch that has one.
    */
-  const handleSubmit = useCallback((): void => {
-    const lifetime = captureAccountWriteLifetime();
-    // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
-    // rather than on the way out.
-    //
-    // `attempt` is decremented by nothing and cleared only by the latch owner,
-    // which runs exclusively when the async arm ran. Every other way out of
-    // this function - `canSubmit` false, no editor, and the synchronous fast
-    // path below - leaves it standing. A re-entry that lands on any of those
-    // therefore left `attempt` at 1 for the life of this component, and the
-    // NEXT submit that genuinely needed a re-entry was refused one and
-    // abandoned: no create, no toast, nothing to see.
-    //
-    // Reset at the single ENTRY instead of at each of those three exits: the
-    // exits are a set that grows, and a guard placed on today's members is one
-    // the next early return is added beside rather than into. ("The modal
-    // unmounts between uses" would also bound it, but that is a fact about a
-    // Dialog someone can make persistent without ever reading this file.)
-    const reentryAccount = startingReentry.current;
-    startingReentry.current = null;
-    if (reentryAccount === null) submitReentryAttempt.current = 0;
-    // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
-    // live at the end, which is the check that matters for a condition that
-    // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
-    // while the host is disconnected or ingestion is pending still started the
-    // flight (`usePrimaryActionShortcut` invokes the callback so it can claim
-    // the shortcut, unlike a disabled button). If the condition then cleared
-    // before resolution finished, the live check passed and the chat was
-    // created from a keystroke the user had every reason to read as a no-op.
-    if (!canSubmit) return;
-    const submittedAccount: ComposerSubmitAccount = {
-      ...toolbarStore.getState().selection,
-      hostId: resolvedHostId,
-    };
-    if (
-      reentryAccount !== null &&
-      submitAccountChangedOnHost(reentryAccount, submittedAccount)
-    ) {
-      return;
-    }
-    if (sandboxAgentRefusal !== null) {
-      raiseSendRefusal();
-      return;
-    }
-    const editor = editorRef.current;
-    if (editor === null) return;
-    const editorContent = editor.getJSON();
-    const browserAnnotations = readNewConversationAnnotations(epicId);
-    // PLANNED over the document the create will carry, never SENT:
-    // `submitPreparedDraft` appends the sidecar's crops itself, to whichever
-    // document reaches it, so handing it this one would carry every crop
-    // twice. With the crops appended a node holds bytes beside its hash,
-    // which is the case the by-hash upload below declines, so a create with
-    // cards stays on the inline path and the host never probes a crop's hash
-    // in its staging tier.
-    const captured = appendImageAttachmentAtoms(
-      editorContent,
-      sessionAnnotationImageAtoms(browserAnnotations) ?? [],
-    );
-    // A staged sandbox takes the send: the
-    // message waits in this task, behind the setup line, until the agent the
-    // person picked is ready on the sandbox, and the modal closes at once. It
-    // runs on that agent and model, never one this host would swap in.
-    const stagedKey = stagingSurfaceKey(sandboxStaging);
-    const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
-    if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
-      // Before the sign-in check wakes anything; asked again at the handoff.
-      if (refuseStagedCapture()) return;
-      void submitStagedSandbox(stagedKey, staged, editorContent);
-      return;
-    }
+  const handleSubmit = useCallback(
+    (press: WritePress): void => {
+      const lifetime = captureAccountWriteLifetime();
+      // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
+      // rather than on the way out.
+      //
+      // `attempt` is decremented by nothing and cleared only by the latch owner,
+      // which runs exclusively when the async arm ran. Every other way out of
+      // this function - `canSubmit` false, no editor, and the synchronous fast
+      // path below - leaves it standing. A re-entry that lands on any of those
+      // therefore left `attempt` at 1 for the life of this component, and the
+      // NEXT submit that genuinely needed a re-entry was refused one and
+      // abandoned: no create, no toast, nothing to see.
+      //
+      // Reset at the single ENTRY instead of at each of those three exits: the
+      // exits are a set that grows, and a guard placed on today's members is one
+      // the next early return is added beside rather than into. ("The modal
+      // unmounts between uses" would also bound it, but that is a fact about a
+      // Dialog someone can make persistent without ever reading this file.)
+      const reentryAccount = startingReentry.current;
+      startingReentry.current = null;
+      if (reentryAccount === null) submitReentryAttempt.current = 0;
+      // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
+      // live at the end, which is the check that matters for a condition that
+      // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
+      // while the host is disconnected or ingestion is pending still started the
+      // flight (`usePrimaryActionShortcut` invokes the callback so it can claim
+      // the shortcut, unlike a disabled button). If the condition then cleared
+      // before resolution finished, the live check passed and the chat was
+      // created from a keystroke the user had every reason to read as a no-op.
+      if (!canSubmit) return;
+      const submittedAccount: ComposerSubmitAccount = {
+        ...toolbarStore.getState().selection,
+        hostId: resolvedHostId,
+      };
+      if (
+        reentryAccount !== null &&
+        submitAccountChangedOnHost(reentryAccount, submittedAccount)
+      ) {
+        return;
+      }
+      if (sandboxAgentRefusal !== null) {
+        raiseSendRefusal();
+        return;
+      }
+      const editor = editorRef.current;
+      if (editor === null) return;
+      const editorContent = editor.getJSON();
+      const browserAnnotations = readNewConversationAnnotations(epicId);
+      // PLANNED over the document the create will carry, never SENT:
+      // `submitPreparedDraft` appends the sidecar's crops itself, to whichever
+      // document reaches it, so handing it this one would carry every crop
+      // twice. Cached crops can take the inline path without staging ordinary
+      // images. Crops restored after planning are serialized without their
+      // inline hashes when ordinary images still need by-hash resolution.
+      const captured = appendImageAttachmentAtoms(
+        editorContent,
+        sessionAnnotationImageAtoms(browserAnnotations) ?? [],
+      );
+      // A staged sandbox takes the send: the
+      // message waits in this task, behind the setup line, until the agent the
+      // person picked is ready on the sandbox, and the modal closes at once. It
+      // runs on that agent and model, never one this host would swap in.
+      const stagedKey = stagingSurfaceKey(sandboxStaging);
+      const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
+      if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
+        void submitStagedSandbox(stagedKey, staged, editorContent, press);
+        return;
+      }
 
-    // This host's own gate, after the stage's: a staged sandbox is not this
-    // host, and the send runs on it under its own.
-    if (
-      teamSandboxHarnessBlocked(toolbarStore.getState().selection.harnessId)
-    ) {
-      raiseHostNotice({
-        kind: "refused",
-        message: TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-        action: null,
-      });
-      return;
-    }
-    // The draft this submit is FOR. The editor stays editable across the reads
-    // below and the create ends in `cleanupAfterSubmit`, which clears the draft
-    // store and the editor - so without this, a sentence typed during the read
-    // is wiped by a create that sent the document from before it. The modal's
-    // `revision` bumps on `setContent` alone: there is no annotation sidecar
-    // here, and a caret move is not work worth cancelling a send over.
-    const generation = captureComposerSubmitGeneration(
-      () =>
-        useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
-          ?.revision ?? 0,
-    );
-    // Nothing this surface INHERITS from the host, so the host-held set starts
-    // empty: a new chat has no sent message and no queued prompt to re-open.
-    // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
-    // the widened set is read live at every call rather than captured, because
-    // it grows when the upload confirms, mid-flight and after this line.
-    const hostHeldRef = { current: NO_CONFIRMED_HASHES };
-    // The machine those confirmations are ABOUT. A digest confirmed on host A
-    // is NOT host-held on host B, and the picker stays live through the upload,
-    // so a switch has to retract the whole set rather than carry it across.
-    //
-    // Retracting is enough to make the switch land correctly, and the
-    // reconcile loop is why: `readRequiredHashes` is consulted after every
-    // pass, so digests that stop being host-held come back as REQUIRED, are
-    // resolved on the next pass, and are inlined at commit. The create then
-    // goes to the new host carrying bytes instead of references that host never
-    // received - one create, on the new host, inline.
-    const flightHostId = resolvedHostId;
-    const liveHostHeld = (): ReadonlySet<string> =>
-      submitTargetRef.current.resolvedHostId === flightHostId
-        ? hostHeldRef.current
-        : NO_CONFIRMED_HASHES;
-    const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
-    const readRequiredHashes = (): ReadonlyArray<string> => {
-      const live = editorRef.current;
-      if (live === null) return [];
-      return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
-    };
-    if (pending.length === 0) {
-      submitPreparedDraft(editorContent, false, lifetime);
-      return;
-    }
-    // One preparation at a time. A second Enter during resolution would
-    // otherwise start a second create for the same draft.
-    if (draftImagePrepFlight.current) return;
-    draftImagePrepFlight.current = true;
-    const incarnation = editor.getEditorIncarnation();
-    const holderId = `new-conversation-submit:${epicId}`;
-    // The captured document is the only thing that still names these bytes if
-    // the draft row is replaced while the read is in flight, so it is a GC root
-    // for exactly as long as the preparation runs.
-    // Resolved inside the continuation, not captured here: a draft mirror is
-    // acquired and released as tiles mount, and the live session is the one
-    // that can answer. The hold/release try/finally lives in the helper: a
-    // `try` without a `catch` in a hook body defeats the React Compiler's
-    // memoization.
-    void withHeldComposerContentImageRoots(
-      holderId,
-      captured,
-      async () => {
-        // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
-        // tier, so a digest this host confirms need not be inlined at all.
-        // Uploaded first, before `prepareDraftImageInlining`, because the
-        // preparation's contract is that the caller has finished all its other
-        // awaiting - an await left running beside it is another window for an
-        // image to arrive unattended.
-        //
-        // Best effort by construction: what the host does not confirm is simply
-        // not host-held, and is inlined by the pass below exactly as it was
-        // before `@1.2` existed.
-        const byHashClient = submitTarget.client;
-        // NARROWED here rather than asserted. A modal with no resolved host has
-        // no machine to confirm against, and the honest answer is the one this
-        // surface gave before `@1.2` existed: leave the set empty and let the
-        // pass below inline everything.
-        //
-        // `flightHostId` and not `resolvedHostId`, though they hold the same
-        // value: it is the id `liveHostHeld` compares against, and recording
-        // confirmations under one id while validating them under another is the
-        // one way this arm could hand the host a digest it never received.
-        const byHashHostId = flightHostId;
-        const plan = planAttachmentsByHash(captured);
-        // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
-        // spelled out here rather than inherited because the two create
-        // surfaces must not drift: any failure lands on the inline path below,
-        // the one that has always worked.
-        //  - a client to upload on, and a host to upload to;
-        //  - no node carrying BOTH base64 and a hash. A crop atom is the case:
-        //    the host's `collectAttachmentHashes` would probe that hash while
-        //    the bytes ride inline beside it, and refuse the whole create with
-        //    `missing-attachment-bytes` - after the modal has closed and
-        //    cleared the draft, so the user loses the prompt. No create surface
-        //    mints crops today, which is what makes this inert rather than a
-        //    live bug; it is kept because "inert" is a fact about the SURFACES
-        //    that feed this one, not about this code, and the surface that
-        //    changes it will not be this file.
-        //  - at least one node the preparer marked eligible, so there is
-        //    something to gain from a round trip at all;
-        //  - the negotiated minor of the method this create actually
-        //    dispatches on, read at dispatch and failing closed.
-        if (
-          byHashClient !== null &&
-          byHashHostId !== null &&
-          !plan.hasInlineHashedNode &&
-          plan.eligible.length > 0 &&
-          createAttachmentsByHashSupported(byHashHostId, "epic.createChat")
-        ) {
-          // BEFORE the upload: an eligible set already over the cap can never
-          // come back under it, so uploading its blobs would be work for a
-          // create that cannot succeed. A REFUSAL and not a silent empty set -
-          // narrating it here is the only chance the user gets, because the
-          // post-inlining check below counts a different population (it also
-          // counts hashes this window never owned bytes for) and an eligible
-          // set of 33 that all inline cleanly would reach it as zero.
-          if (exceedsCreateAttachmentHashCap(plan.eligible)) {
-            reportCreateAttachmentHashCapExceeded();
-            return;
-          }
-          hostHeldRef.current = await confirmCreateAttachmentHashes({
-            hostId: byHashHostId,
-            client: byHashClient,
-            plan,
-            // Read at the upload, not captured when the flight started: the
-            // identity can change in between, and a confirmation recorded under
-            // one account is invisible to a gate asking under another.
-            ownerUserId: currentDraftBlobOwnerId(),
-          });
-        }
-        await prepareDraftImageInlining({
-          // Recomputed against the widened set: a digest the host just
-          // confirmed is no longer owed bytes by this client.
-          initialHashes: draftImageInliningNeeded(captured, liveHostHeld()),
-          target: draftImageByteTargetForHost(resolvedHostId),
-          // An image pasted while the read ran would otherwise be sent bare
-          // with its bytes sitting right here, and an initial create's epic has
-          // never seen it - so a send this could have completed is refused.
-          readRequiredHashes,
-          // Synchronous with the final required-set read above it: nothing can
-          // arrive between that check and this send.
-          commit: (base64ByHash) => {
-            const live = editorRef.current;
-            // No editor at all: there is nothing to send and nothing to
-            // re-enter for. The only plain abort here.
-            if (live === null) return;
-            // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
-            //
-            // A different editor incarnation is a different document, and so is
-            // a bumped draft revision; both mean the same thing for this
-            // decision, so they are asked together rather than as two guards
-            // that could disagree. Sending the captured document would send
-            // something the user can no longer see, and `cleanupAfterSubmit`
-            // would then clear a surface that never asked.
-            //
-            // The answer is to RE-ENTER, not to abort. Re-reading the live
-            // editor below keeps the user's newer text, but it does not re-plan
-            // - which digests are eligible, whether the cap is blown, and which
-            // host they were confirmed against were all decided from the
-            // pre-await capture. Aborting instead would leave a user who
-            // pressed Enter with nothing sent and no notice; re-entry derives
-            // the whole plan from the document actually on screen.
-            if (
-              live.getEditorIncarnation() !== incarnation ||
-              !generation.stillCurrent()
-            ) {
-              // Bounded to ONE: typing through both passes sends nothing and
-              // clears nothing, leaving the draft intact to send again.
-              if (submitReentryAttempt.current === 0) {
-                submitReentryRequested.current = true;
-              }
-              return;
-            }
-            // Re-read, exactly as the chat composer's annotation read does: the
-            // revision moves on every keystroke, so comparing it would drop a
-            // send for one typed character, and the pre-flight capture is not
-            // what the user is looking at by the time the modal closes.
-            const inlined = inlineHashOnlyImageBytes(
-              live.getJSON(),
-              base64ByHash,
-            );
-            // NO refusal for a node this window could not resolve, and that is
-            // a deliberate difference from the landing composer rather than an
-            // omission.
-            //
-            // The pre-merge upstream arm refused here, on the premise that "a
-            // leg that missed leaves its node hash-only with nothing able to
-            // resolve it". That premise does not hold on THIS surface: the epic
-            // already exists, and a chat document routinely carries hashes whose
-            // bytes were never in this window's store at all - an image copied
-            // out of a rendered message, a quote seed - which address the epic's
-            // own attachment store and are resolved there first, before the host
-            // looks at the staging tier. Refusing them breaks creates that work
-            // today, and the client cannot tell that population apart from a
-            // genuinely lost byte. `epic.create` (landing) is the surface where
-            // refusing IS right, because no epic exists yet to resolve against.
-            //
-            // It is also the rule `draft-image-inlining.ts` states for every
-            // caller: a node whose bytes resolve nowhere is left hash-only and
-            // the host's dangling-hash guard decides. The client never refuses a
-            // send because its own replica came up empty.
-            //
-            // What the request will actually carry as bare hashes - host-held,
-            // epic-store and unresolved alike, because the host's cap counts
-            // them all the same way.
-            const wireHashes = hashOnlyImageHashes(inlined);
-            // The cap is the HOST's, counted over the whole request, so it is
-            // decided here rather than on the eligible set: a single uploaded
-            // image beside thirty-two copied out of the epic clears the
-            // pre-upload check and is still refused by the host - with an
-            // `InvalidArgumentError` no surface renders, after the modal has
-            // closed and cleared the draft.
-            if (exceedsCreateAttachmentHashCap(wireHashes)) {
+      // The draft this submit is FOR. The editor stays editable across the reads
+      // below and the create ends in `cleanupAfterSubmit`, which clears the draft
+      // store and the editor - so without this, a sentence typed during the read
+      // is wiped by a create that sent the document from before it.
+      // Content and capture edits bump the revision. A caret move does not.
+      const generation = captureComposerSubmitGeneration(
+        () =>
+          useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+            ?.revision ?? 0,
+      );
+      // Nothing this surface INHERITS from the host, so the host-held set starts
+      // empty: a new chat has no sent message and no queued prompt to re-open.
+      // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
+      // the widened set is read live at every call rather than captured, because
+      // it grows when the upload confirms, mid-flight and after this line.
+      const hostHeldRef = { current: NO_CONFIRMED_HASHES };
+      // The machine those confirmations are ABOUT. A digest confirmed on host A
+      // is NOT host-held on host B, and the picker stays live through the upload,
+      // so a switch has to retract the whole set rather than carry it across.
+      //
+      // Retracting is enough to make the switch land correctly, and the
+      // reconcile loop is why: `readRequiredHashes` is consulted after every
+      // pass, so digests that stop being host-held come back as REQUIRED, are
+      // resolved on the next pass, and are inlined at commit. The create then
+      // goes to the new host carrying bytes instead of references that host never
+      // received - one create, on the new host, inline.
+      const flightHostId = resolvedHostId;
+      const liveHostHeld = (): ReadonlySet<string> =>
+        submitTargetRef.current.resolvedHostId === flightHostId
+          ? hostHeldRef.current
+          : NO_CONFIRMED_HASHES;
+      const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
+      const readRequiredHashes = (): ReadonlyArray<string> => {
+        const live = editorRef.current;
+        if (live === null) return [];
+        return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
+      };
+      if (pending.length === 0) {
+        void submitPreparedDraft(editorContent, false, lifetime, press);
+        return;
+      }
+      // One preparation at a time. A second Enter during resolution would
+      // otherwise start a second create for the same draft.
+      if (draftImagePrepFlight.current) return;
+      draftImagePrepFlight.current = true;
+      const incarnation = editor.getEditorIncarnation();
+      const holderId = `new-conversation-submit:${epicId}`;
+      // The captured document is the only thing that still names these bytes if
+      // the draft row is replaced while the read is in flight, so it is a GC root
+      // for exactly as long as the preparation runs.
+      // Resolved inside the continuation, not captured here: a draft mirror is
+      // acquired and released as tiles mount, and the live session is the one
+      // that can answer. The hold/release try/finally lives in the helper: a
+      // `try` without a `catch` in a hook body defeats the React Compiler's
+      // memoization.
+      void withHeldComposerContentImageRoots(
+        holderId,
+        captured,
+        async () => {
+          // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
+          // tier, so a digest this host confirms need not be inlined at all.
+          // Uploaded first, before `prepareDraftImageInlining`, because the
+          // preparation's contract is that the caller has finished all its other
+          // awaiting - an await left running beside it is another window for an
+          // image to arrive unattended.
+          //
+          // Best effort by construction: what the host does not confirm is simply
+          // not host-held, and is inlined by the pass below exactly as it was
+          // before `@1.2` existed.
+          const byHashClient = submitTarget.client;
+          // NARROWED here rather than asserted. A modal with no resolved host has
+          // no machine to confirm against, and the honest answer is the one this
+          // surface gave before `@1.2` existed: leave the set empty and let the
+          // pass below inline everything.
+          //
+          // `flightHostId` and not `resolvedHostId`, though they hold the same
+          // value: it is the id `liveHostHeld` compares against, and recording
+          // confirmations under one id while validating them under another is the
+          // one way this arm could hand the host a digest it never received.
+          const byHashHostId = flightHostId;
+          const plan = planAttachmentsByHash(captured);
+          // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
+          // spelled out here rather than inherited because the two create
+          // surfaces must not drift: any failure lands on the inline path below,
+          // the one that has always worked.
+          //  - a client to upload on, and a host to upload to;
+          //  - no planned inline node with both bytes and a hash;
+          //  - at least one node the preparer marked eligible, so there is
+          //    something to gain from a round trip at all;
+          //  - the negotiated minor of the method this create actually
+          //    dispatches on, read at dispatch and failing closed.
+          if (
+            byHashClient !== null &&
+            byHashHostId !== null &&
+            !plan.hasInlineHashedNode &&
+            plan.eligible.length > 0 &&
+            createAttachmentsByHashSupported(byHashHostId, "epic.createChat")
+          ) {
+            // BEFORE the upload: an eligible set already over the cap can never
+            // come back under it, so uploading its blobs would be work for a
+            // create that cannot succeed. A REFUSAL and not a silent empty set -
+            // narrating it here is the only chance the user gets, because the
+            // post-inlining check below counts a different population (it also
+            // counts hashes this window never owned bytes for) and an eligible
+            // set of 33 that all inline cleanly would reach it as zero.
+            if (exceedsCreateAttachmentHashCap(plan.eligible)) {
               reportCreateAttachmentHashCapExceeded();
               return;
             }
-            // Derived from the document, never decided beside it: the flag
-            // means "this request carries hash-only nodes the host must
-            // resolve", and reading it off `inlined` makes it impossible to
-            // claim that of a document a late paste left fully inline.
-            // Keep the draft if a provider update changed this host's account
-            // while its attachments were being prepared.
-            if (
-              submitAccountChangedOnHost(submittedAccount, {
-                ...toolbarStore.getState().selection,
-                hostId: submitTargetRef.current.resolvedHostId,
-              })
-            )
-              return;
-            submitPreparedDraftRef.current(
-              inlined,
-              wireHashes.length > 0,
-              lifetime,
-            );
-          },
+            hostHeldRef.current = await confirmCreateAttachmentHashes({
+              hostId: byHashHostId,
+              client: byHashClient,
+              press,
+              plan,
+              ownerUserId: currentDraftBlobOwnerId(),
+            });
+          }
+          await prepareDraftImageInlining({
+            // Recomputed against the widened set: a digest the host just
+            // confirmed is no longer owed bytes by this client.
+            initialHashes: draftImageInliningNeeded(captured, liveHostHeld()),
+            target: draftImageByteTargetForHost(resolvedHostId),
+            // An image pasted while the read ran would otherwise be sent bare
+            // with its bytes sitting right here, and an initial create's epic has
+            // never seen it - so a send this could have completed is refused.
+            readRequiredHashes,
+            // Synchronous with the final required-set read above it: nothing can
+            // arrive between that check and this send.
+            commit: (base64ByHash) => {
+              if (writePressEnded(press)) return;
+              const live = editorRef.current;
+              // No editor at all: there is nothing to send and nothing to
+              // re-enter for. The only plain abort here.
+              if (live === null) return;
+              // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
+              //
+              // A different editor incarnation is a different document, and so is
+              // a bumped draft revision; both mean the same thing for this
+              // decision, so they are asked together rather than as two guards
+              // that could disagree. Sending the captured document would send
+              // something the user can no longer see, and `cleanupAfterSubmit`
+              // would then clear a surface that never asked.
+              //
+              // The answer is to RE-ENTER, not to abort. Re-reading the live
+              // editor below keeps the user's newer text, but it does not re-plan
+              // - which digests are eligible, whether the cap is blown, and which
+              // host they were confirmed against were all decided from the
+              // pre-await capture. Aborting instead would leave a user who
+              // pressed Enter with nothing sent and no notice; re-entry derives
+              // the whole plan from the document actually on screen.
+              if (
+                live.getEditorIncarnation() !== incarnation ||
+                !generation.stillCurrent()
+              ) {
+                // Bounded to ONE: typing through both passes sends nothing and
+                // clears nothing, leaving the draft intact to send again.
+                if (submitReentryAttempt.current === 0) {
+                  submitReentryRequested.current = true;
+                }
+                return;
+              }
+              // Re-read, exactly as the chat composer's annotation read does: the
+              // revision moves on every keystroke, so comparing it would drop a
+              // send for one typed character, and the pre-flight capture is not
+              // what the user is looking at by the time the modal closes.
+              const inlined = inlineHashOnlyImageBytes(
+                live.getJSON(),
+                base64ByHash,
+              );
+              // NO refusal for a node this window could not resolve, and that is
+              // a deliberate difference from the landing composer rather than an
+              // omission.
+              //
+              // The pre-merge upstream arm refused here, on the premise that "a
+              // leg that missed leaves its node hash-only with nothing able to
+              // resolve it". That premise does not hold on THIS surface: the epic
+              // already exists, and a chat document routinely carries hashes whose
+              // bytes were never in this window's store at all - an image copied
+              // out of a rendered message, a quote seed - which address the epic's
+              // own attachment store and are resolved there first, before the host
+              // looks at the staging tier. Refusing them breaks creates that work
+              // today, and the client cannot tell that population apart from a
+              // genuinely lost byte. `epic.create` (landing) is the surface where
+              // refusing IS right, because no epic exists yet to resolve against.
+              //
+              // It is also the rule `draft-image-inlining.ts` states for every
+              // caller: a node whose bytes resolve nowhere is left hash-only and
+              // the host's dangling-hash guard decides. The client never refuses a
+              // send because its own replica came up empty.
+              //
+              // What the request will actually carry as bare hashes - host-held,
+              // epic-store and unresolved alike, because the host's cap counts
+              // them all the same way.
+              const wireHashes = hashOnlyImageHashes(inlined);
+              // The cap is the HOST's, counted over the whole request, so it is
+              // decided here rather than on the eligible set: a single uploaded
+              // image beside thirty-two copied out of the epic clears the
+              // pre-upload check and is still refused by the host - with an
+              // `InvalidArgumentError` no surface renders, after the modal has
+              // closed and cleared the draft.
+              if (exceedsCreateAttachmentHashCap(wireHashes)) {
+                reportCreateAttachmentHashCapExceeded();
+                return;
+              }
+              // Derived from the document, never decided beside it: the flag
+              // means "this request carries hash-only nodes the host must
+              // resolve", and reading it off `inlined` makes it impossible to
+              // claim that of a document a late paste left fully inline.
+              // Keep the draft if a provider update changed this host's account
+              // while its attachments were being prepared.
+              if (
+                submitAccountChangedOnHost(submittedAccount, {
+                  ...toolbarStore.getState().selection,
+                  hostId: submitTargetRef.current.resolvedHostId,
+                })
+              )
+                return;
+              void submitPreparedDraftRef.current(
+                inlined,
+                wireHashes.length > 0,
+                lifetime,
+                press,
+              );
+            },
+          });
+        },
+        () => {
+          // The single exit. The latch is released FIRST so the re-entry below is
+          // not turned away by its own predecessor's flight, and the re-entry runs
+          // from here rather than from `commit` for exactly that reason: `commit`
+          // is still inside the preparation, and the helper's own release would
+          // land after a nested flight had claimed the latch.
+          draftImagePrepFlight.current = false;
+          if (!submitReentryRequested.current) {
+            // Only when nothing is QUEUED. The tick below is delivered on a
+            // macrotask, so between it and the layout effect a second chain can
+            // start and settle here - and resetting the count then would wipe the
+            // bound belonging to a re-entry that has not run yet. Unreachable
+            // today (a second chain with images cannot settle first, and one
+            // without sends and empties the draft, so the queued re-entry dies on
+            // the empty-draft guard), which is exactly why it is written down: it
+            // holds by ARGUMENT about today's control flow, not by construction,
+            // and the argument dies the day someone adds an await to the fast
+            // path.
+            if (submitReentryAccount.current === null)
+              submitReentryAttempt.current = 0;
+            return;
+          }
+          submitReentryRequested.current = false;
+          submitReentryAttempt.current += 1;
+          // The scheduled render can yield to another explicit Send. Only the
+          // layout effect consumes this automatic retry's account.
+          submitReentryAccount.current = { account: submittedAccount, press };
+          setSubmitReentryTick((tick) => tick + 1);
+        },
+      ).catch((error: unknown) => {
+        if (writePressEnded(press)) return;
+        // The third call site of this helper, and the same rule as the other
+        // two: it propagates deliberately rather than swallowing, so `void`
+        // alone left a rejection unhandled. The flight flag is cleared by the
+        // helper's `finally` either way, and the draft is untouched.
+        //
+        // But untouched is not the same as EXPLAINED. This modal has a visible
+        // notice channel and the two refusals beside it already use it, so a
+        // failure that only reached the log left the user pressing Send and
+        // watching nothing happen.
+        appLogger.error(
+          "[new-conversation] submit image preparation failed",
+          { epicId },
+          error,
+        );
+        raiseHostNotice({
+          kind: "refused",
+          message:
+            "The images in this prompt could not be prepared. The draft has been kept - try again.",
+          action: null,
         });
-      },
-      () => {
-        // The single exit. The latch is released FIRST so the re-entry below is
-        // not turned away by its own predecessor's flight, and the re-entry runs
-        // from here rather than from `commit` for exactly that reason: `commit`
-        // is still inside the preparation, and the helper's own release would
-        // land after a nested flight had claimed the latch.
-        draftImagePrepFlight.current = false;
-        if (!submitReentryRequested.current) {
-          // Only when nothing is QUEUED. The tick below is delivered on a
-          // macrotask, so between it and the layout effect a second chain can
-          // start and settle here - and resetting the count then would wipe the
-          // bound belonging to a re-entry that has not run yet. Unreachable
-          // today (a second chain with images cannot settle first, and one
-          // without sends and empties the draft, so the queued re-entry dies on
-          // the empty-draft guard), which is exactly why it is written down: it
-          // holds by ARGUMENT about today's control flow, not by construction,
-          // and the argument dies the day someone adds an await to the fast
-          // path.
-          if (submitReentryAccount.current === null)
-            submitReentryAttempt.current = 0;
-          return;
-        }
-        submitReentryRequested.current = false;
-        submitReentryAttempt.current += 1;
-        // The scheduled render can yield to another explicit Send. Only the
-        // layout effect consumes this automatic retry's account.
-        submitReentryAccount.current = submittedAccount;
-        setSubmitReentryTick((tick) => tick + 1);
-      },
-    ).catch((error: unknown) => {
-      // The third call site of this helper, and the same rule as the other
-      // two: it propagates deliberately rather than swallowing, so `void`
-      // alone left a rejection unhandled. The flight flag is cleared by the
-      // helper's `finally` either way, and the draft is untouched.
-      //
-      // But untouched is not the same as EXPLAINED. This modal has a visible
-      // notice channel and the two refusals beside it already use it, so a
-      // failure that only reached the log left the user pressing Send and
-      // watching nothing happen.
-      appLogger.error(
-        "[new-conversation] submit image preparation failed",
-        { epicId },
-        error,
-      );
-      raiseHostNotice({
-        kind: "refused",
-        message:
-          "The images in this prompt could not be prepared. The draft has been kept - try again.",
-        action: null,
       });
-    });
-  }, [
-    canSubmit,
-    epicId,
-    raiseHostNotice,
-    raiseSendRefusal,
-    resolvedHostId,
-    sandboxAgentRefusal,
-    sandboxStaging,
-    // The client the by-hash upload dispatches on, and it must be the CURRENT
-    // one: the host picker stays live while the upload runs, and bytes put on
-    // the machine the chip stopped showing are bytes the create's host never
-    // received.
-    submitTarget,
-    setSubmitReentryTick,
-    refuseStagedCapture,
-    submitStagedSandbox,
-    submitPreparedDraft,
-    teamSandboxHarnessBlocked,
-    toolbarStore,
-  ]);
+    },
+    [
+      canSubmit,
+      epicId,
+      raiseHostNotice,
+      raiseSendRefusal,
+      resolvedHostId,
+      sandboxAgentRefusal,
+      sandboxStaging,
+      // The client the by-hash upload dispatches on, and it must be the CURRENT
+      // one: the host picker stays live while the upload runs, and bytes put on
+      // the machine the chip stopped showing are bytes the create's host never
+      // received.
+      submitTarget,
+      setSubmitReentryTick,
+      submitStagedSandbox,
+      submitPreparedDraft,
+      toolbarStore,
+    ],
+  );
   // The re-entry itself. Declared AFTER `handleSubmit` so it can name it
   // directly - that is the whole point of routing through state instead of a
   // ref.
@@ -2734,18 +3027,20 @@ function ComputerNewConversationModalBody(
     const account = submitReentryAccount.current;
     submitReentryAccount.current = null;
     if (account === null) return;
-    startingReentry.current = account;
-    handleSubmit();
+    if (writePressEnded(account.press)) return;
+    startingReentry.current = account.account;
+    handleSubmit(account.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     submitReentryAccount.current = null;
-    handleSubmit();
-  }, [handleSubmit]);
+    handleSubmit(takeWritePress());
+  }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
-  const handleAuthoredDocumentChange = useCallback(
-    () => recordNewChatAuthoredEdit(epicId),
-    [epicId],
-  );
+  const notePrestartEdit = prestart.noteEdit;
+  const handleAuthoredDocumentChange = useCallback(() => {
+    recordNewChatAuthoredEdit(epicId);
+    notePrestartEdit();
+  }, [epicId, notePrestartEdit]);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2772,6 +3067,7 @@ function ComputerNewConversationModalBody(
     <ComposerStagedSurfaceKeyProvider
       surfaceKey={stagingSurfaceKey(sandboxStaging)}
     >
+      {prestart.connection}
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
@@ -2961,14 +3257,18 @@ function useModalWorkspaceSeed(args: {
   // host while the create went to the Epic's.
   readonly resolvedHostId: string | null;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
-}): LatestConversationWorkspaceSeed | null {
+}): {
+  readonly seed: LatestConversationWorkspaceSeed | null;
+  /** False while the binding the seed is built from is loading. */
+  readonly settled: boolean;
+} {
   const { epicId, parentId, resolvedHostId, hostClient } = args;
   // Only read the latest-conversation seed for a top-level chat; a child must
   // never inherit an unrelated conversation's worktree (see below), so skip the
   // binding read entirely when adding a child. Read from (and about) the
   // resolved host, matching the create and the picker; `null` only while no
   // host has resolved at all.
-  const latestConversationSeed = useLatestConversationWorkspaceSeed(
+  const latestConversation = useLatestConversationWorkspaceSeed(
     parentId === null ? epicId : null,
     resolvedHostId === null ? null : { hostId: resolvedHostId, hostClient },
   );
@@ -2983,9 +3283,9 @@ function useModalWorkspaceSeed(args: {
     ownerKind: parentOwnerKind,
     enabled: parentId !== null,
   });
-  return useMemo<LatestConversationWorkspaceSeed | null>(() => {
+  const seed = useMemo<LatestConversationWorkspaceSeed | null>(() => {
     // Top-level: seed from the latest conversation.
-    if (parentId === null) return latestConversationSeed;
+    if (parentId === null) return latestConversation.seed;
     // Child: inherit ONLY from the parent's binding. When that resolves empty
     // (an unbound parent) return null so the modal falls back to the
     // empty/global workspace the user can adjust - never the latest-conversation
@@ -2997,11 +3297,16 @@ function useModalWorkspaceSeed(args: {
       sourceOwnerKind: parentOwnerKind ?? "chat",
     };
   }, [
-    latestConversationSeed,
+    latestConversation.seed,
     parentId,
     parentInheritance.seed,
     parentOwnerKind,
   ]);
+  const settled =
+    parentId === null
+      ? !latestConversation.pending
+      : !parentInheritance.pending;
+  return { seed, settled };
 }
 
 /**

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
@@ -20,9 +21,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import androidx.activity.ComponentActivity;
+import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.ProxyConfig;
 import androidx.webkit.ProxyController;
 
@@ -49,6 +55,11 @@ public class HostPageActivity extends ComponentActivity {
     static final String EXTRA_REALM = "realm";
     static final String EXTRA_USER = "user";
     static final String EXTRA_PASSWORD = "password";
+    /** What the page is kept clear of: the bars, the camera cutout and the keyboard. */
+    private static final int PAGE_INSETS =
+        WindowInsetsCompat.Type.systemBars()
+            | WindowInsetsCompat.Type.displayCutout()
+            | WindowInsetsCompat.Type.ime();
 
     private WebView webView;
     private String viewId;
@@ -81,6 +92,7 @@ public class HostPageActivity extends ComponentActivity {
             end("failed");
             return;
         }
+        layOutWindow(this);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -106,18 +118,14 @@ public class HostPageActivity extends ComponentActivity {
         linked = bindService(
             new Intent(this, HostPageLinkService.class), link, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT);
         int proxyPort = intent.getIntExtra(EXTRA_PROXY_PORT, -1);
-        ProxyConfig config = new ProxyConfig.Builder()
+        ProxyConfig.Builder proxy = new ProxyConfig.Builder()
             .addProxyRule("127.0.0.1:" + proxyPort)
             // Before the loopback rules: Chromium reads bypass rules last
             // first, and a trailing `<-loopback>` would send loopback direct
             // under reverse bypass.
-            .removeImplicitRules()
-            .addBypassRule("localhost")
-            .addBypassRule("*.localhost")
-            .addBypassRule("127.0.0.1")
-            .addBypassRule("[::1]")
-            .setReverseBypassEnabled(true)
-            .build();
+            .removeImplicitRules();
+        for (String rule : HostPageProxy.PROXIED_HOST_RULES) proxy.addBypassRule(rule);
+        ProxyConfig config = proxy.setReverseBypassEnabled(true).build();
         ProxyController.getInstance().setProxyOverride(config, Runnable::run, () -> runOnUiThread(() -> {
             if (!isFinishing() && !isDestroyed()) present(intent);
         }));
@@ -139,7 +147,7 @@ public class HostPageActivity extends ComponentActivity {
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, detail.didCrash());
+                NativeCrashReporting.reportWebContentProcessGone(WebContentProcessGone.WEBVIEW_HOST_PAGE, detail.didCrash(), getLifecycle());
                 destroyWebView();
                 end("failed");
                 return true;
@@ -166,8 +174,38 @@ public class HostPageActivity extends ComponentActivity {
                 firstLoadSettled = true;
             }
         });
-        setContentView(webView);
+        FrameLayout frame = pageFrame(this);
+        frame.addView(webView, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(frame);
         webView.loadUrl(intent.getStringExtra(EXTRA_URL));
+    }
+
+    /**
+     * From Android 15 the system draws every app under the bars, and the
+     * window is set up for that. Earlier versions keep the bars and the layout
+     * they always had: the window there fits inside the bars, so the page
+     * frame receives no bar insets.
+     */
+    static void layOutWindow(ComponentActivity activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            EdgeToEdge.enable(activity);
+        }
+    }
+
+    /**
+     * The view the page sits in, padded by whatever the system draws over the
+     * window, so the page's first line is below the status bar and its last
+     * above the navigation bar or the keyboard.
+     */
+    static FrameLayout pageFrame(Context context) {
+        FrameLayout frame = new FrameLayout(context);
+        ViewCompat.setOnApplyWindowInsetsListener(frame, (view, insets) -> {
+            Insets covered = insets.getInsets(PAGE_INSETS);
+            view.setPadding(covered.left, covered.top, covered.right, covered.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        return frame;
     }
 
     /** Finishes with why, which the plugin hands back to the app. */

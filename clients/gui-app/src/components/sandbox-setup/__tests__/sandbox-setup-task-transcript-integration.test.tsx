@@ -1475,6 +1475,7 @@ describe("sandbox setup task transcript projection", () => {
           messageAt(3, streamingText),
         ],
         splitLongTurns: true,
+        oldHistory: null,
       });
     const backgroundToolBlockIds = new Set<string>();
     const listRef = { current: null };
@@ -1491,6 +1492,7 @@ describe("sandbox setup task transcript projection", () => {
         queryClient,
         <div style={{ height: 700, width: 800 }}>
           <ChatTimeline
+            oldHistory={null}
             rows={rows}
             taskTitle="Test transcript"
             backgroundToolBlockIds={backgroundToolBlockIds}

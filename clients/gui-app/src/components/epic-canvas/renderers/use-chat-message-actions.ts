@@ -62,6 +62,11 @@ import {
   isDraftBlobUnbridgeable,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+} from "@/hooks/use-write-press";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   draftImageInliningNeeded,
@@ -103,9 +108,10 @@ function deliveringUserMessageActions(
 }
 
 /**
- * The actions of a row the host is still delivering: the chat's opening prompt
- * before it reaches the model. It offers copy and nothing else - no edit, no
- * delete - and shows where it is. Once it starts it is an ordinary message; if
+ * The actions of a row still on its way to the model: a local copy the host
+ * has not stored, or a chat's opening prompt the host has not started. It
+ * offers copy and nothing else - no edit, no delete - and its overline shows
+ * where it is. Once it starts it is an ordinary message; if
  * it is withdrawn it leaves the transcript and its text goes back to the
  * composer, so there is never a state in which it waits on the user.
  *
@@ -127,8 +133,8 @@ const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
  * The actions of a row the host has accepted and not started. `pending` always
- * reads "Sending": the host has not yet confirmed it has the prompt, and nothing
- * else on screen says so.
+ * reads "Sending": the model does not have the prompt yet, and nothing else on
+ * screen says so.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -229,6 +235,7 @@ export interface ChatMessageActionsInput {
   readonly slashCatalog: SlashCommandCatalog | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
+  readonly isActive: boolean;
   readonly currentEpicId: string;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
@@ -324,6 +331,8 @@ export interface ChatMessageActionsResult {
      */
     readonly artifactCount: number | null;
     readonly queuedCount: number;
+    /** The message the open edit changes, or `null` while none is open. */
+    readonly editedMessage: ChatMessageModel | null;
   };
 }
 
@@ -413,6 +422,7 @@ function inlineEditSendOutstanding(
 export function useChatMessageActions(
   input: ChatMessageActionsInput,
 ): ChatMessageActionsResult {
+  const takeWritePress = useWritePress();
   // The chat is bound to this tab's host for life, so both its own staged
   // slot and the fork scratch slot it seeds belong to that host.
   const tabHostId = useTabHostId();
@@ -433,6 +443,7 @@ export function useChatMessageActions(
     slashCatalog,
     mentionRoots,
     fallbackToGlobalMentionRoots,
+    isActive,
     currentEpicId,
     node,
     chatTitle,
@@ -451,6 +462,8 @@ export function useChatMessageActions(
     messageInput,
     revertOnEditOpen,
   } = input;
+  // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
+  const chatId = node.id;
 
   /**
    * What a revert from the message being edited would touch.
@@ -706,6 +719,8 @@ export function useChatMessageActions(
       if (inlineEditSendOutstanding(live, committedInlineEditRef.current)) {
         return;
       }
+      // The account this Save is made as, taken at the press before any wait.
+      const press = takeWritePress();
       // The images this editor was SEEDED with are the sent message's own, so
       // the epic already holds them and they travel as bare hashes exactly as
       // they always have. Only what the user added since is this client's to
@@ -815,11 +830,8 @@ export function useChatMessageActions(
           if (tabHostClient !== null && getDraftBlobBridgeSupported()) {
             await putDraftBlobs(
               tabHostId,
-              tabHostClient,
+              blobClientOnPress(press, tabHostClient),
               pending,
-              // Read at the upload. An account switch between Save and here
-              // must record the confirmation against whoever is signed in NOW,
-              // because that is who `hostHeldFor` will ask about.
               currentDraftBlobOwnerId(),
             );
           }
@@ -860,6 +872,10 @@ export function useChatMessageActions(
               ) {
                 return;
               }
+              // The Save's hand-over to its send, after the upload and the
+              // byte reads: an edit saved as one account is never sent as the
+              // next. It ends here unsent, the edit still open.
+              if (writePressEnded(press)) return;
               submitPreparedEditRef.current(
                 current,
                 base64ByHash,
@@ -878,6 +894,7 @@ export function useChatMessageActions(
           }
         },
       ).catch((error: unknown) => {
+        if (writePressEnded(press)) return;
         // The helper propagates rather than swallowing, so `void` alone left
         // this unhandled. The flag is cleared by its `finally` either way.
         appLogger.error(
@@ -896,6 +913,7 @@ export function useChatMessageActions(
     },
     [
       currentLiveInlineEdit,
+      takeWritePress,
       dispatchUi,
       getDraftBlobBridgeSupported,
       submitPreparedEdit,
@@ -1083,7 +1101,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Pending")
+      if (message.statusLabel === "Sending")
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
@@ -1120,11 +1138,13 @@ export function useChatMessageActions(
         confirmingDelete: confirmingDeleteMessageId === persistentMessageId,
         editing: chatMessageEditingForInlineEdit({
           editing,
+          isActive,
           canModifyMessages,
           editSettings,
           mentionRoots,
           fallbackToGlobalMentionRoots,
           currentEpicId,
+          currentChatId: chatId,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1160,11 +1180,13 @@ export function useChatMessageActions(
       canModifyMessages,
       confirmingDeleteMessageId,
       currentEpicId,
+      chatId,
       deleteMessageSuffix,
       dispatchUi,
       editSettings,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
+      isActive,
       interviewDeliveryRetryProtocolSupported,
       mentionRoots,
       messageDelivery,
@@ -1214,6 +1236,7 @@ export function useChatMessageActions(
       onDontRevert: () => performEditSubmit(false, true),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
+      editedMessage: activeInlineEdit?.originalMessage ?? null,
     },
   };
 }

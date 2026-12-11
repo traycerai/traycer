@@ -59,9 +59,13 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
+  providersListRequestSchemaV1016,
   providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV1014Preimage,
+  providersListResponseSchemaV1015Preimage,
+  providersListResponseSchemaV1016Preimage,
+  providersListResponseSchemaV1017Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -259,14 +263,22 @@ const FIXTURES = {
   "providers.list@10.13": dump(providersListResponseSchemaV1013Preimage),
   // 10.14 froze when the list began naming each act's environment item.
   "providers.list@10.14": dump(providersListResponseSchemaV1014Preimage),
-  "providers.list@10.15": dump(providersListResponseSchema),
+  // 10.15 froze when account-scoped Antigravity tabs and read-only skills opened 10.16.
+  "providers.list@10.15": dump(providersListResponseSchemaV1015Preimage),
+  // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
+  "providers.list@10.16": dump(providersListResponseSchemaV1016Preimage),
+  // 10.17 froze when the row began carrying the observed Antigravity CLI.
+  "providers.list@10.17": dump(providersListResponseSchemaV1017Preimage),
+  "providers.list@10.18": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the
   // already-shipped v4.0/v5.0/v6.0 requests before `host-v1.1.10` re-pinned
   // them), and nothing pinned them locally until now - the tag-based gate was
-  // the only thing that could see it. Two rows cover every line: v1.0..v6.0 all
-  // share `providersListRequestSchemaBeforeV70`, and v7.0 has its own.
+  // the only thing that could see it. Three rows cover every line: v1.0..v6.0
+  // all share `providersListRequestSchemaBeforeV70`, v7.0..v10.15 bind
+  // `providersListRequestSchema`, and v10.16..v10.18 share
+  // `providersListRequestSchemaV1016`, whose `native` arms carry `account`.
   // A FOURTH method, added when Reasonix found it the hard way. Its response
   // embeds the PERSISTED `guiHarnessIdSchema` - a second copy of the harness
   // enum, on a method whose name suggests no catalog at all - and it is
@@ -310,6 +322,7 @@ const FIXTURES = {
   // - see `providers.list@7.0` above, and `providerManagedVersionsSchemaV70`
   // for the sub-schema freeze that kept it byte-identical when Reasonix landed.
   "providers.list@7.0 request": dump(providersListRequestSchema),
+  "providers.list@10.16..10.18 request": dump(providersListRequestSchemaV1016),
 };
 
 const HEADER =

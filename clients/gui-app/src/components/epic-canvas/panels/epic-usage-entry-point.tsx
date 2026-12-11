@@ -1,4 +1,10 @@
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { LineChart } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -11,6 +17,11 @@ import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summ
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearSandboxUsage,
+  useSandboxUsageNavigation,
+} from "@/stores/sandboxes/sandbox-usage-navigation";
 
 /**
  * Replaces the ambient epic cost badge.
@@ -42,58 +53,140 @@ import { cn } from "@/lib/utils";
  * host is the one that can answer it - the same rule the terminals sidebar
  * follows for `terminal.list` and for the same reason.
  *
- * FAILS CLOSED on a null session host rather than following: passing `null` to
- * `useHostClientForHostId` resolves the EFFECTIVE host's client, so a "no
- * session yet" render would silently reproduce the defect instead of hiding.
- * `supported` gates on the same id, so it already fails closed too; the
- * explicit check is here because that agreement is a property to state, not
- * one to inherit.
+ * A selected sandbox may still open when the session host is unavailable.
+ * Its dialog receives a null client in that case: passing the hook's
+ * effective-host fallback would ask another host for this task's usage.
  */
 export function EpicUsageEntryPoint(props: {
   readonly epicId: string;
 }): ReactNode {
   return (
     <StatusRowChromeBoundary label="usage entry point">
-      <EpicUsageEntryPointBody epicId={props.epicId} />
+      <EpicUsageEntryPointBody epicId={props.epicId} button />
+    </StatusRowChromeBoundary>
+  );
+}
+
+/**
+ * {@link EpicUsageEntryPoint} without its button: the Usage dialog a sandbox's
+ * request opens (`openSandboxUsageFromCard`, `openSandboxUsage`), on that
+ * sandbox, with the same request handling. Mounted once per open task, where
+ * a layout shows Usage elsewhere than in a status row.
+ */
+export function EpicUsageRequestDialog(props: {
+  readonly epicId: string;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage request dialog">
+      <EpicUsageEntryPointBody epicId={props.epicId} button={false} />
     </StatusRowChromeBoundary>
   );
 }
 
 function EpicUsageEntryPointBody(props: {
   readonly epicId: string;
+  /** Whether it draws the Usage button, which opens the task's overview. */
+  readonly button: boolean;
 }): ReactNode {
-  const target = useEpicUsageTarget();
+  const offered = useEpicUsageTarget();
+  const target = props.button ? offered : null;
+  // A selected sandbox's usage opens even where Usage is not offered: its
+  // dialog asks the session host while there is one, never the effective
+  // host the client hook falls back to.
+  const sessionHostId = useEpicSessionHostId();
+  const sessionClient = useHostClientForHostId(sessionHostId);
   const [open, setOpen] = useState(false);
+  const request = useSandboxUsageNavigation((state) => state.request);
+  const viewerId = useAuthStore((state) =>
+    state.status === "signed-in"
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const matchingRequest = request?.epicId === props.epicId ? request : null;
+  const requestRef = useRef(matchingRequest);
+  useLayoutEffect(() => {
+    requestRef.current = matchingRequest;
+  }, [matchingRequest]);
+  useEffect(() => {
+    if (
+      matchingRequest !== null &&
+      (viewerId === null || matchingRequest.viewerId !== viewerId)
+    ) {
+      if (useSandboxUsageNavigation.getState().request === matchingRequest)
+        clearSandboxUsage();
+    }
+  }, [matchingRequest, viewerId]);
+  useEffect(
+    () => () => {
+      const current = requestRef.current;
+      if (
+        current !== null &&
+        useSandboxUsageNavigation.getState().request === current
+      )
+        clearSandboxUsage();
+    },
+    [],
+  );
+  const selectedSandboxId =
+    viewerId !== null && matchingRequest?.viewerId === viewerId
+      ? matchingRequest.sandboxId
+      : null;
 
-  if (target === null) return null;
+  if (target === null && !open && selectedSandboxId === null) return null;
 
   return (
     <>
-      <TooltipWrapper
-        label="Usage"
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-xs"
-          aria-label="Usage"
-          aria-haspopup="dialog"
-          data-testid="epic-usage-entry-point"
-          className={cn("")}
-          onClick={() => setOpen(true)}
+      {target !== null ? (
+        <TooltipWrapper
+          label="Usage"
+          side="bottom"
+          sideOffset={undefined}
+          align="end"
         >
-          <LineChart className="size-3.5" />
-        </Button>
-      </TooltipWrapper>
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-xs"
+            aria-label="Usage"
+            aria-haspopup="dialog"
+            data-testid="epic-usage-entry-point"
+            className={cn("")}
+            onClick={() => {
+              if (
+                useSandboxUsageNavigation.getState().request?.epicId ===
+                props.epicId
+              )
+                clearSandboxUsage();
+              setOpen(true);
+            }}
+          >
+            <LineChart className="size-3.5" />
+          </Button>
+        </TooltipWrapper>
+      ) : null}
       <EpicUsageDialog
         epicId={props.epicId}
-        client={target.client}
-        open={open}
-        onOpenChange={setOpen}
+        client={sessionHostId === null ? null : sessionClient}
+        open={open || selectedSandboxId !== null}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (
+            !next &&
+            useSandboxUsageNavigation.getState().request?.epicId ===
+              props.epicId
+          )
+            clearSandboxUsage();
+        }}
         chatTitles={null}
+        selectedSandboxId={selectedSandboxId}
+        onSandboxOverview={() => {
+          setOpen(true);
+          if (
+            useSandboxUsageNavigation.getState().request?.epicId ===
+            props.epicId
+          )
+            clearSandboxUsage();
+        }}
       />
     </>
   );
@@ -152,6 +245,16 @@ function EpicUsageMenuDialogBody(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const target = useEpicUsageTarget();
+  // A sandbox picked in this dialog is a request the task's one request
+  // dialog (`EpicUsageRequestDialog`) opens on, with its way back to the
+  // overview: this one closes rather than stay under it.
+  const requested = useSandboxUsageNavigation(
+    (state) => state.request?.epicId === props.epicId,
+  );
+  const { open, onOpenChange } = props;
+  useEffect(() => {
+    if (open && requested) onOpenChange(false);
+  }, [onOpenChange, open, requested]);
   if (target === null) return null;
   return (
     <EpicUsageDialog

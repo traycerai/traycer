@@ -18,6 +18,7 @@ import {
 } from "@/stores/task-bots/chat-greeting-store";
 import {
   introDraftAdmission,
+  introDraftMarkedAs,
   introDraftMarker,
   landIntroDraft,
   landIntroDraftWithoutChat,
@@ -63,11 +64,16 @@ function localGroup(hostId: string): IntroDraftEnvironment {
 
 /** A new task opened under `environment`, as the list's New task opens it. */
 function openNewTask(environment: IntroDraftEnvironment): string {
-  openIntroDraft(navigate, {
-    kind: "task",
-    environment,
-    badgeColor: null,
-  });
+  openIntroDraft(
+    navigate,
+    {
+      kind: "task",
+      environment,
+      badgeColor: null,
+    },
+    undefined,
+    false,
+  );
   return useLandingDraftStore.getState().createDraft(null);
 }
 
@@ -133,11 +139,16 @@ function rowOf(draftId: string): LandingDraftTab | undefined {
 
 /** A new task (or factory) opened under Personal while `user-1` is signed in. */
 function openPersonal(kind: "task" | "factory"): string {
-  openIntroDraft(navigate, {
-    kind,
-    environment: PERSONAL,
-    badgeColor: kind === "factory" ? "green" : null,
-  });
+  openIntroDraft(
+    navigate,
+    {
+      kind,
+      environment: PERSONAL,
+      badgeColor: kind === "factory" ? "green" : null,
+    },
+    undefined,
+    false,
+  );
   return useLandingDraftStore.getState().createDraft(null);
 }
 
@@ -382,5 +393,55 @@ describe("a new task started in a computer's own group", () => {
     expect(introDraftAdmission({ draftId, host: null, sandbox: null })).toBe(
       null,
     );
+  });
+});
+
+describe("a new task sent under a provisional environment", () => {
+  const TEAM_ENVIRONMENT: IntroDraftEnvironment = {
+    id: "env-acme",
+    bucket: "team",
+    ownerId: "team-acme",
+    hostId: null,
+  };
+
+  it("is still marked as sent once its environment is confirmed meanwhile", () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const sent = {
+      kind: "task" as const,
+      environment: PERSONAL,
+      badgeColor: null,
+      openedAt: 1,
+      accountId: null,
+      hostId: null,
+      provisional: true as const,
+    };
+    useLandingDraftStore.getState().setDraftIntro(draftId, sent);
+
+    const { provisional: _provisional, ...confirmed } = sent;
+    useLandingDraftStore
+      .getState()
+      .setDraftIntro(draftId, { ...confirmed, environment: TEAM_ENVIRONMENT });
+
+    expect(introDraftMarkedAs(draftId, sent)).toBe(true);
+  });
+
+  it("is not marked as sent once it is marked anew as something else", () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const sent = {
+      kind: "task" as const,
+      environment: PERSONAL,
+      badgeColor: null,
+      openedAt: 1,
+      accountId: null,
+      hostId: null,
+      provisional: true as const,
+    };
+    useLandingDraftStore.getState().setDraftIntro(draftId, sent);
+
+    useLandingDraftStore
+      .getState()
+      .setDraftIntro(draftId, { ...sent, kind: "factory", openedAt: 2 });
+
+    expect(introDraftMarkedAs(draftId, sent)).toBe(false);
   });
 });

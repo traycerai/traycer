@@ -58,6 +58,8 @@ export function ChatSearchExpandedRows(
           key={JSON.stringify([representative.messageId, representative.tier])}
           hit={representative}
           chatTitle={chatTitle}
+          epicId={epicId}
+          chatId={chatId}
           count={count}
           onOpenMessage={onOpenMessage}
           variant={variant}
@@ -100,6 +102,8 @@ export function ChatSearchExpandedRows(
                 <ChatSearchMessageRow
                   hit={representative}
                   chatTitle={chatTitle}
+                  epicId={epicId}
+                  chatId={chatId}
                   count={count}
                   onOpenMessage={onOpenMessage}
                   variant={variant}

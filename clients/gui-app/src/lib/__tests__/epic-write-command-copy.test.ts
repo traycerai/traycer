@@ -377,7 +377,7 @@ describe("describeEpicWriteCommandIntent", () => {
       updatedAt: 1000,
     };
     expect(describeEpicWriteCommandIntent(intent)).toBe(
-      "Rename epic to “New epic title”",
+      "Rename task to “New epic title”",
     );
   });
 });

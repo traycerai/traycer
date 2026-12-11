@@ -23,6 +23,10 @@ export const RPC_ERROR_CODES = [
   // Additive and degrade-safe: old peers narrow the unknown code to
   // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
+  // The machine's managed command line may not call this method here. Its own
+  // code, so a command line never reads it as an older door's VERB_NOT_ALLOWED.
+  // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
+  "MANAGED_NOT_AVAILABLE",
   "E_HOST_UNSUPPORTED",
   "WORKTREE_BUSY",
   "WORKTREE_HOLDERS_CHANGED",
@@ -286,9 +290,8 @@ export const RPC_ERROR_CODES = [
   // before the request could be sent.
   "SANDBOX_CREDIT_SHORT",
   "SANDBOX_WAKE_FAILED",
-  // A sandbox host refuses to receive or store a user credential (profile
-  // sync, settings API keys, provider login, browser sign-ins): nothing
-  // secret lives on a sandbox outside the secrets track's broker.
+  // Current hosts raise this only when a team-delivered setting requires a
+  // host bound to the same team.
   "SANDBOX_HOST_REFUSES_CREDENTIALS",
   // The sandbox host's guest configuration (`configureGuest`) has not
   // completed: a harness spawn waited its 30 seconds for it and refused, with

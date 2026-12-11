@@ -4,7 +4,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { isBrowserDeviceOffline } from "./browser-device-availability";
 import { useState } from "react";
 import { Plus, RotateCcw } from "lucide-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -24,11 +24,21 @@ import { useBrowserCatalogActions } from "@/hooks/browser/use-browser-catalog-ac
 import { useServingLocalHostId } from "@/hooks/browser/use-browser-open-host";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   useSurfaceHostPin,
   useTabSurfaceKey,
 } from "@/hooks/host/use-surface-host-pin";
-import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import {
+  openBrowserTabFromSessions,
+  preparePendingBrowserTile,
+} from "@/lib/browser-view/tiles/pending-browser-tab";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -108,75 +118,95 @@ export function BrowserCreatePicker(props: {
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
   const key = browserMutationKeys.createOnDevice(props.epicId);
-  const mutation = useMutation({
-    mutationKey: key,
-    retry: false,
-    mutationFn: async (hostId: string) =>
-      withOwner(hostId, async (sessions) => {
-        if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
-          throw new Error(
-            "Couldn't connect to the selected device. Try again.",
-          );
-        if (
-          tilePlacementForCategory(
-            useSettingsStore.getState().tilePlacement,
-            "browser",
-          ) === "pip"
-        ) {
-          const opened = await sessions.openTab(null, DEFAULT_BROWSER_TILE_URL);
-          openTile(
-            tileIntent(
-              makeBrowserSessionTileRef({ hostId, ...opened }),
-              { tabId: props.tabId },
-              "explicit",
-              "direct_ui",
-            ),
-            "user",
-          );
-          props.onOpened?.();
-          return;
-        }
-        const pending = preparePendingBrowserTile(
-          sessions,
-          DEFAULT_BROWSER_TILE_URL,
-        );
-        flushSync(() =>
-          openTile(
-            tileIntent(
-              pending.node,
-              { tabId: props.tabId },
-              "explicit",
-              "direct_ui",
-            ),
-            "user",
-          ),
-        );
-        if (!pending.observe()) return;
-        props.onOpened?.();
-        try {
-          await pending.request.send();
-        } catch (error) {
-          pending.request.dismiss();
-          throw error;
-        }
-      }),
-    onError: (error) => {
-      if (error instanceof HostRpcError) {
-        toastFromHostError(error, "Couldn't add browser.");
-      } else {
-        reportableErrorToast(
-          error.message,
-          undefined,
-          createReportIssueContext({
-            title: "Couldn't add browser",
-            message: null,
-            code: null,
-            source: "Browsers",
+  const capturePress = useWritePress();
+  const mutation = usePressCapturedMutation<void, Error, string, WritePress>(
+    capturePress,
+    {
+      mutationKey: key,
+      retry: false,
+      // The open waits for its device's stream, so it goes out only on the
+      // sign-in the person chose the device on.
+      mutationFn: async (hostId, write) =>
+        failedOnPress(write, "browser.sessions", null, () =>
+          withOwner(hostId, async (sessions) => {
+            if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
+              throw new Error(
+                "Couldn't connect to the selected device. Try again.",
+              );
+            if (
+              tilePlacementForCategory(
+                useSettingsStore.getState().tilePlacement,
+                "browser",
+              ) === "pip"
+            ) {
+              const opened = await sendOnPress(
+                write,
+                "browser.sessions",
+                null,
+                () =>
+                  openBrowserTabFromSessions(
+                    sessions,
+                    null,
+                    DEFAULT_BROWSER_TILE_URL,
+                  ),
+              );
+              openTile(
+                tileIntent(
+                  makeBrowserSessionTileRef({ hostId, ...opened }),
+                  { tabId: props.tabId },
+                  "explicit",
+                  "direct_ui",
+                ),
+                "user",
+              );
+              props.onOpened?.();
+              return;
+            }
+            const pending = preparePendingBrowserTile(
+              sessions,
+              DEFAULT_BROWSER_TILE_URL,
+            );
+            flushSync(() =>
+              openTile(
+                tileIntent(
+                  pending.node,
+                  { tabId: props.tabId },
+                  "explicit",
+                  "direct_ui",
+                ),
+                "user",
+              ),
+            );
+            if (!pending.observe()) return;
+            props.onOpened?.();
+            try {
+              await sendOnPress(write, "browser.sessions", null, () =>
+                pending.request.send(),
+              );
+            } catch (error) {
+              pending.request.dismiss();
+              throw error;
+            }
           }),
-        );
-      }
+        ),
+      onError: (error) => {
+        if (error instanceof HostRpcError) {
+          toastFromHostError(error, "Couldn't add browser.");
+        } else {
+          reportableErrorToast(
+            error.message,
+            undefined,
+            createReportIssueContext({
+              title: "Couldn't add browser",
+              message: null,
+              code: null,
+              source: "Browsers",
+            }),
+          );
+        }
+      },
     },
-  });
+  );
   const adding = useIsMutatingOf({ mutationKey: key }) > 0;
   const { ordered, suggestedHostId } = creationDeviceChoices({
     options,

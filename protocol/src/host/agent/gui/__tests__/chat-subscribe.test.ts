@@ -50,6 +50,8 @@ import {
   chatSubscribeV148,
   chatSubscribeV149,
   chatSubscribeV150,
+  chatSubscribeV151,
+  chatSubscribeV152,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -2402,9 +2404,11 @@ describe("chat.subscribe registry membership", () => {
     // the delivery's `worktreeIntent`, stripped for every `<=1.41` peer, and
     // `43` the `slack` user message, degraded to a plain user row for every
     // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
-    // `49` the open request's `expected`, and `50` the created sandbox stamp
-    // and a send's quoted person message, stripped for every `<=1.49` peer.
-    expect(entry[1].latestMinor).toBe(51);
+    // `49` the open request's `expected`, and `50` the created sandbox stamp.
+    // `51` carries open shells only, and shells on another host, stripped for
+    // every `<=1.50` peer, and `52` a send's quoted person message, stripped
+    // for every `<=1.51` peer.
+    expect(entry[1].latestMinor).toBe(52);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2443,6 +2447,8 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[48].contract).toBe(chatSubscribeV148);
     expect(entry[1].versions[49].contract).toBe(chatSubscribeV149);
     expect(entry[1].versions[50].contract).toBe(chatSubscribeV150);
+    expect(entry[1].versions[51].contract).toBe(chatSubscribeV151);
+    expect(entry[1].versions[52].contract).toBe(chatSubscribeV152);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

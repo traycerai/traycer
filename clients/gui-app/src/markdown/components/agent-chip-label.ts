@@ -1,0 +1,15 @@
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
+
+/**
+ * The label an agent chip draws for a known agent: its title, or its kind's
+ * untitled name ("New bot", "New thread", "Untitled agent").
+ */
+export function titleOrUntitled(
+  title: string | null,
+  kind: ChatTitleKind,
+): string {
+  return title === null || title.trim().length === 0
+    ? displayTitle("", kind)
+    : title;
+}

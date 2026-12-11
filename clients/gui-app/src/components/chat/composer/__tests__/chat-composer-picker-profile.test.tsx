@@ -141,9 +141,10 @@ vi.mock("../use-chat-composer-draft", () => ({
   useChatComposerDraft: () => ({
     initialContent: null,
     initialSelection: null,
-    draftContent: { type: "doc", content: [{ type: "paragraph" }] },
     draftHasText: captured.reason !== null,
     draftHasImages: false,
+    draftHasFiles: false,
+    draftHasPendingFile: false,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
   }),
@@ -381,7 +382,6 @@ function mountComposer() {
         workspaceAvailability={{ status: "ready", disabledHint: null }}
         topSpacing="normal"
         topSlot={null}
-        suggestedPrompt={undefined}
         restingSandbox={null}
       />
     </QueryClientProvider>,

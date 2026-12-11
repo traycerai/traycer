@@ -1,5 +1,10 @@
-import { useEffect } from "react";
-import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
+import { useEffect, useRef } from "react";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxConfigurationOf,
+  useSandboxConfigurations,
+  type SandboxConfigurations,
+} from "@/hooks/sandboxes/use-sandbox-configurations";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   PERSONAL_PICK,
@@ -8,9 +13,12 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   clearRequestedSandboxesConfiguration,
+  sandboxSettingsRowAnchor,
   useSandboxesPageStore,
   type SandboxesPageConfigurationId,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 /** The group's pick for a configuration, or `null` until its team's environment is known. */
 function environmentPickFor(
@@ -28,6 +36,22 @@ function environmentPickFor(
     : { kind: "team", environmentId: team.environmentId };
 }
 
+function sandboxEnvironmentPick(
+  summary: Pick<SandboxSummary, "environmentId" | "createdBy">,
+  reads: SandboxConfigurations,
+): EnvironmentPick | null {
+  const configuration = sandboxConfigurationOf(summary, reads);
+  if (configuration !== null) {
+    return environmentPickFor(configuration, reads.configurations);
+  }
+  // Settings also lists older Personal rows that carry no environment id.
+  return reads.complete &&
+    summary.environmentId === null &&
+    summary.createdBy === null
+    ? PERSONAL_PICK
+    : null;
+}
+
 /**
  * Moves the Environment group's pick, which the page shows, to the
  * configuration a caller opened the page on, once that team's environment is
@@ -35,7 +59,8 @@ function environmentPickFor(
  * meanwhile stays. A team that never resolves leaves the pick where it is.
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
-  const { configurations, complete } = useSandboxConfigurations();
+  const reads = useSandboxConfigurations();
+  const openedDetails = useRef<number | null>(null);
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
   useEffect(() => {
     // The request and its act from one snapshot: a later opening published
@@ -43,11 +68,29 @@ export function useApplyRequestedSandboxesConfiguration(): void {
     const { requestedConfiguration, requestedAct } =
       useSandboxesPageStore.getState();
     if (requested === null || requestedConfiguration !== requested) return;
-    const pick = environmentPickFor(requested, configurations);
-    if (pick === null && !complete) return;
+    const environment = useSettingsEnvironmentPickStore.getState();
+    if (requestedAct !== environment.acts) {
+      clearRequestedSandboxesConfiguration();
+      return;
+    }
+    const summary = requested.kind === "sandbox" ? requested.summary : null;
+    if (summary !== null && openedDetails.current !== requestedAct) {
+      openedDetails.current = requestedAct;
+      openSandboxDetails(summary.id);
+    }
+    const pick =
+      requested.kind === "sandbox"
+        ? sandboxEnvironmentPick(requested.summary, reads)
+        : environmentPickFor(requested, reads.configurations);
+    if (pick === null && !reads.complete) return;
     if (pick !== null) {
-      useSettingsEnvironmentPickStore.getState().followPick(requestedAct, pick);
+      environment.followPick(requestedAct, pick);
+      if (summary !== null) {
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("sandboxes", sandboxSettingsRowAnchor(summary.id));
+      }
     }
     clearRequestedSandboxesConfiguration();
-  }, [complete, configurations, requested]);
+  }, [reads, requested]);
 }

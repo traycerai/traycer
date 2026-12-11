@@ -21,6 +21,7 @@ import {
   cancelFileAttachmentUpload,
   readFileAttachmentUploadStatus,
   refuseFileAttachment,
+  showRemoteAttachRefusedToast,
   showTooManyFilesToast,
   type FileInsertion,
   type FileNodeSettle,
@@ -32,6 +33,7 @@ import {
   okPut,
   oversizedFile,
   recordingSettle,
+  testWritePress,
   targetFor,
   uniqueFile,
   waitForSettled,
@@ -66,6 +68,7 @@ async function attach(input: {
   await attachFileAttachment({
     file: input.file,
     target: targetFor(input.hostId),
+    press: testWritePress().press,
     put: input.put,
     insert,
     settle,
@@ -123,6 +126,32 @@ describe("showTooManyFilesToast", () => {
     showTooManyFilesToast([""]);
     expect(toasts.error).toHaveBeenCalledTimes(1);
     expect(toasts.error.mock.calls[0][0]).toBe("Couldn't attach file.");
+  });
+});
+
+describe("showRemoteAttachRefusedToast", () => {
+  it.each([
+    ["bot", "This bot runs on another computer. Use the attach button."],
+    ["thread", "This thread runs on another computer. Use the attach button."],
+    ["chat", "This agent runs on another computer. Use the attach button."],
+  ] as const)(
+    "names a %s in the description, and keeps the report title",
+    (kind, description) => {
+      toasts.error.mockClear();
+      showRemoteAttachRefusedToast(["folder"], kind);
+      expect(toasts.error).toHaveBeenCalledTimes(1);
+      expect(toasts.error.mock.calls[0][0]).toBe("Couldn't attach folder.");
+      expect(toasts.error.mock.calls[0][1]).toEqual({ description });
+      expect(toasts.error.mock.calls[0][2]).toMatchObject({
+        title: "Could not attach to an agent on another computer",
+      });
+    },
+  );
+
+  it("says nothing when nothing was refused", () => {
+    toasts.error.mockClear();
+    showRemoteAttachRefusedToast([], "bot");
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 });
 
@@ -324,6 +353,7 @@ describe("attachFileAttachment", () => {
       const placed = await attachFileAttachment({
         file: uniqueFile("a.txt"),
         target: targetFor(freshHostId("host")),
+        press: testWritePress().press,
         put,
         insert: () => answer,
         settle,

@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
+  Lock,
   Maximize2,
   MessagesSquare,
   MoreHorizontal,
@@ -46,7 +47,11 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
 import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
-import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  CHAT_POWERS_ROW_LINE,
+  chatPowers,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowersFacts } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -274,33 +279,45 @@ interface TaskCardViewProps {
   readonly migrationResult: ChatMigrationResult | null;
 }
 
+/**
+ * The Bots tab's row line for a bot the card shows as not `full`, or `null`
+ * for its state word: a `full` bot, and an `unknown` one while the task has
+ * no update result to say so.
+ */
+function cardReasonLine(
+  powers: ChatPowers,
+  result: ChatMigrationResult | null,
+): string | null {
+  if (powers === "full") return null;
+  if (powers === "unknown" && result === null) return null;
+  return CHAT_POWERS_ROW_LINE[powers];
+}
+
 /** The card, under the notification indicators of the task's chats, which its bots' states read. */
 /**
- * Whether a person may write to the task's chat `row`, as its message box
- * would say: a thread is started only under such a bot. Its computer refuses
- * one anyway.
+ * What a person may do with the task's chat `row`, as its message box would
+ * say: a thread is started only under a bot that is `full`, whose computer
+ * refuses one anyway, and one that is not says why as the Bots tab does.
  */
-function rowOpenToPerson(
+function rowChatPowers(
   row: TaskChatRow,
   laneHostId: string,
   result: ChatMigrationResult | null,
-): boolean {
+): ChatPowers {
   const lane = laneHostId.length === 0 ? null : laneHostId;
-  return (
-    chatPowers(
-      {
+  return chatPowers(
+    {
+      chatId: row.id,
+      hostId: row.hostId,
+      record: {
         chatId: row.id,
-        hostId: row.hostId,
-        record: {
-          chatId: row.id,
-          ownerUserId: row.userId,
-          chatKind: row.chatKind,
-          threadOf: row.threadOf,
-        },
+        ownerUserId: row.userId,
+        chatKind: row.chatKind,
+        threadOf: row.threadOf,
       },
-      { laneHostId: lane, result },
-      readChatPowersFacts(row.id, row.hostId, lane),
-    ) === "full"
+    },
+    { laneHostId: lane, result },
+    readChatPowersFacts(row.id, row.hostId, lane),
   );
 }
 
@@ -399,30 +416,39 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           No bots in this task yet.
         </p>
       ) : null}
-      {shown.map((bot) => (
-        <CardBotRow
-          key={bot.chat.id}
-          bot={bot}
-          startsThreads={
-            botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
-            rowOpenToPerson(
-              bot.chat,
-              props.sessionHostId,
-              props.migrationResult,
-            )
-          }
-          word={botStateWord(bot.state, bot.chat, readState, now)}
-          // An action on a task that is not open waits for the task to open
-          // and the bot's row to arrive, then runs on the session's own view
-          // of the bot, with the bot's own computer.
-          onOpen={() => {
-            openBotWhenReady(task, bot.chat);
-          }}
-          onStartThread={() => {
-            startThreadWhenReady(task, bot.chat);
-          }}
-        />
-      ))}
+      {shown.map((bot) => {
+        const powers = rowChatPowers(
+          bot.chat,
+          props.sessionHostId,
+          props.migrationResult,
+        );
+        return (
+          <CardBotRow
+            key={bot.chat.id}
+            bot={bot}
+            startsThreads={
+              botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
+              powers === "full"
+            }
+            // Read-only or set aside for a reason: the Bots tab's own line, in
+            // place of the state word, working or not.
+            // With no update result yet, "not checked yet" is not known to
+            // be true: a team computer never sorts its chats, and its open
+            // Bots tab shows them open. A reason known without one keeps it.
+            reason={cardReasonLine(powers, props.migrationResult)}
+            word={botStateWord(bot.state, bot.chat, readState, now)}
+            // An action on a task that is not open waits for the task to open
+            // and the bot's row to arrive, then runs on the session's own view
+            // of the bot, with the bot's own computer.
+            onOpen={() => {
+              openBotWhenReady(task, bot.chat);
+            }}
+            onStartThread={() => {
+              startThreadWhenReady(task, bot.chat);
+            }}
+          />
+        );
+      })}
       {more > 0 ? (
         <CardLinkRow
           icon={
@@ -482,6 +508,8 @@ function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
 function CardBotRow(props: {
   readonly bot: TaskBotSummary;
   readonly startsThreads: boolean;
+  /** Why the bot is read-only or set aside, shown in place of `word`. */
+  readonly reason: string | null;
   readonly word: string;
   readonly onOpen: () => void;
   readonly onStartThread: () => void;
@@ -514,20 +542,27 @@ function CardBotRow(props: {
             {displayTitle(bot.chat.title, "bot")}
           </span>
         </span>
-        <span
-          className={cn(
-            "flex shrink-0 items-center gap-1.5 text-ui-xs",
-            bot.state.kind === "needs-you" && "text-warning-foreground",
-            bot.state.kind === "failed" && "text-destructive",
-            (bot.state.kind === "working" || bot.state.kind === "idle") &&
-              "text-muted-foreground",
-          )}
-        >
-          {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-          {bot.state.kind === "working" ? <WorkingDots /> : null}
-          {bot.state.kind === "failed" ? <FailedIcon /> : null}
-          {props.word}
-        </span>
+        {props.reason !== null ? (
+          <span className="flex min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
+            <Lock className="size-3 shrink-0" aria-hidden />
+            <span className="truncate">{props.reason}</span>
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 text-ui-xs",
+              bot.state.kind === "needs-you" && "text-warning-foreground",
+              bot.state.kind === "failed" && "text-destructive",
+              (bot.state.kind === "working" || bot.state.kind === "idle") &&
+                "text-muted-foreground",
+            )}
+          >
+            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+            {bot.state.kind === "working" ? <WorkingDots /> : null}
+            {bot.state.kind === "failed" ? <FailedIcon /> : null}
+            {props.word}
+          </span>
+        )}
       </button>
       {props.startsThreads ? (
         <span

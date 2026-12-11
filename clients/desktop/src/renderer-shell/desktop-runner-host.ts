@@ -1,4 +1,3 @@
-import type { AccountCacheAuthority } from "@traycer-clients/shared/auth/account-caches";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
@@ -107,6 +106,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostGetInstallationInfoResponse,
@@ -953,8 +953,6 @@ export interface DesktopWindowsBridge {
     onChange(handler: (snapshot: DesktopAuthSessionSnapshot) => void): {
       dispose: () => void;
     };
-    /** See `AuthSessionBridgeSurface.accountCaches` in the preload. */
-    readonly accountCaches: AccountCacheAuthority;
   };
 }
 
@@ -994,7 +992,6 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly canCopyImages: boolean = true;
 
   readonly secureStorage: ISecureStorage;
-  readonly accountCaches: AccountCacheAuthority;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
@@ -1058,7 +1055,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
-    this.accountCaches = options.bridge.windows.authSession.accountCaches;
     this.menu = options.bridge.menu;
     this.appUpdates = options.bridge.appUpdates;
     this.globalShortcuts = options.bridge.globalShortcuts;
@@ -1524,6 +1520,11 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
     return this.bridge.setVoiceSessionIndicator(indicator);
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // The desktop's reports are unchanged: it names no screen.
+    void screen;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {

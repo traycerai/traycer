@@ -236,7 +236,7 @@ describe("buildApplicationMenu", () => {
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
-    const item = menuByLabel(fileMenu, "Open Epic in New Window...");
+    const item = menuByLabel(fileMenu, "Open task in New Window...");
     expect(item.enabled).toBe(true);
     item.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["epic.openInNewWindow"]);
@@ -446,7 +446,7 @@ describe("buildApplicationMenu", () => {
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-    expect(menuByLabel(fileMenu, "Open Epic in New Window...").enabled).toBe(
+    expect(menuByLabel(fileMenu, "Open task in New Window...").enabled).toBe(
       true,
     );
     expect(menuByLabel(fileMenu, "Close Tab").enabled).toBe(false);

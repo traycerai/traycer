@@ -87,7 +87,7 @@ describe("providerSetupGuidance", () => {
     ]);
     expect(guidance?.stepsAfterAction).toHaveLength(2);
     expect(guidance?.noSurfaceStep).toBe(
-      "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
     );
     expect(guidance?.terminalActionLabel).toBe("Set up in terminal");
     expect(guidance?.terminalHint).toBe(
@@ -109,10 +109,10 @@ describe("providerSetupGuidance", () => {
     ]);
     expect(guidance?.stepsAfterAction).toHaveLength(3);
     expect(guidance?.noSurfaceStep).toBe(
-      "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Hermes' setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Hermes' setup wizard on the host that composer runs on.",
     );
     expect(guidance?.epicOnlyStep).toBe(
-      "Open a chat and choose “Set up in terminal” from its model picker. This host's version can open Hermes' setup wizard from a chat, but not from the start page.",
+      "Open an agent and choose “Set up in terminal” from its model picker. This host's version can open Hermes' setup wizard from an agent, but not from a new task.",
     );
     expect(guidance?.terminalActionLabel).toBe("Set up in terminal");
     expect(guidance?.terminalHint).toBe(
@@ -256,7 +256,7 @@ describe("providerSetupSteps", () => {
       guidance.epicOnlyStep,
       ...guidance.stepsAfterAction,
     ]);
-    // Not the no-surface sentence: that one names the start page as a place
+    // Not the no-surface sentence: that one names a new task as a place
     // the button exists, which on this host it does not.
     expect(steps).not.toContain(guidance.noSurfaceStep);
   });
@@ -265,7 +265,7 @@ describe("providerSetupSteps", () => {
     const guidance = defaultTerminalSignInGuidance("copilot");
     expect(guidance.manualCommand).toBeNull();
     expect(providerSetupSteps(guidance, "unsupported-scope")[0]).toBe(
-      "Open a chat and choose “Sign in from a terminal” from its model picker. This host's version can open the Copilot sign-in from a chat, but not from the start page.",
+      "Open an agent and choose “Sign in from a terminal” from its model picker. This host's version can open the Copilot sign-in from an agent, but not from a new task.",
     );
   });
 });

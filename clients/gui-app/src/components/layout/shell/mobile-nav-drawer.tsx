@@ -37,7 +37,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isMobileApp } from "@/lib/mobile-app";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import {
   activateTabIntent,
@@ -47,9 +47,8 @@ import {
 import { useRegionShown } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { epicDisplayTitle } from "@/lib/display-title";
-import { useAmbientHistorySearchState } from "@/hooks/home/use-history-search-state";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
-import { hasActiveHistoryFilters } from "@/lib/history-search";
+import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
   historyRowTimeMs,
@@ -125,7 +124,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleNewTask = () => {
     close();
-    activateTabIntent(navigate, openNewEpicIntent(), undefined);
+    startNewTask({ replace: false });
   };
   const handleHome = () => {
     close();
@@ -426,10 +425,10 @@ function DrawerRowProvenanceLabel(props: {
 
 /**
  * Inline recent-task list under "New task". Same data source as the landing
- * page's embedded list (`useHistoryQuery` → `useCloudEpicTasksQuery`) and the
- * same ambient search memory every history surface shares - the drawer shows
- * the list the way the user last filtered it, with no filter/sort/selection
- * chrome of its own; the full surface stays one tap away through All tasks.
+ * page's embedded list (`useHistoryQuery` → `useCloudEpicTasksQuery`), always
+ * queried with `DEFAULT_HISTORY_SEARCH` (all tasks sorted by activity) so
+ * searches, filters, or sort choices in All tasks do not affect the drawer;
+ * the full surface stays one tap away through All tasks.
  */
 function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   const navigate = useNavigate();
@@ -439,7 +438,6 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   // formatter per row - rather than a per-row `useRelativeTimestamp`, which
   // would take one subscription each to re-render the same list anyway.
   const now = useSampledNow();
-  const { search } = useAmbientHistorySearchState();
   const {
     data,
     isPending,
@@ -453,8 +451,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     currentUserId,
     activityRefreshScope,
     hostId,
-    sort,
-  } = useHistoryQuery({ search, nowMs: null });
+  } = useHistoryQuery({ search: DEFAULT_HISTORY_SEARCH, nowMs: null });
   // Memoized so the id list below only changes when the page does, not on
   // every render's fresh empty array.
   const pageItems = useMemo(() => data?.items ?? [], [data]);
@@ -462,9 +459,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     items: pageItems,
     userId: currentUserId,
     hostId,
-    // The sort the rows are in, as History's panel judges it.
-    enabled: !hasActiveHistoryFilters({ ...search, sort }) && sort === "recent",
-    refreshEnabled: sort === "recent",
+    enabled: true,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
@@ -517,6 +512,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
           focus: {
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: "phase",
           },
@@ -641,7 +637,10 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 in a third of the width. Formatted here rather than by changing
                 `updatedLabel`, which the landing list and the tray also read. */}
             <span className="shrink-0 text-ui-xs text-muted-foreground">
-              {formatRelativeTimestamp(historyRowTimeMs(item, sort), now)}
+              {formatRelativeTimestamp(
+                historyRowTimeMs(item, DEFAULT_HISTORY_SEARCH.sort),
+                now,
+              )}
             </span>
             {/* A tap on this row opens the task, so the status dot's sentence
                 has no hover to live in. The two-word label is the visible

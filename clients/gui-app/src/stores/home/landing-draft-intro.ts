@@ -31,6 +31,14 @@ export interface LandingDraftIntro {
   readonly accountId: string | null;
   /** The composer's host when it opened. */
   readonly hostId: string | null;
+  /**
+   * `environment` was set by the new task opener before the environment
+   * directory answered, and is not confirmed: once it answers, the draft
+   * takes the answered environment while it is open. Absent once confirmed.
+   * Only the opener writes a draft's environment; anything that ever lets a
+   * person choose it must drop this, so their choice is never replaced.
+   */
+  readonly provisional?: true;
 }
 
 const landingDraftIntroSchema = z.object({
@@ -45,6 +53,7 @@ const landingDraftIntroSchema = z.object({
   openedAt: z.number(),
   accountId: z.string().nullable(),
   hostId: z.string().nullable(),
+  provisional: z.literal(true).optional(),
 });
 
 /** A stored marker, or `null` for one that does not read as one. */
@@ -72,6 +81,7 @@ export function sameLandingDraftIntro(
     left.openedAt === right.openedAt &&
     left.accountId === right.accountId &&
     left.hostId === right.hostId &&
+    left.provisional === right.provisional &&
     left.environment.id === right.environment.id &&
     left.environment.bucket === right.environment.bucket &&
     left.environment.ownerId === right.environment.ownerId &&

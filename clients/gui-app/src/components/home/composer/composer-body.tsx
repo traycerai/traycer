@@ -75,7 +75,7 @@ export interface ComposerBodyProps {
     | null;
   /**
    * Forwarded to the chat `ComposerPromptEditor`'s `onEditorReady` (fired once
-   * when its async editor is created). Landing passes a callback that re-ingests
+   * per editor, after the commit that first shows it). Landing passes a callback that re-ingests
    * a restored draft's still-pending b64 image nodes; `null` where the editor
    * has nothing to resume (chat / new-conversation).
    */
@@ -202,7 +202,6 @@ export function ComposerBody({
             onDragOver={paste.onDragOver}
             onDrop={paste.onDrop}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={NOOP}
             onBlur={NOOP}
             onEditorReady={onEditorReady}

@@ -35,9 +35,9 @@ import { useNameNewBot, type NewBotGreeting } from "./new-bot-conversation";
 
 const SOMETHING_ELSE = "Something else";
 
-/** The Start Page greeting of a new task or factory, above its composer. */
+/** A new task's or factory's greeting, above its draft's composer. */
 export function IntroDraftHero(props: {
-  readonly intro: IntroDraft;
+  readonly intro: Pick<IntroDraft, "draftId" | "kind" | "openedAt">;
 }): ReactNode {
   const factory = props.intro.kind === "factory";
   return (

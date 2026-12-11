@@ -723,6 +723,41 @@ describe("AgentHoverTooltip host section", () => {
     );
   });
 
+  it.each([
+    { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
+    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
+    {
+      sandbox: "a suspended agent's",
+      burst: true,
+      state: "suspended",
+      says: false,
+    },
+    {
+      sandbox: "a suspended kept",
+      burst: false,
+      state: "suspended",
+      says: true,
+    },
+  ] as const)(
+    "states $sandbox sandbox's idle policy only where it applies",
+    ({ burst, state, says }) => {
+      h.sandboxes = [sandboxRow({ burst, state })];
+      renderAgent({
+        hostId: "host-sbx",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+
+      const section = screen.getByTestId("worktree-host-section");
+      expect(section.textContent).toContain(hostSandboxStateWord(state));
+      expect(
+        within(section).queryByText(
+          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
+        ) !== null,
+      ).toBe(says);
+    },
+  );
+
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];
     h.cost = [{ sandboxId: "sbx-1", todayMillicredits: 2000 }];
@@ -1324,7 +1359,7 @@ describe("AgentHoverTooltip host section", () => {
     const details = await screen.findByTestId("task-sandbox-end-details");
     expect(details.textContent).toContain("team-box");
     expect(details.textContent).toContain(
-      "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this chat stays readable.",
+      "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this conversation stays readable.",
     );
     // A destroyed host has no sandbox row to open: the viewer's sandbox
     // details are never asked for.

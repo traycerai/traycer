@@ -215,6 +215,7 @@ function hostStatusResponse(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
     ...overrides,
   };
 }
@@ -1619,5 +1620,96 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
 
     expect(observation.evidence.running).toEqual({ kind: "unreadable" });
     expect(observation.runningDiagnosis).toBe("host-rpc-unreachable");
+  });
+});
+
+describe("interrupted Mac update admission at the pre-swap boundary", () => {
+  it.each([
+    ["matching baseline and stage", "baseline", "matching", true],
+    ["moved install generation", "moved", "matching", false],
+    ["replaced stage", "baseline", "replaced", false],
+    ["corrupt staged bytes", "baseline", "corrupt", false],
+    ["installed target after placement", "target", "matching", true],
+  ] as const)("%s", async (_case, install, stage, admitted) => {
+    const { encodeInstallGeneration } =
+      await import("@traycer-clients/shared/host-version/install-generation");
+    const {
+      updateAttemptRecordPath,
+      verifyUpdateMutationCapability,
+      withSupervisorRelaunchContender,
+    } = await import("@traycer-clients/shared/host-update");
+    const { canStartInterruptedMacUpdate } =
+      await import("../resume-interrupted-mac-update");
+    const home = paths.hostHomeDir("production");
+    await writeInstalledExecutable(
+      install === "target" ? "2.0.0" : "1.2.3",
+      true,
+      install === "moved" ? "install-moved" : "install-1",
+      GENUINE_EXECUTABLE_SHA256,
+    );
+    const stagePath = await writeStagedExecutable(
+      "2.0.0",
+      true,
+      stage === "replaced" ? "stage-replaced" : "stage-1",
+      GENUINE_EXECUTABLE_SHA256,
+    );
+    if (stage === "corrupt") writeFileSync(stagePath, "corrupt bytes");
+    const now = new Date().toISOString();
+    const record = {
+      schemaVersion: 2,
+      attemptId: "pre-swap-attempt",
+      generation: 2,
+      sequence: 5,
+      trigger: "manual",
+      targetVersion: "2.0.0",
+      phase: "preparing",
+      execution: "active",
+      continuation: null,
+      progress: null,
+      startedAt: now,
+      updatedAt: now,
+      completedAt: null,
+      error: null,
+      claim: {
+        installedVersion: "1.2.3",
+        installGeneration: encodeInstallGeneration({
+          installId: "install-1",
+          installedAt: "2026-01-01T00:00:00.000Z",
+          archiveSha256: "a".repeat(64),
+          version: "1.2.3",
+        }),
+        stageFingerprint: "stage-1",
+        allowDowngrade: false,
+        acceptStoreFormatLoss: false,
+      },
+    };
+    writeFileSync(updateAttemptRecordPath(home), JSON.stringify(record));
+    let inspected = 0;
+    let started = 0;
+    const result = await withSupervisorRelaunchContender(
+      {
+        hostHomeDir: home,
+        reason: "test-interrupted-mac-update",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        readInstalledIdentity: async () => null,
+        recoverInterruptedStart: async (current) => {
+          inspected += 1;
+          return canStartInterruptedMacUpdate("production", current);
+        },
+      },
+      async (capability) => {
+        expect(await verifyUpdateMutationCapability(capability, home)).toEqual({
+          kind: "live",
+        });
+        started += 1;
+        return "host-started";
+      },
+    );
+    expect(inspected).toBe(1);
+    expect(started).toBe(admitted ? 1 : 0);
+    if (admitted)
+      expect(result).toEqual({ kind: "ran", result: "host-started" });
+    else expect(result.kind).toBe("nonterminal-attempt");
   });
 });

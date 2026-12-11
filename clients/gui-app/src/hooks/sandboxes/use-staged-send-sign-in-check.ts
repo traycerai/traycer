@@ -18,7 +18,7 @@ import {
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   ADD_CREDITS_LINK,
-  CHECKING_SANDBOX_AGENTS,
+  CHECKING_SANDBOX_MODELS,
   notEnoughCreditsLine,
   teamCreditsShortLine,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -31,8 +31,6 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import {
-  sandboxAgentNotOfferedNotice,
-  sandboxAgentsUncheckedNotice,
   sandboxModelNotOfferedNotice,
   type SandboxAgentRemedies,
 } from "@/lib/sandboxes/sandbox-agent-refusal";
@@ -54,7 +52,7 @@ const NO_TEAM_BALANCE: TeamBalanceMc = () => null;
 const CHECKING_NOTICE: ComposerHostNoticeState = {
   kind: "mirror",
   pending: true,
-  message: CHECKING_SANDBOX_AGENTS,
+  message: CHECKING_SANDBOX_MODELS,
   action: null,
 };
 
@@ -117,12 +115,6 @@ export function useStagedSendSignInCheck(
     },
     [isTeamAdmin, openLink, runnerHost.signInUrl],
   );
-  const offeredAgents = catalogue.data?.offeredAgents;
-  const pending = catalogue.data === undefined && catalogue.isFetching;
-  // A read that ended with no catalogue is not permission: creating or waking
-  // for an agent nobody checked is the cost this gate exists to prevent.
-  const unread = catalogue.data === undefined && !catalogue.isFetching;
-  const refetchCatalogue = catalogue.refetch;
   // A Traycer model the sandbox's own list leaves out, once that list answers.
   const modelNotice = useCallback(
     (remedies: SandboxAgentRemedies): ComposerHostNoticeState | null => {
@@ -132,13 +124,9 @@ export function useStagedSendSignInCheck(
         modelCoveredByCatalog(models, "traycer", modelSlug)
       )
         return null;
-      return sandboxModelNotOfferedNotice(
-        modelName,
-        offeredAgents ?? null,
-        remedies,
-      );
+      return sandboxModelNotOfferedNotice(modelName, remedies);
     },
-    [modelName, modelSlug, models, modelsPending, offeredAgents],
+    [modelName, modelSlug, models, modelsPending],
   );
   const checkWithUser = useCallback(
     (
@@ -175,31 +163,19 @@ export function useStagedSendSignInCheck(
           };
         }
       }
-      if (!active || harnessId === null) return null;
-      if (pending) return CHECKING_NOTICE;
-      if (unread)
-        return sandboxAgentsUncheckedNotice(() => {
-          void refetchCatalogue();
-        });
+      if (!checksModel) return null;
       const remedies = {
         onChooseModel,
         onOpenTerminalInstead,
         onChooseAnotherHost,
         chooseAnotherHostLabel,
       };
-      if (offeredAgents !== undefined && !offeredAgents.includes(harnessId))
-        return sandboxAgentNotOfferedNotice(harnessId, offeredAgents, remedies);
-      return checksModel ? modelNotice(remedies) : null;
+      return modelNotice(remedies);
     },
     [
       active,
       catalogue.data,
       addCreditsAction,
-      harnessId,
-      pending,
-      unread,
-      refetchCatalogue,
-      offeredAgents,
       checksModel,
       modelNotice,
       onChooseModel,

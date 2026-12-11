@@ -9,6 +9,7 @@ import {
   describeFallbackOutcome,
   describeManualRungRefusal,
   describeRefusalDetail,
+  hostUnreachableLabel,
   describeWaitDisposition,
   fallbackLowUsageClause,
   fallbackReasonLabelFor,
@@ -26,7 +27,7 @@ import {
 describe("describeFallbackOutcome", () => {
   it("returns null for applied and a sentence for every other FALLBACK_ACTION_OUTCOMES member", () => {
     for (const outcome of FALLBACK_ACTION_OUTCOMES) {
-      const text = describeFallbackOutcome(outcome);
+      const text = describeFallbackOutcome(outcome, "agent");
       if (outcome === "applied") {
         expect(text).toBeNull();
       } else {
@@ -131,10 +132,10 @@ describe("siblingSwitchingClause", () => {
   it("is null at zero and singular vs plural above it", () => {
     expect(siblingSwitchingClause(0)).toBeNull();
     expect(siblingSwitchingClause(1)).toBe(
-      "1 other chat in this task is also switching",
+      "1 other agent in this task is also switching",
     );
     expect(siblingSwitchingClause(4)).toBe(
-      "4 other chats in this task are also switching",
+      "4 other agents in this task are also switching",
     );
   });
 });
@@ -148,7 +149,7 @@ describe("joinCostClauses", () => {
     expect(
       joinCostClauses([queuedMovingClause(1), siblingSwitchingClause(2)]),
     ).toBe(
-      "1 queued message moves with it · 2 other chats in this task are also switching",
+      "1 queued message moves with it · 2 other agents in this task are also switching",
     );
   });
 });
@@ -213,6 +214,7 @@ describe("describeWaitDisposition", () => {
         detail: { kind: "no_verified_reset", label: "x", retryable: false },
         rung: "wait_once",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toEqual({
       text: "The provider hasn't said when this limit resets, so there's nothing to wait for.",
@@ -243,18 +245,18 @@ const REFUSAL_TABLE: ReadonlyArray<{
 }> = [
   {
     kind: "turn_running",
-    text: "This chat is busy. The actions come back when the current turn ends.",
+    text: "This agent is busy. The actions come back when the current turn ends.",
     remaining: "none",
   },
   { kind: "routing_active", text: null, remaining: "none" },
   {
     kind: "worktree_missing",
-    text: `This chat's worktree no longer exists on ${HOST_LABEL}. Start a new chat from this task.`,
+    text: `This agent's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
     remaining: "none",
   },
   {
     kind: "no_workspace",
-    text: "This chat has no folder to run in any more. Start a new chat from this task.",
+    text: "This agent has no folder to run in any more. Start a new agent from this task.",
     remaining: "none",
   },
   {
@@ -284,17 +286,17 @@ const REFUSAL_TABLE: ReadonlyArray<{
   },
   {
     kind: "host_unavailable",
-    text: "This chat's host is restarting. Try again in a moment.",
+    text: "This agent's host is restarting. Try again in a moment.",
     remaining: "all",
   },
   {
     kind: "settings_missing",
-    text: "This chat has no model set. Pick one in the composer and send again.",
+    text: "This agent has no model set. Pick one in the composer and send again.",
     remaining: "none",
   },
   {
     kind: "storage_failed",
-    text: "Couldn't save this chat's state just now. Try again.",
+    text: "Couldn't save this agent's state just now. Try again.",
     remaining: "all",
   },
   {
@@ -320,6 +322,7 @@ describe("describeRefusalDetail", () => {
         describeRefusalDetail(
           { kind, label: "the host's own sentence", retryable: false },
           HOST_LABEL,
+          "agent",
         ),
       ).toEqual({ text, remaining });
     },
@@ -333,6 +336,7 @@ describe("describeRefusalDetail", () => {
         describeRefusalDetail(
           { kind, label: "the host's own sentence", retryable: true },
           HOST_LABEL,
+          "agent",
         ),
       ).toEqual({ text, remaining: hidden ? "none" : "all" });
     },
@@ -344,11 +348,11 @@ describe("describeRefusalDetail", () => {
       label: "Some other machine",
       retryable: false,
     };
-    expect(describeRefusalDetail(detail, "Surya's MacBook").text).toBe(
-      "This chat's worktree no longer exists on Surya's MacBook. Start a new chat from this task.",
+    expect(describeRefusalDetail(detail, "Surya's MacBook", "agent").text).toBe(
+      "This agent's worktree no longer exists on Surya's MacBook. Start a new agent from this task.",
     );
-    expect(describeRefusalDetail(detail, null).text).toBe(
-      "This chat's worktree no longer exists on its host. Start a new chat from this task.",
+    expect(describeRefusalDetail(detail, null, "agent").text).toBe(
+      "This agent's worktree no longer exists on its host. Start a new agent from this task.",
     );
   });
 
@@ -357,6 +361,7 @@ describe("describeRefusalDetail", () => {
       describeRefusalDetail(
         { kind: "unknown", label: "Something went wrong.", retryable: false },
         HOST_LABEL,
+        "agent",
       ),
     ).toEqual({ text: "Something went wrong.", remaining: "all" });
   });
@@ -370,6 +375,7 @@ describe("describeRefusalDetail", () => {
           retryable: false,
         },
         HOST_LABEL,
+        "agent",
       ),
     ).toEqual({ text: "The newer host's sentence.", remaining: "all" });
   });
@@ -379,12 +385,14 @@ describe("describeRefusalDetail", () => {
       describeRefusalDetail(
         { kind: "a_kind_from_a_newer_host", label: "   ", retryable: false },
         HOST_LABEL,
+        "agent",
       ),
     ).toEqual({ text: null, remaining: "all" });
     expect(
       describeRefusalDetail(
         { kind: "unknown", label: "", retryable: true },
         HOST_LABEL,
+        "agent",
       ),
     ).toEqual({ text: null, remaining: "all" });
   });
@@ -407,6 +415,7 @@ describe("describeManualRungRefusal", () => {
         detail: null,
         rung: "retry",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toBeNull();
   });
@@ -418,9 +427,10 @@ describe("describeManualRungRefusal", () => {
         detail: null,
         rung: "retry",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toEqual({
-      text: "This chat has moved on since that message. Send a new message to continue.",
+      text: "This agent has moved on since that message. Send a new message to continue.",
       remaining: "none",
     });
   });
@@ -434,6 +444,7 @@ describe("describeManualRungRefusal", () => {
           detail: null,
           rung,
           hostLabel: null,
+          chatKind: "agent",
         }),
       ).toEqual({ text: neutral, remaining: "all" });
     },
@@ -448,6 +459,7 @@ describe("describeManualRungRefusal", () => {
           detail: { kind: "unknown", label: " ", retryable: false },
           rung,
           hostLabel: HOST_LABEL,
+          chatKind: "agent",
         }),
       ).toEqual({ text: neutral, remaining: "all" });
     },
@@ -460,6 +472,7 @@ describe("describeManualRungRefusal", () => {
         detail: null,
         rung: "switch",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toEqual({
       text: "That destination isn't available right now.",
@@ -474,6 +487,7 @@ describe("describeManualRungRefusal", () => {
         detail: { kind: "routing_active", label: "x", retryable: false },
         rung: "retry",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toEqual({ text: null, remaining: "none" });
   });
@@ -485,6 +499,7 @@ describe("describeManualRungRefusal", () => {
         detail: { kind: "reset_passed", label: "x", retryable: false },
         rung: "wait_once",
         hostLabel: null,
+        chatKind: "agent",
       }),
     ).toEqual({
       text: "That limit has reset. Retry instead.",
@@ -500,6 +515,7 @@ describe("describeManualRungRefusal", () => {
         detail: null,
         rung: "retry",
         hostLabel: null,
+        chatKind: "agent",
       });
       expect(note).not.toBeNull();
       expect(note?.text ?? "").not.toBe("");
@@ -517,7 +533,11 @@ function everyRefusalString(): ReadonlyArray<string> {
     for (const kind of FALLBACK_RUNG_REFUSAL_KINDS) {
       for (const retryable of [true, false]) {
         collect(
-          describeRefusalDetail({ kind, label: "", retryable }, hostLabel).text,
+          describeRefusalDetail(
+            { kind, label: "", retryable },
+            hostLabel,
+            "agent",
+          ).text,
         );
       }
     }
@@ -529,6 +549,7 @@ function everyRefusalString(): ReadonlyArray<string> {
             detail: null,
             rung,
             hostLabel,
+            chatKind: "agent",
           })?.text ?? null,
         );
         collect(
@@ -537,6 +558,7 @@ function everyRefusalString(): ReadonlyArray<string> {
             detail: { kind: "unknown", label: "", retryable: false },
             rung,
             hostLabel,
+            chatKind: "agent",
           })?.text ?? null,
         );
       }
@@ -560,7 +582,7 @@ function everyUserFacingString(): ReadonlyArray<string> {
     if (value !== null) strings.push(value);
   };
   for (const outcome of FALLBACK_ACTION_OUTCOMES) {
-    collect(describeFallbackOutcome(outcome));
+    collect(describeFallbackOutcome(outcome, "agent"));
   }
   for (const disposition of [
     "eligible",
@@ -573,6 +595,7 @@ function everyUserFacingString(): ReadonlyArray<string> {
     collect(describeWaitDisposition(disposition, "3:00 PM"));
   }
   collect(noSwitchDestinationText("Claude Code · default"));
+  collect(hostUnreachableLabel("agent"));
   for (const count of [0, 1, 3]) {
     collect(queuedMovingClause(count));
     collect(queuedWaitingClause(count));
@@ -618,5 +641,108 @@ describe("user-facing vocabulary", () => {
         /Choose differently|Switch instead|keeps the error/i,
       );
     }
+  });
+});
+
+describe("the chat is named by its kind", () => {
+  it("names the kind in the host-unreachable label", () => {
+    expect(hostUnreachableLabel("bot")).toBe(
+      "Couldn't reach this bot's host just now.",
+    );
+    expect(hostUnreachableLabel("thread")).toBe(
+      "Couldn't reach this thread's host just now.",
+    );
+    expect(hostUnreachableLabel("chat")).toBe(
+      "Couldn't reach this agent's host just now.",
+    );
+  });
+
+  it("names the kind in the outcome sentences, and leaves the unrelated ones alone", () => {
+    expect(describeFallbackOutcome("traversal_advanced", "bot")).toBe(
+      "This bot already resumed.",
+    );
+    expect(describeFallbackOutcome("traversal_advanced", "thread")).toBe(
+      "This thread already resumed.",
+    );
+    expect(describeFallbackOutcome("no_active_traversal", "bot")).toBe(
+      "That's already been decided for this bot.",
+    );
+    expect(describeFallbackOutcome("attempt_not_latest", "thread")).toBe(
+      "This thread has moved on since that message.",
+    );
+    expect(describeFallbackOutcome("applied", "bot")).toBeNull();
+    expect(describeFallbackOutcome("rung_target_unavailable", "bot")).toBe(
+      describeFallbackOutcome("rung_target_unavailable", "agent"),
+    );
+  });
+
+  it("names the kind in the refusal-detail sentences", () => {
+    const detail = (kind: string) => ({
+      kind,
+      label: "the host's own sentence",
+      retryable: false,
+    });
+    expect(
+      describeRefusalDetail(detail("turn_running"), null, "bot").text,
+    ).toBe(
+      "This bot is busy. The actions come back when the current turn ends.",
+    );
+    expect(
+      describeRefusalDetail(detail("worktree_missing"), HOST_LABEL, "thread")
+        .text,
+    ).toBe(
+      `This thread's worktree no longer exists on ${HOST_LABEL}. Start a new agent from this task.`,
+    );
+    expect(
+      describeRefusalDetail(detail("no_workspace"), null, "bot").text,
+    ).toBe(
+      "This bot has no folder to run in any more. Start a new agent from this task.",
+    );
+    expect(
+      describeRefusalDetail(detail("host_unavailable"), null, "thread").text,
+    ).toBe("This thread's host is restarting. Try again in a moment.");
+    expect(
+      describeRefusalDetail(detail("settings_missing"), null, "bot").text,
+    ).toBe(
+      "This bot has no model set. Pick one in the composer and send again.",
+    );
+    expect(
+      describeRefusalDetail(detail("storage_failed"), null, "thread").text,
+    ).toBe("Couldn't save this thread's state just now. Try again.");
+  });
+
+  it("names the kind in the manual-rung refusal for a moved-on chat and a detail", () => {
+    expect(
+      describeManualRungRefusal({
+        outcome: "attempt_not_latest",
+        detail: null,
+        rung: "retry",
+        hostLabel: null,
+        chatKind: "bot",
+      }),
+    ).toEqual({
+      text: "This bot has moved on since that message. Send a new message to continue.",
+      remaining: "none",
+    });
+    expect(
+      describeManualRungRefusal({
+        outcome: "rung_unavailable",
+        detail: { kind: "turn_running", label: "x", retryable: false },
+        rung: "retry",
+        hostLabel: null,
+        chatKind: "thread",
+      })?.text,
+    ).toBe(
+      "This thread is busy. The actions come back when the current turn ends.",
+    );
+    expect(
+      describeManualRungRefusal({
+        outcome: "traversal_advanced",
+        detail: null,
+        rung: "retry",
+        hostLabel: null,
+        chatKind: "bot",
+      })?.text,
+    ).toBe("This bot already resumed.");
   });
 });

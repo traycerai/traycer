@@ -11,8 +11,7 @@
  *
  * The seam this suite keeps is `ChatDeadTileBannerContainer`: both mounts
  * go through it, and the real one runs the clone offer's host-runtime
- * subscription and a cloud lookup this provider-less render has no hosts
- * for. The stub renders the real `ChatDeadTileBanner`, so a Clone button on
+ * subscription and a cloud lookup this render has no clients for. The stub renders the real `ChatDeadTileBanner`, so a Clone button on
  * screen is one banner MOUNT - exactly the count under test.
  */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -26,7 +25,9 @@ import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const CHAT: EpicCanvasTileRef = {
   id: "chat-1",
@@ -241,6 +242,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       readonly testId: string;
     }) => (
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel={props.hostLabel}
         reason={props.reason}
         ownedByViewer
@@ -261,18 +263,21 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
 // The copy tile's owner recovery read is a real `useHostQuery`; its client is
 // null here, so it only needs a QueryClient to mount.
 const queryClient = new QueryClient();
+const runnerHost = createFakeRunnerHost({});
 
 function activeTabBody(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
-      <ActiveTabBody
-        activeTab={CHAT}
-        epicId="epic-1"
-        groupId="group-1"
-        tabId="view-tab-1"
-        selected
-        globallyActive
-      />
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <ActiveTabBody
+          activeTab={CHAT}
+          epicId="epic-1"
+          groupId="group-1"
+          tabId="view-tab-1"
+          selected
+          globallyActive
+        />
+      </RunnerHostProvider>
     </QueryClientProvider>
   );
 }
@@ -299,9 +304,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     // Ablation: restore the copy tile's old "skip when the owner is the
     // serving host" guard, or the canvas's unreachable-host banner, and this
     // reads 2.
-    expect(screen.getAllByRole("button", { name: "Clone agent" })).toHaveLength(
-      1,
-    );
+    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();
@@ -327,9 +330,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     await waitFor(() => {
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
     });
-    expect(screen.getAllByRole("button", { name: "Clone agent" })).toHaveLength(
-      1,
-    );
+    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();

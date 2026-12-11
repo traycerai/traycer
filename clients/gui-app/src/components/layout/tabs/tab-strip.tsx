@@ -4,7 +4,12 @@ import { HiddenTabsMenu } from "./hidden-tabs-menu";
 import { useHiddenHeaderTabs } from "./use-hidden-header-tabs";
 import { TabGroupChip } from "./tab-group-chip";
 import { TabGroupChipFrame } from "./tab-group-chip-frame";
-import { stripRowsOf, taskPinReadOf } from "./tab-strip-rows";
+import {
+  stripItemPinPropsEqual,
+  stripRowsOf,
+  taskPinReadOf,
+  type StripItemPinProps,
+} from "./tab-strip-rows";
 import { stripDropLine, tabDropSide } from "./strip-drop-line";
 import {
   memo,
@@ -444,7 +449,7 @@ const HeaderStripItemRenderer = memo(function HeaderStripItemRenderer(
   );
 });
 
-const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
+interface HeaderStripTabItemProps extends StripItemPinProps {
   readonly itemId: string;
   readonly tab: HeaderTab;
   readonly index: number;
@@ -461,12 +466,17 @@ const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
   readonly onOpenInNewWindow: (tab: HeaderTab) => void;
   readonly canOpenInNewWindow: boolean;
   readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
-  readonly taskPinnedStates: ReadonlyMap<string, TaskPinnedState>;
-  readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
   readonly onSetTaskPinned: TaskPinDispatch;
   /** See `useRetryUnansweredTaskPinReading`: re-asks when a tab's menu opens. */
   readonly onTaskPinMenuOpen: (epicId: string) => void;
-}): ReactNode {
+}
+
+const headerStripTabItemPropsEqual =
+  stripItemPinPropsEqual<HeaderStripTabItemProps>((props) => [props.tab]);
+
+const HeaderStripTabItem = memo(function HeaderStripTabItem(
+  props: HeaderStripTabItemProps,
+): ReactNode {
   const pinRead = taskPinReadOf(
     props.tab,
     props.taskPinnedStates,
@@ -505,4 +515,4 @@ const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
       onTaskPinMenuOpen={props.onTaskPinMenuOpen}
     />
   );
-});
+}, headerStripTabItemPropsEqual);

@@ -168,6 +168,7 @@ const compatibleHostStatus: HostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 };
 
 let restoreFetch: () => void = () => undefined;

@@ -25,9 +25,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useHostBinding: () => ({ hostClient: windowHost.client, auth: null }),
   };
 });
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -105,7 +102,6 @@ function mountLocalVariablesPage(options: {
     isLocalMachine: true,
     overrideHandlers: {
       "environment.status": () => options.status(),
-      "environment.localOverrides": () => ({ overrides: [] }),
       "environment.review": () => ({
         shownAt: null,
         acknowledgedAt: null,
@@ -130,7 +126,6 @@ function mountLocalVariablesPage(options: {
       [
         ...CONFIG_SHELL_METHODS,
         "environment.status",
-        "environment.localOverrides",
         "environment.review",
         "environment.move.stop",
       ].map((method) => [

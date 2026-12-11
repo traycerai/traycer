@@ -84,10 +84,17 @@ import {
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
 import type { HeaderTab } from "@/stores/tabs/types";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 
 const titleRequesterState = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
 
 function targetedTitleWriteError(
   code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN" | "E_WRITE_NOT_STARTED",
@@ -111,6 +118,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
+    useHostBinding: () => bound.binding,
     getHostBindingSnapshot: () =>
       titleRequesterState.client === null
         ? null
@@ -186,7 +194,6 @@ const IDLE_LEADER: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 
 const ALT_LEADER: LeaderState = {
@@ -389,6 +396,8 @@ afterEach(() => {
   vi.useRealTimers();
   useAuthStore.setState({ status: "signed-out" });
   titleRequesterState.client = null;
+  bound.binding = null;
+  vi.unstubAllGlobals();
   resetTitleRequesterFixture();
   useCloudEpicTasksPagesStore.setState({
     pagesByIdentity: {},
@@ -593,7 +602,7 @@ describe("useStripTabItem through a bare presentation", () => {
     const input = await screen.findByTestId(
       `tab-title-input-epic-${EPIC_TAB.id}`,
     );
-    expect(input.getAttribute("aria-label")).toBe("Edit epic title");
+    expect(input.getAttribute("aria-label")).toBe("Edit task title");
     // Guards the NON-MODAL tab menu: a modal menu's focus trap pulls focus
     // back as it closes, the input blur-commits and unmounts, and this fails.
     await waitFor(() => expect(document.activeElement).toBe(input));
@@ -754,7 +763,7 @@ describe("useStripTabItem through a bare presentation", () => {
               ),
           ).toHaveLength(1);
         } else {
-          expect(renameError).toHaveBeenCalledWith("Couldn't rename epic.");
+          expect(renameError).toHaveBeenCalledWith("Couldn't rename task.");
         }
       });
       expect(renameSuccess).not.toHaveBeenCalled();
@@ -781,6 +790,135 @@ describe("useStripTabItem through a bare presentation", () => {
       }
     },
   );
+
+  // The direct path has no await between the commit and the send, so the
+  // sign-in is ended by the auth service's own answer to the press's check.
+  it("sends no direct rename once the sign-in it was committed on has ended", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const requesterFixture = createTitleRequesterFixture();
+      titleRequesterState.client = requesterFixture.client;
+      signInTaskTitleTestUser();
+      mountPoolServingWithHomeOffline();
+      seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+      const session = registerEditableEpicSession({
+        epicId: EPIC_ID,
+        title: "Task title",
+        userId: TITLE_TEST_USER_ID,
+        hostId: TITLE_TEST_HOME_HOST_ID,
+        writes: [],
+      });
+      await renderInAppWithQueryClient(
+        <BareRow input={makeInput()} />,
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+        queryClient,
+      );
+      const failureToast = vi.spyOn(toast, "error");
+      const input = await beginStripTitleRename();
+      act(() => {
+        session.release();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId(`tab-title-input-epic-${EPIC_TAB.id}`)).toBe(
+          input,
+        );
+      });
+
+      vi.spyOn(signIn.auth, "signInCurrent").mockReturnValue(false);
+      submitStripTitleRename(input, "Ended title");
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId(`tab-title-input-epic-${EPIC_TAB.id}`),
+        ).toBeNull();
+      });
+      expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);
+      expect(failureToast).not.toHaveBeenCalledWith(
+        HOST_UNKNOWN_OUTCOME_NOTICE,
+      );
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("re-reads the original pool title after an ended direct rename loses its answer", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const answer = Promise.withResolvers<{ updated: true }>();
+      const requesterFixture = createTitleRequesterFixture();
+      requesterFixture.messenger.setHandlers({
+        "epic.updateTitle": () => answer.promise,
+      });
+      titleRequesterState.client = requesterFixture.client;
+      signInTaskTitleTestUser();
+      mountPoolServingWithHomeOffline();
+      seedPoolCloudHistoryRow(queryClient, EPIC_ID);
+      const pageKey = cloudEpicTasksQueryKey(
+        POOL_HOST_ID,
+        TITLE_TEST_USER_ID,
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      const session = registerEditableEpicSession({
+        epicId: EPIC_ID,
+        title: "Task title",
+        userId: TITLE_TEST_USER_ID,
+        hostId: TITLE_TEST_HOME_HOST_ID,
+        writes: [],
+      });
+      await renderInAppWithQueryClient(
+        <BareRow input={makeInput()} />,
+        IDLE_LEADER,
+        NO_PROMPT_LIT_INDICATORS,
+        queryClient,
+      );
+      const input = await beginStripTitleRename();
+      act(() => session.release());
+      submitStripTitleRename(input, "Changed title");
+      await waitFor(() =>
+        expect(titleUpdateCalls(requesterFixture.messenger)).toHaveLength(1),
+      );
+      const noticesBefore = toast.getToasts().length;
+      await signIn.switchTo("user-b");
+      answer.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          requestId: "lost-title",
+          method: "epic.updateTitle",
+          message: "lost answer",
+          fatalDetails: null,
+        }),
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(true),
+      );
+      expect(
+        toast
+          .getToasts()
+          .slice(noticesBefore)
+          .filter(
+            (notice) =>
+              "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
+          ),
+      ).toHaveLength(0);
+    } finally {
+      signIn.dispose();
+    }
+  });
 
   it("uses the explicit strip host ahead of pool row evidence after detachment", async () => {
     const queryClient = new QueryClient({
@@ -884,7 +1022,7 @@ describe("useStripTabItem through a bare presentation", () => {
 
     await waitFor(() => {
       expect(failureToast).toHaveBeenCalledWith(
-        "Couldn't reach the host to rename the epic.",
+        "Couldn't reach the host to rename the task.",
       );
     });
     expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);

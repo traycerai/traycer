@@ -51,7 +51,7 @@ export function SwitcherNewChatAction(props: {
       type="button"
       variant="muted"
       size="icon-sm"
-      aria-label="New chat"
+      aria-label="New agent"
       data-testid="switcher-new-chat"
       disabled={props.isPending || props.disabled}
       onClick={props.onSelect}

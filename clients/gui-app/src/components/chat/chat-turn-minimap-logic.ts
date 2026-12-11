@@ -125,6 +125,12 @@ export interface ChatTurnMinimapListState {
   readonly sizeAtIndex?: (index: number) => number | undefined;
   readonly topOffsetAdjustment?: number;
   /**
+   * Full-chat row range `[start, end)` currently held by the list when
+   * transcript row slicing is active. Turns crossing either boundary stay
+   * eligible by intersecting their row span with this range.
+   */
+  readonly sliceRange?: { readonly start: number; readonly end: number };
+  /**
    * Whether the timeline is at its end: its follow mode, the same state that
    * hides the jump-to-latest pill. Never derived from the geometry here.
    */
@@ -146,7 +152,15 @@ function turnBounds(
   index: number,
 ): { readonly top: number; readonly bottom: number } | null {
   const turn = turns[index];
-  const top = finiteValue(state.positionAtIndex?.(turn.rowIndex));
+  let visibleStart = turn.rowIndex;
+  let visibleEnd = turn.endRowIndex;
+  if (state.sliceRange !== undefined) {
+    if (state.sliceRange.end <= state.sliceRange.start) return null;
+    visibleStart = Math.max(visibleStart, state.sliceRange.start);
+    visibleEnd = Math.min(visibleEnd, state.sliceRange.end - 1);
+    if (visibleStart > visibleEnd) return null;
+  }
+  const top = finiteValue(state.positionAtIndex?.(visibleStart));
   if (top === null) return null;
 
   const nextTop =
@@ -155,10 +169,10 @@ function turnBounds(
       : finiteValue(state.positionAtIndex?.(turns[index + 1].rowIndex));
   if (nextTop !== null) return { top, bottom: Math.max(top + 1, nextTop) };
 
-  const endTop = finiteValue(state.positionAtIndex?.(turn.endRowIndex)) ?? top;
+  const endTop = finiteValue(state.positionAtIndex?.(visibleEnd)) ?? top;
   const endHeight =
-    finiteValue(state.sizeAtIndex?.(turn.endRowIndex)) ??
-    finiteValue(state.sizeAtIndex?.(turn.rowIndex)) ??
+    finiteValue(state.sizeAtIndex?.(visibleEnd)) ??
+    finiteValue(state.sizeAtIndex?.(visibleStart)) ??
     1;
   return { top, bottom: Math.max(top + 1, endTop + Math.max(1, endHeight)) };
 }
@@ -318,6 +332,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
     return row.model.role === "user" && row.model.agentSenderInfo === null;
   }
+  if (row.kind === "fold") return false;
   return (
     row.entry !== null &&
     row.entry.role === "user" &&
@@ -334,8 +349,9 @@ function chatTurnMinimapRowLabel(
   row: TranscriptListRow,
   senderFirst: boolean,
 ): string {
-  const text =
-    row.kind === "hydrated" ? row.model.content : (row.entry?.preview ?? "");
+  let text = "";
+  if (row.kind === "hydrated") text = row.model.content;
+  else if (row.kind === "placeholder") text = row.entry?.preview ?? "";
   const preview = compactChatTurnMinimapPreview(text) ?? "Untitled message";
   const sender =
     senderFirst && row.kind === "hydrated" ? row.model.senderLabel : null;

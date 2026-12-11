@@ -5,6 +5,8 @@ import {
 } from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 /**
  * This is the main orchestrator that composes extracted sub-components:
  * - epic-sidebar-header.tsx: header with collapse/drag
@@ -1550,23 +1552,25 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
   return <SharingPanel epicId={props.epicId} />;
 }
 
-// Display title for a projection: artifacts carry a `kind`; an Agent
-// projection falls back to "Untitled agent" - the durable Agent identity -
-// when its stored title is empty, never "Untitled chat".
+// Display title for a projection: artifacts carry a `kind`; a chat falls back
+// to its kind's untitled name ("New bot", "New thread", "Untitled agent") when
+// its stored title is empty.
 function epicArtifactRecordDisplayTitle(
   record: EpicArtifactProjection | EpicChatProjection,
+  chatKind: ChatTitleKind,
 ): string {
   if ("kind" in record) return displayTitle(record.title, record.kind);
-  return displayTitle(record.title, "agent");
+  return displayTitle(record.title, chatKind);
 }
 
 function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
   const activeArtifactId = useActiveEpicArtifactId(props.tabId);
   const artifactRecord = useEpicArtifact(activeArtifactId);
+  const chatKind = useChatTitleKind(artifactRecord?.id ?? null);
   if (artifactRecord === null) return null;
   return (
     <p className="truncate text-overline text-muted-foreground">
-      {epicArtifactRecordDisplayTitle(artifactRecord)}
+      {epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
     </p>
   );
 }

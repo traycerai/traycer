@@ -50,7 +50,7 @@ const AREAS = [
   "Presets",
   "Task tabs",
   "Sidebar",
-  "Chat",
+  "Agent",
   "Composer",
   "Usage and resources",
 ] as const;
@@ -360,11 +360,11 @@ test.describe("below md, the area select", () => {
 
     await select.click();
     await expect(page.getByRole("listbox")).toBeVisible();
-    await page.getByRole("option", { name: /^Chat/ }).click();
+    await page.getByRole("option", { name: /^Agent/ }).click();
 
     await expect(page.getByRole("listbox")).toHaveCount(0);
-    await expect(select).toContainText("Chat");
-    await expect(activePanel(page)).toHaveAttribute("aria-label", "Chat");
+    await expect(select).toContainText("Agent");
+    await expect(activePanel(page)).toHaveAttribute("aria-label", "Agent");
   });
 
   test("closes its open list on Escape, and holds nothing on the page afterwards", async ({
@@ -541,7 +541,7 @@ const LANDINGS: ReadonlyArray<{
     kind: "deep link",
     method: "landOnRegion",
     target: "contextUsage",
-    area: "Chat",
+    area: "Agent",
     row: '[data-sortable-id="contextUsage"]',
   },
   {

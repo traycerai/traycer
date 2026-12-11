@@ -73,6 +73,7 @@ const hostOptionsRef = vi.hoisted((): { value: HostOptions } => ({
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
   },
 }));
 const makeActiveRef = vi.hoisted(
@@ -197,6 +198,7 @@ function makeMessengerFactory(): (args: {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });
@@ -616,7 +618,6 @@ describe("<UserMenu /> host section", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     hostOptionsRef.value = hostOptionsFixture({
@@ -742,7 +743,6 @@ describe("<UserMenu /> host section", () => {
                 label: "Offline",
                 detail: null,
                 tone: "idle",
-                live: false,
               },
             }
           : {}),
@@ -1222,7 +1222,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({
@@ -1269,7 +1268,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({

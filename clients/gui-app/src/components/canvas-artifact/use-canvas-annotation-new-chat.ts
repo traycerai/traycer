@@ -1,17 +1,26 @@
 import { useCallback, useMemo } from "react";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useNewConversationAnnotationStore } from "@/stores/epics/new-conversation-annotation-store";
+import {
+  readNewConversationAnnotations,
+  setNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-modal-store";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  supportsCreateChatAnnotations,
+} from "@/lib/host/read-negotiated-method-version";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import { prepareCanvasAnnotationCrop } from "./canvas-annotation-attach";
+import { placeCanvasAnnotationCrop } from "./canvas-annotation-attach";
 import {
   type CanvasAnnotationCapture,
   captureCanvasAnnotationCrop,
 } from "./canvas-annotation-send";
-
-/** The create minor whose first message carries the annotation sidecar. */
-const NEW_CHAT_ANNOTATION_MINOR = 5;
 
 export interface CanvasAnnotationNewChat {
   /**
@@ -39,14 +48,11 @@ export function useCanvasAnnotationNewChat(
   // frame overlays and comment popovers, outside any host runtime provider.
   const hostIds = useMemo(() => [scope.hostId], [scope.hostId]);
   const version =
-    useHostNegotiatedMethodVersions(hostIds, "epic.createChat").get(
-      scope.hostId,
-    ) ?? null;
-  const supported =
-    version !== null &&
-    version !== false &&
-    version.major === 1 &&
-    version.minor >= NEW_CHAT_ANNOTATION_MINOR;
+    useHostNegotiatedMethodVersions(
+      hostIds,
+      CREATE_CHAT_ANNOTATION_REQUIREMENT.method,
+    ).get(scope.hostId) ?? null;
+  const supported = supportsCreateChatAnnotations(version);
   const openModal = useNewConversationModalOpenStore((state) => state.open);
   const { epicId, viewTabId } = scope;
   const send = useCallback(
@@ -55,10 +61,27 @@ export function useCanvasAnnotationNewChat(
         readonly record: CanvasAnnotationRecord;
       },
     ): Promise<void> => {
+      const userId = signedInUserId();
+      if (userId === null) return;
+      const lifetime = captureAccountWriteLifetime();
+      const stillCurrent = () =>
+        signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
       const crop = await captureCanvasAnnotationCrop(input);
-      const record = await prepareCanvasAnnotationCrop(input.record, crop);
-      useNewConversationAnnotationStore.getState().add(epicId, record);
+      if (!stillCurrent()) return;
+      const placed = await placeCanvasAnnotationCrop(
+        input.record,
+        crop,
+        (record) => {
+          if (!stillCurrent()) return false;
+          setNewConversationAnnotations(epicId, userId, [
+            ...readNewConversationAnnotations(epicId),
+            record,
+          ]);
+          return true;
+        },
+      );
+      if (!placed) return;
       openModal({
         epicId,
         tabId: viewTabId,

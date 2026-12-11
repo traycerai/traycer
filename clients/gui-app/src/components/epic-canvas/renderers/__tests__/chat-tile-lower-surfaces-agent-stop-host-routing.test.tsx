@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -19,7 +20,10 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { stopAgentRequestSchema } from "@traycer/protocol/host/agent/shared";
-import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  BackgroundItem,
+  ChatApprovalState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 
 /**
@@ -68,8 +72,30 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 }));
 
 let agentStopControlsMock: AgentStopControls = { self: null, descendants: [] };
+const agentStopControlsListeners = new Set<() => void>();
+
+function subscribeAgentStopControls(listener: () => void): () => void {
+  agentStopControlsListeners.add(listener);
+  return () => {
+    agentStopControlsListeners.delete(listener);
+  };
+}
+
+/** Changes the controls and re-renders the surfaces holding them, as the real
+ *  hook's store does, with no new props. */
+function changeAgentStopControls(controls: AgentStopControls): void {
+  agentStopControlsMock = controls;
+  act(() => {
+    for (const listener of [...agentStopControlsListeners]) listener();
+  });
+}
+
 vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
-  useAgentStopControls: () => agentStopControlsMock,
+  useAgentStopControls: () =>
+    useSyncExternalStore(
+      subscribeAgentStopControls,
+      () => agentStopControlsMock,
+    ),
 }));
 
 // The layout signal, faked per test. Real module spread back in so everything
@@ -97,6 +123,27 @@ const messengerRef = vi.hoisted(() => ({
 const bindingRef = vi.hoisted(() => ({
   value: null as TestHostBinding | null,
 }));
+type ApprovalPlacement =
+  | { readonly kind: "pending" }
+  | { readonly kind: "own_settings" }
+  | {
+      readonly kind: "binding";
+      readonly query: {
+        readonly isError: boolean;
+        readonly data: {
+          readonly environment: {
+            readonly environmentId: string;
+            readonly ownerKind: "user" | "team";
+          };
+        };
+      };
+    };
+const approvalPlacement = vi.hoisted((): { current: ApprovalPlacement } => ({
+  current: { kind: "pending" },
+}));
+const physicalHostId = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
 
 function requireGlobalClient(): HostClient<HostRpcRegistry> {
   if (globalClientRef.value === null) {
@@ -121,6 +168,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: requireGlobalClient,
   useHostBinding: requireBinding,
+}));
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
+  useEnvironmentHostReadQuery: () => approvalPlacement.current,
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => physicalHostId.current,
+}));
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ canExecute: true }),
 }));
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -253,6 +309,7 @@ function surfacesProps(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
@@ -332,7 +389,6 @@ function surfacesProps(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: EMPTY_RESTORE,
@@ -343,6 +399,25 @@ function surfacesProps(
     backgroundSessionStopPending: false,
     onBackgroundItemClick: () => undefined,
     subagentView: null,
+  };
+}
+
+function approval(): ChatApprovalState {
+  return {
+    approvalId: "approval-1",
+    toolName: "bash",
+    description: "Run a shell command",
+    input: { command: "git push --force" },
+    requestedAt: 1,
+    reason: {
+      rule: "Force push",
+      text: "auto: no judge configured",
+      tier: "soft",
+    },
+    reviewing: null,
+    kind: "tool",
+    planId: null,
+    actions: [],
   };
 }
 
@@ -396,6 +471,8 @@ beforeEach(() => {
   const client = buildGlobalClient();
   globalClientRef.value = client;
   bindingRef.value = { hostId: null, hostClient: client };
+  approvalPlacement.current = { kind: "pending" };
+  physicalHostId.current = null;
 });
 
 afterEach(() => {
@@ -408,6 +485,8 @@ afterEach(() => {
   globalClientRef.value = null;
   messengerRef.value = null;
   bindingRef.value = null;
+  approvalPlacement.current = { kind: "pending" };
+  physicalHostId.current = null;
 });
 
 describe("composer cascade-stop dialog host routing", () => {
@@ -465,6 +544,78 @@ describe("composer cascade-stop dialog host routing", () => {
 
     expect(onStopTurn).toHaveBeenCalledTimes(1);
     expect(messengerRef.value?.calls).toHaveLength(0);
+  });
+});
+
+describe("approval settings links from the chat tile", () => {
+  it("opens Permissions without a Judge target for a remote Team host", () => {
+    const onOpenSettings =
+      vi.fn<ChatLowerInteractionSurfacesProps["approvals"]["onOpenSettings"]>();
+    approvalPlacement.current = {
+      kind: "binding",
+      query: {
+        isError: false,
+        data: {
+          environment: { environmentId: "team-env", ownerKind: "team" },
+        },
+      },
+    };
+    const props = surfacesProps(() => null);
+    render(
+      tile(
+        {
+          ...props,
+          approvals: {
+            ...props.approvals,
+            pendingApprovals: [approval()],
+            onOpenSettings,
+          },
+        },
+        new QueryClient(),
+      ),
+    );
+
+    expect(screen.getByText("Open Permissions")).not.toBeNull();
+    expect(screen.queryByText("Fix in Permissions ▸ Judge")).toBeNull();
+    expect(screen.queryByTestId("approval-allow-from-now-on")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).not.toBeNull();
+    fireEvent.click(screen.getByText("Open Permissions"));
+    expect(onOpenSettings).toHaveBeenCalledWith({
+      section: "permissions",
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
+    });
+  });
+
+  it("keeps the Judge link for a Local approval on the physical computer", () => {
+    physicalHostId.current = TAB_HOST.hostId;
+    approvalPlacement.current = { kind: "own_settings" };
+    const onOpenSettings =
+      vi.fn<ChatLowerInteractionSurfacesProps["approvals"]["onOpenSettings"]>();
+    const props = surfacesProps(() => null);
+    render(
+      tile(
+        {
+          ...props,
+          approvals: {
+            ...props.approvals,
+            pendingApprovals: [approval()],
+            onOpenSettings,
+          },
+        },
+        new QueryClient(),
+      ),
+    );
+
+    fireEvent.click(screen.getByText("Fix in Permissions ▸ Judge"));
+    expect(onOpenSettings).toHaveBeenCalledWith({
+      section: "permissions",
+      tab: "judge",
+      draft: null,
+      resetToGeneral: false,
+    });
   });
 });
 
@@ -743,22 +894,16 @@ describe("stop confirmation on a phone layout", () => {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     });
-    // The SAME props object, and so the same `getStopConfirmationTarget`
-    // callback identity, through the rerender below - production wires this
-    // through a stable `useCallback`, and the guard treats a fresh callback
-    // identity as an invalidating change (see the getter-replacement test
-    // above), so a rebuilt props object here would wrongly fail this test.
     const props = phoneProps(onStopTurn, () => stopTarget(PHONE_TURN_ID, 0, 0));
-    const view = render(tile(props, client));
+    render(tile(props, client));
 
     fireEvent.click(screen.getByTestId("composer-stop-trigger"));
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
 
-    agentStopControlsMock = {
+    changeAgentStopControls({
       self: agentRow(CHAT_ID, "This chat"),
       descendants: [agentRow("child-1", "Child one")],
-    };
-    view.rerender(tile(props, client));
+    });
     fireEvent.click(within(dialog).getByTestId("confirm-action"));
 
     // Confirming must not stop only this turn behind the sub-agent's back.
@@ -848,7 +993,7 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
         surfacesProps(onStopTurn),
         () => live.value,
       );
-      const view = render(tile(props, queryClient));
+      render(tile(props, queryClient));
 
       fireEvent.click(screen.getByTestId("composer-stop-trigger"));
       const phoneDialog = await screen.findByTestId(
@@ -859,11 +1004,10 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
       // still TURN_A at the moment of confirm - the handoff itself must
       // carry the captured target (not re-read a fresh one) into the cascade
       // dialog that replaces it.
-      agentStopControlsMock = {
+      changeAgentStopControls({
         self: agentRow(CHAT_ID, "This chat"),
         descendants: [agentRow("child-1", "Child one")],
-      };
-      view.rerender(tile(props, queryClient));
+      });
       fireEvent.click(within(phoneDialog).getByTestId("confirm-action"));
 
       const cascadeDialog = await screen.findByTestId("stop-children-dialog");
@@ -893,16 +1037,15 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
       surfacesProps(onStopTurn),
       () => live.value,
     );
-    const view = render(tile(props, queryClient));
+    render(tile(props, queryClient));
 
     fireEvent.click(screen.getByTestId("composer-stop-trigger"));
     const phoneDialog = await screen.findByTestId("confirm-destructive-dialog");
 
-    agentStopControlsMock = {
+    changeAgentStopControls({
       self: agentRow(CHAT_ID, "This chat"),
       descendants: [agentRow("child-1", "Child one")],
-    };
-    view.rerender(tile(props, queryClient));
+    });
 
     // The turn moves on to TURN_B before the user ever confirms - the stale
     // phone dialog is still showing, on the same getter, with no rerender.

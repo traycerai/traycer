@@ -95,8 +95,9 @@ import {
   textDeltaEventSchema,
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
-  toolCallCompletedEventSchemaPreSandboxSetupProposal,
+  toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
+  toolCallCompletedEventSchemaPreSandboxSetupProposal,
   toolCallCompletedEventSchemaPreSandbox,
   toolCallCompletedEventSchemaPreArtifact,
   toolCallCompletedEventSchemaPreMcpApp,
@@ -140,8 +141,9 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
-  openMessageSchemaPreSandboxSetupProposal,
+  openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
@@ -391,9 +393,10 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
 function openRuntimeEvents<
   T extends
     | typeof toolCallCompletedEventSchema
-    | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal
-    | typeof toolCallCompletedEventSchemaPreSandbox,
+    | typeof toolCallCompletedEventSchemaPreSandbox
+    | typeof toolCallCompletedEventSchemaPreRemoteShell
+    | typeof toolCallCompletedEventSchemaPreQuotedPerson,
 >(toolCallCompleted: T) {
   return z.discriminatedUnion("type", [
     textDeltaEventSchema,
@@ -450,7 +453,11 @@ export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
 export const openRuntimeEventSchemaPreSandbox = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreSandbox),
 );
-/** The open runtime events `chat.subscribe@1.50` ships: the sandbox created stamp, no quoted person message. */
+/** The open runtime events `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
+export const openRuntimeEventSchemaPreRemoteShell = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreRemoteShell),
+);
+/** The open runtime events `chat.subscribe@1.51` ships: the shell stamp names its host, and no quoted person message. */
 export const openRuntimeEventSchemaPreQuotedPerson = lazySchema(() =>
   openRuntimeEvents(toolCallCompletedEventSchemaPreQuotedPerson),
 );

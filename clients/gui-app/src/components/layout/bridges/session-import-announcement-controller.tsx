@@ -2,10 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import {
-  gateBlocksApp,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { SessionImportDialog } from "@/components/session-import/session-import-dialog";
 import { useMoveAskHoldsAnnouncements } from "@/components/settings/move/use-move-ask-holds-announcements";
@@ -99,15 +98,12 @@ export function SessionImportAnnouncementController(): ReactNode {
   );
   const claim = useFeatureAnnouncementsStore((state) => state.claim);
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
-      signedIn,
-      bypassed: false,
-    });
+  const readinessController = useHostReadinessController();
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    signedIn,
+  });
   // The gates that only hold the toast back and never take it down: each is
   // transient (the narrator, a stream drop, negotiation still answering) or
   // is settled later (the move ask), and the claim waits for all of them.
@@ -164,7 +160,7 @@ export function SessionImportAnnouncementController(): ReactNode {
         <ActionToastContent
           toastId={SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID}
           eyebrow="New in this release"
-          title="Import chats from other coding agents"
+          title="Import sessions from other coding agents"
           description="Import work you started in other coding agents and keep going within Traycer."
           actionLabel="Import work…"
           onAction={() => {

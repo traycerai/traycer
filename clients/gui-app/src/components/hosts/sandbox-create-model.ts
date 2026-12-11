@@ -63,8 +63,8 @@ export function sandboxTeamCreateLines(teamName: string): readonly string[] {
   return [
     `Belongs to: ${teamName}`,
     `Charged to ${teamName}.`,
-    `Chats on it are visible to the people of the task you use it in, which can include people outside ${teamName}.`,
-    `Agents on it work with ${teamName}'s hosts only; they cannot work with agents on your own computer. The task still shares its files and chats.`,
+    `Agents on it are visible to the people of the task you use it in, which can include people outside ${teamName}.`,
+    `Agents on it work with ${teamName}'s hosts only; they cannot work with agents on your own computer. The task still shares its files and agents.`,
   ];
 }
 

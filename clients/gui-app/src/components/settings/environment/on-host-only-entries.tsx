@@ -70,6 +70,7 @@ function useHostPlaces(
     ? capabilities?.mcp?.actionScopes.list
     : capabilities?.skills?.actionScopes.list) ?? ["global"];
   const { targets } = useProviderNativeScope(listScopes);
+  if (providerId === "antigravity") return [];
   const global: readonly HostPlace[] = listScopes.includes("global")
     ? [{ scope: "global", target: null }]
     : [];
@@ -211,6 +212,9 @@ export function OnHostOnlyServersLine(props: {
   const scope = useTeamViewingHost();
   const windowHostId = usePersonalHostScope().hostId;
   const name = useConfigurationName();
+  const hostGlobalProviders = props.providers.filter(
+    (providerId) => providerId !== "antigravity",
+  );
   const found = useHostQueriesWithResponseMap<
     HostRpcRegistry,
     "providers.list",
@@ -219,7 +223,7 @@ export function OnHostOnlyServersLine(props: {
   >({
     client: useHostClient(),
     cacheKeyIdentity: "on-host-mcp-count",
-    requests: props.providers.map((providerId) => ({
+    requests: hostGlobalProviders.map((providerId) => ({
       method: "providers.list",
       params: nativeMcpListParams({
         providerId,
@@ -242,7 +246,7 @@ export function OnHostOnlyServersLine(props: {
       const first = own.findIndex((serverNames) => serverNames.length > 0);
       return {
         count: new Set(own.flat()).size,
-        providerId: first === -1 ? null : (props.providers[first] ?? null),
+        providerId: first === -1 ? null : (hostGlobalProviders[first] ?? null),
       };
     },
   });

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -27,7 +33,7 @@ import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { StripItem } from "@/stores/tabs/layout";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
   activatePreparedPairTabIntent,
@@ -146,8 +152,8 @@ export function useTabStripController(): TabStripController {
   const onSetTaskPinned = useTaskPinDispatch(taskPinnedStates);
 
   const onNewTab = useCallback(() => {
-    navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
-  }, [navigate]);
+    startNewTask({ replace: false });
+  }, []);
 
   const onHomeTab = useCallback(() => {
     navigateToTabIntent(navigate, homeTabIntent(), undefined);
@@ -308,6 +314,13 @@ function useTaskPinDispatch(
 ): TaskPinDispatch {
   const { mutate: setEpicPinned } = useEpicSetPinned();
   const hostClient = useHostClient();
+  // Read when a pin is dispatched, not closed over: the batch is rebuilt
+  // whenever the strip's task list changes, and a dispatch that changed with
+  // it would hand every tab new props.
+  const taskPinnedStatesRef = useRef(taskPinnedStates);
+  useLayoutEffect(() => {
+    taskPinnedStatesRef.current = taskPinnedStates;
+  }, [taskPinnedStates]);
   return useCallback(
     (epicId, pinned, displayName, addressedReading) => {
       // The same reading the menu rendered its label and availability from -
@@ -318,7 +331,7 @@ function useTaskPinDispatch(
       const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
       const reading = poolConfigured
         ? addressedReading
-        : taskPinnedStates.get(epicId);
+        : taskPinnedStatesRef.current.get(epicId);
       const isLocalHome = reading?.home === "local";
       const sessionHostId = poolConfigured
         ? getEpicSessionHostId(epicId)
@@ -368,7 +381,7 @@ function useTaskPinDispatch(
         },
       });
     },
-    [hostClient, setEpicPinned, taskPinnedStates],
+    [hostClient, setEpicPinned],
   );
 }
 

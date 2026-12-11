@@ -2355,6 +2355,7 @@ describe("MobilePushRegistration failure and refresh", () => {
         },
         flush: () => Promise.resolve(true),
       }),
+      true,
     );
     if (options === null) throw new Error("expected the phone options");
     init({

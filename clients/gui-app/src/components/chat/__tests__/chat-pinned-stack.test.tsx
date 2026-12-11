@@ -25,7 +25,7 @@ describe("the dock's pinned Todo panel", () => {
   });
 
   it("shows active todo copy, done counts, and cancelled counts in the header", () => {
-    renderStack(todoSnapshot("todo-1", todoItems()));
+    renderStack(todoSnapshot("todo-1", todoItems()), false);
 
     const panel = screen.getByTestId("pinned-todo-panel");
 
@@ -36,7 +36,7 @@ describe("the dock's pinned Todo panel", () => {
   });
 
   it("places the todo status icon after the divider beside the active copy", () => {
-    renderStack(todoSnapshot("todo-1", todoItems()));
+    renderStack(todoSnapshot("todo-1", todoItems()), false);
 
     const divider = screen.getByTestId("pinned-todo-header-divider");
     const statusIcon = screen.getByTestId("pinned-todo-header-status-icon");
@@ -53,7 +53,7 @@ describe("the dock's pinned Todo panel", () => {
   });
 
   it("preserves provider row order with single-line todo rows", () => {
-    renderStack(todoSnapshot("todo-1", todoItems()));
+    renderStack(todoSnapshot("todo-1", todoItems()), false);
 
     fireEvent.click(screen.getByRole("button", { name: /Todo/ }));
 
@@ -72,15 +72,22 @@ describe("the dock's pinned Todo panel", () => {
   });
 
   it("keeps user expansion state when a newer todo snapshot replaces the pinned block", () => {
-    const { rerender } = renderStack(todoSnapshot("todo-1", todoItems()));
+    const { rerender } = renderStack(
+      todoSnapshot("todo-1", todoItems()),
+      false,
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Todo/ }));
     expect(screen.queryByTestId("pinned-todo-list")).not.toBeNull();
 
-    rerender(stackUi(todoSnapshot("todo-1", [todoItem("same", "pending")])));
+    rerender(
+      stackUi(todoSnapshot("todo-1", [todoItem("same", "pending")]), false),
+    );
     expect(screen.queryByTestId("pinned-todo-list")).not.toBeNull();
 
-    rerender(stackUi(todoSnapshot("todo-2", [todoItem("next", "pending")])));
+    rerender(
+      stackUi(todoSnapshot("todo-2", [todoItem("next", "pending")]), false),
+    );
     expect(screen.queryByTestId("pinned-todo-list")).not.toBeNull();
   });
 
@@ -92,6 +99,7 @@ describe("the dock's pinned Todo panel", () => {
           todoItem(`Task ${index}`, "pending"),
         ),
       ),
+      false,
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Todo/ }));
@@ -102,15 +110,16 @@ describe("the dock's pinned Todo panel", () => {
   });
 });
 
-function renderStack(todo: PinnedTodoSnapshot) {
-  return render(stackUi(todo));
+function renderStack(todo: PinnedTodoSnapshot, turnRunning: boolean) {
+  return render(stackUi(todo, turnRunning));
 }
 
-function stackUi(todo: PinnedTodoSnapshot) {
+function stackUi(todo: PinnedTodoSnapshot, turnRunning: boolean) {
   return (
     <TooltipProvider delayDuration={0}>
       <PinnedTodoPanel
         todo={todo}
+        turnRunning={turnRunning}
         scrollRegionMaxHeightClass="max-h-[min(40dvh,24rem)]"
         separated={false}
       />

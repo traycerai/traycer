@@ -35,7 +35,10 @@ import {
   SAMPLE_SANDBOXES,
   SAMPLE_TODO,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import { chatAgentSandboxCounts } from "@/lib/sandboxes/chat-agent-sandboxes";
+import {
+  chatAgentSandboxCounts,
+  chatAgentSandboxStateCounts,
+} from "@/lib/sandboxes/chat-agent-sandboxes";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
@@ -722,7 +725,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ActiveAgentsHeader open={false} runningCount={1} />
+      <ActiveAgentsHeader open={false} runningCount={1} midTurn={false} />
     </Collapsible>
   );
 }
@@ -789,7 +792,11 @@ function depictBackground(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <BackgroundItemsHeader open={false} headerSummary="1 running" />
+      <BackgroundItemsHeader
+        open={false}
+        headerSummary="1 running"
+        running={false}
+      />
     </Collapsible>
   );
 }
@@ -817,7 +824,10 @@ function depictSandboxes(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ChatSandboxesHeader open={false} counts={counts} />
+      <ChatSandboxesHeader
+        open={false}
+        states={chatAgentSandboxStateCounts(SAMPLE_SANDBOXES)}
+      />
     </Collapsible>
   );
 }
@@ -849,6 +859,7 @@ function depictTodo(values: SizedValues): ReactNode {
   return (
     <PinnedTodoPanel
       todo={SAMPLE_TODO}
+      turnRunning={false}
       scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
       separated={false}
     />

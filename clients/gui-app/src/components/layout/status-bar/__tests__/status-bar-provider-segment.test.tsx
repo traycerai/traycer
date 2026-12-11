@@ -693,9 +693,27 @@ describe("<StatusBarProviderSegment /> states", () => {
 
     const text = (await screen.findByRole("tooltip")).textContent;
     expect(text).toContain(
-      "Chats here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
+      "Agents here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
     );
     expect(text).not.toContain("not available for this account");
+  });
+
+  it("names the Antigravity plan in the tooltip of an Antigravity segment whose chats use GEMINI_API_KEY", async () => {
+    renderSegment(
+      segmentFixture({
+        providerId: "antigravity",
+        state: "unavailable",
+        reason: "rate_limits_not_available",
+        chatCredential: { kind: "api-key", source: "GEMINI_API_KEY" },
+      }),
+      DISPLAY,
+    );
+
+    fireEvent.focus(screen.getByTestId("status-bar-provider-tooltip-target"));
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Antigravity · Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+    );
   });
 
   it("transient says it could not load, and underlines that only while a click would read again", () => {

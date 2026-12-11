@@ -32,6 +32,7 @@ import {
   saveEdit,
   SHELL_UNDER_A,
   resetQueueEditTileTest,
+  chatIsClassic,
   toastTitles,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
@@ -39,7 +40,12 @@ import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 
-beforeEach(resetQueueEditTileTest);
+beforeEach(() => {
+  resetQueueEditTileTest();
+  // A queued message is a row of the queue panel, with Edit, in a chat that is
+  // not a bot's or a thread's; a bot's chat draws it as a sent message.
+  chatIsClassic(true);
+});
 afterEach(cleanUpQueueEditTileTest);
 
 function composerText(): string {

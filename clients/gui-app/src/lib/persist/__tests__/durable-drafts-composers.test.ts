@@ -441,7 +441,7 @@ describe("durable interview and new-agent drafts", () => {
     const store = first.newConversations.useNewConversationModalStore;
     store.getState().setContent("epic-kept", doc("kept"));
     store.getState().setContent("epic-sent", doc("sent"));
-    store.getState().clearDraft("epic-sent");
+    store.getState().clearDraft("epic-sent", null);
     // A read that drops a draft from memory removes nothing saved.
     store.setState({ draftPatchesByEpicId: {} });
     store.getState().setContent("epic-other", doc("other"));

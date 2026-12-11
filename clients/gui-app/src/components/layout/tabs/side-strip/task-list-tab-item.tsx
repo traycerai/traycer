@@ -1,5 +1,13 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import * as m from "motion/react-m";
+import { shallow } from "zustand/shallow";
 import {
   useEpicDndStore,
   useTopLevelStripPairPreview,
@@ -13,6 +21,7 @@ import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
+import { stripItemPinPropsEqual } from "../tab-strip-rows";
 import {
   StripTabContextMenu,
   StripTabTitleInput,
@@ -46,7 +55,54 @@ import {
  * drag, rename, close and middle-click close, long-press menu, pin, leader
  * badge); the row's menu leads with what the list offers a task.
  */
-export function TaskListTabItem(props: {
+export const TaskListTabItem = memo(function TaskListTabItem(
+  props: TaskListTabItemProps,
+): ReactNode {
+  // Read here, as the strip's own item reads it, so a strip change that leaves
+  // this row's tab as it was stops at the row below.
+  const appearanceItem = useAppearanceHeaderStripItem(props.row.itemId);
+  const tab =
+    appearanceItem?.kind === "tab" ? appearanceItem.tab : props.row.tab;
+  return <DrawnTaskListTabItem {...props} tab={tab} />;
+}, taskListTabItemEqual);
+
+/**
+ * The row and the handlers' pin batch by value, every other prop by
+ * identity. Both are rebuilt whenever the strip's task list changes, so
+ * comparing them by identity redrew every row when one task opened; the
+ * batch is read for this row's tab alone.
+ */
+function taskListTabItemEqual<P extends TaskListTabItemProps>(
+  prev: P,
+  next: P,
+): boolean {
+  const { handlers: prevHandlers, row: prevRow, ...prevRest } = prev;
+  const { handlers: nextHandlers, row: nextRow, ...nextRest } = next;
+  return (
+    shallow(prevRest, nextRest) &&
+    sameTaskListTabRow(prevRow, nextRow) &&
+    stripItemPinPropsEqual<SideStripHandlers>(() => [nextRow.tab])(
+      prevHandlers,
+      nextHandlers,
+    )
+  );
+}
+
+function sameTaskListTabRow(a: TaskListTabRow, b: TaskListTabRow): boolean {
+  if (a === b) return true;
+  const { memberTabs: aMembers, group: aGroup, ...aRest } = a;
+  const { memberTabs: bMembers, group: bGroup, ...bRest } = b;
+  return (
+    shallow(aRest, bRest) &&
+    aMembers.length === bMembers.length &&
+    aMembers.every((tab, index) => tab === bMembers[index]) &&
+    (aGroup === null || bGroup === null
+      ? aGroup === bGroup
+      : aGroup.groupId === bGroup.groupId && aGroup.group === bGroup.group)
+  );
+}
+
+interface TaskListTabItemProps {
   readonly row: TaskListTabRow;
   readonly stripIndex: number;
   /** The drag model's displacement along y. */
@@ -65,10 +121,17 @@ export function TaskListTabItem(props: {
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
-}): ReactNode {
-  const { row } = props;
-  const appearanceItem = useAppearanceHeaderStripItem(row.itemId);
-  const tab = appearanceItem?.kind === "tab" ? appearanceItem.tab : row.tab;
+}
+
+const DrawnTaskListTabItem = memo(
+  TaskListTabItemRow,
+  taskListTabItemEqual<TaskListTabItemProps & { readonly tab: HeaderTab }>,
+);
+
+function TaskListTabItemRow(
+  props: TaskListTabItemProps & { readonly tab: HeaderTab },
+): ReactNode {
+  const { row, tab } = props;
   const transition = useHeaderTabDisplacementTransition();
   const frameRef = useRef<HTMLDivElement | null>(null);
   const y = useStripItemDisplacement({

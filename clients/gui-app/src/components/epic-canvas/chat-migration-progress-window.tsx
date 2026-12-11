@@ -8,7 +8,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useChatMigrationRun } from "@/components/epic-canvas/use-chat-migration-run";
-import { TASK_STILL_USABLE_COPY } from "@/components/epic-canvas/chat-migration-row-state";
+import {
+  chatMigrationProgressLine,
+  TASK_STILL_USABLE_COPY,
+  type ChatMigrationProgress,
+} from "@/components/epic-canvas/chat-migration-row-state";
+import { useChatMigrationState } from "@/lib/epic-selectors";
 import { TASK_CHATS_UPDATING_SENTENCE } from "@/lib/chats/task-updating-copy";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 
@@ -59,9 +64,11 @@ export function ChatMigrationProgressWindow(): ReactNode {
     decideOpen(key, setOpenKey);
   }, []);
   const runKey = useChatMigrationRun(onShown);
+  const progress = useChatMigrationState().running?.progress ?? null;
   return (
     <ChatMigrationProgressWindowView
       open={runKey !== null && openKey === runKey}
+      progress={progress}
       onClose={() => {
         if (runKey !== null) closedRuns.add(runKey);
         setOpenKey(null);
@@ -73,6 +80,8 @@ export function ChatMigrationProgressWindow(): ReactNode {
 /** The window itself, with no reads of its own. */
 export function ChatMigrationProgressWindowView(props: {
   readonly open: boolean;
+  /** How many of the task's old chats are updated so far, when the host says. */
+  readonly progress: ChatMigrationProgress | null;
   readonly onClose: () => void;
 }): ReactNode {
   return (
@@ -92,7 +101,11 @@ export function ChatMigrationProgressWindowView(props: {
               variant={undefined}
             />
             <span>
-              {TASK_CHATS_UPDATING_SENTENCE} {TASK_STILL_USABLE_COPY}
+              {TASK_CHATS_UPDATING_SENTENCE}{" "}
+              {props.progress === null
+                ? null
+                : `${chatMigrationProgressLine(props.progress)} `}
+              {TASK_STILL_USABLE_COPY}
             </span>
           </DialogDescription>
         </DialogHeader>

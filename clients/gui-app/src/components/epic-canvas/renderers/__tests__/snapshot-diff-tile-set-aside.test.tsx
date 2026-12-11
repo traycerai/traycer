@@ -53,8 +53,12 @@ const CHAT_ID = "chat-1";
 const HOST = "host-1";
 const OWNER = "owner-1";
 const NAMED = [{ ownerUserId: OWNER, chatId: CHAT_ID }];
+// The task's row for chat-1 states no kind and has no parent: a bot.
 const SET_ASIDE_NOTICE =
-  "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+// Any kind's set-aside sentence, for the checks that it is absent.
+const ANY_SET_ASIDE_NOTICE =
+  /^This (agent|bot|thread) couldn't be updated to the new version\./;
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -167,6 +171,38 @@ describe("a snapshot diff of a chat with a reason", () => {
     openDiff(diffReadOn(HOST));
 
     expect(session.asked.at(-1)).toBe(true);
-    expect(screen.queryByText(SET_ASIDE_NOTICE)).toBeNull();
+    expect(screen.queryByText(ANY_SET_ASIDE_NOTICE)).toBeNull();
+  });
+});
+
+describe("a snapshot diff's set-aside card names the chat by its kind", () => {
+  beforeEach(() => {
+    session.asked = [];
+  });
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+  });
+
+  it.each([
+    ["a thread", { chatKind: "thread" }, "thread"],
+    ["an agent", { parentId: "parent-chat" }, "agent"],
+  ] as const)("says %s's notice as its own kind", (_label, overrides, noun) => {
+    // The suite's own task is replaced by one that holds this chat's kind.
+    coolAllEpics();
+    warmEpic(EPIC_ID, [
+      chatProjection(CHAT_ID, { hostId: HOST, userId: OWNER, ...overrides }),
+      chatProjection("parent-chat", { hostId: HOST, userId: OWNER }),
+    ]);
+    handleHostIds.set(liveHandle(), HOST);
+    setResult({ setAsideChatIds: NAMED });
+
+    openDiff(diffReadOn(HOST));
+
+    expect(
+      screen.getByText(
+        `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
+      ),
+    ).not.toBeNull();
   });
 });

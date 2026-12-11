@@ -62,12 +62,6 @@ const SANDBOX_REFUSAL_COPY: Readonly<Record<string, SandboxRefusalRow>> = {
       "The agent could not start because this sandbox is still being set up. Retry in a minute, or once the setup notice on its card clears.",
     showsHostDetail: true,
   },
-  SANDBOX_HOST_REFUSES_CREDENTIALS: {
-    headline: "Sandboxes don't take sign-ins",
-    description:
-      "This needed a sign-in or a key on the sandbox, and a sandbox never holds your credentials. Run it on one of your own hosts instead.",
-    showsHostDetail: false,
-  },
   PROFILE_REFUSES_AGENTS: {
     headline: "Automations doesn't run agents",
     description:

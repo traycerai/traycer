@@ -236,16 +236,16 @@ describe("spawnEpicRuntimeWorker", () => {
       ),
     );
 
-    fixture.faultWorker("the epic runtime worker module failed to load");
+    fixture.faultWorker("Worker module failed to load");
 
     // Routed through the SAME path the bridge `fatal` takes: the relay is told
     // (which is what presents `failed` and its Retry), and the handshake
     // promise is rejected rather than left pending forever.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "the epic runtime worker module failed to load",
+      "Worker module failed to load",
       null,
     );
-    await expect(handle.ready).rejects.toThrow("module failed to load");
+    await expect(handle.ready).rejects.toThrow("Worker module failed to load");
     handle.dispose();
   });
 
@@ -271,7 +271,7 @@ describe("spawnEpicRuntimeWorker", () => {
       ...createFakeWorkerTarget(pair),
       terminate,
       onWorkerFault: (listener) => {
-        listener("the epic runtime worker module failed to load");
+        listener("Worker module failed to load");
       },
     };
     const relay = { log: vi.fn(), fatal: vi.fn() };
@@ -287,13 +287,13 @@ describe("spawnEpicRuntimeWorker", () => {
     // The visible half still ran immediately, in the same order as a mid-life
     // fatal - the deferral moves the TEARDOWN, not the presentation.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "the epic runtime worker module failed to load",
+      "Worker module failed to load",
       null,
     );
     // And the deferred teardown was discharged rather than dropped: a fatal
     // that only presented would leave the thread running.
     expect(terminate).toHaveBeenCalledTimes(1);
-    await expect(handle.ready).rejects.toThrow("module failed to load");
+    await expect(handle.ready).rejects.toThrow("Worker module failed to load");
   });
 
   it("disposes idempotently by sending shutdown before terminating", async () => {
@@ -311,7 +311,9 @@ describe("spawnEpicRuntimeWorker", () => {
     const events = mainEvents(fixture.pair);
     expect(events.at(-1)).toEqual({ kind: "shutdown" });
     expect(fixture.terminate).toHaveBeenCalledTimes(1);
-    await expect(handle.ready).rejects.toThrow("disposed before it was ready");
+    await expect(handle.ready).rejects.toThrow(
+      "The task closed before it finished loading.",
+    );
   });
 
   /** Opens `count` streams through the handle's bridge and returns the events. */
@@ -836,8 +838,6 @@ describe("the negotiated manifest crossing to the worker", () => {
       expect(
         mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
       ).toBe(true);
-      expect(eventsFrom(sent)).toEqual([]);
-      await Promise.resolve();
       const events = eventsFrom(sent);
       expect(events).toHaveLength(1);
       const exception = arrayOf(
@@ -855,62 +855,16 @@ describe("the negotiated manifest crossing to the worker", () => {
 
   it("finishes teardown before a report, and contains a report that throws", async () => {
     await resetSentry();
+    const fatal = createFixture(false);
+    // The stack parser runs while the report is built, so the teardown count
+    // it sees is the one the report was built after.
+    const terminationsWhenReported: number[] = [];
     const sent = startWebWorkerClient(() => {
+      terminationsWhenReported.push(
+        vi.mocked(fatal.terminate).mock.calls.length,
+      );
       throw new Error("parser blew up");
     });
-    const queued: Array<() => void> = [];
-    const original = globalThis.queueMicrotask.bind(globalThis);
-    globalThis.queueMicrotask = (callback: () => void) => {
-      queued.push(callback);
-    };
-    const fatal = createFixture(false);
-    const fatalHandle = spawnEpicRuntimeWorker(
-      spawnOptions(
-        { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
-        {},
-      ),
-    );
-    fatalHandle.ready.catch(() => undefined);
-    try {
-      fatal.pair.worker.post(
-        {
-          frame: "event",
-          event: {
-            kind: "fatal",
-            message: "runtime blew up",
-            stack:
-              "Error: runtime blew up\n    at tick (http://localhost:3000/assets/app.js:1:1)",
-          },
-        },
-        [],
-      );
-      expect(fatal.terminate).toHaveBeenCalledTimes(1);
-      expect(
-        mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
-      ).toBe(true);
-      expect(eventsFrom(sent)).toEqual([]);
-      expect(queued).toHaveLength(1);
-      const report = queued[0];
-      expect(() => {
-        report();
-      }).not.toThrow();
-      expect(fatal.terminate).toHaveBeenCalledTimes(1);
-      expect(eventsFrom(sent)).toEqual([]);
-    } finally {
-      globalThis.queueMicrotask = original;
-      fatalHandle.dispose();
-      await resetSentry();
-    }
-  });
-
-  it("finishes teardown when the scheduler itself throws", async () => {
-    await resetSentry();
-    startWebWorkerClient(undefined);
-    const original = globalThis.queueMicrotask.bind(globalThis);
-    globalThis.queueMicrotask = () => {
-      throw new Error("scheduler blew up");
-    };
-    const fatal = createFixture(false);
     const fatalHandle = spawnEpicRuntimeWorker(
       spawnOptions(
         { createWorker: () => fatal.worker, projection: SILENT_PROJECTION },
@@ -923,17 +877,23 @@ describe("the negotiated manifest crossing to the worker", () => {
         fatal.pair.worker.post(
           {
             frame: "event",
-            event: { kind: "fatal", message: "runtime blew up", stack: null },
+            event: {
+              kind: "fatal",
+              message: "runtime blew up",
+              stack:
+                "Error: runtime blew up\n    at tick (http://localhost:3000/assets/app.js:1:1)",
+            },
           },
           [],
         );
       }).not.toThrow();
+      expect(terminationsWhenReported).toEqual([1]);
       expect(fatal.terminate).toHaveBeenCalledTimes(1);
       expect(
         mainEvents(fatal.pair).some((event) => event.kind === "shutdown"),
       ).toBe(true);
+      expect(eventsFrom(sent)).toEqual([]);
     } finally {
-      globalThis.queueMicrotask = original;
       fatalHandle.dispose();
       await resetSentry();
     }

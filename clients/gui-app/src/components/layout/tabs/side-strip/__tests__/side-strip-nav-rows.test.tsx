@@ -37,6 +37,7 @@ import {
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
+import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -120,6 +121,7 @@ function makeMessengerFactory(): (args: {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });
@@ -807,7 +809,9 @@ describe("SideTabStrip rows: running work (F3, D5)", () => {
         throw new Error("expected the running task's row to draw a glyph");
 
       expect(glyph.querySelector("svg")).toBeNull();
-      expect(RUNNING_DOTS_FRAMES).toContain(glyph.textContent);
+      const shown = visibleSpinnerFrames(glyph);
+      expect(shown).toHaveLength(1);
+      expect(RUNNING_DOTS_FRAMES).toContain(shown[0]);
       expect(glyph.closest('[role="status"]')?.getAttribute("aria-label")).toBe(
         "Task activity in progress",
       );

@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -102,6 +103,9 @@ function RevealRowInSidebarItem(props: {
  * artifact and scrolls the tree to highlight it.
  */
 export function TabStripContextMenu(props: TabStripContextMenuProps) {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const {
     groupId,
     tabId,
@@ -122,6 +126,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
 
   return (
     <ContextMenuContent
+      inert={readOnly}
       className="w-56"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >

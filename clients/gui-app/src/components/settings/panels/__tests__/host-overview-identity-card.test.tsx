@@ -337,6 +337,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -401,6 +402,7 @@ describe("<HostSettingsPanel /> Overview identity card — Busy/Idle status", ()
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           };
         },
       },
@@ -624,7 +626,7 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     expect(screen.queryByTestId("host-make-active")).toBeNull();
   });
 
-  it("offers Activate in More on an ordinary confirmed sandbox", async () => {
+  it("activates the scoped sandbox from the header", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-sbx",
       isLocalMachine: false,
@@ -654,13 +656,12 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
       status: "ready",
       client: fixture.client,
     };
+    const makeActive = vi.fn(() => Promise.resolve());
+    scopeOverrides.current.makeActive = makeActive;
     renderPanel(undefined);
 
-    fireEvent.pointerDown(await screen.findByTestId("host-overview-menu"), {
-      button: 0,
-    });
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByTestId("host-make-active")).not.toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Activate" }));
+    expect(makeActive).toHaveBeenCalledWith("host-sbx");
   });
 
   it("host.isActive: true shows Active in the header row and More has no Active item", async () => {
@@ -691,7 +692,7 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     expect(within(menu).getByTestId("host-overview-restart")).not.toBeNull();
   });
 
-  it("keeps Activate inline beside Update now on an inactive computer, and a sandbox's binding in More", async () => {
+  it("keeps Activate and Update now in the header for computers and sandboxes", async () => {
     mountInactiveWithUpdate({
       hostId: "host-a",
       isLocalMachine: true,
@@ -735,12 +736,13 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     const sandboxRow = await screen.findByTestId("host-identity-name-row");
     const sandboxLine = sandboxRow.parentElement;
     if (sandboxLine === null) throw new Error("the name row sits in no line");
+    await within(sandboxLine).findByRole("button", { name: "Update now" });
     expect(
-      within(sandboxLine).queryByRole("button", { name: "Activate" }),
-    ).toBeNull();
+      within(sandboxLine).getByRole("button", { name: "Activate" }),
+    ).toBeDefined();
     await openHostOverviewMenu();
     const sandboxMenu = screen.getByRole("menu");
-    expect(within(sandboxMenu).getByTestId("host-make-active")).not.toBeNull();
+    expect(within(sandboxMenu).queryByTestId("host-make-active")).toBeNull();
   });
 });
 

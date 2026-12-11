@@ -782,7 +782,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The floor the host must clear before sending either.
  *
  * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (an exempt entry's `kind`, `sortsChats`). If `main` reaches its own 1.3 first, this
+ * place (an exempt entry's `kind`, `sortsChats`, `progress`). If `main` reaches its own 1.3 first, this
  * line is renumbered above main's at the merge, and this floor moves with
  * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
  * below it and a `COMPATIBILITY.md` entry.
@@ -925,6 +925,20 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
       waiting: epicChatMigrationCountSchema,
     }),
     sortsChats: z.boolean().optional(),
+    /**
+     * How many of the task's old chats on this host are updated, of how
+     * many, across this host process's runs: `total` the chats any run listed
+     * (set-aside ones included), `done` those given their kind. Sent while a
+     * run walks, about every tenth, and with every result. `null` before any
+     * run listed one; absent from a host before this field.
+     */
+    progress: z
+      .object({
+        done: epicChatMigrationCountSchema,
+        total: epicChatMigrationCountSchema,
+      })
+      .nullable()
+      .optional(),
     ...epicLaneTextFrameFields,
   }),
 );

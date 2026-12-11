@@ -1,4 +1,3 @@
-import type { AccountCacheAuthority } from "../../auth/account-caches";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -144,6 +143,7 @@ import type {
   TraycerShellProbeResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "../../platform/runner-host";
 import { defaultShellArgs } from "@traycer/protocol/config/shell-family";
 import {
@@ -955,6 +955,11 @@ export class MockRunnerHost implements IRunnerHost {
     return Promise.resolve();
   }
 
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // No crash reports of its own to name it on.
+    void screen;
+  }
+
   onVoiceTrayAction(handler: (action: VoiceTrayAction) => void): Disposable {
     // No shell item, so no action ever comes from one.
     void handler;
@@ -1148,8 +1153,6 @@ export class MockRunnerHost implements IRunnerHost {
     };
   }
 
-  /** A test wires main's authority here to run desktop account caches. */
-  accountCaches: AccountCacheAuthority | null = null;
   readonly secureStorage: ISecureStorage = {
     get: async (key: string): Promise<string | null> => {
       const value = this.secureStorageEntries.get(key);

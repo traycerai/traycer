@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
 import { Box, ChevronRight } from "lucide-react";
 import {
@@ -366,6 +367,7 @@ function ActivityChildSegment(props: ActivityChildSegmentProps) {
       "[data-activity-row-trigger]",
     );
     (trigger ?? node).focus({ preventScroll: true });
+    announceChatTimelineReveal(node);
     node.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, []);
   const row = (

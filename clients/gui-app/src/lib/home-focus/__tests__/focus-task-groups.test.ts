@@ -107,6 +107,7 @@ function backgroundRow(
     taskTitle: "Task",
     chatTitle: "Chat",
     hostId: "host-local",
+    chatHostId: "host-local",
     label: "dev server",
     kind: "managed-command",
     itemKind: null,
@@ -736,19 +737,9 @@ describe("selectTaskGroupBody via labels", () => {
     expect(chats.map((chat) => chat.via)).toEqual([null, "impl"]);
   });
 
-  // The placeholder a nameless agent borrows is its SURFACE, and `via` reads
-  // it out of the same helper the chat row's own name comes from.
-  it("names an untitled parent by its surface", () => {
+  it("names an untitled parent Agent", () => {
     const chats = chatsOf([
-      agentRow({ agentId: "root", title: null, surface: "chat" }),
-      agentRow({ agentId: "child", title: "docs", parentId: "root" }),
-    ]);
-    expect(chats[1].via).toBe("Chat");
-  });
-
-  it("falls back to 'Agent' for a parent with no surface either", () => {
-    const chats = chatsOf([
-      agentRow({ agentId: "root", title: null, surface: null }),
+      agentRow({ agentId: "root", title: null }),
       agentRow({ agentId: "child", title: "docs", parentId: "root" }),
     ]);
     expect(chats[1].via).toBe("Agent");

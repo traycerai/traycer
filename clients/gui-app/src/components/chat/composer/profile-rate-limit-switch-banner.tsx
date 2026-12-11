@@ -325,7 +325,7 @@ export function ProfileRateLimitSwitchBanner(
                 htmlFor={checkboxId}
                 className="min-w-0 cursor-pointer select-none text-foreground"
               >
-                Also switch {props.affectedChatCount - 1} other chat
+                Also switch {props.affectedChatCount - 1} other agent
                 {props.affectedChatCount === 2 ? "" : "s"} in this task
               </label>
             </div>

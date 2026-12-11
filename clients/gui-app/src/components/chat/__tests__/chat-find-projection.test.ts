@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
 import {
   buildChatFindRows,
   buildSubagentChatFindRows,
@@ -16,6 +18,7 @@ import {
   type ChatFindRow,
 } from "@/components/chat/chat-find";
 import {
+  deriveA2ASendCollapsibleKey,
   deriveActivityGroupRenderId,
   deriveInterviewCollapsibleKey,
   derivePromotedSubagentRenderId,
@@ -2444,5 +2447,83 @@ describe("chat find projection of an unsuccessful compaction", () => {
     );
 
     expect(text).toContain("The folded context");
+  });
+});
+
+describe("the find unit of a message sent with traycer_send_message", () => {
+  function sendSegment(id: string, receiverAgentId: string): ToolSegment {
+    const input = { toAgentId: receiverAgentId, message: "Found the bug." };
+    return {
+      id,
+      kind: "tool",
+      toolName: "traycer_a2a/traycer_send_message",
+      inputSummary: deriveToolInputSummary(
+        "traycer_a2a/traycer_send_message",
+        input,
+      ),
+      inputDetail: deriveToolInputDetail(
+        "traycer_a2a/traycer_send_message",
+        input,
+      ),
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: {
+        receiverAgentId,
+        message: "Found the bug.",
+        responseId: null,
+        expectReply: false,
+      },
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      durationMs: null,
+      startedAt: 0,
+      parentId: null,
+    };
+  }
+
+  function bodyUnitOf(segment: ToolSegment) {
+    const assistant: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [segment],
+    };
+    const rows = buildChatFindRows([assistant], TILE_INSTANCE_ID, new Set(), {
+      hideReasoning: false,
+      queuePauseReasonProtocolSupported: null,
+      splitLongTurns: true,
+    });
+    return rows
+      .flatMap((row) => row.units)
+      .find((unit) => unit.unitId === chatFindA2ASendBodyUnitId(segment.id));
+  }
+
+  it("sits under no collapsible when the message is to the person, who sees plain text with nothing to open", () => {
+    const unit = bodyUnitOf(
+      sendSegment("send-person", COURIER_PERSON_RECIPIENT),
+    );
+
+    expect(unit?.text).toBe("Found the bug.");
+    expect(unit?.owningChain).toEqual([]);
+  });
+
+  it("sits under the card's collapsible when the message is to an agent", () => {
+    const unit = bodyUnitOf(sendSegment("send-agent", "agent-receiver-1"));
+
+    expect(unit?.text).toBe("Found the bug.");
+    expect(unit?.owningChain).toEqual([
+      deriveA2ASendCollapsibleKey(TILE_INSTANCE_ID, "send-agent"),
+    ]);
   });
 });

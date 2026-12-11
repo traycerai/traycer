@@ -238,12 +238,6 @@ export const RunnerHostInvoke = {
   authSessionAcknowledgeAccountRetirements:
     "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
-  accountCachesLease: "runnerHost:accountCaches:lease",
-  accountCachesRelease: "runnerHost:accountCaches:release",
-  accountCachesRetiredBuckets: "runnerHost:accountCaches:retiredBuckets",
-  accountCachesReadIdentity: "runnerHost:accountCaches:readIdentity",
-  accountCachesIdentityFence: "runnerHost:accountCaches:identityFence",
-  accountCachesWriteIdentity: "runnerHost:accountCaches:writeIdentity",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
   supportSnapshotGet: "runnerHost:support:snapshot:get",
@@ -499,6 +493,7 @@ export const RunnerHostInvoke = {
   browserViewGuestFrameRehideResult:
     "runnerHost:browserView:guest:frameRehideResult",
   browserViewPagePromptAnswer: "runnerHost:browserView:pagePrompt:answer",
+  browserViewPasskeyPickerAnswer: "runnerHost:browserView:passkeyPicker:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
@@ -523,6 +518,10 @@ export const RunnerHostInvoke = {
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
+  // A task stopped being editable in this window: main closes that task's
+  // real tabs in the sending window, and acts on nothing else in the message.
+  browserViewCloseRealTabsOfTask:
+    "runnerHost:browserView:realTabs:closeForTask",
   // "Clear" on one row of Settings > Browser. Main confirms it and main sends
   // the `clearSite` frames: it is forget-all one domain at a time as far as a
   // host's slice is concerned, so a renderer may ask for it and may not
@@ -608,10 +607,6 @@ export const RunnerHostEvent = {
   authPresentation: "runnerHost:event:windows:authPresentation",
   /** Main accepted retirement and names the account's renderer-local buckets. */
   authAccountRetired: "runnerHost:event:windows:authAccountRetired",
-  /** Main ended one of this window's account cache leases. */
-  accountCachesRevoked: "runnerHost:event:accountCaches:revoked",
-  /** What main may grant or retire for account caches changed. */
-  accountCachesChanged: "runnerHost:event:accountCaches:changed",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *
@@ -681,6 +676,8 @@ export const RunnerHostEvent = {
   browserViewGuestFrameRehideRequested:
     "runnerHost:event:browserView:guest:frameRehideRequested",
   browserViewPagePromptChange: "runnerHost:event:browserView:pagePrompt:change",
+  browserViewPasskeyPickerChange:
+    "runnerHost:event:browserView:passkeyPicker:change",
   browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:

@@ -100,6 +100,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -166,13 +167,8 @@ function seedCollapsedPanelWithActiveTab(): void {
 
 const draftIds = seedStartPages();
 seedCollapsedPanelWithActiveTab();
-// 16px keeps 12.5rem at 200px and 15rem at 240px. Recent history on is what
-// mounts the task list at a desktop width.
-useSettingsStore.setState({
-  uiFontSize: 16,
-  showGreeting: true,
-  showRecentHistory: true,
-});
+// 16px keeps 12.5rem at 200px and 15rem at 240px.
+useSettingsStore.setState({ uiFontSize: 16 });
 /** Selects the nth Start Page in the strip, as clicking its tab does. */
 Reflect.set(window, "__landingPanelRowScroll", {
   activate: (index: number): void => {

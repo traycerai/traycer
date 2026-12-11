@@ -34,6 +34,7 @@ const STATUS = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } as const;
 
 const gate = {

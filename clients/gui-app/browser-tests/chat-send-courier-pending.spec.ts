@@ -38,3 +38,33 @@ test("a message parked for a chat whose host dropped its records is drawn as sen
   await expect(page.getByText("a message parked for its host")).toBeVisible();
   await expect(page.getByText("Sending…")).toBeVisible();
 });
+
+// A message sent into a bot's chat while a turn runs is steered into it, and
+// the host lists it as waiting: it stays the one sent message with its
+// "Sending…" mark, and the queue panel lists no row for it.
+test("a message sent while a turn runs stays a sending message and is not listed as a queued row", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("chat-send-follow")}?courier`);
+  await page.waitForFunction(() => window.__followDriver?.ready === true);
+  await page.evaluate(() => {
+    window.__followDriver?.open("running");
+  });
+  await page.getByRole("textbox").click();
+  await page.keyboard.type("a message sent while it works");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => window.__followDriver?.lastMessageId() !== null,
+  );
+  const messageId = await page.evaluate(
+    () => window.__followDriver?.lastMessageId() ?? null,
+  );
+  expect(messageId).not.toBeNull();
+  await page.evaluate((id) => {
+    if (id !== null) window.__followDriver?.host.queueAdded(id);
+  }, messageId);
+
+  await expect(page.getByText("a message sent while it works")).toHaveCount(1);
+  await expect(page.getByText("Sending…")).toBeVisible();
+  await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
+});

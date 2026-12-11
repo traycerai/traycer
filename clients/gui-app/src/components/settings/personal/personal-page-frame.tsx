@@ -1,25 +1,21 @@
-import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
-import { useContext, type ReactNode } from "react";
+import { useContext, useMemo, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  EnvironmentNotice,
-  LocalOverride,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
   NO_NOTICES,
-  NO_OVERRIDES,
-  NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import { PersonalPageNotices } from "@/components/settings/personal/personal-page-notices";
 import { SecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line";
-import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import {
+  usePersonalHostScope,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
-  PERMISSIONS_HELD_KINDS,
-  personalPageHeldKinds,
+  PERMISSIONS_ITEM_KINDS,
   personalPageItemKinds,
   personalHostStateOf,
   personalSaveRefusedHere,
@@ -27,16 +23,18 @@ import {
   type PersonalHostState,
 } from "@/components/settings/personal/personal-page-status";
 import {
-  useEnvironmentLocalOverridesRead,
   useEnvironmentNoticesRead,
-  useEnvironmentReviewRead,
   useEnvironmentStatusRead,
 } from "@/hooks/environment/use-environment-reads";
 import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-configuration-on-focus";
 import { useRereadHostReadsOnFocus } from "@/hooks/environment/use-reread-host-reads-on-focus";
 import { useRereadOnStaleWrite } from "@/hooks/environment/use-reread-on-stale-write";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import type { HostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeContext,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
@@ -52,53 +50,45 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
 import { GoneTeamPickUpkeep } from "@/components/settings/environment/configuration-source-boundary";
-import { useTeamEnvironmentReviewRead } from "@/hooks/environment/use-team-environment-review";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
 
 interface WindowHostEnvironment {
   readonly state: PersonalHostState;
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostName: string;
-  readonly localOverrides: readonly LocalOverride[];
   readonly notices: readonly EnvironmentNotice[];
-  readonly review: readonly ReviewHeldEntry[];
 }
 
-/**
- * Read through the window's own host, like every Personal page. Only a page
- * whose entries can be kept on this computer reads its local overrides.
- */
+/** Read through the window's own host, like every Personal page. */
 function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
-  readsLocalOverrides: boolean,
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
-  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
-  const overrides = useEnvironmentLocalOverridesRead(
-    scope.client,
-    scope.hostId,
-    readsLocalOverrides,
-  );
+  return useHostEnvironmentState(scope, kinds, true);
+}
+
+function useHostEnvironmentState(
+  scope: HostScope,
+  kinds: ReadonlySet<string>,
+  enabled: boolean,
+): WindowHostEnvironment {
+  const status = useEnvironmentStatusRead(scope.client, scope.hostId, enabled);
   const state = personalHostStateOf(status);
-  // Notices and "needs you" rows are the person's own settings' facts: none
-  // on a host without them, or on a team's host.
+  // Notices are the person's own settings' facts: none on a host without
+  // them, or on a team's host.
   const personal =
-    state.kind === "ready" && state.status.principal?.kind === "personal";
+    enabled &&
+    state.kind === "ready" &&
+    state.status.principal?.kind === "personal";
   const notices = useEnvironmentNoticesRead(personal);
-  const review = useEnvironmentReviewRead(scope.client, scope.hostId, personal);
   return {
     state,
     hostId: scope.hostId,
     client: scope.client,
     hostName: scope.hostLabel,
-    localOverrides: overrides.data?.overrides ?? NO_OVERRIDES,
     notices: personal
       ? ofKinds(notices.data?.notices ?? NO_NOTICES, kinds)
       : NO_NOTICES,
-    review: personal
-      ? ofKinds(review.data?.entries ?? NO_REVIEW, kinds)
-      : NO_REVIEW,
   };
 }
 
@@ -155,7 +145,10 @@ export function PersonalPageFrame(props: {
       </CloudPageFrame>
     );
   }
-  if (pick.kind === "personal" && CLOUD_ONLY_SECTIONS.has(props.section)) {
+  if (
+    pick.kind === "personal" &&
+    (CLOUD_ONLY_SECTIONS.has(props.section) || props.section === "permissions")
+  ) {
     return (
       <CloudPageFrame
         section={props.section}
@@ -308,9 +301,9 @@ function HostPageContents(props: {
     return props.children;
   if (kinds === null && props.section === "permissions")
     return (
-      <PermissionsHeldFrame section={props.section}>
+      <PermissionsFrame section={props.section}>
         {props.children}
-      </PermissionsHeldFrame>
+      </PermissionsFrame>
     );
   if (kinds === null)
     return (
@@ -322,9 +315,7 @@ function HostPageContents(props: {
           hostName: "",
           hostId: null,
           client: null,
-          localOverrides: NO_OVERRIDES,
           notices: NO_NOTICES,
-          review: NO_REVIEW,
         }}
       >
         {props.children}
@@ -340,24 +331,64 @@ function HostPageContents(props: {
 /**
  * Permissions through the window's host. The page is not one item kind's, so
  * the page stays editable; its Browser tab saves `browser_agent_access`, and
- * `PersonalReadOnlyRegion` locks that tab as the frame locks a page. Its holds
- * and notices are listed as any page's.
+ * `PersonalReadOnlyRegion` locks that tab as the frame locks a page. Its
+ * notices are listed as any page's.
  */
-function PermissionsHeldFrame(props: {
+function PermissionsFrame(props: {
   readonly section: SettingsSectionId;
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(
-    PERMISSIONS_HELD_KINDS,
-    false,
-  );
+  const environment = useWindowHostEnvironmentState(PERMISSIONS_ITEM_KINDS);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: props.section, pick }}
     >
       {props.children}
     </PersonalPageContext.Provider>
+  );
+}
+
+/** Preserve the page while its proven Personal computer supplies notices. */
+export function PersonalPermissionsComputerStatus(props: {
+  readonly active: boolean;
+  readonly scope: HostScope;
+  readonly children: ReactNode;
+}): ReactNode {
+  const previous = useContext(PersonalPageContext);
+  const pick = useEnvironmentPick();
+  const binding = useHostBinding();
+  const environment = useHostEnvironmentState(
+    props.scope,
+    PERMISSIONS_ITEM_KINDS,
+    props.active,
+  );
+  const target = useMemo(
+    () =>
+      props.active &&
+      binding !== null &&
+      props.scope.client !== null &&
+      props.scope.hostId !== null
+        ? {
+            ...binding,
+            hostId: props.scope.hostId,
+            hostClient: props.scope.client,
+          }
+        : binding,
+    [binding, props.active, props.scope.client, props.scope.hostId],
+  );
+  return (
+    <HostRuntimeContext.Provider value={target}>
+      <PersonalPageContext.Provider
+        value={
+          props.active
+            ? { ...environment, section: "permissions", pick }
+            : previous
+        }
+      >
+        {props.children}
+      </PersonalPageContext.Provider>
+    </HostRuntimeContext.Provider>
   );
 }
 
@@ -391,15 +422,6 @@ function TeamPageFrame(props: {
   const scope = useTeamViewingHost();
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const kinds = personalPageHeldKinds(props.section);
-  // Personal's holds as a team's: a page read from the cloud shows every hold
-  // of its configuration, whichever computer proposed it.
-  const review = useTeamEnvironmentReviewRead(
-    environmentId,
-    props.section === "secrets" ||
-      (kinds !== null && props.section !== "skills"),
-  );
-  const entries = environmentReadData(review) ?? [];
   useRereadOnStaleWrite(null, environmentId);
   useRereadConfigurationOnFocus(environmentId);
   return (
@@ -411,13 +433,7 @@ function TeamPageFrame(props: {
         hostName: scope.viewingHost?.hostLabel ?? "",
         hostId: scope.viewingHost?.hostId ?? null,
         client: scope.client,
-        localOverrides: NO_OVERRIDES,
         notices: NO_NOTICES,
-        review: entries.flatMap((row) =>
-          props.section === "secrets" || kinds?.has(row.entry.kind) === true
-            ? [row.entry]
-            : [],
-        ),
       }}
     >
       {props.children}
@@ -431,7 +447,7 @@ function PersonalPageFrameForKinds(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(props.kinds, true);
+  const environment = useWindowHostEnvironmentState(props.kinds);
   const { state } = environment;
   // A save on this page that lost to a change made elsewhere re-reads it.
   useRereadOnStaleWrite(environment.hostId, null);

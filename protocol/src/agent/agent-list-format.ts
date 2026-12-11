@@ -21,6 +21,8 @@ export type AgentListDetail = "full" | "compact";
 
 export type AgentListRenderOptions = {
   readonly detail: AgentListDetail;
+  /** Text for a visible row's ID slot. The row keeps its storage identity. */
+  readonly renderRowId: ((row: AgentSummary) => string) | undefined;
   /**
    * The window of agent rows to print: `offset` rows are skipped (an integer,
    * 0 or more) and at most `limit` follow (an integer, 1 or more). `null`
@@ -35,7 +37,11 @@ export type AgentListRenderOptions = {
  * function with nothing cut.
  */
 export function formatAgentListResponse(response: ListAgentsResponse): string {
-  return formatAgentListPage(response, { detail: "full", page: null });
+  return formatAgentListPage(response, {
+    detail: "full",
+    page: null,
+    renderRowId: undefined,
+  });
 }
 
 /**
@@ -118,7 +124,7 @@ export function formatAgentListPage(
     );
   const footer = formatAgentListFooter(window, total);
   return `${formatAgentListHeading(response)}
-${formatAgentListBody(response, pageSections, window, total, showSend, options.detail)}
+${formatAgentListBody(response, pageSections, window, total, showSend, options)}
 
 ${formatAgentListLegend(
   options.detail,
@@ -211,7 +217,7 @@ function formatAgentListBody(
   window: AgentListPageWindow,
   total: number,
   showSend: boolean,
-  detail: AgentListDetail,
+  options: AgentListRenderOptions,
 ): string {
   if (response.agents.length === 0) {
     return `No agents found for scope '${response.scope}'.`;
@@ -224,7 +230,7 @@ function formatAgentListBody(
       const lines = section.rows
         .map(
           (row) =>
-            `${row.prefix}${formatAgentListLine(row.agent, showSend, detail)}${
+            `${row.prefix}${formatAgentListLine(row.agent, showSend, options.detail, renderedAgentId(row.agent, options.renderRowId))}${
               row.cycle ? " [cycle]" : ""
             }`,
         )
@@ -232,6 +238,20 @@ function formatAgentListBody(
       return section.heading === null ? lines : `${section.heading}\n${lines}`;
     })
     .join("\n\n");
+}
+
+function renderedAgentId(
+  agent: AgentSummary,
+  render: AgentListRenderOptions["renderRowId"],
+): string {
+  try {
+    const rendered = render?.(agent);
+    return rendered === undefined || rendered.trim() === ""
+      ? agent.id
+      : rendered;
+  } catch {
+    return agent.id;
+  }
 }
 
 /**
@@ -271,10 +291,10 @@ function formatAgentListFooter(
  * cannot name. The direct host-side A2A listing carries it.
  */
 function formatAgentListHeading(response: ListAgentsResponse): string {
-  if (!("epicId" in response)) return "Agents in epic (relative to you):";
+  if (!("epicId" in response)) return "Agents in this task (relative to you):";
   const epicId = response.epicId;
   if (typeof epicId !== "string" || epicId.length === 0) {
-    return "Agents in epic (relative to you):";
+    return "Agents in this task (relative to you):";
   }
   return `Agents in task '${epicId}' (relative to you):`;
 }
@@ -515,6 +535,7 @@ function formatAgentListLine(
   agent: AgentSummary,
   showSend: boolean,
   detail: AgentListDetail,
+  id: string,
 ): string {
   const self = agent.isSelf ? " [self]" : "";
   const archived = isArchivedAgent(agent) ? " [archived]" : "";
@@ -523,7 +544,7 @@ function formatAgentListLine(
     ? " [not reachable from this host]"
     : "";
   const parts = [
-    `${agent.id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
+    `${id}${self}${archived}${unreachable}${formatTitleToken(agent)}`,
     `${agent.surface}/${agent.harnessId ?? "-"}`,
   ];
   const full = detail === "full";
@@ -759,7 +780,7 @@ function formatAgentListLegend(
   showActivity: boolean,
 ): string {
   const archived = showArchived
-    ? "\n[archived]: the agent/chat is archived and treated as inactive until its next user or A2A message"
+    ? "\n[archived]: the agent is archived and treated as inactive until its next user or A2A message"
     : "";
   const unreachable = showUnreachable
     ? "\n[not reachable from this host]: another collaborator's host; not reachable from this host"
@@ -803,7 +824,7 @@ function formatAgentListLegend(
   // prompt for an hour. The host's busy signal is the `activity:` token, which
   // is absent on every row this host cannot observe.
   const sessionState = showSessionState
-    ? "\nsession: <state>: the agent's own session as its binding host sees it - running (a live session exists on that host - the agent's process is up; it does NOT say the agent is mid-turn), sleeping (no live session; it RESUMES on your next message or when the agent is opened, so a sleeping peer is still addressable and is not dead), or stopped (the agent was archived, or deleted; a stopped row you can still see is almost always the archived case, because a deleted record drops out of the listing. An ARCHIVED agent is not over - it stays addressable, and your next message unarchives and wakes it; a deleted one is gone). 'last exit' says how the last session ended - reaped (idle), user-stop, restart, or process-exit - and is display detail only: all four resume identically. A row with no session token is one this host cannot observe (another machine's agent, a GUI chat, or a record older than the field), which is not the same as stopped"
+    ? "\nsession: <state>: the agent's own session as its binding host sees it - running (a live session exists on that host - the agent's process is up; it does NOT say the agent is mid-turn), sleeping (no live session; it RESUMES on your next message or when the agent is opened, so a sleeping peer is still addressable and is not dead), or stopped (the agent was archived, or deleted; a stopped row you can still see is almost always the archived case, because a deleted record drops out of the listing. An ARCHIVED agent is not over - it stays addressable, and your next message unarchives and wakes it; a deleted one is gone). 'last exit' says how the last session ended - reaped (idle), user-stop, restart, or process-exit - and is display detail only: all four resume identically. A row with no session token is one this host cannot observe (another machine's agent, a GUI agent, or a record older than the field), which is not the same as stopped"
     : "";
   // Three sentences carry the weight, one per way the signal is weaker than
   // it looks. "a working row may already have ended its turn": `active`
@@ -824,14 +845,14 @@ function formatAgentListLegend(
   if (!showSend) {
     return `Legend:
 [self]: this agent, i.e. the caller of agent.list${archived}${unreachable}${owner}
-"<title>": the agent's chat/session title (omitted when untitled)
+"<title>": the agent's title (omitted when untitled)
 R: the agent has a readable transcript
 -: the agent has no readable transcript${location}${runConfig}${runTuple}${activity}${sessionState}${ownerHost}
 Sending is unavailable in this session`;
   }
   return `Legend:
 [self]: this agent, i.e. the caller of agent.list${archived}${unreachable}${owner}
-"<title>": the agent's chat/session title (omitted when untitled)
+"<title>": the agent's title (omitted when untitled)
 R: the agent has a readable transcript
 S: the agent can be sent messages to
 R/S: the agent has a readable transcript and can be sent messages to

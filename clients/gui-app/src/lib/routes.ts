@@ -46,6 +46,7 @@ export function readDraftIdFromPath(pathname: string): string | null {
 const DEFAULT_EPIC_SEARCH = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 } as const;

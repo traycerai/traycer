@@ -14,7 +14,6 @@ const fs = require("node:fs");
 const { createPrivateKey } = require("node:crypto");
 const {
   assertRunningUnderNode,
-  bundleCjs,
   buildSingleSeaExecutable,
   ensureDir,
   exeName,
@@ -23,6 +22,7 @@ const {
   currentPlatformArch,
 } = require("../../../scripts/native-packaging/sea-toolchain.cjs");
 const { sentryEsbuildPlugin } = require("@sentry/esbuild-plugin");
+const { bundleCliSource } = require("./cli-sea-bundle.cjs");
 
 assertRunningUnderNode();
 
@@ -33,7 +33,6 @@ const configFile = path.join(distDir, "sea-config.json");
 const blobFile = path.join(distDir, "sea-prep.blob");
 const outputBinary = path.join(distDir, exeName("traycer"));
 const cliEntry = path.join(workspaceRoot, "src", "index.ts");
-const cliTsconfig = path.join(workspaceRoot, "tsconfig.json");
 
 function stagingIapAssets() {
   const source = fs.readFileSync(
@@ -93,7 +92,7 @@ async function main() {
   // (an aliased `process.env`), NOT a literal `process.env.TRAYCER_CLI_VERSION`
   // member access, so the esbuild `define` below does NOT actually substitute
   // it. The real injection is the runtime version shim prepended to the bundle
-  // after `bundleCjs` (see below), mirroring build-cli-npm.cjs. Without the
+  // by `bundleCliSource` (cli-sea-bundle.cjs), mirroring build-cli-npm.cjs. Without the
   // shim every SEA binary - brew/scoop/winget/curl - reports `0.0.0-local`. The
   // `define` is kept as belt-and-suspenders for any direct
   // `process.env.TRAYCER_CLI_VERSION` access elsewhere in the bundle.
@@ -133,37 +132,14 @@ async function main() {
     ];
   })();
 
-  // No externals - the CLI bundle is intentionally self-contained so the
-  // SEA blob can ship as a single file with no companion directory.
-  //
-  // `bun:sqlite` is not a counter-example to that. It is a virtual module
-  // that exists only inside the Bun runtime, so there is no file to bundle
-  // and esbuild would fail the build trying to resolve it. The chat-store
-  // survey imports it dynamically and only when `process.versions.bun` is
-  // set, which a Node SEA never is - so this leaves a `require` the binary
-  // cannot reach, and adds no companion file.
-  await bundleCjs({
+  await bundleCliSource({
     entry: cliEntry,
     outfile: bundleFile,
-    tsconfig: cliTsconfig,
-    externals: ["bun:sqlite"],
-    bannerJs: "",
-    cwd: workspaceRoot,
+    cliVersion,
     defines,
     sourcemap: sentryPlugins.length > 0,
     plugins: sentryPlugins,
   });
-
-  // Runtime version shim (see the cliVersion comment above for why the esbuild
-  // `define` is dead through the `readonlyEnv()` indirection). Strip any
-  // hashbang esbuild preserved from the entry and prepend the baked build
-  // version before any CLI logic runs, so ambient shell state cannot make a
-  // released binary report a local/dev version. Mirrors build-cli-npm.cjs.
-  let seaBundle = fs.readFileSync(bundleFile, "utf8");
-  seaBundle = seaBundle.replace(/^#![^\n]*\n/, "");
-  const versionShim = `process.env.TRAYCER_CLI_VERSION=${JSON.stringify(cliVersion)};`;
-  seaBundle = `"use strict";${versionShim}\n${seaBundle}`;
-  fs.writeFileSync(bundleFile, seaBundle);
 
   try {
     buildSingleSeaExecutable({

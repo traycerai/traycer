@@ -11,7 +11,6 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import { CHAT_POWERS_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   BASE_COMPUTER_METHODS,
@@ -822,7 +821,9 @@ describe("a thread asked for under a bot a person may not write to", () => {
       await settle();
 
       expect(app.createChatRequests).toEqual([]);
-      expect(await errorToasts()).toEqual([CHAT_POWERS_NOTICE.unchecked]);
+      expect(await errorToasts()).toEqual([
+        "We couldn't finish checking this bot. It's read-only for now.",
+      ]);
     },
   );
 
@@ -837,7 +838,9 @@ describe("a thread asked for under a bot a person may not write to", () => {
     await settle();
 
     expect(app.createChatRequests).toEqual([]);
-    expect(await errorToasts()).toEqual([CHAT_POWERS_NOTICE.older]);
+    expect(await errorToasts()).toEqual([
+      "This bot is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+    ]);
   });
 
   it("under a stated bot it starts the thread, as before", async () => {

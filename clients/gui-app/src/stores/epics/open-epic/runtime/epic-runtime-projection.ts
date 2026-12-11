@@ -311,6 +311,7 @@ export interface EpicControlProjection {
    * rows are arriving; read the blended one for session-level connectivity.
    */
   readonly recordsTransportStatus: StreamConnectionStatus;
+  readonly controlTransportStatus: StreamConnectionStatus;
   /**
    * Host-observed state of the host↔cloud link for this Epic. It remains
    * optimistically `connected` for compatibility with functional connection
@@ -451,6 +452,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
+  controlTransportStatus: "connecting",
   cloudSyncStatus: "connected",
   durabilityStatus: null,
   durabilityPauseReason: null,
@@ -486,7 +488,12 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
-  readonly poolTaskStatus: "status-ready" | "failed" | "replace" | null;
+  readonly poolTaskStatus:
+    | "status-ready"
+    | "failed"
+    | "refused"
+    | "replace"
+    | null;
   readonly poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null;

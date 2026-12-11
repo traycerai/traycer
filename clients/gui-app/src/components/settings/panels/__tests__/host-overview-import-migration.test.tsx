@@ -328,7 +328,6 @@ describe("Host Overview · Import & migration", () => {
         label: "Restarting…",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     scopeOverrides.current = {
@@ -421,7 +420,7 @@ describe("Host Overview · Import & migration", () => {
       screen.getByTestId("settings-reattempt-migration-spinner"),
     ).toBeTruthy();
     expect(
-      screen.getByText("Migrating tasks - tasks 2/7, epics 0/3"),
+      screen.getByText("Migrating tasks - legacy task chains 2/7, tasks 0/3"),
     ).toBeTruthy();
   });
 

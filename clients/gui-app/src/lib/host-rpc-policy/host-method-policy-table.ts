@@ -28,6 +28,9 @@ import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-s
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60 * SECOND_MS;
 
+// The host can wait for a bound sandbox's start or resume and then poll until it settles.
+export const BOT_OPEN_RESPONSE_TIMEOUT_MS = 15 * MINUTE_MS;
+
 // Configuration reads keep their cadence only while the window is attended.
 const CONFIGURATION_READ_POLL = {
   kind: "fixed",
@@ -916,6 +919,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "managedCommand.stopForAgent": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "managedCommand.stopRemote": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "managedCommand.readBack": { ...LATEST_SCHEDULING, poll: null },
   "agent.gui.listHarnesses": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("agent.gui.listHarnesses", {
@@ -1116,19 +1130,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "portForward.cutLease": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // "Open on this phone": `fifo`, never joined. Two views of one task send
-  // identical creates and each needs a grant of its own, and a release is a
-  // side effect that must not be answered with another call's result.
-  "loopbackGrant.create": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "loopbackGrant.release": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2416,7 +2417,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "config.shell.probe": { ...LATEST_SCHEDULING, poll: null },
   // The environment methods: reads take the latest answer; writes, Verify and
   // the link steps are ordered and never joined.
-  "environment.localOverrides": { ...LATEST_SCHEDULING, poll: null },
   "environment.proposals": { ...LATEST_SCHEDULING, poll: null },
   "environment.secrets.list": {
     ...LATEST_SCHEDULING,
@@ -2432,7 +2432,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 3_000 },
   },
-  "environment.agentDefinitions.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.setup.get": { ...LATEST_SCHEDULING, poll: null },
   // The support report's reach section: read with the rest of the environment
   // section, never polled on its own.
@@ -2463,16 +2462,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "environment.notices": { ...LATEST_SCHEDULING, poll: null },
   "environment.review": { ...LATEST_SCHEDULING, poll: null },
-  "config.env.localOverride.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "config.env.localOverride.clear": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "environment.secrets.create": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2499,16 +2488,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.secrets.consent": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.agentDefinitions.put": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.agentDefinitions.delete": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2695,11 +2674,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.members.noticeSeen": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.review.heldApply": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2913,6 +2887,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // (matching `host.getRateLimitUsage`'s cadence below) so it self-heals
   // within a bounded time from a silently-reverted fetch instead of staying
   // stuck pending forever with no other trigger.
+  "host.usage.sandboxSummary": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
+  },
   "host.usage.summary": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,

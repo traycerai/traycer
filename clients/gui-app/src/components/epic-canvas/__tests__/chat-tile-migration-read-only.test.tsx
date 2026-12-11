@@ -34,6 +34,8 @@ import {
   renderChatTile,
   renderRow,
   resetQueueEditTileTest,
+  renderPausedRowInBotChat,
+  renderWaitingRowInBotChat,
   saveEdit,
 } from "./chat-tile-queue-edit-harness";
 
@@ -52,9 +54,9 @@ vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
 }));
 
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
@@ -248,6 +250,58 @@ describe("what a chat with a reason refuses", () => {
       ]);
     },
   );
+});
+
+describe("a bot's chat, a message of the person's waiting for its turn", () => {
+  it.each(REASONS)(
+    "takes Edit and Steer off a message parked in a bot's chat once the chat is %s, and still cancels it",
+    async (_name, result) => {
+      hostState.turnRunning = true;
+      await renderPausedRowInBotChat(BOUND_TO_A, null, []);
+      expect(
+        screen.getByRole("button", { name: "Edit queued message" }),
+      ).not.toBeNull();
+
+      giveReason(result);
+
+      expect(
+        screen.queryByRole("button", { name: "Edit queued message" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Steer queued message now" }),
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete queued message" }),
+      );
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        "queueCancel",
+      ]);
+    },
+  );
+
+  it("draws a waiting message of a bot's chat as a sent message that offers Copy and no Edit, no Steer and no Cancel", async () => {
+    hostState.turnRunning = true;
+    await renderWaitingRowInBotChat();
+
+    expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+    for (const name of [
+      "Edit queued message",
+      "Steer queued message now",
+      "Delete queued message",
+    ]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    const row = screen
+      .getByText("edited queue item")
+      .closest("[data-message-id]");
+    if (!(row instanceof HTMLElement)) throw new Error("expected the row");
+    fireEvent.pointerDown(within(row).getByRole("button", { name: "More" }), {
+      button: 0,
+    });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Copy text"]);
+    expect(personWritesSent()).toEqual([]);
+  });
 });
 
 function requestApproval(): void {

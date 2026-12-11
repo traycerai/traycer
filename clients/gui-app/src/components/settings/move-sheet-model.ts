@@ -170,7 +170,6 @@ const SUMMARY_WORDS: Readonly<
   profile: { one: "profile", many: "profiles" },
   mcp_server: { one: "MCP server", many: "MCP servers" },
   skill: { one: "skill", many: "skills" },
-  agent_definition: { one: "agent definition", many: "agent definitions" },
   setup_script: { one: "setup script", many: "setup scripts" },
   pack_policy: { one: "permission pack", many: "permission packs" },
 };

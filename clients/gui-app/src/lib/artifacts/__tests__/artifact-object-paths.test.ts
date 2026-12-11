@@ -4,6 +4,7 @@ import type {
   ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 import {
+  artifactFileName,
   artifactSourcePathsFor,
   artifactTreePath,
   createArtifactOutsideReferenceResolver,
@@ -513,5 +514,37 @@ describe("createArtifactOutsideReferenceResolver", () => {
         "page/index.html",
       ),
     ).toBeNull();
+  });
+});
+
+describe("artifactFileName", () => {
+  it("returns the basename of relativePath when capture stored only the stem in folderName", () => {
+    expect(
+      artifactFileName({
+        folderName: "traycer-seed-deck",
+        relativePath: "traycer-seed-deck.pptx",
+      }),
+    ).toBe("traycer-seed-deck.pptx");
+    expect(
+      artifactFileName({
+        folderName: "traycer-seed-deck",
+        relativePath: "decks/q4/traycer-seed-deck.pptx",
+      }),
+    ).toBe("traycer-seed-deck.pptx");
+  });
+
+  it("falls back to folderName when relativePath is absent or empty", () => {
+    expect(
+      artifactFileName({
+        folderName: "photo.png",
+        relativePath: undefined,
+      }),
+    ).toBe("photo.png");
+    expect(
+      artifactFileName({
+        folderName: "photo.png",
+        relativePath: "",
+      }),
+    ).toBe("photo.png");
   });
 });

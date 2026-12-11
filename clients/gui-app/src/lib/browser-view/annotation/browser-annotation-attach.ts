@@ -43,26 +43,28 @@ export async function attachBrowserAnnotation(input: {
   // already surfaces exactly one toast for "the crop did not make it", and the
   // user's next move is the same either way.
   if (prepared.kind === "refused") return { status: "store-failed" };
-  let imageHash: string;
   try {
-    imageHash = await write.put(prepared.image.bytes);
-  } catch {
-    return { status: "store-failed" };
+    const imageHash = await write.put(prepared.image.bytes).catch(() => null);
+    if (imageHash === null) return { status: "store-failed" };
+    const record: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      ...input.payload,
+      source: {
+        kind: "browser",
+        tabId: input.payload.tabId,
+        sessionId: input.payload.sessionId,
+        origin: input.payload.origin,
+        pageUrl: input.payload.pageUrl,
+        pageTitle: input.payload.pageTitle,
+      },
+      imageFileName: prepared.image.fileName,
+      imageHash,
+    };
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(input.address, record);
+    return { status: "attached" };
+  } finally {
+    write.end();
   }
-  const record: BrowserAnnotationRecord = {
-    kind: "browser-annotation",
-    ...input.payload,
-    source: {
-      kind: "browser",
-      tabId: input.payload.tabId,
-      sessionId: input.payload.sessionId,
-      origin: input.payload.origin,
-      pageUrl: input.payload.pageUrl,
-      pageTitle: input.payload.pageTitle,
-    },
-    imageFileName: prepared.image.fileName,
-    imageHash,
-  };
-  useComposerDraftStore.getState().addBrowserAnnotation(input.address, record);
-  return { status: "attached" };
 }

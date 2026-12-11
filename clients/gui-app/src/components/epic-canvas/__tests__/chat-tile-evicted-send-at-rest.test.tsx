@@ -234,7 +234,7 @@ async function waitForCloudChatList(mounted: Mounted): Promise<void> {
 
 function expectReadOnlyWithoutParking(): void {
   expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-  expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   putInComposer(FIRST_TEXT);
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();

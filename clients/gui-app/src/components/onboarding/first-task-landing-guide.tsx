@@ -5,9 +5,9 @@ import { SessionImportOpenTaskButton } from "@/components/session-import/session
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
-import { useAmbientHistorySearchState } from "@/hooks/home/use-history-search-state";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import {
   selectWorkspaceFoldersBucket,
@@ -146,8 +146,10 @@ const TASKS_SELECTORS = {
  * folder flow, which is what a user with no tasks needs either way.
  */
 function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
-  const { search } = useAmbientHistorySearchState();
-  const history = useHistoryQuery({ search, nowMs: null });
+  const history = useHistoryQuery({
+    search: DEFAULT_HISTORY_SEARCH,
+    nowMs: null,
+  });
   const drawerOpen = useMobileNavStore((state) => state.open);
   // The hamburger lives in the app header and the drawer portals to the body,
   // so neither target is under the landing surface the rest of this guide is

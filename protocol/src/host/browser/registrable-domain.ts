@@ -57,10 +57,11 @@ export function registrableDomainForUrl(url: string): string | null {
  * `domainString`: true when `cookieDomain` names the scope itself or any host
  * beneath it.
  *
- * This is the "belongs to this scope" predicate on both ends. The desktop uses
- * it to prove its `cookies.get({ domain })` result is the complete picture of
- * the scope; the host uses the same rule to decide which stored cookies a
- * domain-scoped capture is allowed to tombstone. They must not drift.
+ * This is the "belongs to this scope" predicate on both ends. The desktop reads
+ * its whole jar and keeps the cookies this matches, since Electron's
+ * `cookies.get({ domain })` leaves out every host under the domain; the host
+ * uses the same rule to decide which stored cookies a domain-scoped capture is
+ * allowed to tombstone. They must not drift.
  */
 export function cookieDomainInScope(
   cookieDomain: string,
@@ -122,6 +123,20 @@ export function canonicalCookieHost(host: string): string | null {
     return null;
   }
   return canonical.length === 0 ? null : canonical;
+}
+
+/**
+ * A host as Chromium's cookie jar and a URL spell it: an IPv6 literal in
+ * brackets (`[::1]`), the form `GURL::host()` gives and a cookie of that
+ * host is filed under; any other host unchanged.
+ *
+ * {@link canonicalCookieHost} drops the brackets, so its `::1` must come back
+ * through this before it goes into a URL, which cannot carry an IPv6 host
+ * without them.
+ */
+export function cookieJarHost(host: string): string {
+  // Only an IPv6 literal survives the canonicaliser with a colon in it.
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
 const ASCII_ONLY_PATTERN = /^[\x00-\x7F]*$/u;

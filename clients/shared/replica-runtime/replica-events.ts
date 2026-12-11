@@ -727,4 +727,6 @@ export interface ChatMigrationFrame {
   };
   /** `false`: this host never labels its chats; absent reads as `true`. */
   readonly sortsChats?: boolean;
+  /** How many of the task's old chats are updated, of how many; absent or `null`: not known. */
+  readonly progress?: { readonly done: number; readonly total: number } | null;
 }

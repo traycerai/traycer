@@ -4,7 +4,7 @@
  */
 export class MissingNodeError extends Error {
   constructor(missingId: string, role: "node" | "parent") {
-    super(`Reparent target missing: ${role}=${missingId} not found in epic.`);
+    super(`Reparent target missing: ${role}=${missingId} not found in task.`);
     this.name = "MissingNodeError";
   }
 }

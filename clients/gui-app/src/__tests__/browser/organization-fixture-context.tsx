@@ -51,6 +51,7 @@ export function FixtureOrganizationContext(props: {
       // to the tabs store by the drop, which is what the drivers read; this
       // is the report the guard insists on being able to make.
       command: () => Promise.resolve(undefined),
+      editAppearance: () => Promise.resolve(undefined),
       refresh: () => Promise.resolve(undefined),
       openDialog: () => undefined,
     }),

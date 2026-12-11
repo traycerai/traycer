@@ -68,7 +68,7 @@ const CHAT_ID = "chat-1";
  * below asserts against the same string the expectation pins.
  */
 const UNATTRIBUTED_PERMANENT_TITLE =
-  "Nothing was delivered — this host can't tell what it's holding for this chat.";
+  "Nothing was delivered — this host can't tell what it's holding for this agent.";
 
 /** The response the mock host answers `managedCommand.deliverHeld` with. */
 let deliverResponse: ManagedCommandDeliverHeldResponse = {

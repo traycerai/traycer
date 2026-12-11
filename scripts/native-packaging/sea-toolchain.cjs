@@ -109,6 +109,8 @@ function bundleCjs({
   cwd,
   plugins,
   sourcemap,
+  charset,
+  minifyWhitespace,
 }) {
   ensureDir(path.dirname(outfile));
 
@@ -140,6 +142,12 @@ function bundleCjs({
   }
   if (Array.isArray(plugins) && plugins.length > 0) {
     buildOptions.plugins = plugins;
+  }
+  if (charset) {
+    buildOptions.charset = charset;
+  }
+  if (minifyWhitespace) {
+    buildOptions.minifyWhitespace = true;
   }
   return esbuild.build(buildOptions);
 }

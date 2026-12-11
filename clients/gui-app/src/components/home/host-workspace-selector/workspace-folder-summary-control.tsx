@@ -27,7 +27,6 @@ import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { preserveWhenNestedOverlay } from "./preserve-when-nested-overlay";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
 import {
   ADD_FOLDER_LABEL,
   AddFolderButton,
@@ -141,6 +140,8 @@ export function WorkspaceFolderSummaryControl(props: {
   readonly readOnly: boolean;
   /** One line telling the person why `readOnly` holds, shown with the folders. */
   readonly readOnlyNote?: string;
+  readonly disabled?: boolean;
+  readonly disabledReason?: string | null;
   readonly bindingResolved: boolean;
   readonly addFolderPending: boolean;
   readonly addFolderDisabled: boolean;
@@ -212,22 +213,17 @@ export function WorkspaceFolderSummaryControl(props: {
     event.preventDefault();
     triggerRefresh();
   });
+  const summaryDisabled = props.disabled === true;
   const onRefreshKeyDown = useCallback((): (() => void) | undefined => {
-    if (!popoverOpen || !canRefresh) return undefined;
+    if (!popoverOpen || !canRefresh || summaryDisabled) return undefined;
     return claimRefreshKey();
-  }, [canRefresh, claimRefreshKey, popoverOpen]);
+  }, [canRefresh, claimRefreshKey, popoverOpen, summaryDisabled]);
   useActivePaneEffect(onRefreshKeyDown);
   // The popover's own content node, so an outside-click can tell a nested
   // overlay (stacked above) from the host dialog (an ancestor) - see
   // preserveWhenNestedOverlay.
   const contentRef = useRef<HTMLDivElement>(null);
   const confirmingSetupRef = useRef(false);
-  // Non-null only inside a modal dialog (the New Conversation modal) - see
-  // `DialogOverlayBoundaryContext`. Containing this popover inside the
-  // dialog's own DOM (instead of the default `document.body` portal) keeps it
-  // - and the branch/location popovers nested inside it - within the
-  // dialog's scroll-lock boundary, so wheel scrolling their lists works.
-  const dialogBoundaryEl = useDialogOverlayBoundaryEl();
 
   const handleExternalAddFolder = async (): Promise<boolean> => {
     setPopoverOpen(true);
@@ -286,6 +282,7 @@ export function WorkspaceFolderSummaryControl(props: {
     <WorkspaceSummaryTrigger
       items={props.items}
       readOnly={false}
+      disabled={summaryDisabled}
       bindingResolved={props.bindingResolved}
       draftPending={props.draftPending === true}
       className="justify-start overflow-hidden"
@@ -302,27 +299,17 @@ export function WorkspaceFolderSummaryControl(props: {
       iconOnly={iconOnly}
     />
   ) : (
-    <HoverCard
-      trigger={
-        <PickerPopoverTrigger asChild>
-          {/* Innermost, so the press guard runs BEFORE the popover's own open
-              handler and can prevent it - `Slot` composes a child's handler
-              ahead of the slot's. */}
-          <Slot.Root {...preview.triggerProps}>{trigger}</Slot.Root>
-        </PickerPopoverTrigger>
-      }
-      content={<WorkspaceFolderHoverList items={props.items} />}
-      appearance="preview"
-      semantics={{ role: "dialog", label: "Folders" }}
-      side={props.popoverSide}
-      sideOffset={4}
-      align="start"
-      enabled={!popoverOpen}
-      open={null}
-      onOpenChange={null}
-      testId={null}
-      className={null}
-    />
+    renderSummaryPopoverTrigger({
+      trigger,
+      previewTrigger: (
+        <Slot.Root {...preview.triggerProps}>{trigger}</Slot.Root>
+      ),
+      disabled: summaryDisabled,
+      disabledReason: props.disabledReason ?? null,
+      items: props.items,
+      popoverSide: props.popoverSide,
+      popoverOpen,
+    })
   );
 
   const folderRows = (
@@ -352,8 +339,9 @@ export function WorkspaceFolderSummaryControl(props: {
 
   const picker = (
     <PickerPopover
-      open={popoverOpen}
+      open={summaryDisabled ? false : popoverOpen}
       onOpenChange={(open) => {
+        if (summaryDisabled) return;
         setPopoverOpen(open);
         // Opening the picker is an explicit intent edge - the user is about to
         // decide something per folder - so re-derive from disk once, here.
@@ -384,7 +372,6 @@ export function WorkspaceFolderSummaryControl(props: {
         side={props.popoverSide}
         align="start"
         collisionPadding={12}
-        container={dialogBoundaryEl ?? undefined}
         className="w-[min(92vw,42rem)] max-w-[var(--radix-popover-content-available-width)] max-h-[min(var(--radix-popover-content-available-height),32rem)] overflow-hidden"
         data-testid={props.popoverTestId}
         onOpenAutoFocus={(event) => event.preventDefault()}
@@ -436,6 +423,57 @@ export function WorkspaceFolderSummaryControl(props: {
         onClose={preview.close}
       />
     </>
+  );
+}
+
+function renderSummaryPopoverTrigger(args: {
+  readonly trigger: ReactNode;
+  readonly previewTrigger: ReactNode;
+  readonly disabled: boolean;
+  readonly disabledReason: string | null;
+  readonly items: ReadonlyArray<WorkspaceRunItem>;
+  readonly popoverSide: "top" | "bottom";
+  readonly popoverOpen: boolean;
+}): ReactNode {
+  if (args.disabled) {
+    return (
+      <TooltipWrapper
+        label={args.disabledReason}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <span
+          className="inline-flex max-w-full min-w-0"
+          data-testid="workspace-summary-disabled-reason"
+        >
+          {args.trigger}
+        </span>
+      </TooltipWrapper>
+    );
+  }
+  return (
+    <HoverCard
+      trigger={
+        <PickerPopoverTrigger asChild>
+          {/* Innermost, so the press guard runs BEFORE the popover's own open
+              handler and can prevent it - `Slot` composes a child's handler
+              ahead of the slot's. */}
+          {args.previewTrigger}
+        </PickerPopoverTrigger>
+      }
+      content={<WorkspaceFolderHoverList items={args.items} />}
+      appearance="preview"
+      semantics={{ role: "dialog", label: "Folders" }}
+      side={args.popoverSide}
+      sideOffset={4}
+      align="start"
+      enabled={!args.popoverOpen}
+      open={null}
+      onOpenChange={null}
+      testId={null}
+      className={null}
+    />
   );
 }
 

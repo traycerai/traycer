@@ -129,9 +129,6 @@ vi.mock("@/hooks/providers/use-providers-skills-mutate-mutation", () => ({
     isPending: false,
   }),
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
 }));
@@ -494,7 +491,6 @@ function renderPage(
             : { kind: "personal" },
       });
     },
-    "environment.localOverrides": () => ({ overrides: [] }),
     "providers.nativeMutate": (request) => {
       rig.sent.push(request);
       if (options.promote === "unreachable")
@@ -545,7 +541,6 @@ function renderPage(
   const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
   const manifest: Record<string, { major: number; minor: number }> = {
     "environment.status": { major: 1, minor: 1 },
-    "environment.localOverrides": { major: 1, minor: 0 },
     ...(options.hostReadSupported === false
       ? {}
       : { "environment.host.read": { major: 1, minor: 1 } }),

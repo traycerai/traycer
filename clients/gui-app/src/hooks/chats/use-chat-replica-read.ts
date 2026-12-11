@@ -1,13 +1,15 @@
 import { useMemo } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+
+export type ChatReplicaReadResult =
+  | ChatReplicaReadResponse
+  | { readonly outcome: { readonly status: "identity-mismatch" } };
 
 /**
  * The doc-replica fallback read for one chat (`PublishedChatTile`'s call when
@@ -33,21 +35,41 @@ export interface UseChatReplicaReadArgs {
   readonly epicId: string;
   readonly chatId: string;
   readonly enabled: boolean;
+  readonly expectedOwner?:
+    | { readonly userId: string; readonly hostId: string }
+    | undefined;
 }
 
 export function useChatReplicaRead(
   args: UseChatReplicaReadArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "epic.chatReplicaRead">,
-  HostRpcError
-> {
+): UseQueryResult<ChatReplicaReadResult, HostRpcError> {
   const viewerUserId = useCloudChatViewerId();
   const params = useMemo(
     () => ({ epicId: args.epicId, chatId: args.chatId }),
     [args.epicId, args.chatId],
   );
-  return useHostQuery<HostRpcRegistry, "epic.chatReplicaRead">({
-    cacheKeyIdentity: [viewerUserId],
+  const { expectedOwner } = args;
+  return useHostQueryWithResponseMap<
+    HostRpcRegistry,
+    "epic.chatReplicaRead",
+    ChatReplicaReadResult
+  >({
+    cacheKeyIdentity:
+      expectedOwner === undefined
+        ? [viewerUserId]
+        : [viewerUserId, expectedOwner.userId, expectedOwner.hostId],
+    mapResponse: ({ response }) => {
+      const { outcome } = response;
+      if (
+        expectedOwner === undefined ||
+        outcome.status === "absent" ||
+        (outcome.chat.userId === expectedOwner.userId &&
+          outcome.chat.hostId === expectedOwner.hostId &&
+          outcome.chat.chatId === args.chatId)
+      )
+        return response;
+      return { outcome: { status: "identity-mismatch" } };
+    },
     client: args.client,
     method: "epic.chatReplicaRead",
     params,
@@ -57,10 +79,9 @@ export function useChatReplicaRead(
         viewerUserId.length > 0 &&
         args.epicId.length > 0 &&
         args.chatId.length > 0,
-      // One-shot: the doc content of an unreachable owner's chat cannot
-      // change while its owner is away (matches the policy table's
-      // `poll: null` for this method).
-      staleTime: Infinity,
+      // Keep verified reads one-shot. A later open can recheck a mismatch.
+      staleTime: (query) =>
+        query.state.data?.outcome.status === "identity-mismatch" ? 0 : Infinity,
       retry: (failureCount, error) =>
         error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
     },

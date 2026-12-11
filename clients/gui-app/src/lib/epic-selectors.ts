@@ -28,6 +28,7 @@ import { v4 as uuidv4 } from "uuid";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { artifactFolderChain } from "@/lib/artifacts/artifact-folder-chain";
+import { artifactFileName } from "@/lib/artifacts/artifact-object-paths";
 import {
   artifactFileViewer,
   type ArtifactFileViewer,
@@ -74,6 +75,7 @@ import {
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTerminalDisplayTitle } from "@/hooks/terminal/use-terminal-display-title";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -127,6 +129,14 @@ import {
   hasUnprovenArtifactBody,
 } from "@/stores/epics/open-epic/types";
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import {
+  chatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  chatTitleKindIn,
+  taskChatCensus,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -609,7 +619,9 @@ function selectEpicSyncPillState(
     hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
     hostTransportStatus:
       s.hostTransportStatus === "open" &&
-      hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting)
+      (hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
+        (servedByPool &&
+          Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0))
         ? "reconnecting"
         : s.hostTransportStatus,
     cloudSyncStatus: s.cloudSyncStatus,
@@ -1157,16 +1169,20 @@ function recordForArtifact(
 function recordForChat(
   c: ChatProjection,
   fallbackHostId: string,
+  titleKind: ChatTitleKind,
 ): EpicTreeRecord {
   const hostId = c.hostId ?? fallbackHostId;
+  // An untitled row is named by its kind ("New bot", "New thread", "Untitled
+  // agent"), which rests on the task's other chats as well as this one.
+  const name = displayTitle(c.title, titleKind);
   const cached = chatRecordCache.get(c);
-  if (cached !== undefined && cached.hostId === hostId) return cached;
+  if (cached !== undefined && cached.hostId === hostId && cached.name === name)
+    return cached;
   const record: EpicTreeRecord = {
     id: c.id,
     parentId: c.parentId,
-    // Durable Agent tree row: an untitled Chat-interface Agent falls back to
-    // "Untitled agent"; `type` stays the interface discriminator.
-    name: displayTitle(c.title, "agent"),
+    // `type` stays the interface discriminator.
+    name,
     type: "chat",
     status: null,
     hostId,
@@ -1181,7 +1197,11 @@ export function epicTreeRecordForNodeId(
   fallbackHostId: string,
 ): EpicTreeRecord | null {
   if (Object.hasOwn(state.chats.byId, nodeId)) {
-    return recordForChat(state.chats.byId[nodeId], fallbackHostId);
+    return recordForChat(
+      state.chats.byId[nodeId],
+      fallbackHostId,
+      chatTitleKindIn(state, nodeId),
+    );
   }
   if (Object.hasOwn(state.artifacts.byId, nodeId)) {
     return recordForArtifact(state.artifacts.byId[nodeId], fallbackHostId);
@@ -1226,8 +1246,12 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
         return EMPTY_RECORDS;
       }
       const records: EpicTreeRecord[] = [];
+      const census = taskChatCensus(s);
       for (const id of s.chats.allIds) {
-        records.push(recordForChat(s.chats.byId[id], fallbackHostId));
+        const chat = s.chats.byId[id];
+        records.push(
+          recordForChat(chat, fallbackHostId, chatTitleKind(chat, census)),
+        );
       }
       for (const id of s.artifacts.allIds) {
         records.push(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
@@ -1745,7 +1769,91 @@ type EpicTabDisplayTitleNode = {
   readonly type: string | undefined;
   /** The tab's bound host, for the node kinds that have one. */
   readonly hostId: string | null;
+  /** Whose chat this tab is, for a chat tab; see {@link ChatTitleOwner}. */
+  readonly titleOwner: ChatTitleOwner;
 };
+
+/**
+ * Whose chat a chat tab's titles must belong to: its saved owner tag, else the
+ * owner the expectation it was opened under names. `null` when neither is
+ * known, which gates nothing.
+ */
+export interface ChatTitleOwner {
+  readonly ownerUserId: string | null;
+  /**
+   * A tile opened by reference whose own read has not matched yet shows only
+   * its saved name: the drawn row's title.
+   */
+  readonly withheld: boolean;
+}
+
+export const NO_CHAT_TITLE_OWNER: ChatTitleOwner = {
+  ownerUserId: null,
+  withheld: false,
+};
+
+interface TitleSourceVerdict {
+  readonly show: boolean;
+  readonly save: boolean;
+}
+
+const TITLE_SOURCE_TRUSTED: TitleSourceVerdict = { show: true, save: true };
+
+/**
+ * Whether a title read for `sourceOwner` may stand for a tab of `tabOwner`.
+ * Another non-null owner is never saved into the tile's name, whatever the
+ * record list says: a namesake's record can leave before its projection row.
+ * It is hidden only where a record of that other owner under this chat id
+ * proves a second chat: a pending stand-in carries the creator's own key and a
+ * legacy document entry may carry an older key, and neither is another chat.
+ */
+function titleSourceVerdict(
+  sourceOwner: string | null,
+  tabOwner: string | null,
+  namesakeRecorded: (ownerUserId: string) => boolean,
+): TitleSourceVerdict {
+  if (sourceOwner === null || tabOwner === null || sourceOwner === tabOwner) {
+    return TITLE_SOURCE_TRUSTED;
+  }
+  return { show: !namesakeRecorded(sourceOwner), save: false };
+}
+
+/** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
+function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
+  const refs = useEpicStore((s) => s.chatRecordRefs.byKey);
+  return (ownerUserId) =>
+    Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+}
+
+/** The owner of the projection row a chat's live title is read from. */
+function useEpicLiveChatTitleOwner(chatId: string | null): string | null {
+  return useEpicStore((s) =>
+    chatId !== null && Object.hasOwn(s.chats.byId, chatId)
+      ? s.chats.byId[chatId].userId
+      : null,
+  );
+}
+
+/**
+ * A chat tile's own projected title, as its header reads it: `null` when the
+ * projection row is another owner's chat a record proves, so the header falls
+ * back to the session's own title.
+ */
+export function useOwnerCheckedLiveChatTitle(
+  chatId: string,
+  titleOwner: ChatTitleOwner,
+): string | null {
+  const title = useEpicLiveArtifactTitle(chatId);
+  const sourceOwner = useEpicLiveChatTitleOwner(chatId);
+  const namesakeRecorded = useNamesakeRecorded(chatId);
+  return titleSourceVerdict(
+    sourceOwner,
+    titleOwner.ownerUserId,
+    namesakeRecorded,
+  ).show
+    ? title
+    : null;
+}
 
 /**
  * Whether an Agent tab's bound host is the host its projected record names.
@@ -1771,7 +1879,7 @@ function tabMatchesProjectedHost(
 function useCloudChatTitleForAbsentRecord(
   node: EpicTabDisplayTitleNode,
   epicId: string,
-): string | null {
+): OwnedTitle | null {
   const chatRecordAbsent = useEpicStore(
     (s) => node.type === "chat" && !Object.hasOwn(s.chats.byId, node.id),
   );
@@ -1793,14 +1901,21 @@ function useCloudChatTitleForAbsentRecord(
   // hold the row to.
   const boundHostId =
     node.hostId === UNKNOWN_HOST_PLACEHOLDER ? null : node.hostId;
-  const title =
-    cloudChats.data?.chats.find(
-      (chat) =>
-        chat.identity.chatId === node.id &&
-        cloudRowIsViewersOwn(chat) &&
-        (boundHostId === null || chat.ownerHostId === boundHostId),
-    )?.title ?? null;
-  return title !== null && title.length > 0 ? title : null;
+  const row = cloudChats.data?.chats.find(
+    (chat) =>
+      chat.identity.chatId === node.id &&
+      cloudRowIsViewersOwn(chat) &&
+      (boundHostId === null || chat.ownerHostId === boundHostId),
+  );
+  return row !== undefined && row.title !== null && row.title.length > 0
+    ? { title: row.title, ownerUserId: row.identity.ownerUserId }
+    : null;
+}
+
+/** A title together with the owner of the row it was read from. */
+interface OwnedTitle {
+  readonly title: string;
+  readonly ownerUserId: string | null;
 }
 
 /** What the projection holds of a chat, as far as {@link useArmChatTitle} asks. */
@@ -1834,7 +1949,7 @@ function useArmChatTitle(
   epicId: string,
   chatId: string | null,
   boundHostId: string | null,
-): string | null {
+): OwnedTitle | null {
   const hostId = boundHostId === UNKNOWN_HOST_PLACEHOLDER ? null : boundHostId;
   const held = useEpicStore(
     useShallow((s): ArmTitleHeld => {
@@ -1869,8 +1984,15 @@ function useArmChatTitle(
       candidate.ownerHostId === hostId
     );
   });
-  const title = row?.title ?? null;
-  return title !== null && title.length > 0 ? title : null;
+  return row !== undefined && row.title !== null && row.title.length > 0
+    ? { title: row.title, ownerUserId: row.identity.ownerUserId }
+    : null;
+}
+
+/** What a tab shows, and what of it may be saved into the tile's name. */
+export interface EpicTabTitle {
+  readonly display: string;
+  readonly saveable: string;
 }
 
 /**
@@ -1905,12 +2027,16 @@ export function useEpicTabDisplayTitle(
   node: EpicTabDisplayTitleNode,
   epicId: string,
   terminalHostClient: HostClient<HostRpcRegistry> | null,
-): string {
+): EpicTabTitle {
   const projectedHostId = useEpicNodeHostId(node.id);
   const matchesProjection = tabMatchesProjectedHost(node, projectedHostId);
   const liveArtifactTitle = useEpicLiveArtifactTitle(
     matchesProjection ? node.id : null,
   );
+  const liveChatOwner = useEpicLiveChatTitleOwner(
+    matchesProjection && node.type === "chat" ? node.id : null,
+  );
+  const namesakeRecorded = useNamesakeRecorded(node.id);
   const cloudChatTitle = useCloudChatTitleForAbsentRecord(node, epicId);
   const armChatTitle = useArmChatTitle(
     epicId,
@@ -1927,13 +2053,78 @@ export function useEpicTabDisplayTitle(
     isTerminal ? node.hostId : null,
   );
   const liveManagedCommandTitle = useManagedCommandOutputTitle(node, epicId);
+  const snapshotName = useChatTabSnapshotName(node);
+  if (node.titleOwner.withheld) {
+    return { display: node.name, saveable: node.name };
+  }
+  const tabOwner = node.titleOwner.ownerUserId;
+  const chatSources = [
+    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
+    cloudChatTitle,
+    armChatTitle,
+  ].map((source) =>
+    source === null || source.title === null
+      ? null
+      : {
+          title: source.title,
+          verdict: titleSourceVerdict(
+            source.ownerUserId,
+            tabOwner,
+            namesakeRecorded,
+          ),
+        },
+  );
+  const fallback = liveTerminalTitle ?? liveManagedCommandTitle ?? snapshotName;
+  return {
+    display:
+      chatSources.find((source) => source?.verdict.show === true)?.title ??
+      fallback,
+    saveable:
+      chatSources.find((source) => source?.verdict.save === true)?.title ??
+      fallback,
+  };
+}
+
+/**
+ * The tab's saved name, except that a chat tab saved under an untitled name -
+ * "Untitled agent" from before a bot or thread had its own, or another kind's
+ * - reads its kind's name now.
+ *
+ * Only where this task holds the chat, its own record is still untitled, and
+ * its kind is settled. The saved name alone cannot tell an untitled chat from
+ * one a person named "New bot"; its record can, since a typed title lives
+ * there. A chat with no row here - before the task's chats load, after a host
+ * restart, a teammate's or a cloud-only chat - keeps its saved name, which was
+ * chosen from what was known of it when it was opened.
+ */
+function useChatTabSnapshotName(node: EpicTabDisplayTitleNode): string {
+  return useMaybeEpicStore<string>(
+    (s) => untitledChatTabName(s, node) ?? node.name,
+    node.name,
+  );
+}
+
+function untitledChatTabName(
+  state: OpenEpicState,
+  node: EpicTabDisplayTitleNode,
+): string | null {
+  if (node.type !== "chat" || !isUntitledChatName(node.name)) return null;
+  if (!Object.hasOwn(state.chats.byId, node.id)) return null;
+  if (state.chats.byId[node.id].title.length > 0) return null;
+  const kind = chatTitleKindIn(state, node.id);
+  return kind === "chat" ? null : displayTitle("", kind);
+}
+
+/** Whether a chat tab's saved name is an untitled fallback rather than a title. */
+function isUntitledChatName(name: string): boolean {
   return (
-    liveArtifactTitle ??
-    cloudChatTitle ??
-    armChatTitle ??
-    liveTerminalTitle ??
-    liveManagedCommandTitle ??
-    node.name
+    name === displayTitle("", "agent") ||
+    name === displayTitle("", "bot") ||
+    name === displayTitle("", "thread") ||
+    // The fallback older clients saved.
+    name === "Untitled chat" ||
+    // The name the drafts list opens an untitled chat under.
+    name === "Agent"
   );
 }
 
@@ -1979,7 +2170,7 @@ export function useEpicLiveArtifactTitleGenerating(
     return null;
   });
   const armTitle = useArmChatTitle(epicId, artifactId, boundHostId);
-  const currentTitle = projectedTitle ?? armTitle;
+  const currentTitle = projectedTitle ?? armTitle?.title ?? null;
   const currentUpdatedAt = useEpicStore((s) => {
     if (artifactId === null) return null;
     if (Object.hasOwn(s.chats.byId, artifactId)) {
@@ -2794,7 +2985,10 @@ function fileArtifactViewerFromState(
     return null;
   const artifact = state.artifacts.byId[artifactId];
   if (artifact.kind !== "file" || artifact.object === undefined) return null;
-  return artifactFileViewer(artifact.folderName, artifact.object.mediaType);
+  return artifactFileViewer(
+    artifactFileName(artifact),
+    artifact.object.mediaType,
+  );
 }
 
 /**

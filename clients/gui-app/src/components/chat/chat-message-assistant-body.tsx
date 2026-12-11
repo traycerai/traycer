@@ -42,17 +42,29 @@ import {
   collectAssistantReplyMarkdowns,
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
+import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicArtifactRecords,
+  useOpenEpicId,
+  type EpicTreeRecord,
 } from "@/lib/epic-selectors";
+import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
 import {
   spokenParagraphsFromReplyMarkdown,
   type AgentLabelResolver,
+  type AgentReferenceDisplay,
 } from "@/markdown/spoken-paragraphs";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { resolveAgentReference } from "./agent-reference-resolution";
+import {
+  resolveAgentReference,
+  type ListedChatRow,
+} from "./agent-reference-resolution";
+import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
+import { useListedChatRows } from "./use-listed-chat-rows";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { formatClockDuration, formatWorkedFor } from "@/lib/format-duration";
 import { formatUsd, pickElapsedVerb } from "@/lib/chat/turn-footer-format";
@@ -1162,13 +1174,59 @@ function readRenderedReply(
   return turn === null ? [] : spokenParagraphsFromRenderedReply(turn);
 }
 
-const UNRESOLVED_AGENT_LABEL: AgentLabelResolver = () => null;
+/**
+ * The label a reference chip would show for `referenceId`, read synchronously
+ * from what the window already holds (never sending a host request): first the
+ * open task's agents and role claims, then a task chip or located agent chip.
+ */
+function resolveCachedReferenceChipLabel(args: {
+  readonly queryClient: QueryClient | undefined;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly openTask: {
+    readonly taskId: string;
+    readonly records: ReadonlyArray<EpicTreeRecord>;
+    readonly roleClaimsByAgentId: Readonly<
+      Record<string, readonly RoleClaim[]>
+    >;
+    readonly chats: ReadonlyArray<ListedChatRow>;
+  } | null;
+  readonly referenceId: string;
+  readonly display: AgentReferenceDisplay;
+}): string | null {
+  if (args.openTask !== null) {
+    const resolution = resolveAgentReference({
+      referenceId: args.referenceId,
+      records: args.openTask.records,
+      roleClaimsByAgentId: args.openTask.roleClaimsByAgentId,
+      chats: args.openTask.chats,
+    });
+    switch (resolution.kind) {
+      case "listed-chat":
+      case "legacy":
+        return resolution.label;
+      case "tie":
+      case "pending-move":
+        return null;
+      case "none":
+        break;
+    }
+  }
+  if (args.queryClient === undefined || args.hostClient === null) return null;
+  return readCachedTaskOrLocatedAgentLabel({
+    queryClient: args.queryClient,
+    hostClient: args.hostClient,
+    openTaskId: args.openTask?.taskId ?? null,
+    referenceId: args.referenceId,
+    display: args.display,
+  });
+}
 
 /**
  * A stopped-boundary row's Play/Stop. Its reply is drawn by earlier rows of
  * the turn, which the virtualized transcript may have unmounted, so it is
- * projected from the same parsed parts those rows render. Agent references
- * resolve as their chips do, and read as written with no open epic.
+ * projected from the same parsed parts those rows render. Id-shaped tokens
+ * resolve synchronously to the label their chip would show from what the
+ * window already holds, without starting any host read.
  */
 function BoundaryReplyReadAloudButton({
   segments,
@@ -1177,15 +1235,36 @@ function BoundaryReplyReadAloudButton({
 }) {
   return (
     <EpicSessionGate
-      fallback={
-        <BoundaryReplyReadAloud
-          segments={segments}
-          resolveAgentLabel={UNRESOLVED_AGENT_LABEL}
-        />
-      }
+      fallback={<UnscopedBoundaryReplyReadAloud segments={segments} />}
     >
       <ResolvedBoundaryReplyReadAloud segments={segments} />
     </EpicSessionGate>
+  );
+}
+
+function UnscopedBoundaryReplyReadAloud({
+  segments,
+}: {
+  segments: ReadonlyArray<MessageSegment>;
+}) {
+  const queryClient = use(QueryClientContext);
+  const hostClient = useOptionalHostClient();
+  const resolveAgentLabel = useCallback<AgentLabelResolver>(
+    (referenceId, display) =>
+      resolveCachedReferenceChipLabel({
+        queryClient,
+        hostClient,
+        openTask: null,
+        referenceId,
+        display,
+      }),
+    [queryClient, hostClient],
+  );
+  return (
+    <BoundaryReplyReadAloud
+      segments={segments}
+      resolveAgentLabel={resolveAgentLabel}
+    />
   );
 }
 
@@ -1194,13 +1273,22 @@ function ResolvedBoundaryReplyReadAloud({
 }: {
   segments: ReadonlyArray<MessageSegment>;
 }) {
+  const queryClient = use(QueryClientContext);
+  const hostClient = useOptionalHostClient();
+  const taskId = useOpenEpicId();
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
+  const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId) =>
-      resolveAgentReference({ referenceId, records, roleClaimsByAgentId })
-        ?.label ?? null,
-    [records, roleClaimsByAgentId],
+    (referenceId, display) =>
+      resolveCachedReferenceChipLabel({
+        queryClient,
+        hostClient,
+        openTask: { taskId, records, roleClaimsByAgentId, chats },
+        referenceId,
+        display,
+      }),
+    [queryClient, hostClient, taskId, records, roleClaimsByAgentId, chats],
   );
   return (
     <BoundaryReplyReadAloud

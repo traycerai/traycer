@@ -15,11 +15,14 @@ function chat(fields: {
   id: string;
   title: string;
   archivedAt: number | null;
+  parentId?: string | null;
+  threadOf?: string;
 }): ChatProjection {
   return {
     id: fields.id,
     title: fields.title,
-    parentId: null,
+    parentId: fields.parentId ?? null,
+    threadOf: fields.threadOf,
     createdAt: 0,
     updatedAt: 0,
     userId: null,
@@ -121,7 +124,7 @@ describe("resolveTerminalQuoteChatTargets", () => {
     expect(targets.some((target) => target.isLastFocused)).toBe(false);
   });
 
-  it("excludes archived chats, which the sidebar already hides", () => {
+  it("excludes archived agents, which the sidebar already hides", () => {
     const withArchived = chatsSlice([
       chat({ id: "chat-live", title: "Kickoff", archivedAt: null }),
       chat({ id: "chat-gone", title: "Old", archivedAt: 5 }),
@@ -237,19 +240,49 @@ describe("resolveTerminalQuoteChatTargets", () => {
     expect(targets.map((target) => target.isOnOtherHost)).toEqual([false]);
   });
 
-  it("names an untitled chat the way every other chat surface does", () => {
+  function untitledTitles(chats: ChatsSlice): ReadonlyArray<string> {
+    return resolveTerminalQuoteChatTargets({
+      orderedChatIds: chats.allIds,
+      chats,
+      openChatIds: new Set(),
+      lastFocusedChatId: null,
+      terminalHostId: TERMINAL_HOST,
+    }).map((target) => target.title);
+  }
+
+  it("names an untitled top-level chat a bot, the way every other chat surface does", () => {
     const untitled = chatsSlice([
       chat({ id: "chat-1", title: "", archivedAt: null }),
     ]);
 
-    expect(
-      resolveTerminalQuoteChatTargets({
-        orderedChatIds: ["chat-1"],
-        chats: untitled,
-        openChatIds: new Set(),
-        lastFocusedChatId: null,
-        terminalHostId: TERMINAL_HOST,
-      })[0]?.title,
-    ).toBe("Untitled agent");
+    expect(untitledTitles(untitled)).toEqual(["New bot"]);
+  });
+
+  it("names an untitled child of another chat an agent", () => {
+    const withChild = chatsSlice([
+      chat({ id: "chat-1", title: "Kickoff", archivedAt: null }),
+      chat({
+        id: "chat-2",
+        title: "",
+        archivedAt: null,
+        parentId: "chat-1",
+      }),
+    ]);
+
+    expect(untitledTitles(withChild)).toEqual(["Kickoff", "Untitled agent"]);
+  });
+
+  it("names an untitled thread of a bot a thread", () => {
+    const withThread = chatsSlice([
+      chat({ id: "chat-1", title: "Kickoff", archivedAt: null }),
+      chat({
+        id: "chat-2",
+        title: "",
+        archivedAt: null,
+        threadOf: "chat-1",
+      }),
+    ]);
+
+    expect(untitledTitles(withThread)).toEqual(["Kickoff", "New thread"]);
   });
 });

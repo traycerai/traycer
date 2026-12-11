@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -6,16 +6,21 @@ import {
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import type { NewConversationTargets } from "./intro-draft-list";
-import { openIntroDraft, type IntroDraftKind } from "./intro-drafts";
-import { registerTaskListActions } from "./new-conversation-actions";
+import { tickedEnvironmentIds } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
+import { newTaskSpec, type NewConversationTargets } from "./intro-draft-list";
+import { openIntroDraft } from "./intro-drafts";
+import {
+  registerNewTaskTarget,
+  registerTaskListActions,
+} from "./new-conversation-actions";
 
 const FACTORY_NEEDS_SHARED_ENVIRONMENT =
   "A factory can't be kept only on this computer. Tick Personal or a team to start one.";
 
 /**
- * Carries out the task list's new task and new factory under the list's
- * ticked environments, and opens tasks for gestures that need one open.
+ * Carries out the task list's new factory under the list's ticked
+ * environments, and opens tasks for gestures that need one open.
  */
 export function NewConversationActionsHost(props: {
   readonly targets: NewConversationTargets;
@@ -25,17 +30,14 @@ export function NewConversationActionsHost(props: {
   useEffect(
     () =>
       registerTaskListActions({
-        startNewTask: () => {
-          openIntroDraft(navigate, targets.task);
-          unfoldCategory("task");
-        },
         startNewFactory: () => {
           if (targets.factory === null) {
             toast.info(FACTORY_NEEDS_SHARED_ENVIRONMENT);
             return;
           }
-          openIntroDraft(navigate, targets.factory);
-          unfoldCategory("factory");
+          openIntroDraft(navigate, targets.factory, undefined, false);
+          // A folded category draws only its selected task, so the draft's row needs it open.
+          useSideTabStripStore.getState().setCategoryFolded("factories", false);
         },
         openTask: (taskId) => {
           navigateToTabIntent(
@@ -52,9 +54,33 @@ export function NewConversationActionsHost(props: {
   return null;
 }
 
-/** A folded category draws only its selected task, so the draft's row needs it open. */
-function unfoldCategory(kind: IntroDraftKind): void {
-  useSideTabStripStore
-    .getState()
-    .setCategoryFolded(kind === "factory" ? "factories" : "tasks", false);
+/**
+ * Publishes where this window starts a new task: the task list's first
+ * ticked environment, read from the environments and the ticks themselves, so
+ * a new task opens the same way from every control, list on screen or not.
+ * Mounted once, by the app shell.
+ *
+ * A new task never waits for the environment directory: before it answers
+ * the target says so (`answered`), and a task opened meanwhile takes the
+ * answered environment once it does.
+ */
+export function NewTaskActionHost(): ReactNode {
+  const navigate = useNavigate();
+  const { environments, answered } = useTaskListEnvironmentsRead();
+  const excludedEnvironmentIds = useSideTabStripStore(
+    (state) => state.excludedEnvironmentIds,
+  );
+  const spec = useMemo(
+    () =>
+      newTaskSpec(
+        environments,
+        tickedEnvironmentIds(environments, excludedEnvironmentIds),
+      ),
+    [environments, excludedEnvironmentIds],
+  );
+  useEffect(
+    () => registerNewTaskTarget({ spec, navigate, answered }),
+    [spec, navigate, answered],
+  );
+  return null;
 }

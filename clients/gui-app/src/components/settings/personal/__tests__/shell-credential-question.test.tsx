@@ -68,7 +68,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -95,12 +94,9 @@ import {
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
-  ConfigEnvLocalOverrideClearRequest,
-  ConfigEnvLocalOverrideResponse,
   EnvironmentReviewEntry,
   EnvironmentSecretV12,
   EnvironmentStatusResponseV13,
-  LocalOverride,
 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
@@ -177,12 +173,6 @@ interface Rendered {
   readonly runnerHost: MockRunnerHost;
   readonly set: Mock<(request: EnvSetCall) => Promise<EnvSetResult>>;
   readonly statusCalls: () => number;
-  /** `config.env.localOverride.clear`, answered as saved. */
-  readonly clear: Mock<
-    (
-      request: ConfigEnvLocalOverrideClearRequest,
-    ) => Promise<ConfigEnvLocalOverrideResponse>
-  >;
 }
 
 type RenderShellPageOptions = {
@@ -192,8 +182,6 @@ type RenderShellPageOptions = {
   readonly existingVariables: readonly { key: string; value: string }[];
   /** What `environment.review` answers. */
   readonly review: readonly EnvironmentReviewEntry[];
-  /** What `environment.localOverrides` answers: values this host keeps itself. */
-  readonly localOverrides: readonly LocalOverride[];
   /** What `environment.secrets.list` answers. */
   readonly secrets: readonly EnvironmentSecretV12[];
 };
@@ -212,12 +200,6 @@ function renderShellPage(
     await cli.envOverrideSet(request);
     return { key: request.key, value: request.value };
   });
-  const clear = vi.fn(
-    (
-      _request: ConfigEnvLocalOverrideClearRequest,
-    ): Promise<ConfigEnvLocalOverrideResponse> =>
-      Promise.resolve({ outcome: "saved", overrides: [] }),
-  );
   let statusCalls = 0;
   const fixture = buildConfigHostFixture({
     hostId: HOST_ID,
@@ -225,14 +207,10 @@ function renderShellPage(
     cli,
     overrideHandlers: {
       "config.env.set": set,
-      "config.env.localOverride.clear": clear,
       "environment.status": () => {
         statusCalls += 1;
         return options.status;
       },
-      "environment.localOverrides": () => ({
-        overrides: [...options.localOverrides],
-      }),
       "environment.list": () => ({
         environments: [
           {
@@ -381,7 +359,6 @@ function renderShellPage(
     cli,
     runnerHost,
     set,
-    clear,
     statusCalls: () => statusCalls,
   };
 }
@@ -390,15 +367,12 @@ const READY_HOST = {
   status: READY_STATUS,
   environmentMethods: [
     "environment.status",
-    "environment.localOverrides",
     "environment.review",
     "environment.list",
     "environment.secrets.list",
-    "config.env.localOverride.clear",
   ],
   existingVariables: [],
   review: [],
-  localOverrides: [],
   secrets: [],
 } as const;
 
@@ -703,7 +677,7 @@ describe("a variable held for the person on a Personal page", () => {
     heldAt: 1,
   });
 
-  it("keeps a held variable editable and opens its computer's retrospective sheet from Review", async () => {
+  it("keeps a variable editable and draws no held row, whatever an earlier host reports as on hold", async () => {
     renderShellPage(
       {
         ...READY_HOST,
@@ -713,54 +687,18 @@ describe("a variable held for the person on a Personal page", () => {
       undefined,
     );
 
-    const banner = await screen.findByTestId("personal-review-row");
-    expect(
-      within(banner).getByText(
-        "SHELL_INIT (variable) changes how programs start and is on hold until you choose",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Value for SHELL_INIT")).toBeTruthy();
+    expect(await screen.findByLabelText("Value for SHELL_INIT")).toBeTruthy();
+    expect(screen.queryByTestId("personal-review-row")).toBeNull();
     expect(screen.queryByTestId("env-held-row")).toBeNull();
-
-    fireEvent.click(within(banner).getByRole("button", { name: "Review" }));
-    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
-      open: true,
-      target: { hostId: HOST_ID, hostName: "host-a" },
-    });
   });
 });
 
-function variableOverride(key: string, value: string): LocalOverride {
-  return {
-    target: { kind: "variable", key },
-    os: "any",
-    value,
-    setAt: 1,
-  };
-}
-
-describe("a variable this computer still lists an older own value for", () => {
-  const OWN_VALUE_HOST = {
-    ...READY_HOST,
-    existingVariables: [{ key: "LOG_LEVEL", value: "info" }],
-    localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
-  };
-
-  it("shows no own value and offers no Use everywhere", async () => {
-    const { set, clear } = renderShellPage(OWN_VALUE_HOST, undefined);
-    await pageIsReady();
-
-    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
-    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
-    expect(set).not.toHaveBeenCalled();
-    expect(clear).not.toHaveBeenCalled();
-  });
-
-  it("shows only Pending on a row whose edit waits for its receipt", async () => {
+describe("a row whose edit waits for its receipt", () => {
+  it("shows only Pending beside the variable", async () => {
     renderShellPage(
       {
-        ...OWN_VALUE_HOST,
+        ...READY_HOST,
+        existingVariables: [{ key: "LOG_LEVEL", value: "info" }],
         status: environmentStatusFixture({
           pendingUploads: [
             pendingUploadFixture({ kind: "variable", key: "LOG_LEVEL" }),
@@ -773,7 +711,6 @@ describe("a variable this computer still lists an older own value for", () => {
 
     const note = await screen.findByTestId("env-row-note");
     expect(note.textContent).toBe("Pending");
-    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
   });
 });
 

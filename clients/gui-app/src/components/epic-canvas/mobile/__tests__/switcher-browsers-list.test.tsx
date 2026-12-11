@@ -145,6 +145,13 @@ const sessionsState = vi.hoisted<{ value: BrowserSessionsState }>(() => ({
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -343,6 +350,12 @@ describe("SwitcherBrowsersList", () => {
   it("shows the URL on the row, where desktop only has a hover tooltip", () => {
     renderList(() => undefined);
     expect(screen.getByText("https://shop.example/cart")).toBeTruthy();
+  });
+
+  it("draws a local icon without requesting anything from the tab's site", () => {
+    renderList(() => undefined);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("opens a tapped tab as the shown tile and closes the sheet", async () => {
@@ -594,7 +607,9 @@ describe("SwitcherBrowsersList", () => {
     vi.useRealTimers();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     );
 
     expect(openTiles()).toMatchObject([{ type: "chat", id: "chat-driver" }]);

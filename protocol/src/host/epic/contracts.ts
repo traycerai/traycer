@@ -248,10 +248,16 @@ import {
   deletedArtifactsListRequestSchema,
   deletedArtifactsListResponseSchema,
   deletedArtifactsListResponseSchemaV10,
+  deletedArtifactsListRequestSchemaV20,
+  deletedArtifactsListResponseSchemaV20,
   deletedArtifactsReadRequestSchema,
   deletedArtifactsReadResponseSchema,
+  deletedArtifactsReadRequestSchemaV20,
+  deletedArtifactsReadResponseSchemaV20,
   deletedArtifactsReviveRequestSchema,
   deletedArtifactsReviveResponseSchema,
+  deletedArtifactsReviveRequestSchemaV20,
+  deletedArtifactsReviveResponseSchemaV20,
   artifactVersionSettingsGetRequestSchema,
   artifactVersionSettingsGetResponseSchema,
   artifactVersionSettingsSetEnabledRequestSchema,
@@ -2228,6 +2234,27 @@ export const epicDeletedArtifactsListUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const epicDeletedArtifactsListV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.list",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsListRequestSchemaV20,
+  responseSchema: deletedArtifactsListResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsListUpgradeV11ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsListV11,
+  typeof epicDeletedArtifactsListV20
+>({
+  from: epicDeletedArtifactsListV11.schemaVersion,
+  to: epicDeletedArtifactsListV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, cursor: null, limit: 50 }),
+  upgradeResponse: (response) => ({
+    source: "legacy",
+    entries: response.entries,
+    nextCursor: null,
+  }),
+});
+
 export const epicDeletedArtifactsReadV10 = defineRpcContract({
   method: "epic.deletedArtifacts.read",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -2235,11 +2262,45 @@ export const epicDeletedArtifactsReadV10 = defineRpcContract({
   responseSchema: deletedArtifactsReadResponseSchema,
 });
 
+export const epicDeletedArtifactsReadV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.read",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsReadRequestSchemaV20,
+  responseSchema: deletedArtifactsReadResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsReadUpgradeV10ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsReadV10,
+  typeof epicDeletedArtifactsReadV20
+>({
+  from: epicDeletedArtifactsReadV10.schemaVersion,
+  to: epicDeletedArtifactsReadV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, deleteId: null }),
+  upgradeResponse: (response) => ({ ...response, source: "legacy" }),
+});
+
 export const epicDeletedArtifactsReviveV10 = defineRpcContract({
   method: "epic.deletedArtifacts.revive",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deletedArtifactsReviveRequestSchema,
   responseSchema: deletedArtifactsReviveResponseSchema,
+});
+
+export const epicDeletedArtifactsReviveV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.revive",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsReviveRequestSchemaV20,
+  responseSchema: deletedArtifactsReviveResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsReviveV10,
+  typeof epicDeletedArtifactsReviveV20
+>({
+  from: epicDeletedArtifactsReviveV10.schemaVersion,
+  to: epicDeletedArtifactsReviveV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, deleteId: null }),
+  upgradeResponse: (response) => ({ ...response, source: "legacy" }),
 });
 
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({
@@ -2391,7 +2452,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2414,7 +2475,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2437,7 +2498,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2474,7 +2535,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2497,7 +2558,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2552,7 +2613,7 @@ export const epicGetChatRunSettingsDowngradeV20ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2848,7 +2909,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2871,7 +2932,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2894,7 +2955,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }

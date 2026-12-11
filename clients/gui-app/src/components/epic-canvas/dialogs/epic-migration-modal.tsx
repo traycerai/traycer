@@ -1,6 +1,8 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -20,15 +22,15 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 
-const TITLE_RUNNING = "Migrating your epic";
+const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
-const TITLE_NOT_ALLOWED = "This epic needs an update";
+const TITLE_NOT_ALLOWED = "This task needs an update";
 const BODY_RUNNING =
   "This usually takes under a minute. Please keep the app open.";
 const BODY_ERROR =
   "Something interrupted the migration. Your data is safe - you can retry now.";
 const BODY_NOT_ALLOWED =
-  "This epic must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
+  "This task must be upgraded before it can open, and only an owner or editor can perform the upgrade. Ask an owner or editor to open it once, then try again.";
 
 type StepKey = EpicMigrationPhase;
 type StepState = "done" | "active" | "pending";
@@ -64,6 +66,11 @@ export interface EpicMigrationModalProps {
 }
 
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
+  // Migration frames open and close this, never a trigger, and a Radix dialog
+  // gives focus back only to its trigger.
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
   const migration = useEpicMigrationState();
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
@@ -130,6 +137,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </div>
         <DialogPrimitive.Content
+          ref={focusReturnRef}
           data-slot="dialog-content"
           data-testid="epic-migration-modal"
           aria-describedby={undefined}
@@ -142,6 +150,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           onInteractOutside={(event) => {
             if (isRunning) event.preventDefault();
           }}
+          onCloseAutoFocus={returnFocusOnClose}
           className="absolute top-1/2 left-1/2 z-10 flex w-[min(90vw,28rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
         >
           {body}
@@ -258,7 +267,7 @@ function ErrorBody(props: ErrorBodyProps): ReactNode {
             title: TITLE_ERROR,
             message: BODY_ERROR,
             code: null,
-            source: "Epic migration",
+            source: "Task migration",
           })}
           presentation="text"
           className={undefined}

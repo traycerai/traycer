@@ -20,6 +20,7 @@
  * `chat-session-store-r9f3-retry-second-refusal-sticky-sweep.test.ts`. This
  * file drives the ACCEPTED half.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -249,7 +250,7 @@ function acceptAck(harness: Harness, clientActionId: string): void {
 async function seedConfirmedImage(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
-  await startImageWrite().put(bytes);
+  await putAndEnd(startImageWrite(), bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),

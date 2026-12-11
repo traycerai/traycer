@@ -106,6 +106,13 @@ export interface AcquireUpdateAttemptLockOptions {
   readonly waitMs: number;
   readonly pollIntervalMs: number;
   readonly stopWaiting?: (holder: LockMetadata | null) => Promise<boolean>;
+  /**
+   * While another flow in THIS process holds the lock, wait for its release
+   * and then acquire, instead of answering `held-in-process` at once. Only
+   * for a caller that never holds this lock when it asks, which would
+   * otherwise wait on itself.
+   */
+  readonly awaitInProcessHolder?: true;
 }
 
 export type AcquireUpdateAttemptLockOutcome =
@@ -124,6 +131,8 @@ export type AcquireUpdateAttemptLockOutcome =
 // holding section. Keyed by path because one process can legitimately hold
 // the attempt locks of two different host homes (a dev slot and production).
 const heldInProcess = new Map<string, LockMetadata>();
+// Settles when the holder in `heldInProcess` at the same path releases.
+const inProcessReleases = new Map<string, PromiseWithResolvers<void>>();
 
 /** Whether this process currently holds this host home's canonical lock. */
 export function isUpdateAttemptLockHeldInProcess(hostHomeDir: string): boolean {
@@ -134,7 +143,11 @@ export async function acquireUpdateAttemptLock(
   options: AcquireUpdateAttemptLockOptions,
 ): Promise<AcquireUpdateAttemptLockOutcome> {
   const resource = resourceForHostHome(options.hostHomeDir);
-  const selfHeld = heldInProcess.get(resource.lockPath);
+  let selfHeld = heldInProcess.get(resource.lockPath);
+  while (selfHeld !== undefined && options.awaitInProcessHolder === true) {
+    await inProcessReleases.get(resource.lockPath)?.promise;
+    selfHeld = heldInProcess.get(resource.lockPath);
+  }
   if (selfHeld !== undefined) {
     return { kind: "held-in-process", holder: selfHeld };
   }
@@ -152,6 +165,7 @@ export async function acquireUpdateAttemptLock(
     return { kind: "busy", holder: outcome.holder };
   }
   heldInProcess.set(resource.lockPath, outcome.handle.metadata);
+  inProcessReleases.set(resource.lockPath, Promise.withResolvers<void>());
   return { kind: "acquired", handle: trackedHandle(outcome.handle, resource) };
 }
 
@@ -219,6 +233,8 @@ function trackedHandle(
           await state.underlying.release();
         } finally {
           heldInProcess.delete(resource.lockPath);
+          inProcessReleases.get(resource.lockPath)?.resolve();
+          inProcessReleases.delete(resource.lockPath);
         }
       })();
       return state.releasePromise;
@@ -586,4 +602,6 @@ export function __resetAttemptHolderCacheForTest(): void {
 /** Test seam: drops this process's held-lock claims. */
 export function __resetHeldInProcessForTest(): void {
   heldInProcess.clear();
+  for (const release of inProcessReleases.values()) release.resolve();
+  inProcessReleases.clear();
 }

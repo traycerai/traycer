@@ -266,7 +266,7 @@ function SwitcherArtifactWindow(props: {
     <div
       ref={scroller}
       role="tree"
-      aria-label="Epic artifacts tree"
+      aria-label="Task artifacts tree"
       className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom"
     >
       <div
@@ -428,7 +428,7 @@ function SwitcherArtifactSearchBody(props: {
       <SidebarPanelEmptyState
         icon={Search}
         title="Artifact search isn't ready yet."
-        description="This Epic's artifacts are still syncing to this device."
+        description="This task's artifacts are still syncing to this device."
         action={null}
         testId="epic-artifact-search-mirror-unavailable"
       />

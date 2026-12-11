@@ -312,7 +312,7 @@ function usePanelTaskTitleRename(
             next,
           );
         },
-        source: "Epic panel header",
+        source: "Task panel header",
         handle,
       });
     },
@@ -323,7 +323,7 @@ function usePanelTaskTitleRename(
     canEdit,
     isBlocked: () => readTaskTitleBusy(epicId, handle),
     onCommit: (next: string) => {
-      settleDetachedEpicTitleCommit(commit(next), "Epic panel header");
+      settleDetachedEpicTitleCommit(commit(next), "Task panel header");
     },
   });
   return { ...rename, canEdit, titleBusy };

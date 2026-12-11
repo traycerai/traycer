@@ -11,6 +11,7 @@ import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UserMessageBody } from "./chat-message-user-body";
+import { userRowStatusLabel } from "./user-row-status-label";
 import { ForkedChatLinkSegment } from "./segments/forked-chat-link-segment";
 import { ImportedChatMarkerSegment } from "./segments/imported-chat-marker-segment";
 import { AutoJudgeUnattendedDenialSegment } from "./segments/auto-judge-unattended-denial-segment";
@@ -55,6 +56,7 @@ interface ChatMessageProps {
 export type ChatForkMode = "plain" | "cross-question" | "ab-worktree";
 
 export interface ChatMessageEditing {
+  readonly isActive: boolean;
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
   readonly pending: boolean;
@@ -64,6 +66,8 @@ export interface ChatMessageEditing {
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string | null;
+  /** The chat the edited message is re-sent to. */
+  readonly currentChatId: string | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -257,16 +261,15 @@ function ChatMessageImpl(props: ChatMessageProps) {
     return renderAssistantMessage(props);
   }
 
+  const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const label =
-    message.statusLabel === null
-      ? senderLabel
-      : `${senderLabel} - ${message.statusLabel}`;
-  // A queued row leads with its status instead of a time: it has not been sent
-  // yet, so stamping it would read as a send time it does not have. A non-null
-  // `statusLabel` means exactly that here - the other two labels ("Streaming",
-  // "Completed") are applied under a `role === "assistant"` guard, and an
-  // assistant row returns above without ever reaching this overline.
+  const status = userRowStatusLabel(message, userActions);
+  const label = status === null ? senderLabel : `${senderLabel} - ${status}`;
+  // A row the model does not have yet leads with its status instead of a
+  // time: stamping it would read as a send time it does not have. The other
+  // two labels ("Streaming", "Completed") are applied under a
+  // `role === "assistant"` guard, and an assistant row returns above without
+  // ever reaching this overline.
   // The stamp draws its own " · " so the two hang off one predicate: a
   // persisted row can carry an instant a `Date` cannot represent, and the
   // Timestamps setting can hide it, and a lone separator after the label is
@@ -276,7 +279,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
     <ChatSenderOverline
       label={label}
       sentAt={sentAt}
-      stamped={message.statusLabel === null}
+      stamped={status === null}
       instanceId={message.id}
     />
   );
@@ -303,10 +306,13 @@ function ChatMessageImpl(props: ChatMessageProps) {
       )}
     >
       {message.agentSenderInfo === null && !courierSkin ? overline : null}
-      <UserMessageBody
-        message={message}
-        actions={actions?.type === "user" ? actions : null}
-      />
+      <UserMessageBody message={message} actions={userActions} />
+      {/* Mounted for the row's life, so a change of status - "Sending" to
+          "Setting up" - is announced; the visible status above is not a live
+          region, as its stamp would announce every tick. */}
+      <span className="sr-only" role="status">
+        {status ?? ""}
+      </span>
     </div>
   );
 }

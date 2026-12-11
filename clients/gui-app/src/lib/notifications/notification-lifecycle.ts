@@ -1,4 +1,7 @@
-import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
+import type {
+  HostNotificationKind,
+  HostNotificationSeverity,
+} from "@traycer/protocol/host/notifications/contracts";
 import type { MergedNotificationSource } from "@/stores/notifications/merged-notifications";
 
 /**
@@ -13,6 +16,7 @@ export interface NotificationLifecycleInput {
   readonly source: MergedNotificationSource;
   readonly severity: HostNotificationSeverity;
   readonly readAt: number | null;
+  readonly hostKind?: HostNotificationKind | null;
 }
 
 export type NotificationLifecycleClassification =
@@ -23,8 +27,8 @@ export type NotificationLifecycleClassification =
  * The single lifecycle classifier: every feed row belongs to Attention or
  * Recent, never both. Attention membership is unread host prompts,
  * unread host failures, unread app-local failures and unread bot answers, as
- * the hosts' summaries count them, and unread invitations to a task, the one
- * collaboration row the room counts (`severityForGlobalEvent`); every other
+ * the hosts' summaries count them, and unread invitations to a task (whether
+ * from the legacy room or the cloud feed's `collab.invited`); every other
  * collaboration row is informational and stays in Recent.
  */
 export function classifyNotificationLifecycle(
@@ -34,7 +38,10 @@ export function classifyNotificationLifecycle(
     if (row.readAt !== null) return { section: "recent" };
     return {
       section: "attention",
-      tier: row.source === "global" ? "invitation" : "blocking",
+      tier:
+        row.source === "global" || row.hostKind === "collab.invited"
+          ? "invitation"
+          : "blocking",
     };
   }
   if (row.severity === "failure") {

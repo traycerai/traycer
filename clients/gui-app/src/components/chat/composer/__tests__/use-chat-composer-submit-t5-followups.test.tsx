@@ -25,6 +25,7 @@
  * fix is a GETTER argument bound directly to the session store
  * (`getDraftBlobBridgeSupported`), read live at every decision.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import "../../../../../__tests__/test-browser-apis";
 import { useEffect } from "react";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
@@ -137,7 +138,7 @@ const OK_CLIENT: DraftBlobClient = {
 
 async function seedConfirmedHash(): Promise<string> {
   const bytes = new Uint8Array([1, 2, 3, 4]);
-  const hash = await startImageWrite().put(bytes);
+  const hash = await putAndEnd(startImageWrite(), bytes);
   const confirmed = await putDraftBlobs(
     GATE_HOST,
     OK_CLIENT,
@@ -221,6 +222,10 @@ function mutableFakeEditor(initial: JsonContent): {
       },
       setContent: () => undefined,
       syncContent: () => undefined,
+      projectHostDraft: (nextContent: JsonContent) => {
+        content = nextContent;
+        return true;
+      },
       resetContent: () => undefined,
       insertFileAttachment: () => false,
       settleFileAttachment: () => false,
@@ -854,6 +859,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          projectHostDraft: () => true,
           resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,
@@ -968,6 +974,7 @@ describe("R5 (7): the deferred steer confirm reads the same live getter", () => 
           clear: () => undefined,
           setContent: () => undefined,
           syncContent: () => undefined,
+          projectHostDraft: () => true,
           resetContent: () => undefined,
           insertFileAttachment: () => false,
           settleFileAttachment: () => false,

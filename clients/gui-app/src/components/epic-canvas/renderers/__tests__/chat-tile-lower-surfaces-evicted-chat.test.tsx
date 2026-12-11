@@ -451,7 +451,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -480,6 +479,7 @@ function interviewState(): ChatLowerInterviewState {
 
 const VIEWER_CANNOT_ACT = {
   isViewer: true,
+  sandboxesReadOnly: true,
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
@@ -718,6 +718,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       access: {
         ownerHostId: "owner-computer",
         isViewer: false,
+        sandboxesReadOnly: false,
         isCopy: false,
         canAct: false,
         readOnlyNotice: "This computer is offline.",
@@ -745,7 +746,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       if (access.isViewer || access.isCopy) {
         expect(screen.queryByText("Read-only viewer.")).toBeNull();
         expect(
-          screen.queryByRole("button", { name: "Clone agent" }),
+          screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
         expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
@@ -767,6 +768,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = {
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -790,6 +792,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = {
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -872,7 +875,9 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.getByRole("button", { name: "Connect a computer" }),
       ).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+      ).toBeNull();
       expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
@@ -1010,6 +1015,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         {...props({
           ownerHostId: "owner-computer",
           isViewer: false,
+          sandboxesReadOnly: false,
           isCopy: false,
           canAct: true,
           readOnlyNotice: null,
@@ -1056,7 +1062,9 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.getByRole("button", { name: "Host: none selected" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[
@@ -1074,7 +1082,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.queryByRole("button", { name: "Host: none selected" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       useComposerDraftStore.getState().drafts[
         chatDraftKey({ epicId: base.epicId, chatId: base.chatId })
@@ -1091,6 +1099,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const owner = props({
       ownerHostId: "owner-computer",
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: "This computer is offline.",
@@ -1217,6 +1226,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     const source = props({
       ownerHostId: "owner-computer",
       isViewer: true,
+      sandboxesReadOnly: true,
       isCopy: true,
       canAct: false,
       readOnlyNotice: "Read-only viewer.",
@@ -1301,7 +1311,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(
       screen.queryByRole("button", { name: "Host: none selected" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(
       useComposerDraftStore.getState().drafts[
@@ -1331,6 +1341,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       const lower = props({
         ownerHostId: target.sandbox.hostId,
         isViewer: false,
+        sandboxesReadOnly: false,
         isCopy: false,
         canAct: true,
         readOnlyNotice: null,
@@ -1375,7 +1386,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     });
   });
 
-  it("keeps a parked chat read-only for a viewer and offers Clone agent", () => {
+  it("keeps a parked chat read-only for a viewer and offers Clone", () => {
     const onClone = vi.fn();
     const interactionProps = props(evictedAccess(true));
     render(
@@ -1388,7 +1399,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(composerProps).toEqual([]);
     expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
     expect(onClone).toHaveBeenCalledTimes(1);
   });
 
@@ -1397,6 +1408,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       <ChatLowerInteractionSurfaces
         {...props({
           isViewer: false,
+          sandboxesReadOnly: false,
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
@@ -1412,6 +1424,7 @@ describe("the composer of an evicted chat the pool serves", () => {
   it("disables send while editing a queued item, even when a send is parked", () => {
     const base = props({
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: false,
       readOnlyNotice: null,
@@ -1433,6 +1446,6 @@ describe("the composer of an evicted chat the pool serves", () => {
 
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 });

@@ -97,7 +97,14 @@ export interface WindowStateView extends HydratedRangeView {
   readonly runStatus: string;
 }
 
+export interface SliceIntegrityReport {
+  readonly frames: number;
+  readonly emptyHydratedRows: readonly string[];
+  readonly followWithZeroRows: readonly string[];
+}
+
 export interface ChatScrollModelProbe {
+  watchSliceIntegrity?: () => () => SliceIntegrityReport;
   /** `legacy`: every row hydrated. `windowed`: production's line. */
   line: () => "legacy" | "windowed";
   /** One streamed token into the last reply. */
@@ -107,6 +114,8 @@ export interface ChatScrollModelProbe {
   startParagraphStream: (intervalMs: number) => void;
   stopStream: () => void;
   appendTurn: () => void;
+  /** Apply a native offset and commit a row update before its scroll report. */
+  scrollUpThenCommit: (delta: number) => number;
   /** A turn whose reply opens with a collapsible reasoning card. */
   appendCardTurn: () => void;
   /** Like `appendCardTurn`, with five paragraphs above the card. */

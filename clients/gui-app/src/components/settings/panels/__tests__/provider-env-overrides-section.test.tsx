@@ -19,6 +19,21 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
+const signInBound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    // A press reads its sign-in from here; every other reader keeps the real one.
+    useHostBinding: () => {
+      const real = actual.useHostBinding();
+      return signInBound.binding ?? real;
+    },
+  };
+});
+
 const navigation = vi.hoisted(() => ({
   toSection: vi.fn<(id: string) => boolean>(() => true),
 }));
@@ -48,13 +63,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-const sandboxCredentialRefusal = vi.hoisted(() => ({
-  current: null as string | null,
-}));
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => sandboxCredentialRefusal.current,
-}));
-
 // The header spinner has no accessible name; a marker lets the cases read it.
 vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
   ...(await importOriginal<
@@ -64,6 +72,7 @@ vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
 }));
 
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import {
   QueryClient,
   QueryClientProvider,
@@ -88,11 +97,9 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type {
-  ConfigEnvLocalOverrideClearRequest,
-  ConfigEnvLocalOverrideResponse,
+  EnvironmentPendingUpload,
   EnvironmentReviewEntry,
   EnvironmentSecretV12,
-  LocalOverride,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -109,8 +116,14 @@ import { PersonalPageFrame } from "@/components/settings/personal/personal-page-
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
+  pendingUploadFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { queryKeys } from "@/lib/query-keys";
 import type { EnvOverrideValue } from "../env-override-editor";
@@ -179,10 +192,11 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 afterEach(() => {
   cleanup();
+  signInBound.binding = null;
+  vi.unstubAllGlobals();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
-  sandboxCredentialRefusal.current = null;
   fakeAuthn?.restore();
   fakeAuthn = null;
   vi.clearAllMocks();
@@ -308,7 +322,7 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
     );
   }
 
-  it("keeps the editor live and saves a credential-shaped variable", async () => {
+  it("keeps the sandbox editor enabled and saves a credential-shaped variable", async () => {
     scopeOverrides.current = {
       host: hostScopeOptionFixture({
         hostId: "host-sandbox",
@@ -325,10 +339,8 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
       hostId: "host-sandbox",
       status: "ready",
     };
-    sandboxCredentialRefusal.current = "Sandboxes don't take sign-ins";
     renderWithOverride();
 
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Add a variable" })
@@ -366,18 +378,20 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
   const HOST_ID = "host-a";
   const HELD_VALUE = "sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs";
 
-  /** What the host answers for its own values and for the secrets that set names. */
+  /** What the host answers for the secrets that set names, and for the edits still waiting for a receipt. */
   interface HostFacts {
-    readonly localOverrides: readonly LocalOverride[];
     readonly secrets: readonly EnvironmentSecretV12[];
+    readonly pendingUploads: readonly EnvironmentPendingUpload[];
+    /** Methods a host from before the removal would still answer. */
+    readonly retiredAnswers: Readonly<Record<string, () => unknown>>;
   }
-  const NO_FACTS: HostFacts = { localOverrides: [], secrets: [] };
-  const clearOverride = vi.fn(
-    (
-      _request: ConfigEnvLocalOverrideClearRequest,
-    ): Promise<ConfigEnvLocalOverrideResponse> =>
-      Promise.resolve({ outcome: "saved", overrides: [] }),
-  );
+  const NO_FACTS: HostFacts = {
+    secrets: [],
+    pendingUploads: [],
+    retiredAnswers: {},
+  };
+  /** Every method the latest mounted host was asked. */
+  let hostRequests: () => string[] = () => [];
 
   beforeEach(() => {
     useSettingsEnvironmentPickStore.setState({
@@ -411,11 +425,8 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       ],
     };
     const handlers: MockHandlerMap<HostRpcRegistry> = {
-      "environment.status": () => environmentStatusFixture({}),
-      "environment.localOverrides": () => ({
-        overrides: [...facts.localOverrides],
-      }),
-      "config.env.localOverride.clear": clearOverride,
+      "environment.status": () =>
+        environmentStatusFixture({ pendingUploads: [...facts.pendingUploads] }),
       "environment.list": () => environmentList,
       "environment.secrets.list": () => ({
         secrets: [...facts.secrets],
@@ -436,16 +447,24 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
         evidence: { version: null, at: null },
       }),
     };
-    const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
+    const { client, messenger } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: { ...handlers, ...facts.retiredAnswers },
+    });
+    hostRequests = () => messenger.calls.map((call) => call.method);
     const authn = createFakeEnvironmentAuthn(handlers);
     fakeAuthn = authn;
     recordNegotiatedHostManifest(HOST_ID, {
+      ...Object.fromEntries(
+        Object.keys(facts.retiredAnswers).map((method) => [
+          method,
+          { major: 1, minor: 0 },
+        ]),
+      ),
       "environment.status": { major: 1, minor: 1 },
-      "environment.localOverrides": { major: 1, minor: 0 },
       "environment.review": { major: 1, minor: 0 },
       "environment.list": { major: 1, minor: 0 },
       "environment.secrets.list": { major: 1, minor: 2 },
-      "config.env.localOverride.clear": { major: 1, minor: 0 },
     });
     scopeOverrides.current = {
       host: hostScopeOptionFixture({ hostId: HOST_ID, name: "dev-box" }),
@@ -664,6 +683,174 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     );
   }
 
+  describe("a rename whose sign-in ended", () => {
+    const KEY = "ANTHROPIC_API_KEY";
+    const ROW: readonly EnvOverrideValue[] = [{ key: KEY, value: HELD_VALUE }];
+
+    async function rename(): Promise<void> {
+      const name = await screen.findByLabelText(`Name for ${KEY}`);
+      fireEvent.change(name, { target: { value: "ANTHROPIC_TOKEN" } });
+      fireEvent.blur(name);
+    }
+
+    it("reports a locally refused first leg", async () => {
+      const signIn = await createRealSignInBinding();
+      const failure = vi.spyOn(toast, "error");
+      try {
+        signInBound.binding = signIn.binding;
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        mountOnPersonalPage(
+          [],
+          NO_FACTS,
+          <ProviderEnvOverridesSection
+            providerId="claude-code"
+            overrides={ROW}
+            envOverrideScope="harness-and-native-config"
+          />,
+          queryClient,
+        );
+        vi.spyOn(signIn.auth, "signInCurrent").mockReturnValue(false);
+        await rename();
+        await waitFor(() =>
+          expect(failure).toHaveBeenCalledWith("Couldn't save the variable."),
+        );
+        expect(mocks.setOverrideMutate).not.toHaveBeenCalled();
+        expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
+      } finally {
+        failure.mockRestore();
+        signIn.dispose();
+      }
+    });
+
+    async function heldFirstLeg(
+      signIn: RealSignInBinding,
+      reenter: boolean,
+    ): Promise<{
+      readonly queryClient: QueryClient;
+      readonly release: () => void;
+    }> {
+      signInBound.binding = signIn.binding;
+      const held = Promise.withResolvers<void>();
+      mocks.setOverrideMutate.mockReturnValueOnce(held.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      mountOnPersonalPage(
+        [],
+        NO_FACTS,
+        <ProviderEnvOverridesSection
+          providerId="claude-code"
+          overrides={ROW}
+          envOverrideScope="harness-and-native-config"
+        />,
+        queryClient,
+      );
+      // The auth service's profile reads keep answering for the current account.
+      const cloudFetch = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        (input: string | URL | Request, init: RequestInit | undefined) => {
+          const bearer = new Headers(init?.headers).get("Authorization");
+          return bearer === "Bearer token-a" ||
+            bearer === "Bearer token-a2" ||
+            bearer === "Bearer token-b"
+            ? Promise.resolve(
+                profileResponse(
+                  bearer === "Bearer token-b" ? "user-b" : "user-a",
+                ),
+              )
+            : cloudFetch(input, init);
+        },
+      );
+      await rename();
+      await waitFor(() =>
+        expect(mocks.setOverrideMutate).toHaveBeenCalledTimes(1),
+      );
+      if (reenter) await signIn.reenter();
+      else await signIn.switchTo("user-b");
+      return { queryClient, release: () => held.resolve() };
+    }
+
+    it("never deletes the old name after a rename", async () => {
+      const signIn = await createRealSignInBinding();
+      try {
+        const { queryClient, release } = await heldFirstLeg(signIn, false);
+        release();
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
+      } finally {
+        signIn.dispose();
+      }
+    });
+
+    it("reports the locally refused second leg of a rename", async () => {
+      const signIn = await createRealSignInBinding();
+      const failure = vi.spyOn(toast, "error");
+      try {
+        const { queryClient, release } = await heldFirstLeg(signIn, true);
+        release();
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(mocks.deleteOverrideMutate).not.toHaveBeenCalled();
+        expect(failure).toHaveBeenCalledWith("Couldn't remove the variable.");
+      } finally {
+        failure.mockRestore();
+        signIn.dispose();
+      }
+    });
+  });
+
+  it("asks the host for no own values and shows none, while a pending edit still reads Pending", async () => {
+    mountOnPersonalPage(
+      [],
+      {
+        ...NO_FACTS,
+        pendingUploads: [
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude:ANTHROPIC_BASE_URL",
+          }),
+        ],
+        retiredAnswers: {
+          "environment.localOverrides": () => ({
+            overrides: [
+              {
+                target: {
+                  kind: "env_override",
+                  providerId: "claude-code",
+                  key: "OPENAI_BASE_URL",
+                },
+                os: "any",
+                value: "local-value",
+                setAt: 1,
+              },
+            ],
+          }),
+        },
+      },
+      <ProviderEnvOverridesSection
+        providerId="claude-code"
+        overrides={[
+          { key: "ANTHROPIC_BASE_URL", value: "https://one.example" },
+          { key: "OPENAI_BASE_URL", value: "https://two.example" },
+        ]}
+        envOverrideScope="harness-and-native-config"
+      />,
+      undefined,
+    );
+
+    expect((await screen.findByTestId("env-row-note")).textContent).toBe(
+      "Pending",
+    );
+    expect(screen.getAllByTestId("env-row-note")).toHaveLength(1);
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByText(/uses:/)).toBeNull();
+    expect(screen.queryByText(/Use everywhere/)).toBeNull();
+    expect(hostRequests()).toContain("environment.status");
+    expect(hostRequests()).not.toContain("environment.localOverrides");
+  });
+
   describe("a provider variable beside the Personal secrets", () => {
     const TOKEN_ROW: readonly EnvOverrideValue[] = [
       { key: "ANTHROPIC_AUTH_TOKEN", value: HELD_VALUE },
@@ -692,7 +879,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     ] as const)(
       "shows a saved key-shaped value in its field %s",
       async (_label, secrets) => {
-        renderClaudeEnvTab({ localOverrides: [], secrets }, TOKEN_ROW);
+        renderClaudeEnvTab({ ...NO_FACTS, secrets }, TOKEN_ROW);
 
         expect(
           await screen.findByLabelText("Value for ANTHROPIC_AUTH_TOKEN"),
@@ -747,7 +934,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
         });
         mountOnPersonalPage(
           [],
-          { localOverrides: [], secrets: [secretBoundGlobally] },
+          { ...NO_FACTS, secrets: [secretBoundGlobally] },
           <ProviderEnvOverridesSection
             providerId="claude-code"
             overrides={[{ key: SHADOW_KEY, value: "r2-override" }]}

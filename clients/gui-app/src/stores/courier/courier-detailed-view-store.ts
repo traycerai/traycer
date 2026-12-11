@@ -160,10 +160,12 @@ function viewChoiceOf(
 }
 
 /**
- * Whether this chat shows the Detailed view on this device: the person's
- * own choice when they made one, else for a bot of the open task made before
- * this device first ran this build, whose old answers only the Detailed view
- * shows.
+ * Whether this chat shows the Detailed view on this device: the person's own
+ * choice when they made one, else for a bot of the open task made before this
+ * device first ran this build, whose old answers only the Detailed view shows.
+ * That default is only for a chat whose host stated nothing about its old
+ * conversation: a chat with one draws it classic itself (`old-history-cut.ts`),
+ * and one its host says never folds is a new chat.
  */
 export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierDetailedViewStore((state) =>
@@ -175,7 +177,11 @@ export function useCourierDetailedView(chatId: string): boolean {
       return false;
     }
     const chat = s.chats.byId[chatId];
-    return chat.chatKind === "bot" && chat.createdAt < botsSince;
+    return (
+      chat.oldHistory === undefined &&
+      chat.chatKind === "bot" &&
+      chat.createdAt < botsSince
+    );
   }, false);
   return choice === null ? madeBefore : choice === "detailed";
 }

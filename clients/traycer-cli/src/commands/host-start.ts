@@ -123,6 +123,12 @@ import {
   type HostPidMetadataEvidence,
 } from "../host/pid-metadata";
 import { isReadablePid } from "../host/pid-value";
+import { isPackagedRun } from "../store/well-known-cli";
+import {
+  canStartInterruptedMacUpdate,
+  continueMacUpdateAfterStart,
+  interruptedMacUpdateCommand,
+} from "../host/resume-interrupted-mac-update";
 import { resolveCliVersion } from "../cli-version";
 import {
   actionableStopIntentReason,
@@ -936,6 +942,7 @@ const defaultRunDeps: RunHostStartDeps = {
     const stopped: {
       value: { readonly reason: StopIntentReason | null } | null;
     } = { value: null };
+    let interrupted: HostUpdateAttemptRecord | null = null;
     const outcome = await withSupervisorRelaunchContender(
       {
         hostHomeDir: home,
@@ -971,6 +978,22 @@ const defaultRunDeps: RunHostStartDeps = {
         // holder is most likely to be moving. The one reader `host ensure`'s
         // start of the installed bytes uses too, so both starts are judged
         // alike.
+        recoverInterruptedStart: async (record) => {
+          if (
+            process.platform !== "darwin" ||
+            serviceLabel === null ||
+            !(await isPackagedRun()) ||
+            (await interruptedMacUpdateCommand(
+              options.environment,
+              serviceLabel,
+              record,
+            )) === null ||
+            !(await canStartInterruptedMacUpdate(options.environment, record))
+          )
+            return false;
+          interrupted = record;
+          return true;
+        },
         readInstalledIdentity: () =>
           readSupervisorRelaunchInstalledIdentity(options.environment),
       },
@@ -1001,6 +1024,24 @@ const defaultRunDeps: RunHostStartDeps = {
         return child;
       },
     );
+    if (
+      outcome.kind === "ran" &&
+      interrupted !== null &&
+      serviceLabel !== null
+    ) {
+      void continueMacUpdateAfterStart(
+        options.environment,
+        serviceLabel,
+        interrupted,
+        outcome.result,
+        async () => (await handoff.stopRequested()) !== null,
+      ).catch((cause: unknown) =>
+        createCliLogger(options.environment).warn(
+          "Could not resume the interrupted host update after startup",
+          { error: errorFromUnknown(cause).message },
+        ),
+      );
+    }
     if (outcome.kind === "busy" && stopped.value !== null) {
       throw new StopAnnouncedDuringAdmission(stopped.value.reason);
     }
@@ -1236,6 +1277,9 @@ export async function runHostStart(
 
   logger.info("Host supervisor starting", {
     environment: opts.environment,
+    // ms since this CLI process started: with the host's `host boot
+    // timeline`, a packaged start's launcher and host stages line up.
+    msSinceStart: Math.round(performance.now()),
     hasCwdOverride: opts.cwd !== null,
     attemptId,
     supervisorPid,
@@ -2038,6 +2082,7 @@ export async function runHostStart(
 
     logger.info("Host supervisor target resolved", {
       environment: opts.environment,
+      msSinceStart: Math.round(performance.now()),
       version: target.record.version,
       argCount: target.args.length,
       hasCwdOverride: opts.cwd !== null,
@@ -2668,6 +2713,12 @@ export async function runHostStart(
         );
       }
       child = admission.result;
+      logger.info("Host supervisor spawned the host", {
+        environment: opts.environment,
+        attemptId,
+        attemptNumber,
+        msSinceStart: Math.round(childSpawnedMonoMs),
+      });
     } catch (cause) {
       // FIRST, ahead of the `CliError` arm: a stop that landed during the
       // admission wait is not a spawn failure. It is the answer this

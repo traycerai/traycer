@@ -22,6 +22,7 @@ import {
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -43,6 +44,7 @@ import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-vi
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 export type NotificationPayloadKind =
   | "session"
@@ -554,6 +556,7 @@ export function routeNotificationForHost(
           focus: {
             focusedAt: receivedAt,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: undefined,
           },
@@ -649,6 +652,7 @@ export function routeNotificationForHost(
           focus: {
             focusedAt: receivedAt,
             focusArtifactId: payload.artifactId,
+            focusAgentPublicId: undefined,
             focusThreadId: payload.threadId,
             migrationSource: undefined,
           },
@@ -690,6 +694,7 @@ function routeBrowserSessionNotification(
   const focus = {
     focusedAt: receivedAt,
     focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     migrationSource: undefined,
   };
@@ -824,6 +829,7 @@ function focusTileIntent(input: {
   const focus = {
     focusedAt: input.receivedAt,
     focusArtifactId: input.focusArtifactId,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     migrationSource: undefined,
   };
@@ -1050,6 +1056,7 @@ function routeEpicChatNotification(
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: payload.chatId,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },
@@ -1092,6 +1099,7 @@ function routeChatOnTargetHost(
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: chatId,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },
@@ -1101,7 +1109,9 @@ function routeChatOnTargetHost(
           id: chatId,
           instanceId: uuidv4(),
           type: "chat",
-          name: bystander?.name ?? displayTitle("", "agent"),
+          name:
+            bystander?.name ??
+            displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
           hostId: targetHostId,
         }),
         gesture: "explicit",
@@ -1184,7 +1194,8 @@ function routeOpenChatNotification(
           return (
             node.id === chatId &&
             node.type === "chat" &&
-            (targetHostId === null || node.hostId === targetHostId)
+            (targetHostId === null || node.hostId === targetHostId) &&
+            !isTileInstanceUnrestorable(node.instanceId)
           );
         });
         return closed === undefined ? [] : [{ tabId, payload: closed }];
@@ -1224,6 +1235,7 @@ function routeOpenChatNotification(
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: chatId,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },

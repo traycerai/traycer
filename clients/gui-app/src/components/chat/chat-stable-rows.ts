@@ -311,6 +311,9 @@ function isTranscriptListRowUnchanged(
     // would freeze that part's body. See `assistant-turn-parts.ts`.
     return isChatMessageUnchanged(a.model, b.model);
   }
+  if (a.kind === "fold" || b.kind === "fold") {
+    return a.kind === "fold" && b.kind === "fold" && a.open === b.open;
+  }
   if (b.kind !== "placeholder") return false;
   // Skeleton entries arrive whole and are never mutated in place, so reference
   // equality is the right test - and a redelivered chunk that genuinely

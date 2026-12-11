@@ -1,4 +1,9 @@
 import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,6 +19,7 @@ import { Selection } from "@tiptap/pm/state";
 import { v4 as uuidv4 } from "uuid";
 import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -70,6 +76,7 @@ import {
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
+  showHostStartingForFilesToast,
   showNoHostForFilesToast,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
@@ -668,7 +675,7 @@ function showFilePathResolutionToast(
         title: "Could not resolve file path",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     return;
@@ -681,7 +688,7 @@ function showFilePathResolutionToast(
       title: "Could not resolve file path",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -722,6 +729,7 @@ async function resolveAndInsertFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
   readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -734,7 +742,13 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
-  if (!draftMirrorWriteIsCurrent(input.writeSignal)) return;
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
   const uploadable =
     attachUnresolved === null
       ? []
@@ -802,11 +816,26 @@ function attachedOverlayVariant(
 async function resolveAndInsertNativeClipboardFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
+  readonly isHostStarting: () => boolean;
   readonly stillReaches: () => boolean;
   readonly refuse: (names: ReadonlyArray<string>) => void;
 }): Promise<void> {
   const { filePaths, commit } = input;
   const resolvedPaths = await readNativeClipboardFilePaths(filePaths.fileDrops);
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
+  if (resolvedPaths.length > 0 && input.isHostStarting()) {
+    if (!commit([])) return;
+    showHostStartingForFilesToast();
+    return;
+  }
   const reaches = input.stillReaches();
   const displayPaths = resolvedPaths.map((path) =>
     displayPathForInsertion(path, filePaths.mentionRoots),
@@ -941,14 +970,18 @@ export function useComposerPasteEvents<Attrs>(args: {
     | ComposerImageInsertionFactory<Attrs>
     | undefined;
   readonly fileAttach: ComposerFileAttachArgs | null;
+  readonly hostStarting: boolean;
 }): UseComposerPasteResult & ComposerHeldTransferIngest<Attrs> {
+  const takeWritePress = useWritePress();
   const {
     imageIngest,
     insertAttrs,
     filePaths,
     captureImageInsertion,
     fileAttach,
+    hostStarting,
   } = args;
+  const chatKind = useTileChatTitleKind();
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
   const [pendingImageCount, setPendingImageCount] = useState(0);
@@ -962,10 +995,12 @@ export function useComposerPasteEvents<Attrs>(args: {
   // commit, so no answer lands between a render and the write.
   const pathsReachRef = useRef(filePaths.pathsReachTarget);
   const fileAttachRef = useRef(fileAttach);
+  const hostStartingRef = useRef(hostStarting);
   useLayoutEffect(() => {
     pathsReachRef.current = filePaths.pathsReachTarget;
     fileAttachRef.current = fileAttach;
-  }, [fileAttach, filePaths.pathsReachTarget]);
+    hostStartingRef.current = hostStarting;
+  }, [fileAttach, filePaths.pathsReachTarget, hostStarting]);
 
   useEffect(() => {
     activeRef.current = true;
@@ -1066,9 +1101,18 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
-      writeSignal: AbortSignal,
+      operation: {
+        readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
+      },
     ) => {
-      if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
+      const { writeSignal, press } = operation;
+      if (
+        files.length === 0 ||
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(press)
+      )
+        return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1088,7 +1132,8 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
-          if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+          if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(press))
+            return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1096,10 +1141,16 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              press,
               writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
+            if (
+              !draftMirrorWriteIsCurrent(writeSignal) ||
+              writePressEnded(press)
+            )
+              return;
             reportableErrorToast(
               "Couldn't attach the file.",
               { description: "Please try adding it again." },
@@ -1107,12 +1158,12 @@ export function useComposerPasteEvents<Attrs>(args: {
                 title: "Could not read file attachment",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
           }
         }
-        if (draftMirrorWriteIsCurrent(writeSignal))
+        if (draftMirrorWriteIsCurrent(writeSignal) && !writePressEnded(press))
           showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;
@@ -1125,14 +1176,21 @@ export function useComposerPasteEvents<Attrs>(args: {
   const attachFiles = useCallback(
     (files: ReadonlyArray<File>) => {
       if (fileAttach === null) return;
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       // Fenced NOW, before any byte is read: the pick belongs to the draft the
       // editor holds at this moment, and a file hashed after a send or a
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
+      attachFencedFiles(files, insert, fileAttach, {
+        writeSignal: draftMirrorWriteSignal(),
+        press: takeWritePress(),
+      });
     },
-    [attachFencedFiles, fileAttach],
+    [attachFencedFiles, fileAttach, hostStarting, takeWritePress],
   );
 
   // What a surface whose paths would name nothing cannot take. An inline edit
@@ -1140,9 +1198,9 @@ export function useComposerPasteEvents<Attrs>(args: {
   const refuseUntypedEntries = useCallback(
     (names: ReadonlyArray<string>) => {
       if (fileAttach === null) showEditAttachRefusedToast(names);
-      else showRemoteAttachRefusedToast(names);
+      else showRemoteAttachRefusedToast(names, chatKind);
     },
-    [fileAttach],
+    [chatKind, fileAttach],
   );
 
   // A surface whose typed paths would name nothing: its files go through
@@ -1158,17 +1216,25 @@ export function useComposerPasteEvents<Attrs>(args: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
         readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
       const { route, writeSignal } = upload;
-      if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+      if (
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(upload.press)
+      )
+        return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
         if (insert !== null)
-          attachFencedFiles(sendable, insert, route, writeSignal);
+          attachFencedFiles(sendable, insert, route, {
+            writeSignal,
+            press: upload.press,
+          });
       }
       refuseUntypedEntries([
         ...files
@@ -1195,6 +1261,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
       const writeSignal = draftMirrorWriteSignal();
+      const press = takeWritePress();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
@@ -1202,11 +1269,15 @@ export function useComposerPasteEvents<Attrs>(args: {
         filePaths,
         commit,
         writeSignal,
+        press,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route, writeSignal);
+                attachFencedFiles(unresolved, fileInsert, route, {
+                  writeSignal,
+                  press,
+                });
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1217,6 +1288,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             route: fileAttachRef.current,
             fence: () => fileInsert,
             writeSignal,
+            press,
           });
         },
       }).finally(() => {
@@ -1224,7 +1296,13 @@ export function useComposerPasteEvents<Attrs>(args: {
         setPendingPathCount((count) => Math.max(0, count - 1));
       });
     },
-    [attachFencedFiles, attachWithoutPaths, fileAttach, filePaths],
+    [
+      attachFencedFiles,
+      attachWithoutPaths,
+      fileAttach,
+      filePaths,
+      takeWritePress,
+    ],
   );
 
   const attachNativeClipboardFilePaths = useCallback(() => {
@@ -1234,13 +1312,16 @@ export function useComposerPasteEvents<Attrs>(args: {
     void resolveAndInsertNativeClipboardFilePaths({
       filePaths,
       commit,
+      writeSignal: draftMirrorWriteSignal(),
+      press: takeWritePress(),
+      isHostStarting: () => hostStartingRef.current,
       stillReaches: () => pathsReachRef.current,
       refuse: refuseUntypedEntries,
     }).finally(() => {
       if (!activeRef.current) return;
       setPendingPathCount((count) => Math.max(0, count - 1));
     });
-  }, [filePaths, refuseUntypedEntries]);
+  }, [filePaths, refuseUntypedEntries, takeWritePress]);
 
   const attachNonImages = useCallback(
     (
@@ -1248,6 +1329,17 @@ export function useComposerPasteEvents<Attrs>(args: {
       fileUrlPaths: ReadonlyArray<string>,
       folders: ReadonlySet<File>,
     ) => {
+      if (
+        nonImageFiles.length === 0 &&
+        fileUrlPaths.length === 0 &&
+        folders.size === 0
+      ) {
+        return;
+      }
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       if (filePaths.pathsReachTarget) {
         attachFilePaths(nonImageFiles, fileUrlPaths, folders);
       } else {
@@ -1255,6 +1347,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
           writeSignal: draftMirrorWriteSignal(),
+          press: takeWritePress(),
         });
       }
     },
@@ -1263,6 +1356,8 @@ export function useComposerPasteEvents<Attrs>(args: {
       attachWithoutPaths,
       fileAttach,
       filePaths.pathsReachTarget,
+      hostStarting,
+      takeWritePress,
     ],
   );
 
@@ -1579,6 +1674,7 @@ async function hashImageAttrsFromFiles(
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();
     releasePendingIngestImageHashes(holderId);
+    write.end();
     scheduleLandingImageReconcile();
     throw rejected.reason;
   }
@@ -1597,6 +1693,7 @@ async function hashImageAttrsFromFiles(
     release: () => {
       reservation?.release();
       releasePendingIngestImageHashes(holderId);
+      write.end();
     },
   };
 }
@@ -1650,7 +1747,7 @@ export function useComposerHashPasteAdapter(
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }
@@ -1666,6 +1763,7 @@ export function useComposerHashPasteAdapter(
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting: false,
   });
 }
 

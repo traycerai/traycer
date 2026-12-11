@@ -1164,6 +1164,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewGuestFrameRehideResult,
           RunnerHostInvoke.browserViewGuestHeldInputReport,
           RunnerHostInvoke.browserViewPagePromptAnswer,
+          RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
@@ -1178,6 +1179,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewCancelAnnotation,
           RunnerHostInvoke.browserViewSetAnnotationTargetChatLabel,
           RunnerHostInvoke.browserViewAnnotationAttachResult,
+          // Real tabs: closes one task's real tabs in the calling window.
+          RunnerHostInvoke.browserViewCloseRealTabsOfTask,
           // Keychain refactor tickets 07 and 08: the tile-menu clear-site and
           // the whole-jar forget. The host-driven eviction of one site went with
           // the `primaryProfileEvict` frame (universal-sign-in ticket 08).
@@ -1345,10 +1348,20 @@ describe("RunnerIpcBridge", () => {
       });
       const beforeStaleEnd = presentationPayloads(windowA).length;
 
-      windowA.setDestroyed(true);
-      eventA.sender.destroy();
+      // A's superseded attempt cannot end B's newer presentation.
       await cancel(eventA, attemptA);
       expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      const beforeNonOwnerEnd = presentationPayloads(windowA).length;
+
+      // A cannot cancel B's active attempt from A's still-live window.
+      await cancel(eventA, attemptB);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeNonOwnerEnd);
       expect(latestPresentation(windowB)).toMatchObject({
         kind: "signing-in",
         ownerWindowId: "window-b",

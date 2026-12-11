@@ -10,6 +10,8 @@ import {
   getNegotiatedHostMethods,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * A call every host on the 2.0 line serves, as part of a complete handshake:
@@ -124,7 +126,13 @@ export function refuseChatOnOlderComputer(
   if (refusal !== null) throw new OlderComputerError(refusal);
 }
 
-/** What a chat on such a host says in place of its message box. */
-export function olderComputerNotice(computerName: string | null): string {
-  return `This chat is on ${computerName ?? "another computer"}, which runs an older Traycer. Update Traycer there to use it from here.`;
+/**
+ * What a chat on such a host says in place of its message box, naming it by
+ * its kind ("This bot is on…").
+ */
+export function olderComputerNotice(
+  computerName: string | null,
+  chatKind: ChatTitleKind,
+): string {
+  return `This ${chatNoun(chatKind)} is on ${computerName ?? "another computer"}, which runs an older Traycer. Update Traycer there to use it from here.`;
 }

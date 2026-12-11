@@ -1,9 +1,5 @@
 import { z } from "zod";
 import {
-  BOT_BOX_DRAFTS_ROUTE_KEY,
-  botBoxDraftOperationSchemas,
-} from "./bot-box-draft-operations";
-import {
   COMPOSER_DRAFTS_KEY,
   draftEntryOperationSchemas,
 } from "./draft-entry-operations";
@@ -135,7 +131,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     preference: z.record(z.string(), z.unknown()),
   }),
   z.strictObject({ kind: z.literal("theme-reset") }),
-  ...botBoxDraftOperationSchemas,
   ...draftEntryOperationSchemas,
 ]);
 
@@ -181,9 +176,6 @@ export function devicePreferenceOperationKey(
     case "theme-appearance":
     case "theme-reset":
       return "traycer-gui-app:theme-library";
-    case "bot-box-write":
-    case "bot-box-reply":
-      return BOT_BOX_DRAFTS_ROUTE_KEY;
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
   }
@@ -229,6 +221,14 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("landingDismissedAttemptIds"),
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
+  // One pick each, whose fields describe each other: a field-by-field merge of
+  // two windows' picks would store a value neither window chose (Personal with
+  // a team, a repo path on another host, a memory size from another rung).
+  "traycer-gui-app:account-context:v1": [whole("diff", "accountContext")],
+  "traycer-gui-app:git-panel": [
+    whole("diff", "stateByEpicId", "*", "selectedRepo"),
+  ],
+  "traycer-gui-app:sandbox-shape-memory": [whole("diff", "byHost", "*", "*")],
   "traycer-gui-app:workspace-folders": [operations("byHost")],
   "traycer-gui-app:composer-run-settings": [
     operations("landingRunSettingsByDraftId"),
@@ -256,7 +256,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:new-conversation-drafts": [
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
-  [BOT_BOX_DRAFTS_ROUTE_KEY]: [operations("accounts")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

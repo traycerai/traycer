@@ -1,4 +1,6 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -29,7 +31,10 @@ import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-hos
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
-import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import {
+  isEpicArtifactKind,
+  isMarkdownArtifactKind,
+} from "@/lib/artifacts/node-display";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -49,6 +54,7 @@ import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import {
   useIsMobileSwitcherOpen,
   useMobileSwitcherStore,
@@ -87,8 +93,14 @@ interface MobileEpicTileViewProps {
  * iteration can mount hidden sibling layers like `TabGroupView` if per-tile
  * view state must persist across switches.
  */
+function useRepointReadOnly(): boolean {
+  const presentation = use(EpicSessionPresentationContext);
+  return presentation !== null && presentation.kind !== "ready";
+}
+
 export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
+  const readOnly = useRepointReadOnly();
   const canvas = useEpicCanvas(tabId);
   const reading = useMobileTileReading(tabId);
   const { form, splitFits, primary: selection } = reading;
@@ -109,6 +121,12 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
     primary: selection,
     secondary,
     onEngage: setEngagedSlot,
+  });
+  usePublishEngagedTile({
+    tabId,
+    engagedSlot,
+    primary: selection,
+    secondary,
   });
   // Must be called before the empty-pane early return (hooks are
   // unconditional); it is 0 everywhere except an overlay-keyboard browser.
@@ -163,13 +181,15 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
     return (
       <>
         <MobileDrawerTaskPaintReporter ready={emptyPanePainted} />
-        <MobileEmptyPaneLevel2 epicId={epicId} tabId={tabId}>
-          <MobileEmptyEpicPane
-            epicId={epicId}
-            tabId={tabId}
-            root={canvas.root}
-          />
-        </MobileEmptyPaneLevel2>
+        <div inert={readOnly} className="flex h-full min-h-0 flex-1">
+          <MobileEmptyPaneLevel2 epicId={epicId} tabId={tabId}>
+            <MobileEmptyEpicPane
+              epicId={epicId}
+              tabId={tabId}
+              root={canvas.root}
+            />
+          </MobileEmptyPaneLevel2>
+        </div>
       </>
     );
   }
@@ -235,7 +255,9 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
           {null}
         </MobileTilePane>
       )}
-      <SplitChooserPane epicId={epicId} tabId={tabId} chooser={chooser} />
+      <div inert={readOnly} className="contents">
+        <SplitChooserPane epicId={epicId} tabId={tabId} chooser={chooser} />
+      </div>
     </div>
   );
 }
@@ -274,6 +296,34 @@ function useHostedTileEngagement(args: {
       document.removeEventListener("focusin", listener, true);
     };
   }, [twoTiles]);
+}
+
+/**
+ * Publishes the tile the person is using in this tab
+ * (`useEngagedMobileTileStore`), so the phone's crash reports name the one in
+ * use of two side by side, and takes it back when the view unmounts.
+ */
+function usePublishEngagedTile(args: {
+  readonly tabId: string;
+  readonly engagedSlot: MobileTileSlot;
+  readonly primary: MobileTileSelection | null;
+  readonly secondary: MobileTileSelection | null;
+}): void {
+  const { tabId, engagedSlot, primary, secondary } = args;
+  const tile = (engagedSlot === "secondary" ? secondary : primary)?.ref ?? null;
+  useEffect(() => {
+    if (tile === null) return undefined;
+    useEngagedMobileTileStore.setState((state) => ({
+      byTabId: new Map(state.byTabId).set(tabId, tile),
+    }));
+    return () => {
+      useEngagedMobileTileStore.setState((state) => {
+        const byTabId = new Map(state.byTabId);
+        byTabId.delete(tabId);
+        return { byTabId };
+      });
+    };
+  }, [tabId, tile]);
 }
 
 interface SplitChooser {
@@ -400,6 +450,7 @@ function MobileTilePane(props: {
 }) {
   const { epicId, tabId, slot, selection, form, engaged, onEngage } = props;
   const { keyboardInset, keyboardOpen, trailing, children } = props;
+  const readOnly = useRepointReadOnly();
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const mobileHeaderActive = useMobileHeaderActive();
@@ -441,15 +492,17 @@ function MobileTilePane(props: {
           : undefined
       }
     >
-      {children}
-      <MobileCurrentTileBar
-        epicId={epicId}
-        tabId={tabId}
-        tile={selection.ref}
-        inHeader={form === "bar" && slot === "primary" && mobileHeaderActive}
-        onSwitch={form === "pane" ? openSheet : null}
-        trailing={trailing}
-      />
+      <div inert={readOnly}>{children}</div>
+      <div inert={readOnly}>
+        <MobileCurrentTileBar
+          epicId={epicId}
+          tabId={tabId}
+          tile={selection.ref}
+          inHeader={form === "bar" && slot === "primary" && mobileHeaderActive}
+          onSwitch={form === "pane" ? openSheet : null}
+          trailing={trailing}
+        />
+      </div>
       {/* In the `bar` form the shell mounts the one sheet, over the same flag. */}
       {form === "pane" ? (
         <TabSwitcherSheet
@@ -462,6 +515,9 @@ function MobileTilePane(props: {
       ) : null}
       <div
         className="relative min-h-0 flex-1"
+        inert={
+          readOnly ? !isMarkdownArtifactKind(selection.ref.type) : undefined
+        }
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
         <TabBodySelectedContext.Provider value>
@@ -489,10 +545,12 @@ function MobileTilePane(props: {
         ResizeObserver -> host resize sync automatically. A terminal the keyboard
         is not for gives it up altogether on a short viewport. */}
       {isTerminalTile && (engaged || !shortKeyboardViewport) ? (
-        <MobileTerminalKeyBar
-          instanceId={selection.ref.instanceId}
-          keyboardOpen={keyboardOpen}
-        />
+        <div inert={readOnly}>
+          <MobileTerminalKeyBar
+            instanceId={selection.ref.instanceId}
+            keyboardOpen={keyboardOpen}
+          />
+        </div>
       ) : null}
     </div>
   );

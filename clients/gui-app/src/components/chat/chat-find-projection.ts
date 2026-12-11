@@ -1,3 +1,4 @@
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
 import {
@@ -556,10 +557,14 @@ function segmentSearchUnits(
       chatFindUnit({
         unitId: chatFindA2ASendBodyUnitId(segment.id),
         text: markdownToChatSearchText(segment.agentMessageSend.message),
-        owningChain: [
-          ...parentChain,
-          deriveA2ASendCollapsibleKey(tileInstanceId, segment.id),
-        ],
+        // A message to the person is plain text, with no card to open.
+        owningChain:
+          segment.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT
+            ? parentChain
+            : [
+                ...parentChain,
+                deriveA2ASendCollapsibleKey(tileInstanceId, segment.id),
+              ],
       }),
     ]);
   }

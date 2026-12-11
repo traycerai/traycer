@@ -132,3 +132,27 @@ export function openTaskArtifact(
     }),
   );
 }
+
+/**
+ * Opens an agent's chat beside its bot, in the task's side pane, as a
+ * thread's or an artifact's row opens: a tab already open for it is focused,
+ * and a task with no side pane gets one. Its tile keeps an agent's chat
+ * closed to people.
+ */
+export function openAgentChat(
+  taskId: string,
+  sessionHostId: string,
+  chat: TaskChatRow,
+): void {
+  openInSidePane(
+    taskId,
+    taskChatTileRef({
+      taskId,
+      chatId: chat.id,
+      name: displayTitle(chat.title, "agent"),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId,
+    }),
+  );
+}

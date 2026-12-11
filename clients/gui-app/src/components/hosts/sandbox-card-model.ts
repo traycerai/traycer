@@ -11,6 +11,7 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -282,6 +283,8 @@ const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
 function stoppedFailureLine(failureCode: string): string {
+  const roomRefusal = sandboxWakeCapacityRefusalMessage(failureCode);
+  if (roomRefusal !== null) return roomRefusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
@@ -640,6 +643,17 @@ export function sandboxHeaderCreditsLine(
     : `${credits} · Will be removed on ${formatSandboxDate(destroyAt, true)}`;
 }
 
+const awakeSessionNotices: ReadonlyMap<string, string> = new Map([
+  [
+    "wake-retried",
+    "Your paused session was lost when your sandbox restarted. Your files are unchanged.",
+  ],
+  [
+    "started-from-saved-disk",
+    "Your sandbox started from saved disk. Your files were kept. Running programs were lost.",
+  ],
+]);
+
 export function sandboxSessionNotice(
   summary: SandboxSummary,
   state: HostSandboxState | null,
@@ -657,9 +671,7 @@ export function sandboxSessionNotice(
     case "stopping":
       return detail === "suspended-session-lost" ? converting : null;
     case "awake":
-      return detail === "wake-retried"
-        ? "Your paused session was lost when your sandbox restarted. Your files are unchanged."
-        : null;
+      return awakeSessionNotices.get(detail) ?? null;
     case "stopped":
       if (
         detail !== "suspended-session-lost" &&

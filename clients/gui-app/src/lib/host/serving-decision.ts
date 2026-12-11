@@ -99,6 +99,14 @@ export function useServingPeerHostId(): string | null {
   );
 }
 
+/** The pool serves while no effective computer is available to query. */
+export function usePoolWithoutComputer(): boolean {
+  return useSelectionAuthorityStore(
+    (state) =>
+      state.servingPeer?.kind === "pool" && state.effectiveHostId === null,
+  );
+}
+
 function subscribeQueryCache(onChange: () => void): () => void {
   return queryClient.getQueryCache().subscribe(onChange);
 }

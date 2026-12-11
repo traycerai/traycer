@@ -201,6 +201,7 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  CLOUD_MUTATION_OVERLAY_TTL_MS,
   cloudNotificationFeedId,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
@@ -929,6 +930,34 @@ describe("cloud-mode view consumption", () => {
     await waitFor(() => {
       expect(useCloudNotificationsStore.getState().version).toBe(8);
     });
+    expect(calls.cloudMarkRead).toHaveLength(1);
+    // While the in-flight overlay is within its TTL, pre-write snapshots hold
+    // the row read without flicker.
+    expect(readAtFor("entry-done")).not.toBeNull();
+
+    // Once the overlay TTL elapses and the server still replays the row unread,
+    // the row reconciles to unread and the in-flight retry guard still prevents
+    // re-dispatching.
+    const expiredNow = Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS + 1;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(expiredNow);
+    try {
+      applyCloudSnapshot(
+        [
+          cloudRow({
+            entryId: "entry-done",
+            originHostId: OTHER_HOST_ID,
+            severity: "done",
+            chatId: CHAT_ID,
+          }),
+        ],
+        9,
+      );
+      await waitFor(() => {
+        expect(useCloudNotificationsStore.getState().version).toBe(9);
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
     expect(calls.cloudMarkRead).toHaveLength(1);
     expect(readAtFor("entry-done")).toBeNull();
   });

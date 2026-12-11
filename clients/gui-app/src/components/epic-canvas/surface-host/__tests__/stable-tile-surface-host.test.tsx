@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, use, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -16,15 +16,18 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 import {
+  group,
   pane,
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
+  holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -77,10 +80,39 @@ Object.defineProperty(globalThis, "ResizeObserver", {
   value: ControllableResizeObserver,
 });
 
-function triggerResizeObserverCallbacks(): void {
+function resizeEntry(target: Element): ResizeObserverEntry {
+  const size: ResizeObserverSize = { inlineSize: 0, blockSize: 0 };
+  return {
+    target,
+    contentRect: fakeDomRect({ left: 0, top: 0, width: 0, height: 0 }),
+    borderBoxSize: [size],
+    contentBoxSize: [size],
+    devicePixelContentBoxSize: [size],
+  };
+}
+
+/** Delivers one observer batch reporting exactly `targets`, as the browser does. */
+function deliverResize(...targets: ReadonlyArray<Element>): void {
+  const entries = targets.map(resizeEntry);
   for (const instance of controllableResizeObserverInstances) {
-    instance.callback([], instance);
+    instance.callback(entries, instance);
   }
+}
+
+/** The pass sentinel: the plane's observed child that is not a record. */
+function passSentinel(): Element {
+  const plane = screen.getByTestId("stable-tile-surface-host");
+  for (const instance of controllableResizeObserverInstances) {
+    for (const target of instance.observed) {
+      if (
+        target.parentElement === plane &&
+        target.getAttribute("data-testid") === null
+      ) {
+        return target;
+      }
+    }
+  }
+  throw new Error("expected the plane's pass sentinel to be observed");
 }
 
 function stubElementRect(
@@ -863,7 +895,7 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
 
     act(() => {
       stubElementRect(slot, { left: 10, top: 20, width: 0, height: 0 });
-      triggerResizeObserverCallbacks();
+      deliverResize(slot);
     });
 
     // A REAL zero rect from a still-visible record (e.g. a collapsed pane)
@@ -904,7 +936,7 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
       // what a shared ResizeObserver batch delivers for every currently
       // registered slot, not only the one that actually moved.
       stubElementRect(slot, { left: 999, top: 999, width: 0, height: 0 });
-      triggerResizeObserverCallbacks();
+      deliverResize(slot);
     });
 
     expect(record.style.transform).toBe("translate(10px, 20px)");
@@ -937,7 +969,7 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
 
     act(() => {
       stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
-      triggerResizeObserverCallbacks();
+      deliverResize(slot);
     });
 
     expect(renderRecordBody).toHaveBeenCalled();
@@ -952,7 +984,9 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
         topLevelVisible: true,
         topLevelFocused: false,
       });
-      triggerResizeObserverCallbacks();
+    });
+    act(() => {
+      deliverResize(passSentinel());
     });
 
     // Still mounted exactly once - a re-show is a geometry refresh, not a
@@ -963,6 +997,279 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
     expect(record.style.transform).toBe("translate(40px, 60px)");
     expect(record.style.width).toBe("500px");
     expect(record.style.height).toBe("400px");
+    slot.remove();
+  });
+
+  function mountVisibleThenHide(slot: HTMLElement): HTMLElement {
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    return record;
+  }
+
+  it("showing a mounted record reads no slot geometry and keeps its rect; the next ResizeObserver delivery applies a changed slot rect", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    const record = mountVisibleThenHide(slot);
+
+    stubElementRect(slot, { left: 40, top: 60, width: 500, height: 400 });
+    const slotRead = vi.spyOn(slot, "getBoundingClientRect");
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+
+    expect(slotRead).not.toHaveBeenCalled();
+    expect(record.style.transform).toBe("translate(10px, 20px)");
+    expect(record.style.width).toBe("300px");
+
+    act(() => {
+      deliverResize(passSentinel());
+    });
+
+    expect(record.style.transform).toBe("translate(40px, 60px)");
+    expect(record.style.width).toBe("500px");
+    expect(record.style.height).toBe("400px");
+    slot.remove();
+  });
+
+  it("a slot that stays 0x0 while hidden and is shown still 0x0 gets 0x0 applied once the pass's delivery runs", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    const record = mountVisibleThenHide(slot);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 0, height: 0 });
+      deliverResize(slot);
+    });
+    expect(record.style.width).toBe("300px");
+
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    expect(record.style.width).toBe("300px");
+
+    // Only the sentinel reports: the pass request is what reads the slot.
+    act(() => {
+      deliverResize(passSentinel());
+    });
+    expect(record.style.width).toBe("0px");
+    expect(record.style.height).toBe("0px");
+    slot.remove();
+  });
+
+  it("a born-hidden record whose slot became usable mounts its body in the same act it is shown, with no ResizeObserver delivery", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 0, top: 0, width: 0, height: 0 });
+    const renderer = createSyntheticTileSurfaceBodyRenderer();
+    render(
+      <StableTileSurfaceHost renderRecordBody={renderer.renderRecordBody} />,
+    );
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    expect(renderer.mountCount("chat-1")).toBe(0);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+
+    expect(renderer.mountCount("chat-1")).toBe(1);
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    expect(record.style.width).toBe("300px");
+    slot.remove();
+  });
+
+  it("a delivery of an unchanged rect does not write the record's style, and a changed rect does", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    const styleWrites = new MutationObserver(() => undefined);
+    styleWrites.observe(record, {
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+
+    act(() => {
+      deliverResize(slot);
+    });
+    expect(styleWrites.takeRecords()).toHaveLength(0);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 320, height: 200 });
+      deliverResize(slot);
+    });
+    expect(styleWrites.takeRecords().length).toBeGreaterThan(0);
+    expect(record.style.width).toBe("320px");
+    styleWrites.disconnect();
+    slot.remove();
+  });
+
+  it("a show's pass reads only the shown record's slot, and a delivery reporting one slot reads only that slot", () => {
+    const ids = ["chat-1", "chat-2", "chat-3"] as const;
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: {
+        "tab-1": {
+          ...canvasWithChats("p1", ids),
+          // One pane per chat, so every record is the shown tab of its pane.
+          root: group(
+            "g1",
+            "horizontal",
+            ids.map((id, index) => pane(`p${index + 1}`, [id])),
+          ),
+        },
+      },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+    const slots = ids.map((id, index) => {
+      const slot = document.createElement("div");
+      document.body.appendChild(slot);
+      stubElementRect(slot, {
+        left: index * 100,
+        top: 0,
+        width: 90,
+        height: 50,
+      });
+      return { id, slot };
+    });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      for (const { id, slot } of slots) {
+        publishWithAnchor(id, slot, {
+          topLevelVisible: true,
+          topLevelFocused: false,
+        });
+      }
+    });
+    const [, second, third] = slots;
+    const reads = slots.map(({ slot }) =>
+      vi.spyOn(slot, "getBoundingClientRect"),
+    );
+    const [readFirst, readSecond, readThird] = reads;
+
+    act(() => {
+      publishWithAnchor(second.id, second.slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    act(() => {
+      publishWithAnchor(second.id, second.slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    for (const read of reads) read.mockClear();
+
+    act(() => {
+      deliverResize(passSentinel());
+    });
+    expect(readSecond).toHaveBeenCalled();
+    expect(readFirst).not.toHaveBeenCalled();
+    expect(readThird).not.toHaveBeenCalled();
+
+    for (const read of reads) read.mockClear();
+    act(() => {
+      readThird.mockReturnValue(
+        fakeDomRect({ left: 300, top: 0, width: 90, height: 60 }),
+      );
+      deliverResize(third.slot);
+    });
+    expect(
+      screen.getByTestId("stable-tile-surface-record-chat-3").style.height,
+    ).toBe("60px");
+    expect(readThird).toHaveBeenCalled();
+    expect(readFirst).not.toHaveBeenCalled();
+    expect(readSecond).not.toHaveBeenCalled();
+    for (const { slot } of slots) slot.remove();
+  });
+
+  it("a hosted body's concealment getter answers whether the record's applied rect has an area", () => {
+    seedOneChat();
+    const slot = document.createElement("div");
+    document.body.appendChild(slot);
+    stubElementRect(slot, { left: 0, top: 0, width: 0, height: 0 });
+    const getters: Array<(() => boolean) | null> = [];
+    function ContextProbe(): ReactNode {
+      getters.push(use(ConcealmentKeepsBoxContext));
+      return null;
+    }
+    render(<StableTileSurfaceHost renderRecordBody={() => <ContextProbe />} />);
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: true,
+        topLevelFocused: false,
+      });
+    });
+    const getter = getters.at(-1);
+    if (getter === undefined || getter === null) {
+      throw new Error("expected the hosted body to receive a getter");
+    }
+    expect(getter()).toBe(false);
+
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 300, height: 200 });
+      deliverResize(slot);
+    });
+    expect(getter()).toBe(true);
+
+    act(() => {
+      publishWithAnchor("chat-1", slot, {
+        topLevelVisible: false,
+        topLevelFocused: false,
+      });
+    });
+    act(() => {
+      stubElementRect(slot, { left: 10, top: 20, width: 0, height: 0 });
+      deliverResize(slot);
+    });
+    expect(getter()).toBe(true);
     slot.remove();
   });
 });
@@ -1023,5 +1330,113 @@ describe("default-on proof (slice 6)", () => {
 
     expect(screen.getByTestId("top-level-surface-epic-epic-a")).not.toBeNull();
     expect(screen.queryByTestId("stable-tile-surface-host")).not.toBeNull();
+  });
+});
+
+describe("StableTileSurfaceHost paint hold", () => {
+  beforeEach(() => resetAll());
+  afterEach(() => {
+    cleanup();
+    resetAll();
+  });
+
+  function mountChat(topLevelVisible: boolean): HTMLElement {
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: { "tab-1": canvasWithChats("p1", ["chat-1"]) },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+    render(<StableTileSurfaceHost renderRecordBody={() => null} />);
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment("chat-1", {
+          presentation: { topLevelVisible, topLevelFocused: false },
+        }),
+      );
+    });
+    return screen.getByTestId("stable-tile-surface-record-chat-1");
+  }
+
+  it("a visible held record carries the held attribute and stays presented until released", () => {
+    const record = mountChat(true);
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    expect(record.getAttribute("aria-hidden")).toBe("false");
+    expect(record.hasAttribute("inert")).toBe(false);
+    expect(record.classList.contains("invisible")).toBe(false);
+
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+  });
+
+  it("a hidden held record mirrors the hold and stays concealed either way", () => {
+    const record = mountChat(false);
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    expect(record.classList.contains("invisible")).toBe(true);
+    expect(record.classList.contains("opacity-0")).toBe(true);
+    expect(record.getAttribute("aria-hidden")).toBe("true");
+    expect(record.hasAttribute("inert")).toBe(true);
+
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+    expect(record.classList.contains("invisible")).toBe(true);
+  });
+
+  it("taking and releasing a hold does not render the record's body again", () => {
+    const renders: string[] = [];
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: "epic-1", name: "Epic 1" },
+      },
+      canvasByTabId: { "tab-1": canvasWithChats("p1", ["chat-1"]) },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    seedSingleTabStrip([{ kind: "epic", id: "tab-1" }], {
+      kind: "epic",
+      id: "tab-1",
+    });
+    render(
+      <StableTileSurfaceHost
+        renderRecordBody={(environment) => {
+          renders.push(environment.identity.instanceId);
+          return null;
+        }}
+      />,
+    );
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment("chat-1", {}),
+      );
+    });
+    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+    expect(renders.length).toBeGreaterThan(0);
+    const rendersBefore = [...renders];
+
+    let release = (): void => {};
+    act(() => {
+      release = holdTileSurfacePaint("chat-1");
+    });
+    expect(record.getAttribute("data-paint-held")).toBe("true");
+    act(() => release());
+    expect(record.hasAttribute("data-paint-held")).toBe(false);
+
+    expect(renders).toEqual(rendersBefore);
   });
 });

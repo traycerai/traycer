@@ -168,6 +168,7 @@ function surfaceProps(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
@@ -249,7 +250,6 @@ function surfaceProps(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },

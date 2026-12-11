@@ -110,18 +110,18 @@ type ReportIssueScreen = "capture" | "confirmed" | "preview" | "opened";
 const ROUTE_TEMPLATE_LABELS: Readonly<
   Record<FileRouteTypes["fullPaths"], string>
 > = {
-  "/": "Start page",
-  "/epics": "Epics list",
-  "/epics/": "Epics list",
-  "/epics/$epicId/$tabId": "Epic tab",
-  "/draft/new": "New chat draft",
-  "/draft/$draftId": "Chat draft",
+  "/": "New task",
+  "/epics": "Task list",
+  "/epics/": "Task list",
+  "/epics/$epicId/$tabId": "Task tab",
+  "/draft/new": "New agent draft",
+  "/draft/$draftId": "Agent draft",
   "/sample-workspace": "Sample workspace",
   "/home": "Home",
   "/onboarding": "Onboarding",
   "/settings": "Settings",
   "/settings/": "Settings",
-  "/settings/agent-definitions": "Settings - Agent definitions",
+  "/settings/agent-definitions": "Settings - Agents",
   "/settings/agents": "Settings - Agents",
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",
@@ -185,9 +185,9 @@ function humanRouteLabel(template: string): string {
 
 const CURRENT_LOCATION_VALUE = "__current__";
 const LOCATION_OPTIONS = [
-  "Chat",
+  "Agent",
   "Terminal",
-  "Epic canvas",
+  "Task canvas",
   "Settings",
   "Command palette",
   "Something else",
@@ -1180,7 +1180,7 @@ function CaptureScreenBody({
           <Textarea
             id="report-issue-intent"
             ref={intentRef}
-            placeholder="e.g. sending a message in an existing chat"
+            placeholder="e.g. sending a message to an existing agent"
             value={form.intent}
             onChange={(e) => {
               setForm((prev) => ({ ...prev, intent: e.target.value }));

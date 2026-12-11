@@ -14,7 +14,7 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 /**
- * What a chat's own host answers a person's write (`chat.subscribe@1.51`), as
+ * What a chat's own host answers a person's write (`chat.subscribe@1.52`), as
  * the session store keeps it: from each snapshot, windowed or legacy, and from
  * each `personWriteChanged`. `null` is the host not saying; a reader takes it
  * as unknown, never as open.

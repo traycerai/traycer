@@ -28,7 +28,6 @@ import {
   isVoiceInputRowAvailable,
   type SettingsAvailabilityContext,
 } from "@/lib/settings/settings-availability";
-import { modLabel } from "@/lib/keybindings/platform";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
@@ -469,18 +468,28 @@ describe("GeneralSettingsPanel", () => {
     expect(useSettingsStore.getState().quoteReplyEnabled).toBe(false);
   });
 
-  it("labels the steering chord with the platform modifier", () => {
+  it("has no steering row: a bot's and a thread's chat steer every send, so there is no choice to make", () => {
     renderPanel();
 
-    const chord = `${modLabel()}+Enter`;
+    expect(screen.queryByRole("switch", { name: /Steer with/ })).toBeNull();
+    expect(screen.queryByText(/steering message/i)).toBeNull();
+    expect(screen.queryByText(/Plain Enter keeps queueing/)).toBeNull();
+    // Its neighbours in the same group are still there.
     expect(
-      screen.getByRole("switch", { name: `Steer with ${chord}` }),
+      screen.getByRole("switch", { name: "Quote reply on text selection" }),
     ).toBeTruthy();
+  });
+
+  it("does not offer the steering row to the settings search either", () => {
+    expect(Object.keys(GENERAL.definitions)).not.toContain("steerOnModEnter");
     expect(
-      screen.getByText(
-        `While a turn is running on a supported harness, ${chord} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing.`,
+      Object.values(GENERAL.definitions).some(
+        (definition) =>
+          "label" in definition &&
+          typeof definition.label === "string" &&
+          definition.label.startsWith("Steer with"),
       ),
-    ).toBeTruthy();
+    ).toBe(false);
   });
 
   // The Danger Zone used to mix three scopes in one red box: one machine's
@@ -607,7 +616,7 @@ describe("GeneralSettingsPanel", () => {
   it("renders the three named section headers in order", () => {
     renderPanel();
 
-    const chat = screen.getByText("Chat & composer");
+    const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
     const danger = screen.getByText("Danger Zone");
 
@@ -640,7 +649,7 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.getByRole("textbox", { name: "Branch prefix" }),
     ).not.toBeNull();
-    expect(screen.getByText("Chat & composer")).not.toBeNull();
+    expect(screen.getByText("Messages & composer")).not.toBeNull();
     expect(screen.getByText("Danger Zone")).not.toBeNull();
   });
 
@@ -650,7 +659,11 @@ describe("GeneralSettingsPanel", () => {
     // SettingsGroup renders real <h2> labels, not row-shaped bands inside a
     // single shared card. Each group is its own <section>; the h2 and the
     // bordered rows-container are siblings.
-    const sectionTitles = ["Chat & composer", "Agents", "Danger Zone"] as const;
+    const sectionTitles = [
+      "Messages & composer",
+      "Agents",
+      "Danger Zone",
+    ] as const;
 
     const headings = sectionTitles.map((title) =>
       screen.getByRole("heading", { level: 2, name: title }),
@@ -709,7 +722,7 @@ describe("GeneralSettingsPanel", () => {
   it("places representative rows under the correct section headers", () => {
     renderPanel();
 
-    const chat = screen.getByText("Chat & composer");
+    const chat = screen.getByText("Messages & composer");
     const agents = screen.getByText("Agents");
     const danger = screen.getByText("Danger Zone");
 
@@ -718,7 +731,7 @@ describe("GeneralSettingsPanel", () => {
     const preventSleep = screen.getByText("Prevent sleep while running");
     const snapshots = screen.getByText("Local app state");
 
-    // Chat & composer rows sit between that header and Agents.
+    // Messages & composer rows sit between that header and Agents.
     expect(documentPosition(chat, voice)).toBe("before");
     expect(documentPosition(voice, quote)).toBe("before");
     expect(documentPosition(quote, agents)).toBe("before");
@@ -726,7 +739,7 @@ describe("GeneralSettingsPanel", () => {
     // Agents rows sit between that header and Danger Zone.
     expect(documentPosition(agents, preventSleep)).toBe("before");
     expect(documentPosition(preventSleep, danger)).toBe("before");
-    // Prevent sleep is not still in Chat & composer.
+    // Prevent sleep is not still in Messages & composer.
     expect(documentPosition(chat, preventSleep)).toBe("before");
     expect(documentPosition(preventSleep, agents)).not.toBe("before");
 

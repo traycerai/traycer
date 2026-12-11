@@ -49,6 +49,7 @@ import {
 import { usePublishConfirmedManualFallbackAction } from "./use-confirmed-manual-action";
 import { usePublishUnattendedFallbackOutcome } from "./use-unattended-fallback-outcome";
 import { RoutingDestinationPicker } from "./routing-destination-picker";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /**
  * The failed-turn card's actions: Retry, Switch to…, and "Wait until <time>".
@@ -380,6 +381,7 @@ function ManualRungAffordances({
   // longer exists on Surya's MacBook"). Never from the host's detail: the host
   // writes a fixed sentence and the client says where.
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
+  const chatKind = useChatTitleKind(chatId);
   // A refused Retry or Wait, recorded for every card of the attempt still on
   // screen - this one, or the same chat's card in another tile. Read at
   // answer time, so it works after this card has gone too.
@@ -393,9 +395,10 @@ function ManualRungAffordances({
           detail: response.detail,
           rung: variables.rung,
           hostLabel,
+          chatKind,
         }),
       ),
-    [chatId, hostId, hostLabel],
+    [chatId, chatKind, hostId, hostLabel],
   );
   // The bare Retry / Wait buttons. The picker owns its own instance of this
   // verb, so the two are joined below through the shared mutation key.

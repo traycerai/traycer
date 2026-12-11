@@ -11782,7 +11782,7 @@ describe("RemoteSession probed silence verdict (D4)", () => {
 
 describe("RemoteSession sandbox session grant", () => {
   it(
-    "presents the session grant in authz v2 with an empty bearer, so no user credential reaches the sandbox",
+    "opens a sandbox session with the authz v2 grant and an empty account bearer",
     async () => {
       const relay = new FakeRelayHost();
       const lease = new MutableBearerLease("user-bearer-secret", "user-1");
@@ -11953,6 +11953,8 @@ describe("RemoteSession refused OPEN and browser jar payload", () => {
         ],
         removedKeys: [],
         issuedAt: 1,
+        removalId: null,
+        removalsOnly: false,
       };
 
       try {

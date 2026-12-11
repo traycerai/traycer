@@ -142,6 +142,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
   useRefreshSandboxCosts: () => undefined,
+  useSandboxCostsObserver: () => undefined,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
   useSandboxEgressEvents: () => [],
@@ -296,7 +297,13 @@ function billingEnvironmentAnswer(): SandboxBillingEnvironmentAnswer {
 }
 
 async function renderWithRunnerHost(children: ReactNode, client: QueryClient) {
-  await waitFor(() => expect(billingBinding).not.toBeNull());
+  // A press is made on the sign-in current when it is pressed, and ends once
+  // another begins: the runtime's service must have signed the user in first.
+  await waitFor(() =>
+    expect(billingBinding?.auth.chosenSignIn().userId).toBe(
+      AUTHENTICATED_USER_FIXTURE_ID,
+    ),
+  );
   const binding = billingBinding;
   if (binding === null) {
     throw new Error("The billing runtime binding was not prepared");

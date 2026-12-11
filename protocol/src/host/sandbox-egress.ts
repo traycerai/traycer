@@ -3,10 +3,10 @@
  * events its forwarder and the gateway raise, and the repair verb for its
  * guest configuration.
  *
- * A sandbox holds no user credential. Its outbound traffic to a granted
- * destination leaves through a forwarder in the guest and Traycer's egress
- * gateway, which holds the secret. When that path refuses, tears down or holds
- * a connection, an HTTPS client reads a response body, but a database, SSH,
+ * For a brokered grant, outbound traffic goes through a guest forwarder and
+ * Traycer's egress gateway, which supplies the grant's secret. When that path
+ * refuses, tears down or holds a connection, an HTTPS client reads a response
+ * body, but a database, SSH,
  * broker or mail client reads only its protocol's own authentication failure.
  * The typed event is what names the real reason, on every protocol.
  *

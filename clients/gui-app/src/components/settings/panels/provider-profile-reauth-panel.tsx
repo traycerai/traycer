@@ -10,6 +10,7 @@ import {
 import { AlertTriangle } from "lucide-react";
 import {
   PROVIDERS_LISTED_SIGN_IN_START_MINOR,
+  type AntigravityLoginMethod,
   type ProviderCliState,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
@@ -29,13 +30,23 @@ import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
-import { providerHostBlock } from "@/components/providers/provider-signin-availability";
+import {
+  isProviderLoginStartBlocked,
+  providerHostBlock,
+} from "@/components/providers/provider-signin-availability";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import {
   AddProfileIdentityStep,
   AddProfileWaitingStep,
   DuplicateAccountNotice,
+  SignInCard,
 } from "./add-provider-profile-dialog";
+import { AntigravitySignInMethodStepSection } from "./antigravity-sign-in-method-chooser";
+import {
+  antigravityMethodForStartRequest,
+  initialAntigravitySignInMethodFromProfile,
+  supportsAntigravitySignInMethodChooser,
+} from "./antigravity-sign-in-method-model";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import {
   useProviderProfileOutcomeLoginFlow,
@@ -43,10 +54,8 @@ import {
   resultWithoutRow,
   type ProviderProfileLoginFlow,
 } from "./use-provider-profile-login-flow";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
 import { profileSignInReconnects } from "@/components/providers/provider-profile-model";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -104,10 +113,6 @@ export function ProviderProfileReauthPanel({
   signInOutcomes,
 }: ProviderProfileReauthPanelProps): ReactNode {
   const openLink = useOpenLink();
-  // The floor under every way in (Sign in, Switch account, a deep link's
-  // auto-reauth): on a sandbox no sign-in starts, not even the automatic one
-  // this panel runs on mount.
-  const credentialRefusal = useHostCredentialRefusal(null);
   const signInHostId = useAddressableHostId();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
@@ -141,6 +146,17 @@ export function ProviderProfileReauthPanel({
     signInHostId,
     "providers.startLogin",
   );
+  const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
+    providerId: state.providerId,
+    antigravityCli: state.antigravityCli,
+    loginVersion,
+    isManagedProfile: entryProfile.kind === "managed",
+    isEnvironmentTarget: environmentId !== null,
+  });
+  const [antigravityMethod, setAntigravityMethod] =
+    useState<AntigravityLoginMethod>(() =>
+      initialAntigravitySignInMethodFromProfile(entryProfile),
+    );
   const hostBlock = providerHostBlock(state, "sign-in");
   const profileOutcomes =
     signInOutcomes === null ? null : signInOutcomes.reader;
@@ -177,27 +193,31 @@ export function ProviderProfileReauthPanel({
   const startedRef = useRef(false);
   const handedOffRef = useRef(false);
 
-  const showWaiting =
-    flow.state.kind === "start" ||
-    flow.state.kind === "starting" ||
-    flow.state.kind === "waiting";
-  const showIdentity = flow.state.kind === "identity";
-  const identityChanged =
-    flow.state.kind === "identity" &&
-    !sameProfileIdentity(entryProfile, flow.state.profile);
-  const handingOff =
-    onSameAccountReconnected !== null && showIdentity && !identityChanged;
+  const {
+    showChooserStart,
+    showWaiting,
+    showIdentityCard,
+    identityChanged,
+    handoffProfile,
+  } = resolveReauthViewFlags({
+    antigravityChooserSupported,
+    flowState: flow.state,
+    entryProfile,
+    onSameAccountReconnected,
+  });
   useSettledReport(signInOutcomes, flow.state);
-  // Suppressed from the render, not just skipped afterwards: the hand-off
-  // runs in an effect, so the card would otherwise paint for a frame - and
-  // stay painted for the caller's exit animation - before vanishing. A card
-  // that appears only to fade out reads as a step the user missed.
-  const showIdentityCard = showIdentity && !handingOff;
 
+  const startMethod = antigravityMethodForStartRequest({
+    chooserSupported: antigravityChooserSupported,
+    selectedMethod: antigravityMethod,
+  });
   const start = useCallback((): void => {
-    if (credentialRefusal !== null) return;
-    flow.start({ label: null, shareSkillsAndPlugins: false });
-  }, [credentialRefusal, flow]);
+    flow.start({
+      label: null,
+      shareSkillsAndPlugins: false,
+      antigravityMethod: startMethod,
+    });
+  }, [flow, startMethod]);
 
   const cancel = (): void => {
     flow.cancel();
@@ -219,12 +239,11 @@ export function ProviderProfileReauthPanel({
   }, [completed, onDone]);
 
   useEffect(() => {
-    // Not latched while refused, so the automatic start is never spent on a
-    // sign-in that was not allowed to begin.
-    if (startedRef.current || credentialRefusal !== null) return;
+    // Start once even if the flow changes while sign-in is in progress.
+    if (antigravityChooserSupported || startedRef.current) return;
     startedRef.current = true;
     start();
-  }, [credentialRefusal, start]);
+  }, [antigravityChooserSupported, start]);
 
   // One-shot on its own ref, not on the dep list: the caller's handler is an
   // inline closure, so deps alone would re-fire this on every render the
@@ -236,24 +255,11 @@ export function ProviderProfileReauthPanel({
   // No re-test of the state kind or the handler: `handingOff` is a const alias
   // for `kind === "identity"` plus the null check, and narrows both below.
   useEffect(() => {
-    if (!handingOff) return;
+    if (handoffProfile === null || onSameAccountReconnected === null) return;
     if (handedOffRef.current) return;
     handedOffRef.current = true;
-    onSameAccountReconnected(flow.state.profile);
-  }, [flow.state, handingOff, onSameAccountReconnected]);
-
-  if (credentialRefusal !== null) {
-    return (
-      <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
-        <CredentialRefusalNote refusal={credentialRefusal} />
-        <div>
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-            Back
-          </Button>
-        </div>
-      </div>
-    );
-  }
+    onSameAccountReconnected(handoffProfile);
+  }, [handoffProfile, onSameAccountReconnected]);
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
@@ -270,6 +276,20 @@ export function ProviderProfileReauthPanel({
         </p>
       </div>
 
+      <AntigravitySignInMethodStepSection
+        supported={antigravityChooserSupported}
+        flowKind={flow.state.kind}
+        value={antigravityMethod}
+        disabled={flow.busy}
+        onChange={setAntigravityMethod}
+      />
+      <AntigravityReauthStartActions
+        visible={showChooserStart}
+        disabled={flow.busy || hostBlock?.kind === "macos"}
+        onSignIn={start}
+        onCancel={cancel}
+      />
+
       <ProviderProfileReauthState
         flow={flow}
         providerId={state.providerId}
@@ -285,7 +305,7 @@ export function ProviderProfileReauthPanel({
           void openLink(url, "auth", null);
         }}
         onCancel={cancel}
-        retryBlocked={hostBlock?.kind === "macos"}
+        retryBlocked={isProviderLoginStartBlocked(hostBlock)}
         onRetry={() => {
           if (signInHostId !== null) redialHostForRetry(signInHostId);
           start();
@@ -616,6 +636,71 @@ function ProviderProfileReauthActions({
           {identityChanged ? "Keep new account" : "Done"}
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+function resolveReauthViewFlags(input: {
+  readonly antigravityChooserSupported: boolean;
+  readonly flowState: ProviderProfileLoginFlow["state"];
+  readonly entryProfile: ProviderProfile;
+  readonly onSameAccountReconnected:
+    | ((profile: ProviderProfile) => void)
+    | null;
+}): {
+  readonly showChooserStart: boolean;
+  readonly showWaiting: boolean;
+  readonly showIdentityCard: boolean;
+  readonly identityChanged: boolean;
+  readonly handoffProfile: ProviderProfile | null;
+} {
+  const { flowState } = input;
+  const showChooserStart =
+    input.antigravityChooserSupported && flowState.kind === "start";
+  const showWaiting =
+    (!input.antigravityChooserSupported && flowState.kind === "start") ||
+    flowState.kind === "starting" ||
+    flowState.kind === "waiting";
+  const identityProfile =
+    flowState.kind === "identity" ? flowState.profile : null;
+  const identityChanged =
+    identityProfile !== null &&
+    !sameProfileIdentity(input.entryProfile, identityProfile);
+  const handoffProfile =
+    input.onSameAccountReconnected !== null &&
+    identityProfile !== null &&
+    !identityChanged
+      ? identityProfile
+      : null;
+  return {
+    showChooserStart,
+    showWaiting,
+    showIdentityCard: identityProfile !== null && handoffProfile === null,
+    identityChanged,
+    handoffProfile,
+  };
+}
+
+function AntigravityReauthStartActions(props: {
+  readonly visible: boolean;
+  readonly disabled: boolean;
+  readonly onSignIn: () => void;
+  readonly onCancel: () => void;
+}): ReactNode {
+  if (!props.visible) return null;
+  return (
+    <div className="flex flex-col gap-3">
+      <SignInCard disabled={props.disabled} onSignIn={props.onSignIn} />
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

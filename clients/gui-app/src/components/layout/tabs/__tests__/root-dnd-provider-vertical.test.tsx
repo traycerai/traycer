@@ -660,6 +660,7 @@ describe("RootDndProvider on a vertical strip", () => {
         }),
         register: () => () => undefined,
         command,
+        editAppearance: () => Promise.resolve(),
         refresh: () => Promise.resolve(),
         openDialog: () => undefined,
       };

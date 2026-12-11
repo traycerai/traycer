@@ -102,6 +102,10 @@ import type { CommandContext } from "../runner/runner";
 import { config } from "../config";
 import { probeHostHealth } from "../service/health-probe";
 import { HOST_UPDATE_COMPATIBILITY_HINT } from "./compat-recovery";
+import {
+  isWindowsHostStopWorker,
+  windowsHostStopInputRequired,
+} from "./windows-host-stop-handoff";
 
 // Install, ensure and service-install share the sign-in pre-flight and the post-start credential
 // probe, run only when a host was started. Explicit starts and service cycles probe on the stored
@@ -224,13 +228,16 @@ export async function runSignInPreflight(
   } else {
     const mode = currentCliAuthMode();
     if (mode === "managed") return { state: "managed", reason: null };
-    if (mode === "unreadable")
+    if (mode === "unreadable") {
+      if (isWindowsHostStopWorker()) throw windowsHostStopInputRequired();
       return { state: "not-checked", reason: "account-unconfirmed" };
+    }
   }
   const auth = await resolveHostAuthOrNull(ctx, "preflight");
   if (auth !== null) {
     return { state: "signed-in", reason: null };
   }
+  if (isWindowsHostStopWorker()) throw windowsHostStopInputRequired();
   // Prompting is only possible where a human can see the device-flow code
   // and act on it: human output mode, on a TTY, outside CI. The device-flow
   // instructions print via `humanRequired`, which is a no-op in JSON mode -
@@ -1439,6 +1446,7 @@ async function giveInstalledHostToTeam(
         planHash,
         keyChoices: [],
         personal: null,
+        savesExecutables: false,
       },
       async () => undefined,
     );

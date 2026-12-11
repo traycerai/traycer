@@ -482,6 +482,7 @@ function drawnRows(
 ): ReadonlyArray<TranscriptListRow> {
   return transcriptListRows({
     splitLongTurns: true,
+    oldHistory: null,
     window: handle.store.getState().transcriptWindow,
     rendered: withholdUnpaintedRows(renderedRows(handle)),
   });

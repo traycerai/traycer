@@ -1744,7 +1744,7 @@ describe("<SandboxesSettingsPanel />", () => {
           .textContent,
       ).toBe("idle-aidle-b");
       expect(dialog.textContent).toContain(
-        "Files on these sandboxes cannot be recovered; published chats stay readable.",
+        "Files on these sandboxes cannot be recovered; published conversations stay readable.",
       );
       const expanded = [
         first,
@@ -2530,6 +2530,7 @@ describe("<SandboxesSettingsPanel />", () => {
             todayMillicredits: rowTodayMc,
             todayAwakeMs: null,
             history: [],
+            keptFilesMillicredits: null,
           },
         ],
         awakeBurnMillicreditsPerHour: 120,

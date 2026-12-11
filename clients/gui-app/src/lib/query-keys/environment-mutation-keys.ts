@@ -1,18 +1,12 @@
 /**
  * Write keys for the Personal settings the host forwards to the person's
- * environment (`environment.*`): agent definitions and setup retries, and the
- * environments redesign's writes: the move, a team configuration's items and
- * policy, members, and the retrospective sheet's held items.
+ * environment (`environment.*`): setup retries, the move, a team configuration's
+ * items and policy, members, and the retrospective sheet's record.
  */
 export const environmentMutationKeys = {
-  agentDefinitionsPut: () => ["environment.agentDefinitions.put"] as const,
-  agentDefinitionsDelete: () =>
-    ["environment.agentDefinitions.delete"] as const,
   setupRetry: () => ["environment.setup.retry"] as const,
   moveDiagnosticsExport: () => ["environment.move.diagnosticsExport"] as const,
   undo: () => ["environment.undo"] as const,
-  localOverrideSet: () => ["config.env.localOverride.set"] as const,
-  localOverrideClear: () => ["config.env.localOverride.clear"] as const,
   moveStart: () => ["environment.move.start"] as const,
   moveStop: () => ["environment.move.stop"] as const,
   configurationItemsPut: () => ["environment.configuration.items.put"] as const,
@@ -41,9 +35,6 @@ export const environmentMutationKeys = {
   membersRemove: () => ["environment.members.remove"] as const,
   membersNoticeSeen: () => ["environment.members.noticeSeen"] as const,
   invitationsAccept: () => ["environment.invitations.accept"] as const,
-  reviewApplyChoice: () => ["environment.review.applyChoice"] as const,
-  teamReviewApplyChoice: (environmentId: string, viewerId: string) =>
-    ["environment.review.applyChoice", environmentId, viewerId] as const,
   reviewRecord: () => ["environment.review.record"] as const,
   providersSetColor: () => ["auth", "profile-record-color"] as const,
   providersSetEnabled: () => ["auth", "profile-record-enabled"] as const,

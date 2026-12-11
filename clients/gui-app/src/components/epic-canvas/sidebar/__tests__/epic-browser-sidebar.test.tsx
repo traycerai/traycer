@@ -203,6 +203,13 @@ const sessionsState = vi.hoisted<{
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -390,6 +397,13 @@ describe("BrowsersPanelBody", () => {
       lifecycle: "live",
       inventoryReady: true,
       canMaterializeElectron: false,
+      remoteDesktopAcceptance: null,
+      remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
+      openTabOnWindow: () => Promise.reject(new Error("not used")),
+      prepareOpenTabOnWindow: () => {
+        throw new Error("not used");
+      },
       connectionGeneration: 0,
       items: [
         session({
@@ -869,7 +883,7 @@ describe("BrowsersPanelBody", () => {
     };
     render(wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />));
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     act(() => {
@@ -879,7 +893,7 @@ describe("BrowsersPanelBody", () => {
 
     const user = userEvent.setup();
     const driveButton = screen.getByRole("button", {
-      name: "Open driving chat: Checkout agent",
+      name: "Open driving agent: Checkout agent",
     });
     await user.hover(driveButton);
 
@@ -1096,16 +1110,11 @@ describe("BrowsersPanelBody", () => {
 
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.getByText("thecapitalgrille.com")).toBeTruthy();
-    const settledFavicon = row().querySelector("img");
-    expect(settledFavicon?.getAttribute("src")).toBe(
-      "https://thecapitalgrille.com/favicon.ico",
-    );
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
-    if (settledFavicon !== null) fireEvent.load(settledFavicon);
-    expect(row().querySelector(".lucide-earth")).toBeNull();
-    if (settledFavicon !== null) fireEvent.error(settledFavicon);
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
-    if (settledFavicon !== null) fireEvent.load(settledFavicon);
+    const expectLocalIcon = (): void => {
+      expect(row().querySelector("img")).toBeNull();
+      expect(row().querySelector(".lucide-earth")).not.toBeNull();
+    };
+    expectLocalIcon();
 
     replaceSessions([
       identitySession(
@@ -1122,9 +1131,7 @@ describe("BrowsersPanelBody", () => {
     );
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.getByText("thecapitalgrille.com")).toBeTruthy();
-    expect(row().querySelector("img")?.getAttribute("src")).toBe(
-      "https://thecapitalgrille.com/favicon.ico",
-    );
+    expectLocalIcon();
 
     replaceSessions([
       identitySession(
@@ -1157,8 +1164,7 @@ describe("BrowsersPanelBody", () => {
     );
     expect(screen.getByText("The Capital Grille")).toBeTruthy();
     expect(screen.queryByText("Waterfront")).toBeNull();
-    expect(row().querySelector("img")).toBeNull();
-    expect(row().querySelector(".lucide-earth")).not.toBeNull();
+    expectLocalIcon();
     expect(
       screen.getByRole("button", {
         name: "The Capital Grille, https://thecapitalgrille.com",
@@ -1186,9 +1192,7 @@ describe("BrowsersPanelBody", () => {
         name: "The Capital Grille, https://thepier5.com",
       }),
     ).toBeTruthy();
-    expect(row().querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expectLocalIcon();
   });
 
   it("matches search against settled identity, not a live redirect URL", () => {
@@ -1335,14 +1339,14 @@ describe("BrowsersPanelBody", () => {
       wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />),
     );
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
 
     setLiveDrivenBy([]);
@@ -1353,7 +1357,7 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
   });
 
@@ -1367,7 +1371,9 @@ describe("BrowsersPanelBody", () => {
     });
     const liveRow = screen.getByTestId("epic-browser-sidebar-row-tab-live");
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
     expect(screen.queryByText("Checkout agent")).toBeNull();
     expect(liveRow.querySelectorAll(".lucide-bot")).toHaveLength(1);
@@ -1377,7 +1383,9 @@ describe("BrowsersPanelBody", () => {
       wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />),
     );
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
 
     setLiveDrivenBy([
@@ -1390,7 +1398,9 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
     expect(
       screen
@@ -1407,7 +1417,7 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.queryByRole("button", { name: /Open driving chat/ }),
+      screen.queryByRole("button", { name: /Open driving agent/ }),
     ).toBeNull();
   });
 
@@ -1420,7 +1430,9 @@ describe("BrowsersPanelBody", () => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     ).toBeTruthy();
 
     setLiveDrivenBy([
@@ -1431,21 +1443,21 @@ describe("BrowsersPanelBody", () => {
     );
     expect(
       screen.queryByRole("button", {
-        name: "Open driving chat: Checkout agent",
+        name: "Open driving agent: Checkout agent",
       }),
     ).toBeNull();
     act(() => {
       vi.advanceTimersByTime(BROWSER_TAB_AGENT_ACTIVITY_MS - 1);
     });
     expect(
-      screen.queryByRole("button", { name: "Open driving chat: Other chat" }),
+      screen.queryByRole("button", { name: "Open driving agent: Other chat" }),
     ).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
     expect(
-      screen.getByRole("button", { name: "Open driving chat: Other chat" }),
+      screen.getByRole("button", { name: "Open driving agent: Other chat" }),
     ).toBeTruthy();
   });
 
@@ -1591,6 +1603,13 @@ describe("BrowsersPanelActions", () => {
       lifecycle: "live",
       inventoryReady: true,
       canMaterializeElectron: false,
+      remoteDesktopAcceptance: null,
+      remoteDesktopPlacementPending: false,
+      reopenTabHere: null,
+      openTabOnWindow: () => Promise.reject(new Error("not used")),
+      prepareOpenTabOnWindow: () => {
+        throw new Error("not used");
+      },
       connectionGeneration: 0,
       items: [],
       viewports: {},

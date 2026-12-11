@@ -17,6 +17,7 @@ import {
 } from "./published-chat-tile-test-support";
 import { PublishedChatTile } from "@/components/epic-canvas/renderers/published-chat-tile";
 import {
+  chatProjection,
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -25,14 +26,18 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 installPublishedChatTileHooks();
 afterEach(coolAllEpics);
 
+// The task holds no row for the copy's chat here, so it is named as an agent.
 const SET_ASIDE_NOTICE =
-  "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+  "This agent couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
+const ANY_SET_ASIDE_NOTICE =
+  /^This (agent|bot|thread) couldn't be updated to the new version\./;
 const NAMED = [{ ownerUserId: NODE.ownerUserId, chatId: NODE.chatId }];
 
 const DONE: ChatMigrationResult = {
@@ -49,7 +54,15 @@ const DONE: ChatMigrationResult = {
 
 /** The task's session, its status lane bound to `laneHostId`. */
 function sessionOn(laneHostId: string): OpenEpicStoreHandle {
-  warmEpic(NODE.taskId, []);
+  return sessionHolding(laneHostId, []);
+}
+
+/** {@link sessionOn} for a task whose chat rows are `chats`. */
+function sessionHolding(
+  laneHostId: string,
+  chats: ReadonlyArray<ChatProjection>,
+): OpenEpicStoreHandle {
+  warmEpic(NODE.taskId, chats);
   const handle = __getOpenEpicRegistryForTests().peek(NODE.taskId);
   if (handle === null) throw new Error("expected the task's session");
   handleHostIds.set(handle, laneHostId);
@@ -144,8 +157,31 @@ describe("the published copy of a chat set aside", () => {
       openCopy(handle);
 
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
-      expect(screen.queryByText(SET_ASIDE_NOTICE)).toBeNull();
+      expect(screen.queryByText(ANY_SET_ASIDE_NOTICE)).toBeNull();
       expect(reads().cloud).toBeGreaterThan(0);
     },
   );
+});
+
+describe("the set-aside card of a published copy names the chat by its kind", () => {
+  it.each([
+    ["a bot", {}, "bot"],
+    ["a thread", { chatKind: "thread" }, "thread"],
+    ["an agent", { parentId: "parent-chat" }, "agent"],
+  ] as const)("says %s as %s", (_label, overrides, noun) => {
+    copyHasNothingPublished();
+    const handle = sessionHolding(NODE.ownerHostId, [
+      chatProjection(NODE.chatId, overrides),
+      chatProjection("parent-chat", {}),
+    ]);
+    setResult(handle, { setAsideChatIds: NAMED });
+
+    openCopy(handle);
+
+    expect(
+      screen.getByText(
+        `This ${noun} couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.`,
+      ),
+    ).not.toBeNull();
+  });
 });

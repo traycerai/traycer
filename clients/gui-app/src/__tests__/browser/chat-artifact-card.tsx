@@ -536,6 +536,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -828,6 +829,7 @@ function Transcript(): ReactNode {
           scrollRequest={null}
           onScrollRequestSettled={null}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={0}
           subagentDrillIn={subagentDrillIn}
         />

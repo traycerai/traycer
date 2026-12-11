@@ -15,6 +15,11 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 interface ChatMigrationWindowProbe {
   readonly ready: true;
   readonly start: (runId: number) => Promise<void>;
+  readonly progress: (
+    runId: number,
+    done: number,
+    total: number,
+  ) => Promise<void>;
   readonly finish: (runId: number) => Promise<void>;
   readonly setTheme: (mode: "light" | "dark") => void;
   readonly canvasClicks: () => number;
@@ -91,6 +96,38 @@ test("opens after a second with its title and sentences, closes with the X, and 
   await finish(page, 1);
   await expect(row(page)).toHaveAttribute("data-state", "leftovers");
   await expect(progressWindow(page)).toHaveCount(0);
+});
+
+async function progress(
+  page: Page,
+  runId: number,
+  done: number,
+  total: number,
+): Promise<void> {
+  await page.evaluate(
+    ([id, d, t]) => window.__chatMigrationWindowProbe?.progress(id, d, t),
+    [runId, done, total],
+  );
+}
+
+test("says how many chats are updated, in the window and in the row, as the count moves", async ({
+  page,
+}) => {
+  await open(page);
+  await start(page, 4);
+  await expect(progressWindow(page)).toBeVisible({ timeout: 4000 });
+  await expect(progressWindow(page)).not.toContainText("chats updated");
+
+  await progress(page, 4, 3, 12);
+  await expect(progressWindow(page)).toContainText("3 of 12 chats updated.");
+
+  await progress(page, 4, 9, 12);
+  await expect(progressWindow(page)).toContainText("9 of 12 chats updated.");
+
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(progressWindow(page)).toHaveCount(0);
+  await expect(row(page)).toHaveAttribute("data-state", "updating");
+  await expect(row(page)).toContainText("9 of 12 chats updated.");
 });
 
 test("a run that ends within a second shows no window", async ({ page }) => {

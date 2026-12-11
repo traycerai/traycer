@@ -15,6 +15,8 @@ import {
   type SandboxStatusPill,
 } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { openSandboxUsageFromCard } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface SandboxCreatedSegmentProps {
@@ -43,6 +45,7 @@ export function SandboxCreatedSegment(
   props: SandboxCreatedSegmentProps,
 ): ReactNode {
   const { sandbox } = props;
+  const epic = useMaybeOpenEpicHandle();
   const presence = useSandboxPresence(sandbox);
   const surfaceReadOnly = useContext(ChatStatusReadOnlyContext);
   const viewer = useContext(ChatViewerContext);
@@ -73,7 +76,18 @@ export function SandboxCreatedSegment(
       ) : (
         <SandboxStatusRow
           density="card"
-          os={sandbox.os}
+          onSelect={
+            epic === null
+              ? null
+              : () =>
+                  openSandboxUsageFromCard(
+                    epic.epicId,
+                    sandbox.sandboxId,
+                    presence.kind === "stale"
+                      ? presence.summary.displayName
+                      : sandbox.name,
+                  )
+          }
           // The row's own name while the list still has one, since a sandbox
           // can be renamed; the stamp's once it does not.
           name={

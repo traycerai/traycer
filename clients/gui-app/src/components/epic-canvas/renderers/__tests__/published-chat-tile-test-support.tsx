@@ -737,6 +737,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       const cloneTargetLabel = useChatCloneTargetLabel();
       return (
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel={props.hostLabel}
           reason={props.reason}
           ownedByViewer={ownership.ownedByViewer}
@@ -1148,6 +1149,7 @@ export function installPublishedChatTileHooks(): void {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
         "epic.listCollaborators": () => ({
           collaborators: collaboratorList.entries,
@@ -1387,6 +1389,7 @@ export function mountPublishedChatCanvas() {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
 
   type PoolDirectoryListener = Parameters<
@@ -1627,6 +1630,9 @@ export function mountPublishedChatCanvas() {
       wsStreamClient: transport.streamClient,
       epicId,
       chatId,
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks,
     });
   }

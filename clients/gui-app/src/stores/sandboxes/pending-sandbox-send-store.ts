@@ -15,7 +15,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
-  CreateChatRequestV14,
+  CreateChatRequestV15,
   CreateChatForkSourceV11,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -83,6 +83,7 @@ export type PendingSandboxSendRequest =
       readonly kind: "chat";
       readonly parentId: string | null;
       readonly placement: ExplicitTilePlacement | null;
+      readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
     }
   /**
    * A terminal on the sandbox, in place of an agent (`Open terminal
@@ -113,11 +114,16 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV14 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
+  /**
+   * The server's failure code for the refused wake that set the `wake`
+   * blocker; it ends with that blocker.
+   */
+  readonly wakeFailureCode?: string;
 }
 
 /**
@@ -293,6 +299,10 @@ export function pendingSandboxSendFacts(
       ),
     terminalDisposition: stored?.ended === true,
     stopRequested: stored?.stopRequested === true,
+    // Whether the send's account is present, for every effect it gates. A
+    // send finishes for the account that queued it and never goes out under
+    // another: that is asked at each send itself (`sendsAsQueueOwner`), on
+    // the account the request goes out under.
     accountActive:
       (useAuthStore.getState().profile?.userId ?? null) === send.userId,
     owns: ownsPendingSandboxSend(id),
@@ -615,6 +625,36 @@ function projectDispatchTransition(
   )
     return dispatch;
   return { ...dispatch, status: plan.state.phase, blocker: plan.state.blocker };
+}
+
+/**
+ * A failed wake that sets the `wake` blocker records the server's code for
+ * it. A later event keeps the code only while that blocker stands.
+ */
+function wakeFailureCodeAfter(
+  dispatch: PendingSandboxSendDispatch,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): string | undefined {
+  if (event === "wake-failed" && plan.effects.includes("report-not-sent"))
+    return facts.observation.kind === "wake-result"
+      ? facts.observation.failureCode
+      : undefined;
+  return dispatch.blocker === "wake" ? dispatch.wakeFailureCode : undefined;
+}
+
+function withWakeFailureCode(
+  dispatch: PendingSandboxSendDispatch | null,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): PendingSandboxSendDispatch | null {
+  if (dispatch === null) return null;
+  const code = wakeFailureCodeAfter(dispatch, event, plan, facts);
+  if (code === dispatch.wakeFailureCode) return dispatch;
+  const { wakeFailureCode: _previous, ...rest } = dispatch;
+  return code === undefined ? rest : { ...rest, wakeFailureCode: code };
 }
 
 export const usePendingSandboxSendStore =
@@ -985,10 +1025,20 @@ export const usePendingSandboxSendStore =
           )
             return false;
           try {
+            const { request } = send;
+            const receiptRequest =
+              request.kind === "chat" || request.kind === "message"
+                ? { ...request, browserAnnotations: undefined }
+                : request;
             set({
               sends: withoutOldDeliveries({
                 ...sends,
-                [id]: { ...send, dispatch: null, delivery },
+                [id]: {
+                  ...send,
+                  request: receiptRequest,
+                  dispatch: null,
+                  delivery,
+                },
               }),
             });
             const stored = storedSend(id);
@@ -1070,9 +1120,11 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const plan = pendingDecision(send, event, environment);
-          const dispatch = projectDispatchTransition(
-            send.dispatch ?? null,
+          const dispatch = withWakeFailureCode(
+            projectDispatchTransition(send.dispatch ?? null, plan),
+            event,
             plan,
+            environment,
           );
           const ack = plan.effects.includes("acknowledge-retry")
             ? send.retryRequest?.id
@@ -1166,7 +1218,8 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
-              ...(send.request.kind === "message"
+              ...(send.request.kind === "message" ||
+              send.request.kind === "chat"
                 ? collectAnnotationImageHashes(
                     send.request.browserAnnotations ?? [],
                   )

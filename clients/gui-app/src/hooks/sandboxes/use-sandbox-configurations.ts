@@ -77,7 +77,7 @@ export function useSandboxConfigurations(): SandboxConfigurations {
  * whose owner the wire leaves unknown.
  */
 export function sandboxConfigurationOf(
-  summary: SandboxSummary,
+  summary: Pick<SandboxSummary, "environmentId" | "createdBy">,
   configurations: SandboxConfigurations,
 ): SandboxPageConfiguration | null {
   const team = configurations.configurations.find(

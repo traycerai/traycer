@@ -250,6 +250,7 @@ function renderMentionItems(
     hostClient: null,
     mentionRoots: ["/repo"],
     currentEpicId,
+    currentChatId: null,
   };
   return renderHook(() => useMentionItems(params), {
     wrapper: StrictWrapper,

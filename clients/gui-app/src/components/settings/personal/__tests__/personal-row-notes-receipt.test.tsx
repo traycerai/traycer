@@ -137,13 +137,9 @@ function mountPageOver(first: EnvironmentStatusResponseV13): MountedPage {
   const answer: { current: EnvironmentStatusResponseV13 } = { current: first };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () => answer.current,
-    "environment.localOverrides": () => ({ overrides: [] }),
   };
   const { client } = buildEnvironmentClient({ hostId: HOST_ID, handlers });
-  recordNegotiatedHostMethods(HOST_ID, [
-    "environment.status",
-    "environment.localOverrides",
-  ]);
+  recordNegotiatedHostMethods(HOST_ID, ["environment.status"]);
   // These cases are about a host's own pages, which a Local row reads.
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: HOST_ID, hostName: HOST_NAME },

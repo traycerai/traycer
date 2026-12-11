@@ -37,6 +37,28 @@ describe("classifyNotificationLifecycle", () => {
     ).toEqual({ section: "recent" });
   });
 
+  it("places an unread cloud collab.invited row in attention as an invitation, and moves it to recent when read", () => {
+    expect(
+      classifyNotificationLifecycle(
+        input({
+          source: "cloud",
+          severity: "needs_action",
+          hostKind: "collab.invited",
+        }),
+      ),
+    ).toEqual({ section: "attention", tier: "invitation" });
+    expect(
+      classifyNotificationLifecycle(
+        input({
+          source: "cloud",
+          severity: "needs_action",
+          hostKind: "collab.invited",
+          readAt: 7,
+        }),
+      ),
+    ).toEqual({ section: "recent" });
+  });
+
   it("places unread host failures in attention as failure tier", () => {
     expect(
       classifyNotificationLifecycle(

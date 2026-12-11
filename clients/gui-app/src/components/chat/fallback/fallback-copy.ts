@@ -8,6 +8,8 @@ import type { FallbackWaitDisposition } from "@traycer/protocol/host/agent/gui/s
 import { FALLBACK_REASON_LABELS } from "@traycer/protocol/host/notifications/presentation";
 import { limitedFamilyQualifier } from "@/lib/rate-limits/rate-limit-copy";
 import type { ProfileRateLimitSeverity } from "@/lib/rate-limits/rate-limit-scope-match";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * User-facing copy for the provider-fallback chat surfaces.
@@ -181,8 +183,8 @@ export function fallbackLowUsageClause(input: {
 export function siblingSwitchingClause(count: number): string | null {
   if (count <= 0) return null;
   return count === 1
-    ? "1 other chat in this task is also switching"
-    : `${count} other chats in this task are also switching`;
+    ? "1 other agent in this task is also switching"
+    : `${count} other agents in this task are also switching`;
 }
 
 /**
@@ -253,8 +255,9 @@ export const COUNTDOWN_NOT_PAUSED_LABEL = "Couldn't pause the countdown.";
  * sentence its heading renders, and two copies of one line is how the ear and the
  * eye start disagreeing.
  */
-export const HOST_UNREACHABLE_LABEL =
-  "Couldn't reach this chat's host just now.";
+export function hostUnreachableLabel(chatKind: ChatTitleKind): string {
+  return `Couldn't reach this ${chatNoun(chatKind)}'s host just now.`;
+}
 
 /**
  * The one sentence that may claim the chat advanced.
@@ -264,7 +267,9 @@ export const HOST_UNREACHABLE_LABEL =
  * it in one file is how a renderer starts implying they are different
  * situations.
  */
-const CHAT_MOVED_ON_LABEL = "This chat has moved on since that message.";
+function chatMovedOnLabel(chatKind: ChatTitleKind): string {
+  return `This ${chatNoun(chatKind)} has moved on since that message.`;
+}
 
 /**
  * The answer to a pressed Wait the host refused because the provider never
@@ -384,17 +389,18 @@ export function noSwitchDestinationText(providerModelLabel: string): string {
  */
 export function describeFallbackOutcome(
   outcome: FallbackActionOutcome,
+  chatKind: ChatTitleKind,
 ): string | null {
   switch (outcome) {
     case "applied":
       return null;
     case "traversal_advanced":
-      return "This chat already resumed.";
+      return `This ${chatNoun(chatKind)} already resumed.`;
     case "no_active_traversal":
       // The card outlived what it was describing - a settle landed while it was
       // on screen. Says what is true now rather than "nothing happened", which
       // would suggest the button was broken.
-      return "That's already been decided for this chat.";
+      return `That's already been decided for this ${chatNoun(chatKind)}.`;
     case "choice_lease_stale":
       // Both stale-lease shapes (a token this session never minted, and one
       // whose hold has since been released) land here by decision - the client
@@ -413,7 +419,7 @@ export function describeFallbackOutcome(
     case "attempt_not_latest":
       // The ONE outcome that proves the chat advanced, and the only one
       // allowed to say so.
-      return CHAT_MOVED_ON_LABEL;
+      return chatMovedOnLabel(chatKind);
     case "rung_target_unavailable":
       // "right now", never "any more". The chat did NOT move and the attempt
       // is still the latest - the destination simply stopped validating - so
@@ -498,18 +504,20 @@ const ROW_HIDDEN_KINDS: ReadonlySet<FallbackRungRefusalKind> = new Set([
 function refusalKindText(
   kind: FallbackRungRefusalKind,
   hostLabel: string | null,
+  chatKind: ChatTitleKind,
 ): string | null {
+  const noun = chatNoun(chatKind);
   switch (kind) {
     case "turn_running":
-      return "This chat is busy. The actions come back when the current turn ends.";
+      return `This ${noun} is busy. The actions come back when the current turn ends.`;
     case "routing_active":
       return null;
     case "worktree_missing":
       return hostLabel === null
-        ? "This chat's worktree no longer exists on its host. Start a new chat from this task."
-        : `This chat's worktree no longer exists on ${hostLabel}. Start a new chat from this task.`;
+        ? `This ${noun}'s worktree no longer exists on its host. Start a new agent from this task.`
+        : `This ${noun}'s worktree no longer exists on ${hostLabel}. Start a new agent from this task.`;
     case "no_workspace":
-      return "This chat has no folder to run in any more. Start a new chat from this task.";
+      return `This ${noun} has no folder to run in any more. Start a new agent from this task.`;
     case "message_changed":
       return "The original message changed, so it can't be replayed. Send it again from the composer.";
     case "message_unreplayable":
@@ -521,11 +529,11 @@ function refusalKindText(
     case "no_verified_reset":
       return NO_VERIFIED_RESET_TEXT;
     case "host_unavailable":
-      return "This chat's host is restarting. Try again in a moment.";
+      return `This ${noun}'s host is restarting. Try again in a moment.`;
     case "settings_missing":
-      return "This chat has no model set. Pick one in the composer and send again.";
+      return `This ${noun} has no model set. Pick one in the composer and send again.`;
     case "storage_failed":
-      return "Couldn't save this chat's state just now. Try again.";
+      return `Couldn't save this ${noun}'s state just now. Try again.`;
     case "target_unusable":
       return "That model can't be used right now. Pick another.";
     case "unknown":
@@ -547,6 +555,7 @@ function refusalKindText(
 export function describeRefusalDetail(
   detail: FallbackRungRefusalDetail,
   hostLabel: string | null,
+  chatKind: ChatTitleKind,
 ): RefusalNoteCopy {
   // A blank label is no sentence at all; the caller then says the neutral one.
   const hostSentence = detail.label.trim() === "" ? null : detail.label;
@@ -554,7 +563,7 @@ export function describeRefusalDetail(
   if (!parsed.success) return { text: hostSentence, remaining: "all" };
   const kind = parsed.data;
   const text =
-    refusalKindText(kind, hostLabel) ??
+    refusalKindText(kind, hostLabel, chatKind) ??
     (kind === "unknown" ? hostSentence : null);
   if (ROW_HIDDEN_KINDS.has(kind)) return { text, remaining: "none" };
   return {
@@ -599,19 +608,21 @@ export function describeManualRungRefusal(input: {
   readonly detail: FallbackRungRefusalDetail | null;
   readonly rung: ManualRungKind;
   readonly hostLabel: string | null;
+  /** The chat's kind, which the sentences name it by. */
+  readonly chatKind: ChatTitleKind;
 }): RefusalNoteCopy | null {
-  const { outcome, detail, rung, hostLabel } = input;
+  const { outcome, detail, rung, hostLabel, chatKind } = input;
   if (outcome === "applied") return null;
   if (outcome === "attempt_not_latest") {
     // The card has room for the next step, which a toast or a picker footer
     // does not.
     return {
-      text: `${CHAT_MOVED_ON_LABEL} Send a new message to continue.`,
+      text: `${chatMovedOnLabel(chatKind)} Send a new message to continue.`,
       remaining: "none",
     };
   }
   if (detail !== null) {
-    const copy = describeRefusalDetail(detail, hostLabel);
+    const copy = describeRefusalDetail(detail, hostLabel, chatKind);
     // An unexplained refusal that leaves the buttons still says something -
     // "Couldn't retry just now" - so a press never ends in silence. The one
     // silent kind (`routing_active`) hides the row, and the routing card on
@@ -622,12 +633,15 @@ export function describeManualRungRefusal(input: {
     return copy;
   }
   if (outcome === "rung_target_unavailable") {
-    return { text: describeFallbackOutcome(outcome), remaining: "switch" };
+    return {
+      text: describeFallbackOutcome(outcome, chatKind),
+      remaining: "switch",
+    };
   }
   if (outcome === "rung_unavailable") {
     return { text: neutralRefusalText(rung), remaining: "all" };
   }
-  return { text: describeFallbackOutcome(outcome), remaining: "all" };
+  return { text: describeFallbackOutcome(outcome, chatKind), remaining: "all" };
 }
 
 /**

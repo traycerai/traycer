@@ -24,6 +24,7 @@ import {
   chatHarness,
   cleanUpQueueEditTileTest,
   editRow,
+  editPausedRowInBotChat,
   EPIC_ID,
   hostState,
   LOCAL_PICK,
@@ -38,14 +39,14 @@ import {
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 // What a chat's own host says of a person's write on its stream
-// (`chat.subscribe@1.51`) decides the tile's message box, over the task's view
+// (`chat.subscribe@1.52`) decides the tile's message box, over the task's view
 // of the chat, short of a chat the task's host set aside. A chat whose host
 // says nothing is as it was.
 
-const NEUTRAL_NOTICE = "This chat is read-only until Traycer has checked it.";
-const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
+const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
+const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
-  "We couldn't finish checking this chat. It's read-only for now.";
+  "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Agents take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
@@ -323,6 +324,16 @@ describe("a write armed before the host's answer changed", () => {
     await screen.findByTestId("teardown-commit-dialog");
   }
 
+  /** The same, in a bot's chat, where the message that can be edited is her parked one. */
+  async function armedSaveOfParkedMessage(): Promise<void> {
+    hostState.turnRunning = true;
+    await editPausedRowInBotChat(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    hostSays("bot", null);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+  }
+
   it("a send handler taken before CHAT_BEING_UPDATED arrived sends nothing, and nothing is saved from the dialog; the being-updated sentence is said", async () => {
     await armedSave();
     const toastsBefore = toastTitles().length;
@@ -337,6 +348,29 @@ describe("a write armed before the host's answer changed", () => {
 
   it("the same when the host says the chat is an agent's: the agent sentence", async () => {
     await armedSave();
+    const toastsBefore = toastTitles().length;
+
+    hostSays("agent", null);
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(toastTitles().slice(toastsBefore)).toContain(AGENT_NOTICE);
+  });
+
+  it("in a bot's chat, a parked message's save armed before CHAT_BEING_UPDATED arrived sends nothing from the dialog; the being-updated sentence is said", async () => {
+    await armedSaveOfParkedMessage();
+    const toastsBefore = toastTitles().length;
+
+    hostSays(null, BEING_UPDATED);
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTitles().slice(toastsBefore)).toContain(UPDATING_NOTICE);
+  });
+
+  it("in a bot's chat, the same when the host says the chat is an agent's: the agent sentence", async () => {
+    await armedSaveOfParkedMessage();
     const toastsBefore = toastTitles().length;
 
     hostSays("agent", null);

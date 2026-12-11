@@ -130,7 +130,6 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   buildOverviewHostFixture,
-  openHostOverviewMenu,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -409,15 +408,13 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await selectHostOverviewTab("updates");
     await screen.findByTestId("host-overview-answer-card");
     await screen.findByTestId("host-version-rows");
-    await openHostOverviewMenu();
 
     const installLatest = within(
       screen.getByTestId("host-version-rows"),
-    ).getByRole("button", { name: "Install 1.6.0", hidden: true });
+    ).getByRole("button", { name: "Install 1.6.0" });
     const checkNow = screen.getByTestId("host-overview-update-check");
     const includePreReleases = screen.getByRole("checkbox", {
       name: "Include release candidates",
-      hidden: true,
     });
 
     for (const verdict of [
@@ -437,8 +434,8 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         expect(
           screen
             .getByTestId("host-overview-update-now")
-            .getAttribute("aria-disabled"),
-        ).toBe(verdict.writable ? null : "true");
+            .hasAttribute("disabled"),
+        ).toBe(!verdict.writable);
         expect(installLatest.hasAttribute("disabled")).toBe(!verdict.writable);
       });
       expect(checkNow.hasAttribute("disabled")).toBe(false);
@@ -465,15 +462,12 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
           .hasAttribute("disabled"),
       ).toBe(false);
       expect(
-        screen
-          .getByTestId("host-overview-update-now")
-          .getAttribute("aria-disabled"),
-      ).toBeNull();
+        screen.getByTestId("host-overview-update-now").hasAttribute("disabled"),
+      ).toBe(false);
       expect(
         within(screen.getByTestId("host-version-rows"))
           .getByRole("button", {
             name: "Install 1.6.0",
-            hidden: true,
           })
           .hasAttribute("disabled"),
       ).toBe(false);
@@ -516,7 +510,6 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
           label: "Offline",
           detail: "Last seen 1 minute ago",
           tone: HOST_HEALTH_TONE.offline,
-          live: false,
         },
         item,
         entry: oldEntry,
@@ -1074,7 +1067,6 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
           label: "Restarting…",
           detail: null,
           tone: "idle",
-          live: false,
         },
       }),
       hostId: "host-a",
@@ -1125,7 +1117,6 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
           label: "Restarting…",
           detail: null,
           tone: "idle",
-          live: false,
         },
       }),
       hostId: "host-a",

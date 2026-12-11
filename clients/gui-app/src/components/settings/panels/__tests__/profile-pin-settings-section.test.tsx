@@ -141,7 +141,6 @@ function ListedSection(props: { readonly selectedProfileId: string | null }) {
       hostId={holder.client?.getActiveHostId() ?? null}
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={false}
       failedAttempt={null}

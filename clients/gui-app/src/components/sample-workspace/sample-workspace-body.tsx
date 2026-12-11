@@ -4,12 +4,12 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
 import {
-  SandboxOpenStopButtonsView,
   SandboxStatusRow,
+  SandboxStatusRowButtonsView,
 } from "@/components/sandboxes/sandbox-status-row";
 import {
+  sandboxCardOffer,
   sandboxIdleTag,
-  sandboxOpenStopOffer,
   sandboxShapeTags,
   sandboxStatusPills,
   sandboxStatusQuiet,
@@ -417,32 +417,32 @@ export function SampleWorkspaceBody() {
 
 /**
  * A sample sandbox as the row a chat draws for a real one: the same status
- * row and the same two buttons, fed from the same table, going nowhere. The
- * wired row is not mounted here because its Open and Stop would act on a
- * sandbox that does not exist.
+ * row and the same buttons, fed from the same table, going nowhere. The wired
+ * row is not mounted here because its buttons would act on a sandbox that
+ * does not exist.
  */
 function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
-  const offer = sandboxOpenStopOffer(sandbox);
+  // A sample sandbox is the person's own, which offers Add credits when out.
+  const offer = sandboxCardOffer(sandbox, true);
   const shape = sandboxShapeTags(sandbox);
   const idleTag = sandboxIdleTag(sandbox, sandbox.idleMinutes);
   return (
     <SandboxStatusRow
       density="row"
-      os={sandbox.os}
       name={sandbox.displayName}
       pills={sandboxStatusPills(sandbox)}
       timer={sandboxStatusTimer(sandbox, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       actions={
-        offer.open || offer.stop ? (
-          <SandboxOpenStopButtonsView
+        offer.open ? (
+          <SandboxStatusRowButtonsView
             name={sandbox.displayName}
-            openOffered={offer.open}
-            stopOffered={offer.stop}
-            pending={false}
-            stopPending={false}
+            offer={offer}
+            pendingVerb={null}
             onOpen={sampleNoop}
-            onStop={sampleNoop}
+            onRest={sampleNoop}
+            onWake={sampleNoop}
+            onDestroy={sampleNoop}
           />
         ) : null
       }

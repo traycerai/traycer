@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 18
+              "const": 19
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 18
+              "const": 19
             }
           },
           "required": [
@@ -1425,7 +1425,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 18
+              "const": 19
             }
           },
           "required": [
@@ -1500,7 +1500,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 18
+              "const": 19
             }
           },
           "required": [
@@ -3492,6 +3492,16 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "monitoring": {
                                                           "type": "boolean"
                                                         },
+                                                        "hostId": {
+                                                          "anyOf": [
+                                                            {
+                                                              "type": "string"
+                                                            },
+                                                            {
+                                                              "type": "null"
+                                                            }
+                                                          ]
+                                                        },
                                                         "effectiveCommand": {
                                                           "type": "string"
                                                         },
@@ -3605,6 +3615,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "additionalProperties": false
                                                             }
                                                           ]
+                                                        },
+                                                        "deleted": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [
@@ -3637,6 +3650,16 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "monitoring": {
                                                           "type": "boolean"
                                                         },
+                                                        "hostId": {
+                                                          "anyOf": [
+                                                            {
+                                                              "type": "string"
+                                                            },
+                                                            {
+                                                              "type": "null"
+                                                            }
+                                                          ]
+                                                        },
                                                         "cwd": {
                                                           "default": null,
                                                           "anyOf": [
@@ -3647,6 +3670,118 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "lastStatus": {
+                                                          "anyOf": [
+                                                            {
+                                                              "oneOf": [
+                                                                {
+                                                                  "type": "object",
+                                                                  "properties": {
+                                                                    "state": {
+                                                                      "type": "string",
+                                                                      "const": "running"
+                                                                    },
+                                                                    "pid": {
+                                                                      "type": "integer",
+                                                                      "minimum": -9007199254740991,
+                                                                      "maximum": 9007199254740991
+                                                                    },
+                                                                    "startedAtMs": {
+                                                                      "type": "number"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "state",
+                                                                    "pid",
+                                                                    "startedAtMs"
+                                                                  ],
+                                                                  "additionalProperties": false
+                                                                },
+                                                                {
+                                                                  "type": "object",
+                                                                  "properties": {
+                                                                    "state": {
+                                                                      "type": "string",
+                                                                      "const": "stopped"
+                                                                    },
+                                                                    "stoppedAtMs": {
+                                                                      "type": "number"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "state",
+                                                                    "stoppedAtMs"
+                                                                  ],
+                                                                  "additionalProperties": false
+                                                                },
+                                                                {
+                                                                  "type": "object",
+                                                                  "properties": {
+                                                                    "state": {
+                                                                      "type": "string",
+                                                                      "const": "exited"
+                                                                    },
+                                                                    "exitCode": {
+                                                                      "anyOf": [
+                                                                        {
+                                                                          "type": "integer",
+                                                                          "minimum": -9007199254740991,
+                                                                          "maximum": 9007199254740991
+                                                                        },
+                                                                        {
+                                                                          "type": "null"
+                                                                        }
+                                                                      ]
+                                                                    },
+                                                                    "signal": {
+                                                                      "anyOf": [
+                                                                        {
+                                                                          "type": "string"
+                                                                        },
+                                                                        {
+                                                                          "type": "null"
+                                                                        }
+                                                                      ]
+                                                                    },
+                                                                    "exitedAtMs": {
+                                                                      "type": "number"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "state",
+                                                                    "exitCode",
+                                                                    "signal",
+                                                                    "exitedAtMs"
+                                                                  ],
+                                                                  "additionalProperties": false
+                                                                },
+                                                                {
+                                                                  "type": "object",
+                                                                  "properties": {
+                                                                    "state": {
+                                                                      "type": "string",
+                                                                      "const": "interrupted"
+                                                                    },
+                                                                    "interruptedAtMs": {
+                                                                      "type": "number"
+                                                                    }
+                                                                  },
+                                                                  "required": [
+                                                                    "state",
+                                                                    "interruptedAtMs"
+                                                                  ],
+                                                                  "additionalProperties": false
+                                                                }
+                                                              ]
+                                                            },
+                                                            {
+                                                              "type": "null"
+                                                            }
+                                                          ]
+                                                        },
+                                                        "deleted": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [

@@ -271,7 +271,7 @@ export function courierThreadMarks(
     context.greetedAt === null ? null : localDayOf(context.greetedAt);
 
   for (const row of rows) {
-    if (row.kind === "placeholder") {
+    if (row.kind !== "hydrated") {
       closeRun(walk.run, marks);
       walk.run = null;
       previousMessageId = null;

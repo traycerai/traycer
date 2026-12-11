@@ -90,6 +90,8 @@ function countingSession(label: string): CountingSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => "unknown",
     getMethodSchemaVersion: () => null,
     subscribeMethodSupport: () => () => undefined,

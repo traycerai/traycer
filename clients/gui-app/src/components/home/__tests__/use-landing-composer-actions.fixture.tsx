@@ -24,6 +24,8 @@ import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -32,6 +34,7 @@ import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
+import { HostRuntimeContext } from "@/lib/host/runtime";
 
 interface CapturedNavigation {
   readonly search?: (
@@ -58,6 +61,7 @@ const landingMocks = vi.hoisted(() => ({
     readonly version: string;
     readonly transportDialability: "dialable";
   } | null,
+  writePressBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -97,8 +101,9 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ state: { location: { pathname: "/" } } }),
 }));
 
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => landingMocks.writePressBinding,
   useHostClient: () => {
     const createRequester = (
       readHostId: () => string,
@@ -161,7 +166,8 @@ vi.mock("@/lib/host", () => ({
   },
 }));
 
-vi.mock("@/lib/host/runtime", () => ({
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({
     // No requester for a named host: a factory landing's kind write finds no
     // client and offers its retry, rather than reaching a transport.
@@ -207,11 +213,13 @@ function useTestPlacementTargetFor(
   };
 }
 
+// `toast` is itself callable (a lost create answer toasts through it).
 vi.mock("sonner", () => ({
-  toast: {
+  toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     info: vi.fn(),
-  },
+    dismiss: vi.fn(),
+  }),
 }));
 
 // Every other rejection settles immediately through `settleUnlandedLandingEpic`
@@ -221,13 +229,24 @@ vi.mock("sonner", () => ({
 // `createOutcomeIsDecidable` stays REAL (via `importOriginal`) so a case that
 // exercises it is pinning the actual classifier, not a stub of it.
 const pollMocks = vi.hoisted(() => ({
+  useRealPoll: false,
+  onRealPoll: null as null | (() => void),
   pollEpicExistence:
     vi.fn<(input: unknown) => Promise<"exists" | "absent" | "unknown">>(),
 }));
 vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
-  return { ...actual, pollEpicExistence: pollMocks.pollEpicExistence };
+  return {
+    ...actual,
+    pollEpicExistence: (
+      input: Parameters<typeof actual.pollEpicExistence>[0],
+    ) => {
+      if (!pollMocks.useRealPoll) return pollMocks.pollEpicExistence(input);
+      pollMocks.onRealPoll?.();
+      return actual.pollEpicExistence(input);
+    },
+  };
 });
 
 const imageStoreMocks = vi.hoisted(() => ({
@@ -287,9 +306,13 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
-  startImageRestore: () => ({ putAtHash: imageStoreMocks.putAtHash }),
+  startImageRestore: () => ({
+    putAtHash: imageStoreMocks.putAtHash,
+    end: () => undefined,
+  }),
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
   landingImageSizesHydrated: imageStoreMocks.landingImageSizesHydrated,
   measuredLandingImageSize: imageStoreMocks.measuredLandingImageSize,
@@ -396,6 +419,7 @@ export function setGlobalWorkspaceFolders(input: {
 
 export function setupLandingComposerActions(): void {
   beforeEach(() => {
+    landingMocks.writePressBinding = null;
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
     window.localStorage.clear();
@@ -461,6 +485,8 @@ export function setupLandingComposerActions(): void {
     imageStoreMocks.getImageBytes.mockResolvedValue(undefined);
     pollMocks.pollEpicExistence.mockReset();
     pollMocks.pollEpicExistence.mockResolvedValue("unknown");
+    pollMocks.useRealPoll = false;
+    pollMocks.onRealPoll = null;
     resetDraftBlobTransportForTests();
     resetCloudDraftImageRecoveryForTests();
     resetLandingImageBudgetReservationsForTesting();
@@ -504,6 +530,7 @@ export function setupLandingComposerActions(): void {
   });
 
   afterEach(() => {
+    landingMocks.writePressBinding = null;
     setSystemTabModalApi(null);
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -545,6 +572,18 @@ export function queryClientWrapper(
   };
 }
 
+export function hostRuntimeWrapper(
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
+): (props: { readonly children: ReactNode }) => ReactNode {
+  return function HostRuntimeWrapper(props: { readonly children: ReactNode }) {
+    return (
+      <HostRuntimeContext.Provider value={binding}>
+        {props.children}
+      </HostRuntimeContext.Provider>
+    );
+  };
+}
+
 export function defaultToolbar() {
   return {
     ultracode: false,
@@ -577,6 +616,7 @@ export function editorHandleForPrompt(
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

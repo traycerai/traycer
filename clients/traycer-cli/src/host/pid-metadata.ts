@@ -5,7 +5,7 @@ import {
 } from "@traycer/protocol/host/lifecycle";
 import type { Environment } from "../runner/environment";
 import { config } from "../config";
-import { createCliLogger, errorFromUnknown } from "../logger";
+import { createCliLogger, errorFromUnknown, noopLogger } from "../logger";
 import { isProcessAlive } from "../store/cli-lock";
 import { hostPidMetadataPath } from "../store/paths";
 import {
@@ -205,17 +205,15 @@ export async function readHostPidMetadataEvidence(
 }
 
 /**
- * The same read against an EXPLICIT record path, for the one reader that has
- * to account for a host home other than its own: the swap quiescence check
- * walks every dev run slot's record before a swap (`swap-quiescence.ts`).
- * `logEnvironment` only names the environment in the log lines; it resolves
- * no path.
+ * Read a specific host home's publication; a null log environment keeps a
+ * move preflight from writing to the source it is about to freeze.
  */
 export async function readHostPidMetadataEvidenceAt(
   path: string,
-  logEnvironment: Environment,
+  logEnvironment: Environment | null,
 ): Promise<HostPidMetadataEvidence> {
-  const logger = createCliLogger(logEnvironment);
+  const logger =
+    logEnvironment === null ? noopLogger : createCliLogger(logEnvironment);
   let raw: string;
   try {
     raw = await readFile(path, "utf8");

@@ -124,22 +124,25 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 
 /**
  * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`.
+ * there is one, else a fresh draft marked with `spec`: `provisional` when
+ * `spec` was read before the environment directory answered.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
   spec: IntroDraftSpec,
+  options: { readonly replace: boolean } | undefined,
+  provisional: boolean,
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
-    navigateToTabIntent(navigate, draftTabIntent(existing), undefined);
+    navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
   }
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
-  navigateToTabIntent(navigate, newDraftTabIntent(null), undefined);
-  claimOpenedDraft(before, spec);
+  navigateToTabIntent(navigate, newDraftTabIntent(null), options);
+  claimOpenedDraft(before, spec, provisional);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -319,6 +322,30 @@ export function useIntroDraftOwner(
 ): LandingOwnerTeam | null {
   const intro = useIntroDraft(draftId);
   const teams = useAuthStore((state) => state.shareableTeams);
+  return introDraftOwner(intro, teams, composerOwner);
+}
+
+/**
+ * {@link useIntroDraftOwner} read now, for a send: a draft's environment can
+ * be confirmed between the last render and the send (a send held for the
+ * environment directory), and the send goes under the environment it has.
+ */
+export function introDraftOwnerNow(
+  draftId: string | null,
+  composerOwner: LandingOwnerTeam | null,
+): LandingOwnerTeam | null {
+  return introDraftOwner(
+    introDraftNow(draftId),
+    useAuthStore.getState().shareableTeams,
+    composerOwner,
+  );
+}
+
+function introDraftOwner(
+  intro: LandingDraftIntro | null,
+  teams: ReadonlyArray<{ readonly teamId: string; readonly slug: string }>,
+  composerOwner: LandingOwnerTeam | null,
+): LandingOwnerTeam | null {
   if (intro === null) return composerOwner;
   const environment = intro.environment;
   if (environment.bucket === "personal") return null;
@@ -396,7 +423,9 @@ export function introDraftMarker(
 
 /**
  * Whether draft `draftId` is marked now as it was when its text was sent
- * under `intro`: that very marker, or none as then.
+ * under `intro`: that very marker, or none as then. A provisional marker
+ * confirmed since (`confirmProvisionalNewTasks`) is still the marker it was
+ * sent under: nobody marked the draft anew.
  */
 export function introDraftMarkedAs(
   draftId: string,
@@ -404,7 +433,13 @@ export function introDraftMarkedAs(
 ): boolean {
   const held = introDraftMarker(draftId);
   if (held === null || intro === null) return held === intro;
-  return sameLandingDraftIntro(held, intro);
+  if (sameLandingDraftIntro(held, intro)) return true;
+  if (intro.provisional !== true || held.provisional === true) return false;
+  const { provisional: _provisional, ...sent } = intro;
+  return sameLandingDraftIntro(held, {
+    ...sent,
+    environment: held.environment,
+  });
 }
 
 /**
@@ -458,6 +493,75 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 }
 
 /**
+ * Mark draft `draftId` as a new task or factory under `spec`, in one write,
+ * with the account signed in and the composer's host now.
+ */
+export function markIntroDraft(
+  draftId: string,
+  spec: IntroDraftSpec,
+  provisional: boolean,
+): void {
+  useLandingDraftStore.getState().setDraftIntro(draftId, {
+    kind: spec.kind,
+    environment: spec.environment,
+    badgeColor: spec.badgeColor,
+    openedAt: Date.now(),
+    accountId: signedInUserId(),
+    hostId: readComposerHostIdSnapshot(),
+    ...(provisional ? { provisional: true as const } : {}),
+  });
+}
+
+/**
+ * Mark draft `draftId`, just opened as a new draft, as a new task under
+ * `spec`: only while it is still empty and unmarked, so a draft resumed with
+ * text (the installed mobile app resumes its one draft) is left as it is.
+ */
+export function markOpenedDraftAsNewTask(
+  draftId: string,
+  spec: IntroDraftSpec,
+  provisional: boolean,
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  if (
+    draft === undefined ||
+    draft.intro !== undefined ||
+    !isLandingDraftEmpty(draft)
+  ) {
+    return false;
+  }
+  markIntroDraft(draftId, spec, provisional);
+  return true;
+}
+
+/**
+ * Give every open new task whose environment the opener set provisionally
+ * (before the environment directory answered) the answered `spec`'s
+ * environment, and confirm it. A draft sent, closed, no longer a new task,
+ * or whose environment is not provisional is left as it is.
+ */
+export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
+  const store = useLandingDraftStore.getState();
+  for (const draft of store.drafts) {
+    const intro = draft.intro;
+    if (
+      intro?.kind !== "task" ||
+      intro.provisional !== true ||
+      !isOpenLandingDraft(draft)
+    ) {
+      continue;
+    }
+    const { provisional: _provisional, ...confirmed } = intro;
+    store.setDraftIntro(draft.id, {
+      ...confirmed,
+      environment: spec.environment,
+    });
+  }
+}
+
+/**
  * Mark the draft the new-draft navigation opened, in one write, with the
  * account signed in and the composer's host now. The draft is created when
  * the navigation commits, which may be after this returns.
@@ -465,16 +569,10 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
+  provisional: boolean,
 ): void {
   const mark = (draftId: string): void => {
-    useLandingDraftStore.getState().setDraftIntro(draftId, {
-      kind: spec.kind,
-      environment: spec.environment,
-      badgeColor: spec.badgeColor,
-      openedAt: Date.now(),
-      accountId: signedInUserId(),
-      hostId: readComposerHostIdSnapshot(),
-    });
+    markIntroDraft(draftId, spec, provisional);
   };
   const opened = openedDraftId(before);
   if (opened !== null) {

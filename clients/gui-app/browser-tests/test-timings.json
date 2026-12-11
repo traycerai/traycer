@@ -73,8 +73,6 @@
   "browser-tests/panel-motion-position.spec.ts": 7.9,
   "browser-tests/pierre-tree-zoom.spec.ts": 8.1,
   "browser-tests/popover-dismiss-over-editor.spec.ts": 14,
-  "browser-tests/prompt-suggestion-accept-key.spec.ts": 12.6,
-  "browser-tests/prompt-suggestion-swipe.spec.ts": 8.9,
   "browser-tests/provider-mcp-remedies.spec.ts": 8.6,
   "browser-tests/quit-intercept-cancel.spec.ts": 1.3,
   "browser-tests/sandbox-frame-scroll.spec.ts": 23.2,

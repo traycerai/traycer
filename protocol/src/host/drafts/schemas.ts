@@ -293,6 +293,25 @@ export type DraftsDeleteResponse = z.infer<typeof draftsDeleteResponseSchema>;
 export const draftsListRequestSchema = lazySchema(() => z.object({}));
 export type DraftsListRequest = z.infer<typeof draftsListRequestSchema>;
 
+/** The most draft ids one `drafts.list@2.1` request may name. */
+export const DRAFTS_LIST_NAMED_IDS_MAX = 10_000;
+
+/**
+ * `drafts.list@2.1`. `draftIds` names the drafts the caller holds: the
+ * response's `tombstones` then lists only the retained tombstones among them.
+ * Absent, every retained tombstone is listed, as on `@2.0`. Live rows and
+ * `snapshotSeq` are the same either way.
+ */
+export const draftsListRequestSchemaV21 = lazySchema(() =>
+  z.object({
+    draftIds: z
+      .array(z.string().min(1))
+      .max(DRAFTS_LIST_NAMED_IDS_MAX)
+      .optional(),
+  }),
+);
+export type DraftsListRequestV21 = z.infer<typeof draftsListRequestSchemaV21>;
+
 /**
  * A retained `deleted = 1` row. `drafts.list` returns these beside live
  * rows so a reconnecting client can apply an authoritative delete it
@@ -328,10 +347,11 @@ export const draftsListResponseSchema = lazySchema(() =>
     scopeId: z.string().min(1).nullable().optional(),
     drafts: z.array(draftDocumentSchema),
     /**
-     * Every retained tombstone at this snapshot. Always present (empty
-     * when none). Live `drafts` never include these ids; a reconnecting
-     * client must treat each as an authoritative delete rather than
-     * inferring deletion from absence.
+     * Every retained tombstone at this snapshot, or, when the request named
+     * `draftIds`, every one among those ids. Always present (empty when
+     * none). Live `drafts` never include these ids; a reconnecting client
+     * must treat each as an authoritative delete rather than inferring
+     * deletion from absence.
      */
     tombstones: z.array(draftListTombstoneSchema),
     /**

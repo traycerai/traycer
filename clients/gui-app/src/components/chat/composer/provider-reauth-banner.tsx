@@ -72,8 +72,8 @@ import {
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
@@ -186,16 +186,12 @@ function ProfileUnavailableBanner({
   readonly onContinueOnAmbient: (() => void) | null;
 }) {
   const providerLabel = PROVIDER_DISPLAY_NAMES[providerId];
+  const noun = chatNoun(useTileChatTitleKind());
   const message =
     reason === "profile_missing"
-      ? `This agent's ${providerLabel} profile is no longer available.`
+      ? `This ${noun}'s ${providerLabel} profile is no longer available.`
       : `"${profileLabel ?? providerLabel}" is signed out.`;
   const { openSettings } = useSystemTabModalActions();
-  // On a sandbox tab the sign-in is refused; Manage in Settings and the
-  // Terminal-account fallback stay.
-  const credentialRefusal = useHostCredentialRefusal(hostId);
-  const signInRefused =
-    reason === "profile_unauthenticated" && credentialRefusal !== null;
   const openProviderSettings = (): void => {
     if (profileId !== null) {
       useProvidersFocusStore.getState().setProfileFocus({
@@ -231,20 +227,12 @@ function ProfileUnavailableBanner({
             Continue on Terminal account
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={signInRefused}
-          onClick={openProviderSettings}
-        >
+        <Button size="sm" variant="ghost" onClick={openProviderSettings}>
           {reason === "profile_unauthenticated"
             ? "Sign in"
             : "Manage in Settings"}
         </Button>
       </div>
-      {signInRefused ? (
-        <CredentialRefusalNote refusal={credentialRefusal} />
-      ) : null}
     </ReauthBannerShell>
   );
 }
@@ -455,12 +443,10 @@ export function ProviderReauthBanner({
   onContinueOnAmbient,
 }: ProviderReauthBannerProps) {
   const tabHostId = useTabHostId();
+  const tileChatKind = useTileChatTitleKind();
   const directory = useHostDirectoryList();
   const tabClient = useTabHostClient();
   const realBinding = useHostBinding();
-  // The tab's host is a sandbox: no reconnect form (OAuth, terminal, key) is
-  // offered, because each one would send a credential to it.
-  const credentialRefusal = useHostCredentialRefusal(tabHostId);
   // The configuration the tab's host runs, which the sentence names and which
   // decides where a pasted key is stored.
   const principal =
@@ -516,22 +502,6 @@ export function ProviderReauthBanner({
     );
   }
 
-  if (credentialRefusal !== null) {
-    return (
-      <ReauthBannerShell
-        icon={BANNER_HEADER_ICON}
-        action={null}
-        providerId={providerId}
-        reason={reason}
-      >
-        <span className="text-foreground/90">
-          {PROVIDER_DISPLAY_NAMES[providerId]} is signed out.
-        </span>
-        <CredentialRefusalNote refusal={credentialRefusal} />
-      </ReauthBannerShell>
-    );
-  }
-
   // The tab's host is momentarily unreachable (directory/client still
   // resolving, or genuinely offline): re-auth can't be driven from here.
   if (scopedBinding === null) {
@@ -544,8 +514,8 @@ export function ProviderReauthBanner({
       >
         <span className="text-foreground/90">{message}</span>
         <span className="text-ui-xs text-muted-foreground">
-          This agent&apos;s host is unavailable. Sign in once it&apos;s back
-          online.
+          This {chatNoun(tileChatKind)}&apos;s host is unavailable. Sign in once
+          it&apos;s back online.
         </span>
       </ReauthBannerShell>
     );
@@ -1151,6 +1121,7 @@ function useEnvironmentTokenSave(enabled: boolean): {
     TokenPut
   >({
     mutationKey: environmentMutationKeys.configurationItemsPut(),
+    failedText: SAVE_FAILED,
     mutationFn: (request, send) =>
       send("environment.configuration.items.put", {
         environmentId: request.environmentId,

@@ -620,21 +620,21 @@ function deletedEpicSubject(
   titleOverride: string | null,
 ): string {
   const title = titleOverride ?? resolveEpicTitle(epicId);
-  return title === null ? "Epic" : `Epic "${title}"`;
+  return title === null ? "Task" : `Task "${title}"`;
 }
 
 // Sentence-initial subject for a toast: the quoted title, or a bare "This epic"
 // when the title can't be resolved (never the quoted literal `"this epic"`).
 function sentenceEpicSubject(epicId: string): string {
   const title = resolveEpicTitle(epicId);
-  return title === null ? "This epic" : `"${title}"`;
+  return title === null ? "This task" : `"${title}"`;
 }
 
 // Mid-sentence object form ("...access to <here>"): quoted title or lowercase
 // "this epic" fallback.
 function objectEpicSubject(epicId: string): string {
   const title = resolveEpicTitle(epicId);
-  return title === null ? "this epic" : `"${title}"`;
+  return title === null ? "this task" : `"${title}"`;
 }
 
 function readEpicTitle(

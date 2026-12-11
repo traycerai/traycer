@@ -97,12 +97,10 @@ import {
   type StripItem,
 } from "@/stores/tabs/layout";
 import { stripItemGroupId } from "@/stores/tabs/tab-groups";
-import type {
-  OrganizationAction,
-  OrganizationView,
-} from "@traycer/protocol/host/organization/contracts";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import {
   useOrganization,
+  type OrganizationCommandAction,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
@@ -1199,7 +1197,7 @@ function organizationGroupAction(
   view: OrganizationView,
   stripItemId: string,
   groups: DroppedGroups,
-): OrganizationAction | null {
+): OrganizationCommandAction | null {
   const state = useTabsStore.getState();
   const taskIdsOf = (item: StripItem): ReadonlyArray<string> =>
     flattenStripItemRefs(item).flatMap((ref) => {

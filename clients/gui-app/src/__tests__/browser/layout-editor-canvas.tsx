@@ -20,7 +20,6 @@ import {
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
@@ -901,20 +900,6 @@ const FIXTURE_GUIDE = Array.from(
   (_, index) => `Guide line ${String(index + 1)}`,
 ).join("\n");
 
-const FIXTURE_AGENT_DEFINITIONS = Array.from({ length: 12 }, (_, index) => ({
-  name: `definition-${String(index + 1)}`,
-  text: "Review the change.",
-  revision: 1,
-}));
-
-// `MockHostMessenger` runs no handshake, and the Definitions tab asks whether
-// its host has this method.
-if (VARIANT.panel === "agents") {
-  recordNegotiatedHostManifest(FIXTURE_LOCAL_HOST.hostId, {
-    "environment.agentDefinitions.list": { major: 1, minor: 0 },
-  });
-}
-
 const FIXTURE_RESETS_AT = Date.now() + 2 * 3_600_000;
 
 /** Codex at 19% of its 5h window, Claude Code at 62% of its own. */
@@ -1048,6 +1033,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -1060,9 +1046,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "agent.selectionGuide.getGlobal": () => ({
         content: FIXTURE_GUIDE,
         generatedDefaultContent: FIXTURE_GUIDE,
-      }),
-      "environment.agentDefinitions.list": () => ({
-        definitions: FIXTURE_AGENT_DEFINITIONS,
       }),
       "host.getRateLimitUsage": (params) =>
         fixtureRateLimitUsage(params.providerId),

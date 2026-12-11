@@ -19,6 +19,7 @@ import {
 import {
   canonicalCookieHost,
   cookieDomainInScope,
+  cookieJarHost,
 } from "@traycer/protocol/host/browser/registrable-domain";
 
 /**
@@ -600,12 +601,10 @@ function canonicalKeyDomain(domain: string): string {
 }
 
 /**
- * The cookies one registrable scope holds in this jar right now, subdomains
- * included - Chromium's own `cookies.get` domain filter is subdomain-inclusive,
- * which is what makes this the whole scope the ownership rule reasons over.
- *
- * Normalised through {@link browserStorageCookies}, so a key here is spelled
- * exactly as the change observer and the ownership ledger spell it.
+ * The cookies one registrable scope holds in this jar right now, the hosts
+ * under it included: {@link listBrowserSiteCookies} in the wire's form, so a
+ * key here is spelled exactly as the change observer and the ownership ledger
+ * spell it.
  *
  * KNOWN LIMIT, and the only open direction in the ownership rule: a jar cookie
  * this shell cannot represent (a domain the URL parser cannot place at all)
@@ -617,9 +616,11 @@ function canonicalKeyDomain(domain: string): string {
  */
 export async function browserJarCookies(
   domain: string,
-  browserSession: BrowserStorageSession,
+  cookies: Pick<BrowserSiteCookieRemover, "get">,
 ): Promise<readonly ProtocolStorageCookie[]> {
-  return browserStorageCookies(await browserSession.cookies.get({ domain }));
+  return (await listBrowserSiteCookies(domain, cookies)).map((cookie) =>
+    toProtocolStorageCookie(cookie),
+  );
 }
 
 /**
@@ -760,15 +761,17 @@ export async function removeBrowserSiteCookies(
  * it by and no key to match it by, so it is left out: the login import and
  * the site clear then act on the rest of the site instead of abandoning it
  * on the first one.
+ *
+ * Read from the whole jar: Electron's `get({ domain })` answers only what a
+ * request to that one host would carry, and misses every cookie set on a host
+ * under the site (`www.`, `accounts.`).
  */
 export async function listBrowserSiteCookies(
   domain: string,
   cookies: Pick<BrowserSiteCookieRemover, "get">,
 ): Promise<readonly DesktopStorageCookie[]> {
-  const inScope = (await cookies.get({ domain })).filter((cookie) =>
-    cookieDomainInScope(cookie.domain ?? "", domain),
-  );
-  return inScope
+  return (await cookies.get({}))
+    .filter((cookie) => cookieDomainInScope(cookie.domain ?? "", domain))
     .map((cookie) => safeStorageCookie(cookie))
     .filter((cookie) => cookie !== null);
 }
@@ -848,12 +851,14 @@ export function toElectronCookieSetDetails(
 function cookieUrl(cookie: DesktopStorageCookie): string {
   const url = new URL("https://traycer.invalid/");
   url.protocol = cookie.secure ? "https:" : "http:";
-  url.hostname = cookie.canonicalDomain;
+  // An IPv6 host goes in with its brackets, or the URL keeps its placeholder.
+  const host = cookieJarHost(cookie.canonicalDomain);
+  url.hostname = host;
   url.pathname = cookie.path;
   if (url.username !== "" || url.password !== "" || url.port !== "") {
     throw new Error("Browser storageState cookie URL scope is invalid");
   }
-  if (url.hostname !== cookie.canonicalDomain) {
+  if (url.hostname !== host) {
     throw new Error("Browser storageState cookie URL scope is invalid");
   }
   if (url.pathname !== cookie.path) {

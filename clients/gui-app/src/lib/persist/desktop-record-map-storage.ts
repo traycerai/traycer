@@ -14,7 +14,6 @@ import {
   listUndeliveredSends,
   markUndeliveredSendsLoaded,
   requestUndeliveredSendsReload,
-  takeMintedUndeliveredSend,
   writeUndeliveredSends,
   type UndeliveredSendsWriteResult,
 } from "@/lib/persist/undelivered-sends-port";
@@ -41,21 +40,6 @@ function isRecordStorageHeader(raw: string): boolean {
     "recordStorage" in header &&
     header.recordStorage === true
   );
-}
-
-/**
- * A compare-and-set against what this window saw, or a create for a record
- * whose key this gesture minted: a key no record ever held needs no list of
- * the store, so a window main has fenced still creates it.
- */
-function recordWrite(
-  key: string,
-  value: string,
-  expected: string | null,
-): UndeliveredSendWrite {
-  return expected === null && takeMintedUndeliveredSend(key)
-    ? { kind: "create", key, value }
-    : { kind: "put", key, value, expected };
 }
 
 function storeName(name: string): UndeliveredSendStoreName {
@@ -89,7 +73,7 @@ export function createDesktopRecordMapStorage(
   let observed = new Map<string, string>();
   // Tombstones this window's last list showed: a new record in their place
   // is a compare-and-set against the tombstone. One it wrote itself is not
-  // kept: main knows the writer, so this stays within the list main bounds.
+  // kept: main knows which window wrote it.
   let removed = new Set<string>();
   let header: string | null = null;
 
@@ -167,9 +151,12 @@ export function createDesktopRecordMapStorage(
       const ids: (string | null)[] = [];
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
-        writes.push(
-          recordWrite(recordMapStorageKey(name, id), record, lastSeen(id)),
-        );
+        writes.push({
+          kind: "put",
+          key: recordMapStorageKey(name, id),
+          value: record,
+          expected: lastSeen(id),
+        });
         ids.push(id);
       }
       for (const [id, record] of observed) {
@@ -228,9 +215,13 @@ export function createDesktopRecordMapStorage(
         [{ kind: "remove-store", name: storeName(name) }],
         revision,
       );
-      if (result.kind === "fenced") requestUndeliveredSendsReload(name);
+      if (result.kind === "fenced") {
+        requestUndeliveredSendsReload(name);
+        removed = new Set();
+      } else {
+        removed = new Set([...removed, ...observed.keys()]);
+      }
       observed = new Map();
-      removed = new Set();
       header = null;
     },
   };

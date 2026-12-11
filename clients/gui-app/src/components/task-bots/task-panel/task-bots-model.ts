@@ -221,6 +221,135 @@ export function writtenThreadsOnly(
   }));
 }
 
+/** One of a bot's agents, as the Agents tab lists it. */
+export interface TaskAgentRow {
+  readonly chat: TaskChatRow;
+  /**
+   * How deep it sits under its bot: 0 for one started by the bot or by one of
+   * its threads, 1 for one started by such an agent, and so on.
+   */
+  readonly depth: number;
+  /** Its own state; an agent has no agents counted on its row. */
+  readonly state: TaskBotState;
+}
+
+/** A bot and its agents that are not archived, running or finished. */
+export interface TaskBotAgents {
+  readonly bot: TaskChatRow;
+  /** Depth first, each agent's own agents after it, oldest first among siblings. */
+  readonly agents: ReadonlyArray<TaskAgentRow>;
+}
+
+/**
+ * The agents of each of `bots`, as {@link summarizeTaskBots} counts them: the
+ * agent chats started under the bot or under one of its threads, at any depth,
+ * by the same reading of each chat's role. An archived agent is left out with
+ * everything under it.
+ */
+export function taskBotAgents(input: {
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
+  readonly activity: EpicAgentActivity;
+  readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+  /** As {@link summarizeTaskBots} takes them, by `chatFailureKey`. */
+  readonly failures: ReadonlyMap<string, boolean>;
+}): ReadonlyArray<TaskBotAgents> {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    artifactIds: input.artifactIds,
+  });
+  const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const agentRows = input.chats
+    .filter((chat) => roleOf(chat, census) === "agent")
+    .sort((left, right) => left.createdAt - right.createdAt);
+  const children = childrenByParent(agentRows);
+  const threadIdsByBot = new Map<string, string[]>();
+  for (const chat of input.chats) {
+    if (chat.threadOf === null || chat.archivedAt !== null) continue;
+    if (roleOf(chat, census) !== "thread") continue;
+    const list = threadIdsByBot.get(chat.threadOf);
+    if (list === undefined) threadIdsByBot.set(chat.threadOf, [chat.id]);
+    else list.push(chat.id);
+  }
+  const stateOf = (chat: TaskChatRow): TaskBotState =>
+    agentStateOf(chat, input);
+  return input.bots.map(({ chat: bot }) => {
+    const agents: TaskAgentRow[] = [];
+    const seen = new Set<string>([bot.id]);
+    const visit = (parentId: string, depth: number): void => {
+      for (const id of children.get(parentId) ?? []) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const chat = byId.get(id);
+        if (chat === undefined || chat.archivedAt !== null) continue;
+        agents.push({ chat, depth, state: stateOf(chat) });
+        visit(id, depth + 1);
+      }
+    };
+    for (const rootId of [bot.id, ...(threadIdsByBot.get(bot.id) ?? [])]) {
+      visit(rootId, 0);
+    }
+    return { bot, agents };
+  });
+}
+
+/** An agent's own state: needs you, else working, else failed, else idle. */
+function agentStateOf(
+  chat: TaskChatRow,
+  input: {
+    readonly activity: EpicAgentActivity;
+    readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+    readonly failures: ReadonlyMap<string, boolean>;
+  },
+): TaskBotState {
+  const reason = input.needsYou.get(chat.id);
+  if (reason !== undefined) return { kind: "needs-you", reason };
+  if (input.activity.working.has(chat.id)) {
+    return { kind: "working", agents: 0 };
+  }
+  if (
+    chat.hostId !== null &&
+    input.failures.get(chatFailureKey(chat.hostId, chat.id)) === true
+  ) {
+    return { kind: "failed" };
+  }
+  return { kind: "idle" };
+}
+
+/**
+ * The task's agents that are not archived and that no group of `placed`
+ * lists: an agent under an archived bot, under an artifact's chat, or whose
+ * parent is not among the task's chats. Oldest first, each at depth 0.
+ */
+export function taskAgentsOutsideBots(input: {
+  readonly placed: ReadonlyArray<TaskBotAgents>;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
+  readonly activity: EpicAgentActivity;
+  readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+  readonly failures: ReadonlyMap<string, boolean>;
+}): ReadonlyArray<TaskAgentRow> {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    artifactIds: input.artifactIds,
+  });
+  const placed = new Set(
+    input.placed.flatMap((group) => group.agents.map((row) => row.chat.id)),
+  );
+  return input.chats
+    .filter(
+      (chat) =>
+        chat.archivedAt === null &&
+        !placed.has(chat.id) &&
+        roleOf(chat, census) === "agent",
+    )
+    .sort((left, right) => left.createdAt - right.createdAt)
+    .map((chat) => ({ chat, depth: 0, state: agentStateOf(chat, input) }));
+}
+
 /** A removed bot, and the archived threads branched from it. */
 export interface ArchivedTaskBot {
   readonly chat: TaskChatRow;

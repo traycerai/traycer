@@ -154,11 +154,13 @@ function inlineEditState(dirty: boolean): InlineEditState {
 function renderInlineEdit(dirty: boolean) {
   const editing = chatMessageEditingForInlineEdit({
     editing: inlineEditState(dirty),
+    isActive: true,
     canModifyMessages: true,
     editSettings: SETTINGS,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: true,
     currentEpicId: "epic-1",
+    currentChatId: "chat-1",
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -295,11 +297,13 @@ describe("chatMessageEditingForInlineEdit", () => {
     };
     const editing = chatMessageEditingForInlineEdit({
       editing: { ...inlineEditState(true), currentContent: fileOnly },
+      isActive: true,
       canModifyMessages: true,
       editSettings: SETTINGS,
       mentionRoots: [],
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
+      currentChatId: "chat-1",
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),

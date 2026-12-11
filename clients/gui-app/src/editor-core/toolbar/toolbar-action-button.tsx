@@ -21,7 +21,7 @@ export interface ToolbarActionButtonProps extends Omit<
  *
  * `ToolbarButton` is the icon-only formatting TOGGLE - its label is a tooltip
  * and an `aria-label`, and it always reports `aria-pressed`. Two speech-bubble
- * icons side by side ("Comment", "Send to chat") are not tellable apart at a
+ * icons side by side ("Comment", "Send to agent") are not tellable apart at a
  * glance or on touch, so the actions that leave a mark on something other
  * than the text get their words on screen. No pressed state: these are
  * commands, not toggles. Menu ARIA (`aria-haspopup`, `aria-expanded`) is the

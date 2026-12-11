@@ -60,10 +60,8 @@ import {
   type LegacyImportRequest,
 } from "@traycer-clients/shared/legacy-import";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
-import {
-  jsonValuesEqual,
-  landingStagingSlot,
-} from "@/stores/worktree/worktree-intent-staging-persisted";
+import { landingStagingSlot } from "@/stores/worktree/worktree-intent-staging-persisted";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -610,10 +608,27 @@ export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
   private readonly routesByKey = new Map<string, DesktopStateRoute>();
   private readonly heldMirroredDraftRecords = new Set<RecordUnit>();
+  /**
+   * Each mirrored record's rows as the last admission pass parsed them, by
+   * key: a row whose stored string is unchanged is not parsed again. Rebuilt
+   * by every pass, so it holds only the keys that pass saw. Admission itself
+   * is asked of the ledger on every pass.
+   */
+  private readonly mirroredRowDraftIds = new WeakMap<
+    RecordUnit,
+    ReadonlyMap<string, MirroredRowDraftId>
+  >();
   private landingStagingRetirements: LandingStagingRetirements | null = null;
   private readonly draftTakeSlots = new Map<string, DraftTakeSlot>();
   private readonly pendingDraftSlots = new Set<string>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
+  /**
+   * By slot key, the draft id a host delete took off that address's row in a
+   * window's renderer. The row in the record can still carry it until that
+   * renderer's write of the cleared row lands; an edit is not resolved onto
+   * it meanwhile. The record's lease keeps the same fact across a load.
+   */
+  private readonly releasedDraftIds = new Map<string, string>();
   private readonly admittedDraftEdits = new Map<string, number>();
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private heldStagingScans: DesktopStateAccountLoad[] = [];
@@ -683,7 +698,6 @@ export class DesktopStateService {
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
   private readonly retirementLifetimeListeners = new Set<() => void>();
-  private readonly cacheAuthorityListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   private accountReadAttempt = 0;
@@ -2002,6 +2016,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
+    this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
     this.startupNames = [];
@@ -2023,7 +2038,6 @@ export class DesktopStateService {
       if (queued !== -1) this.scopedDeletes.splice(queued, 1);
       this.releaseAccountFence(deletion);
     }
-    this.announceCacheAuthority();
     for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
@@ -2182,62 +2196,6 @@ export class DesktopStateService {
 
   private announceRetirementLifetime(): void {
     for (const listener of this.retirementLifetimeListeners) listener();
-    this.announceCacheAuthority();
-  }
-
-  /**
-   * The generation an account's caches are kept in now: past both its own
-   * retirement cutoff and the last Clear's, so either one ends what was kept
-   * before it. `null` while that is not proven on disk: the ledger is unread,
-   * blocked or its rename unsynced, the account's WAL evidence is unread, or a
-   * retirement of the account is queued. A cache granted a generation the
-   * ledger could still lose to a power cut could come back after it.
-   */
-  accountCacheGeneration(accountId: string): number | null {
-    const choice = this.accountChoiceRetirementCutoff(accountId);
-    if (choice === null || this.ledger.syncOwed !== null) return null;
-    return Math.max(this.ledger.cutoffs.clearCutoff, choice);
-  }
-
-  /**
-   * The newest cache generation the ledger has issued and proven on disk, or
-   * `null` while it is unread, blocked or its rename unsynced. Every Clear or
-   * account retirement issues the next one, so no account's
-   * {@link accountCacheGeneration} moves to a value at or below what this
-   * answered before.
-   */
-  issuedAccountCacheGeneration(): number | null {
-    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
-      return null;
-    return this.ledger.cutoffs.clearGeneration;
-  }
-
-  /**
-   * Every cache generation of `hash` below this one is retired, as proven on
-   * disk; `null` while nothing is proven. Unread WAL evidence can only raise
-   * the floor, so it holds no deletion back.
-   */
-  provenAccountCacheFloor(hash: string): number | null {
-    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
-      return null;
-    const { clearCutoff, accountChoiceCutoffs, accountRetirements } =
-      this.ledger.cutoffs;
-    return Math.max(
-      clearCutoff,
-      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0),
-    );
-  }
-
-  /** Hear every change to what {@link accountCacheGeneration} or the floor may answer. */
-  onCacheAuthorityChanged(listener: () => void): () => void {
-    this.cacheAuthorityListeners.add(listener);
-    return () => {
-      this.cacheAuthorityListeners.delete(listener);
-    };
-  }
-
-  private announceCacheAuthority(): void {
-    for (const listener of [...this.cacheAuthorityListeners]) listener();
   }
 
   stagingCutoffs(): StagingCutoffs | null {
@@ -4452,7 +4410,6 @@ export class DesktopStateService {
       this.ledger.syncOwed = keys;
       this.scheduleRetry(this.ledger, () => this.flushLedger());
     }
-    this.announceCacheAuthority();
   }
 
   private noteLedgerSynced(keys: readonly string[]): void {
@@ -4489,7 +4446,6 @@ export class DesktopStateService {
       this.ledger.syncOwed = null;
       const clearProven = this.unprovenClear !== null;
       this.noteLedgerSynced(keys);
-      this.announceCacheAuthority();
       // The Clear's own turn could not do its proven work before its proof.
       if (clearProven) {
         this.clearWork.relistOwed = true;
@@ -4559,10 +4515,10 @@ export class DesktopStateService {
       throw new Error(`${unit.route.key} cannot be saved this launch`);
     }
     this.applyHeldEdits(unit);
-    const applied = this.applyEdit(unit, edit, requestId);
+    const { applied, published } = this.applyEdit(unit, edit, requestId);
     return {
       requestId,
-      record: this.servedRecord(unit, unit.current),
+      record: published ?? this.servedRecord(unit, unit.current),
       ...applied,
     };
   }
@@ -4578,12 +4534,19 @@ export class DesktopStateService {
     );
   }
 
-  /** Apply one edit to the live record and tell its window what became of it. */
+  /**
+   * Apply one edit to the live record and tell its window what became of it.
+   * `published` is the served record the notice carried, which is also the
+   * writer's answer: nothing runs between the two that could change it.
+   */
   private applyEdit(
     unit: RecordUnit,
     edit: RecordEdit,
     requestId: string,
-  ): DesktopStateEditOutcome {
+  ): {
+    readonly applied: DesktopStateEditOutcome;
+    readonly published: DesktopStateRecord | null;
+  } {
     const result: RecordEditResult = unit.blocked
       ? { kind: "refused", refusal: NEWER_FORMAT_REFUSAL }
       : edit(unit.current.value);
@@ -4609,8 +4572,8 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    this.publishRecord(requestId, unit, applied, false);
-    return applied;
+    const published = this.publishRecord(requestId, unit, applied, false);
+    return { applied, published };
   }
 
   private applyHeldEdits(unit: RecordUnit): void {
@@ -4971,7 +4934,11 @@ export class DesktopStateService {
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
-    const current = this.draftTakeSlot(address);
+    const held = this.draftTakeSlot(address);
+    const current =
+      held !== null && this.draftSlotReleased(address, held.draftId)
+        ? null
+        : held;
     const writer = JSON.stringify([edit.editorId, address.kind, address.key]);
     const previous = this.admittedDraftEdits.get(writer) ?? 0;
     if (edit.sequence <= previous)
@@ -4986,6 +4953,8 @@ export class DesktopStateService {
       return null;
     const slot = admitAuthoredDraftEdit(edit, current);
     if (slot === null) return null;
+    if (slot.draftId !== edit.draftId)
+      this.takenDraftAddresses.set(edit.draftId, address);
     this.admittedDraftEdits.set(writer, edit.sequence);
     this.installDraftTakeSlot(address, slot);
     return slot;
@@ -4996,6 +4965,56 @@ export class DesktopStateService {
     const slot = this.draftTakeSlot(address);
     if (slot?.leased === true && !slot.used)
       this.installDraftTakeSlot(address, { ...slot, used: true });
+  }
+
+  /**
+   * A host delete took `draftId` off the address's row: an edit there is no
+   * longer resolved onto it. Released only when it is the id the address's
+   * edits would be resolved onto now; the slot otherwise stays as it was, so
+   * a send's take, a restore and the record's other readers see it as before.
+   */
+  releaseDraftSlot(
+    address: DraftTakeAddress,
+    draftId: string,
+    clearRevision: number,
+  ): void {
+    if (clearRevision !== this.clearRevision) return;
+    const slotKey = draftTakeSlotKey(address);
+    const resolved = this.draftTakeSlot(address)?.draftId;
+    // No row write stands on the deleted id's edits any more, whether or not
+    // the cleared row has already landed.
+    if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
+      this.draftTakeSlots.delete(slotKey);
+      this.pendingDraftSlots.delete(slotKey);
+    }
+    if (resolved !== draftId) return;
+    this.releasedDraftIds.set(slotKey, draftId);
+    this.runTurn(() => {
+      const unit = this.loadedRecord({
+        key: draftTakeRecordKey(address),
+        accountId: null,
+      });
+      if (mirroredDraftField(unit) === null) return Promise.resolve();
+      const value = unit.current.value;
+      const state = asRecordValue(value?.state ?? null);
+      const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+      const lease = asRecordValue(leases?.[address.key] ?? null);
+      if (lease?.draftId !== draftId || lease.released === true)
+        return Promise.resolve();
+      this.applyOrdinary(unit, {
+        version: CURRENT_PERSIST_VERSION,
+        ...value,
+        state: {
+          ...state,
+          draftSlotsByAddress: {
+            ...leases,
+            [address.key]: { draftId, used: true, released: true },
+          },
+        },
+      });
+      this.publishRecord(null, unit, null, true);
+      return Promise.resolve();
+    });
   }
 
   prepareChatDraftTake(source: DraftTakeSource): DraftTake | null {
@@ -5099,6 +5118,23 @@ export class DesktopStateService {
           used: true,
           leased: leasedId === row.draftId,
         };
+  }
+
+  /** Whether a host delete released `draftId` at the address. */
+  private draftSlotReleased(
+    address: DraftTakeAddress,
+    draftId: string,
+  ): boolean {
+    if (this.releasedDraftIds.get(draftTakeSlotKey(address)) === draftId)
+      return true;
+    const unit = this.loadedRecord({
+      key: draftTakeRecordKey(address),
+      accountId: null,
+    });
+    const state = asRecordValue(unit.current.value?.state ?? null);
+    const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
+    const lease = asRecordValue(leases?.[address.key] ?? null);
+    return lease?.draftId === draftId && lease.released === true;
   }
 
   private installDraftTakeSlot(
@@ -5247,8 +5283,11 @@ export class DesktopStateService {
               : field.draftId === current.draftId)
           );
         const row = serializedDraftRow(field.value, chatId);
-        if (row === null) return true;
-        if (retirements.retiredState(row.draftId) === "retired") return false;
+        // A row with no id: a host delete's clear, or a sent draft's detach.
+        const written = row ?? parseMirroredDraftRow(field.value);
+        if (written === null) return true;
+        if (row !== null && retirements.retiredState(row.draftId) === "retired")
+          return false;
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
@@ -5258,9 +5297,12 @@ export class DesktopStateService {
         if (kind === null) return true;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
+        // Any row, one without an id included, stands only on the latest edit
+        // main admitted for the address: a window that has not seen it cannot
+        // replace it.
         return (
-          slot.draftId === row.draftId &&
-          (slot.editId === null || slot.editId === row.draftEditId)
+          (row === null || slot.draftId === row.draftId) &&
+          (slot.editId === null || slot.editId === written.draftEditId)
         );
       }),
     };
@@ -5278,14 +5320,40 @@ export class DesktopStateService {
     if (state === null) return value;
     const rows = asRecordValue(state[field] ?? null);
     if (rows === null) return value;
+    const known = this.mirroredRowDraftIds.get(unit);
+    const seen = new Map<string, MirroredRowDraftId>();
+    const composer = unit.route.file === "composer-drafts-by-task";
+    const fences = asRecordValue(state.pendingSubmittedDraftDeletes ?? null);
+    const leases = asRecordValue(state.draftSlotsByAddress ?? null);
     let changed = false;
     const entries = Object.entries(rows).flatMap(([key, raw]) => {
-      const chatId = mirroredComposerChatId(unit, key);
-      const row = serializedDraftRow(raw, chatId);
-      if (row === null) return [[key, raw] as const];
-      const admission = retirements.retiredState(row.draftId);
+      const previous = known?.get(key);
+      const parsed =
+        previous !== undefined && previous.raw === raw
+          ? previous
+          : mirroredRowDraftId(
+              raw,
+              mirroredComposerChatId(unit, key),
+              composer,
+            );
+      seen.set(key, parsed);
+      const { draftId } = parsed;
+      if (draftId === null) return [[key, raw] as const];
+      const admission = retirements.retiredState(draftId);
+      if (
+        admission === "live" &&
+        parsed.neverTyped &&
+        fences?.[draftId] === undefined &&
+        leases?.[key] === undefined &&
+        !this.draftTakeSlots.has(
+          draftTakeSlotKey({ kind: "chat-composer", key }),
+        )
+      ) {
+        changed = true;
+        return [];
+      }
       if (purpose === "serve" && admission === "live")
-        retirements.noteServedMirroredDraft?.(row.draftId);
+        retirements.noteServedMirroredDraft?.(draftId);
       if (
         admission === "live" ||
         (admission === "unknown" && purpose === "persist")
@@ -5294,6 +5362,7 @@ export class DesktopStateService {
       changed = true;
       return [];
     });
+    this.mirroredRowDraftIds.set(unit, seen);
     return changed
       ? { ...value, state: { ...state, [field]: Object.fromEntries(entries) } }
       : value;
@@ -5417,14 +5486,19 @@ export class DesktopStateService {
     this.publishRecord(requestId, unit, null, false);
   }
 
-  /** The record notice, carrying what became of `requestId`'s edit when `applied` says. */
+  /**
+   * The record notice, carrying what became of `requestId`'s edit when
+   * `applied` says. Returns the served record it carried, or `null` when an
+   * account record with no account publishes nothing.
+   */
   private publishRecord(
     requestId: string | null,
     unit: RecordUnit,
     applied: DesktopStateEditOutcome | null,
     draftProjection: boolean,
-  ): void {
-    if (unit.route.scope === "account" && unit.accountId === null) return;
+  ): DesktopStateRecord | null {
+    if (unit.route.scope === "account" && unit.accountId === null) return null;
+    const served = this.servedRecord(unit, unit.current);
     this.emit({
       kind: "record",
       requestId,
@@ -5433,11 +5507,12 @@ export class DesktopStateService {
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
       record: {
-        ...this.servedRecord(unit, unit.current),
+        ...served,
         ...(draftProjection ? { draftProjection: true } : {}),
       },
       ...(applied === null ? {} : { applied }),
     });
+    return served;
   }
 
   /** A listener that throws is logged; it never fails or undoes the turn. */
@@ -5628,6 +5703,66 @@ function mirroredComposerChatId(
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
   readonly draftId: string;
 };
+
+interface MirroredRowDraftId {
+  readonly raw: JsonValue;
+  readonly draftId: string | null;
+  /** The row is one `neverTypedComposerRow` matches. */
+  readonly neverTyped: boolean;
+}
+
+function mirroredRowDraftId(
+  raw: JsonValue,
+  composerChatId: string | undefined,
+  composer: boolean,
+): MirroredRowDraftId {
+  const row = serializedDraftRow(raw, composerChatId);
+  return {
+    raw,
+    draftId: row?.draftId ?? null,
+    neverTyped: composer && row !== null && neverTypedComposerRow(row),
+  };
+}
+
+/**
+ * A chat composer row nothing was typed into, from a caret placed in an empty
+ * composer by a build that saved a row for it: no content edit, no host copy,
+ * no annotation, stamp, delivery or identity of its own. No composer shows it
+ * and nothing published it, so the record does not keep it.
+ */
+function neverTypedComposerRow(row: SerializedMirroredDraftRow): boolean {
+  return (
+    row.revision === 0 &&
+    row.hostRevision === 0 &&
+    isEmptyComposerDocument(row.content) &&
+    Array.isArray(row.browserAnnotations) &&
+    row.browserAnnotations.length === 0 &&
+    row.draftEditId === undefined &&
+    row.returnedDraftDeliveries === undefined &&
+    (row.publication ?? null) === null &&
+    (row.origin ?? null) === null &&
+    (row.supersedes ?? null) === null &&
+    (row.ownerHostId ?? null) === null
+  );
+}
+
+/** Exactly the document an empty composer holds: one empty paragraph. */
+function isEmptyComposerDocument(content: unknown): boolean {
+  if (
+    !isFieldRecord(content) ||
+    content.type !== "doc" ||
+    Object.keys(content).length !== 2
+  )
+    return false;
+  const blocks = content.content;
+  if (!Array.isArray(blocks) || blocks.length !== 1) return false;
+  const paragraph: unknown = blocks[0];
+  return (
+    isFieldRecord(paragraph) &&
+    paragraph.type === "paragraph" &&
+    Object.keys(paragraph).length === 1
+  );
+}
 
 function serializedDraftRow(
   raw: JsonValue | undefined,

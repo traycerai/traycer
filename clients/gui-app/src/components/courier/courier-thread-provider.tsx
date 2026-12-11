@@ -55,9 +55,16 @@ export function CourierThreadProvider(props: {
   /** The chat's bound host; with none, no pull request cards are drawn. */
   readonly hostId: string | null;
   readonly chatId: string;
+  /**
+   * In an old chat folded once the person wrote again, which rows are the old
+   * conversation: a pull request one of them opened stays with them in the
+   * fold, and one with no call below the fold gets no card. `null` for every
+   * other chat.
+   */
+  readonly isOldMessage: ((message: ChatMessage) => boolean) | null;
   readonly children: ReactNode;
 }) {
-  const { rows, sourceRows, epicId, hostId, chatId } = props;
+  const { rows, sourceRows, epicId, hostId, chatId, isOldMessage } = props;
   const now = useSampledNow();
   const today = new Date(now).setHours(0, 0, 0, 0);
   const unseen = useCourierUnseenOnShow(chatId);
@@ -72,8 +79,8 @@ export function CourierThreadProvider(props: {
     showTaskPanel(epicId, "changes", null);
   }, [epicId]);
   const placement = useMemo(
-    () => pullRequestAnchors(sourceRows, rows, pullRequests),
-    [sourceRows, rows, pullRequests],
+    () => pullRequestAnchors(sourceRows, rows, pullRequests, isOldMessage),
+    [sourceRows, rows, pullRequests, isOldMessage],
   );
   const greetedAt = useChatGreeting(chatId)?.at ?? null;
   const marks = useMemo(
@@ -166,6 +173,8 @@ interface PullRequestCall {
   readonly anchor: PullRequestAnchor;
   /** `owner/repo` in lower case, or `null` when the call names none. */
   readonly repository: string | null;
+  /** Whether the call is in an old chat's folded old conversation. */
+  readonly old: boolean;
 }
 
 /** The rows the list draws, the bot turns among them, and the bubbles they draw. */
@@ -180,7 +189,7 @@ function drawnTurns(rows: ReadonlyArray<TranscriptListRow>): DrawnTurns {
   const turns = new Set<string>();
   const bubbles = new Set<string>();
   for (const row of rows) {
-    if (row.kind === "placeholder") continue;
+    if (row.kind !== "hydrated") continue;
     drawnRows.add(row.model.id);
     if (row.model.role !== "assistant") continue;
     turns.add(row.model.id);
@@ -216,6 +225,7 @@ function turnOf(message: ChatMessage): string {
 function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   drawn: DrawnTurns,
+  isOldMessage: ((message: ChatMessage) => boolean) | null,
 ): PullRequestCall[] {
   const first = sourceRows.find((message) => drawn.rows.has(message.id));
   if (first === undefined) return [];
@@ -230,6 +240,7 @@ function callAnchors(
           key: first.id,
         },
         repository: namedRepository(segment),
+        old: isOldMessage?.(message) === true,
       });
     });
   });
@@ -288,6 +299,7 @@ function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   rows: ReadonlyArray<TranscriptListRow>,
   pullRequests: ReadonlyArray<PrLightItem>,
+  isOldMessage: ((message: ChatMessage) => boolean) | null,
 ): PullRequestPlacement {
   if (pullRequests.length === 0) return NO_PULL_REQUEST_CARDS;
   const ordered = pullRequests.toSorted(
@@ -304,8 +316,9 @@ function pullRequestAnchors(
   const fallback: PullRequestAnchor = { under: "turn", key: newest.id };
   const anchorOf = pairedAnchors(
     ordered,
-    callAnchors(sourceRows, drawn),
+    callAnchors(sourceRows, drawn, isOldMessage),
     fallback,
+    isOldMessage !== null,
   );
   const maps = {
     bubble: new Map<string, PrLightItem[]>(),
@@ -313,7 +326,9 @@ function pullRequestAnchors(
     above: new Map<string, PrLightItem[]>(),
   };
   ordered.forEach((pr) => {
-    const anchor = anchorOf.get(pr) ?? fallback;
+    const paired = anchorOf.get(pr);
+    if (paired === null) return;
+    const anchor = paired ?? fallback;
     const map = maps[anchor.under];
     const list = map.get(anchor.key);
     if (list === undefined) map.set(anchor.key, [pr]);
@@ -337,12 +352,18 @@ function pullRequestAnchors(
  * where the newest call that names no repository or its own puts its card,
  * never under a call naming another while such a call exists; else where the
  * newest call's card does, or `fallback` with no call.
+ *
+ * In a folded old chat (`folding`), a pull request an old call opened keeps
+ * its place in the pairing but gets no card here, its card being in the fold,
+ * and one left over gets none either: the conversation shows only pull
+ * requests a call below the fold opened. Its anchor is then `null`.
  */
 function pairedAnchors(
   ordered: ReadonlyArray<PrLightItem>,
   calls: ReadonlyArray<PullRequestCall>,
   fallback: PullRequestAnchor,
-): ReadonlyMap<PrLightItem, PullRequestAnchor> {
+  folding: boolean,
+): ReadonlyMap<PrLightItem, PullRequestAnchor | null> {
   const remaining = new Map<string, PrLightItem[]>();
   for (const pr of ordered) {
     const repository = repositoryOfPullRequest(pr);
@@ -356,7 +377,7 @@ function pairedAnchors(
     if (call.repository === null) continue;
     namedAhead.set(call.repository, (namedAhead.get(call.repository) ?? 0) + 1);
   }
-  const placed = new Map<PrLightItem, PullRequestAnchor>();
+  const placed = new Map<PrLightItem, PullRequestAnchor | null>();
   for (const call of calls) {
     let pr: PrLightItem | undefined;
     if (call.repository === null) {
@@ -368,17 +389,26 @@ function pairedAnchors(
       );
       pr = remaining.get(call.repository)?.shift();
     }
-    if (pr !== undefined) placed.set(pr, call.anchor);
+    if (pr !== undefined) placed.set(pr, call.old ? null : call.anchor);
   }
   for (const pr of ordered) {
     if (placed.has(pr)) continue;
-    const repository = repositoryOfPullRequest(pr);
-    const home = calls.findLast(
-      (call) => call.repository === null || call.repository === repository,
-    );
-    placed.set(pr, (home ?? calls.at(-1))?.anchor ?? fallback);
+    placed.set(pr, folding ? null : leftoverAnchor(pr, calls, fallback));
   }
   return placed;
+}
+
+/** Where a pull request no call took puts its card: see {@link pairedAnchors}. */
+function leftoverAnchor(
+  pr: PrLightItem,
+  calls: ReadonlyArray<PullRequestCall>,
+  fallback: PullRequestAnchor,
+): PullRequestAnchor {
+  const repository = repositoryOfPullRequest(pr);
+  const home = calls.findLast(
+    (call) => call.repository === null || call.repository === repository,
+  );
+  return (home ?? calls.at(-1))?.anchor ?? fallback;
 }
 
 function repositoryOfPullRequest(pr: PrLightItem): string {

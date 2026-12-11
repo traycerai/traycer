@@ -119,12 +119,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/hooks/host/use-host-credential-refusal")
-  >("@/hooks/host/use-host-credential-refusal");
-  return { ...actual, useHostCredentialRefusal: () => null };
-});
 // The picker's cloud read of Traycer's models, made only when a sandbox
 // refusal opens it; nothing here opens one.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
@@ -1534,7 +1528,7 @@ describe("RoutingDestinationPicker", () => {
           hostId: "host-session",
           epicId: "epic-routing",
           chatId: "chat-routing",
-          text: "This chat already resumed.",
+          text: "This agent already resumed.",
         },
       ]);
       expect(kit.toast).not.toHaveBeenCalled();
@@ -1592,7 +1586,7 @@ describe("RoutingDestinationPicker", () => {
 
       expect(statusLines()).not.toContain("Couldn't switch just now.");
       expect(statusLines()).toContain(
-        "This chat has moved on since that message. Send a new message to continue.",
+        "This agent has moved on since that message. Send a new message to continue.",
       );
     });
 
@@ -1638,9 +1632,10 @@ describe("RoutingDestinationPicker", () => {
         detail,
         rung: "switch",
         hostLabel: "Session host",
+        chatKind: "agent",
       })?.text;
       expect(expected).toBe(
-        "This chat's worktree no longer exists on Session host. Start a new chat from this task.",
+        "This agent's worktree no longer exists on Session host. Start a new agent from this task.",
       );
       expect(statusLines()).toContain(expected);
       expect(kit.toast).not.toHaveBeenCalled();
@@ -1662,6 +1657,7 @@ describe("RoutingDestinationPicker", () => {
           detail,
           rung: "switch",
           hostLabel: "Session host",
+          chatKind: "agent",
         })?.text,
       ).toBeNull();
       expect(statusLines()).toEqual([]);
@@ -1678,7 +1674,7 @@ describe("RoutingDestinationPicker", () => {
       fireEvent.click(footerConfirm());
 
       expect(statusLines()).toContain(
-        describeFallbackOutcome("traversal_advanced"),
+        describeFallbackOutcome("traversal_advanced", "agent"),
       );
     });
 
@@ -1759,6 +1755,7 @@ describe("RoutingDestinationPicker", () => {
               detail: null,
               rung: "switch",
               hostLabel: null,
+              chatKind: "agent",
             })?.text,
           },
         ]);

@@ -555,7 +555,7 @@ function replaceLostEpicRefs(
 ): PersistedTabStripLayout {
   const labelForRef = (ref: TabRef): string => {
     const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-    return tab === undefined ? "Epic unavailable" : `${tab.name} unavailable`;
+    return tab === undefined ? "Task unavailable" : `${tab.name} unavailable`;
   };
   const activeIndex = layout.items.findIndex(
     (item) => item.id === layout.activeItemId,
@@ -649,7 +649,11 @@ export class TabCommandCoordinator {
       this.onSourceStoreChange();
     });
     useLandingDraftStore.subscribe((next, previous) => {
-      if (next.drafts === previous.drafts) return;
+      if (
+        next.drafts === previous.drafts &&
+        next.omittedDrafts === previous.omittedDrafts
+      )
+        return;
       this.onSourceStoreChange();
     });
   }
@@ -1222,8 +1226,10 @@ export class TabCommandCoordinator {
       !landingDraftMayRestore(draftId)
     )
       return null;
-    const drafts = useLandingDraftStore.getState().drafts;
+    const { drafts, omittedDrafts } = useLandingDraftStore.getState();
     const present = drafts.some((draft) => draft.id === draftId);
+    // The layout can hold this ID while its body is still on the host.
+    if (!present && omittedDrafts.has(draftId)) return null;
     const open = drafts.some(
       (draft) => draft.id === draftId && isOpenLandingDraft(draft),
     );
@@ -1270,7 +1276,7 @@ export class TabCommandCoordinator {
           .openEpicTabWithId(
             resolvedId,
             target.epicId,
-            target.name ?? "Untitled epic",
+            target.name ?? "Untitled task",
           );
         return;
       }
@@ -1319,9 +1325,7 @@ export class TabCommandCoordinator {
       });
       const final = useEpicCanvasStore.getState().tabsById[target.tabId];
       if (final === undefined || final.epicId !== target.epicId) {
-        throw new Error(
-          "Tab command migrated-epic activation could not resolve tab epicId",
-        );
+        throw new Error("The migrated task could not be opened in this tab.");
       }
     });
   }
@@ -1459,9 +1463,10 @@ export class TabCommandCoordinator {
     const nextRef: TabRef = { kind: "draft", id: command.nextDraftId };
     const layout = currentLayout();
     if (findStripItemForRef(layout, previous) === null) return null;
-    const drafts = useLandingDraftStore.getState().drafts;
+    const { drafts, omittedDrafts } = useLandingDraftStore.getState();
     if (
-      !drafts.some((draft) => draft.id === command.previousDraftId) ||
+      (!drafts.some((draft) => draft.id === command.previousDraftId) &&
+        omittedDrafts.get(command.previousDraftId)?.closed !== false) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
       !landingDraftMayRestore(command.nextDraftId)
     ) {
@@ -1779,9 +1784,8 @@ export class TabCommandCoordinator {
     } else if (ref.kind === "epic") {
       const state = useEpicCanvasStore.getState();
       const tab = state.tabsById[ref.id];
-      const canvas = state.canvasByTabId[ref.id] ?? EMPTY_CANVAS;
       if (tab !== undefined)
-        recovery = { kind: "epic", tab, canvas, ...location };
+        recovery = { kind: "epic", tab, canvas: EMPTY_CANVAS, ...location };
     }
     markClosingTabs([ref]);
     this.execute({
@@ -1795,6 +1799,13 @@ export class TabCommandCoordinator {
         withoutTabRecovery(() => this.removeSourceRef(ref, reason)),
     });
     if (recovery?.kind === "epic") {
+      // The close can retire unchecked chats before the header leaves the strip.
+      recovery = {
+        ...recovery,
+        canvas:
+          useEpicCanvasStore.getState().canvasByTabId[recovery.tab.tabId] ??
+          EMPTY_CANVAS,
+      };
       closeNewConversationSandboxStage(recovery.tab.epicId, recovery.tab.tabId);
       useStagedSandboxStore
         .getState()
@@ -2241,13 +2252,21 @@ export class TabCommandCoordinator {
   } {
     const knownSources = tabSourceRefs();
     const knownKeys = new Set(knownSources.map(tabRefKey));
+    const { omittedDrafts } = useLandingDraftStore.getState();
+    // The browser keeps the layout while a cold draft waits for its body.
+    // A pending view can keep a saved ref, but only a live row can add one.
     const removals = flattenLayoutRefs(layout).filter(
       (ref) =>
-        isSourceBackedTabKind(ref.kind) && !knownKeys.has(tabRefKey(ref)),
+        isSourceBackedTabKind(ref.kind) &&
+        !knownKeys.has(tabRefKey(ref)) &&
+        (ref.kind !== "draft" || omittedDrafts.get(ref.id)?.closed !== false),
     );
     const withoutMissing = removals.reduce(layoutWithRemovedRef, layout);
+    const placedKeys = new Set(
+      withoutMissing.items.flatMap(flattenStripItemRefs).map(tabRefKey),
+    );
     const additions = knownSources.filter(
-      (ref) => findStripItemForRef(withoutMissing, ref) === null,
+      (ref) => !placedKeys.has(tabRefKey(ref)),
     );
     const withAdditions = additions.reduce(createLayoutItem, withoutMissing);
     const keepSelection =

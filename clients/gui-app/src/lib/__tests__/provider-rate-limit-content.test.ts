@@ -384,7 +384,7 @@ describe("formatChatCredentialNotice", () => {
       "an API key variable",
       { kind: "api-key", source: "ANTHROPIC_API_KEY" },
       [
-        ["Chats here are billed to ", false],
+        ["Agents here are billed to ", false],
         ["ANTHROPIC_API_KEY", true],
         [BILLED, false],
       ],
@@ -393,7 +393,7 @@ describe("formatChatCredentialNotice", () => {
       "an apiKeyHelper",
       { kind: "api-key", source: "apiKeyHelper" },
       [
-        ["Chats here are billed to the key from your ", false],
+        ["Agents here are billed to the key from your ", false],
         ["apiKeyHelper", true],
         [BILLED, false],
       ],
@@ -401,13 +401,18 @@ describe("formatChatCredentialNotice", () => {
     [
       "the Console managed key",
       { kind: "api-key", source: "/login managed key" },
-      [["Chats here are billed to your Anthropic Console key" + BILLED, false]],
+      [
+        [
+          "Agents here are billed to your Anthropic Console key" + BILLED,
+          false,
+        ],
+      ],
     ],
     [
       "another api-key source",
       { kind: "api-key", source: "user" },
       [
-        ["Chats here are billed to ", false],
+        ["Agents here are billed to ", false],
         ["user", true],
         [BILLED, false],
       ],
@@ -416,7 +421,7 @@ describe("formatChatCredentialNotice", () => {
       "a token",
       { kind: "token", source: "CLAUDE_CODE_OAUTH_TOKEN" },
       [
-        ["Chats here sign in with ", false],
+        ["Agents here sign in with ", false],
         ["CLAUDE_CODE_OAUTH_TOKEN", true],
         [" instead of your Claude login.", false],
       ],
@@ -426,7 +431,7 @@ describe("formatChatCredentialNotice", () => {
       { kind: "cloud-provider", source: "bedrock" },
       [
         [
-          "Chats here run on Amazon Bedrock, so there are no plan limits to show.",
+          "Agents here run on Amazon Bedrock, so there are no plan limits to show.",
           false,
         ],
       ],
@@ -436,7 +441,7 @@ describe("formatChatCredentialNotice", () => {
       { kind: "cloud-provider", source: "vertex" },
       [
         [
-          "Chats here run on Google Vertex AI, so there are no plan limits to show.",
+          "Agents here run on Google Vertex AI, so there are no plan limits to show.",
           false,
         ],
       ],
@@ -446,7 +451,7 @@ describe("formatChatCredentialNotice", () => {
       { kind: "cloud-provider", source: "foundry" },
       [
         [
-          "Chats here run on Microsoft Foundry, so there are no plan limits to show.",
+          "Agents here run on Microsoft Foundry, so there are no plan limits to show.",
           false,
         ],
       ],
@@ -456,7 +461,7 @@ describe("formatChatCredentialNotice", () => {
       { kind: "cloud-provider", source: "gateway" },
       [
         [
-          "Chats here run on gateway, so there are no plan limits to show.",
+          "Agents here run on gateway, so there are no plan limits to show.",
           false,
         ],
       ],
@@ -466,21 +471,37 @@ describe("formatChatCredentialNotice", () => {
       { kind: "cloud-provider", source: "constructor" },
       [
         [
-          "Chats here run on constructor, so there are no plan limits to show.",
+          "Agents here run on constructor, so there are no plan limits to show.",
           false,
         ],
       ],
     ],
   ])("words %s", (_name, credential, parts) => {
     expect(
-      formatChatCredentialNotice(credential).map((part) => [
+      formatChatCredentialNotice("claude-code", credential).map((part) => [
         part.text,
         part.code,
       ]),
     ).toEqual(parts);
-    expect(chatCredentialNoticeText(credential)).toBe(
+    expect(chatCredentialNoticeText("claude-code", credential)).toBe(
       parts.map(([text]) => text).join(""),
     );
+  });
+
+  it("names the Antigravity plan for an Antigravity account", () => {
+    expect(
+      formatChatCredentialNotice("antigravity", {
+        kind: "api-key",
+        source: "GEMINI_API_KEY",
+      }).map((part) => [part.text, part.code]),
+    ).toEqual([
+      ["Agents here are billed to ", false],
+      ["GEMINI_API_KEY", true],
+      [
+        ", not your Antigravity plan, so there are no plan limits to show.",
+        false,
+      ],
+    ]);
   });
 });
 

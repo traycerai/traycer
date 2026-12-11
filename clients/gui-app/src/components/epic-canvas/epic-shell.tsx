@@ -6,6 +6,8 @@
  * canvas starts at the top of its column: how the task is syncing, and the
  * task's Usage and cleanup, are in the task panel's More menu.
  */
+import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { use, useEffect, useMemo, useState } from "react";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -48,7 +50,6 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { cn } from "@/lib/utils";
 import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
@@ -70,7 +71,14 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const failure = presentation?.kind === "failed" ? presentation : null;
+  const waitingForSuccessor =
+    sessionReady &&
+    presentation?.kind === "failed" &&
+    presentation.successorPending === true;
+  const failure =
+    presentation?.kind === "failed" && !waitingForSuccessor
+      ? presentation
+      : null;
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
@@ -102,20 +110,12 @@ export function EpicShell(props: EpicShellProps) {
          * necessarily wrong with the session at all (see the deadline trigger
          * below).
          *
-         * The pattern was already one line away: `establishing` keeps the body
-         * mounted and degrades it to read-only. `failed` differed only in
-         * destroying it, and that asymmetry was the whole defect.
+         * `establishing` keeps the body mounted. `failed` must retain it too,
+         * so a recoverable retry does not discard the live tile state.
          *
-         * BOTH triggers are covered here because neither releases the handle,
-         * which is what makes one fix sufficient - checked rather than assumed:
-         *  - the ∅-host arm (`epic-session-provider.tsx`) only calls
-         *    `presentSession`; it disposes nothing;
-         *  - the establishing-deadline arm calls `disposePending()`, which
-         *    disposes the PENDING replacement and leaves the current session
-         *    standing.
-         * So `EpicSessionGate` stays resolved through both and the body below
-         * still has a session to render. Scope the fix to what `failed`
-         * RENDERS, not to which condition produced it.
+         * A planned move to the pool can keep trying after the deadline.
+         * While its successor is pending, keep the displayed editor reachable
+         * and put the delay and recovery actions beside the canvas.
          *
          * The gate's FALLBACK arm keeps rendering the card full-bleed, and
          * that stays correct: there is no handle there, so there is no canvas
@@ -127,8 +127,22 @@ export function EpicShell(props: EpicShellProps) {
             epicId={epicId}
             tabId={tabId}
             active={active}
-            readOnly={presentation?.kind === "establishing" || failure !== null}
+            readOnly={
+              presentation?.kind === "establishing" ||
+              presentation?.kind === "failed"
+            }
+            blockAll={failure !== null}
           />
+          {waitingForSuccessor && presentation.targetHostId === POOL_HOST_ID ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
+              <span role="status" className="text-ui-sm">
+                {presentation.retryAtCapacity
+                  ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
+                  : `Still connecting to ${POOL_HOST_LABEL}…`}
+              </span>
+              <RepointActions presentation={presentation} />
+            </div>
+          ) : null}
           {failure === null ? null : (
             /*
              * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
@@ -156,12 +170,14 @@ export function EpicShell(props: EpicShellProps) {
 function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
+    readonly blockAll: boolean;
     readonly editorFocusScope: EditorFocusScope;
   },
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
+  useCloseRealTabsWhenNotEditable(props.epicId);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
   );
@@ -174,6 +190,9 @@ function EpicShellSessionBody(
     <SnapshotLoadingProvider value={snapshotContextValue}>
       {props.active ? <EpicConnectionToasts epicId={props.epicId} /> : null}
       {props.active ? <ChatMigrationProgressWindow /> : null}
+      {/* The task's one Usage dialog for a sandbox's request: the status row
+          that held it on its own is in the task panel's menu here. */}
+      {props.active ? <EpicUsageRequestDialog epicId={props.epicId} /> : null}
       {/* This epic's resource chips lease its stream themselves, so the pane
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
@@ -196,12 +215,9 @@ function EpicShellSessionBody(
             // height forward. A wrapper left at `height: auto` gives that
             // percentage nothing to resolve against, and the canvas collapses
             // to its tab strip (~36px) with the tile body at 0.
-            className={cn(
-              "h-full min-h-0",
-              props.readOnly && "pointer-events-none select-none",
-            )}
+            className="h-full min-h-0"
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
-            inert={props.readOnly}
+            inert={props.blockAll}
           >
             <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
               <TileCanvas epicId={props.epicId} tabId={props.tabId} />
@@ -268,7 +284,6 @@ function EpicRepointFailureCard(props: {
     targetHostId === POOL_HOST_ID
       ? POOL_HOST_LABEL
       : (targetHostId ?? "the selected host");
-  const originalHostId = props.presentation.originalHostId;
   return (
     <div
       data-testid="epic-repoint-failure"
@@ -277,20 +292,35 @@ function EpicRepointFailureCard(props: {
       <p className="text-ui-sm font-medium">
         Couldn&apos;t load this task from {hostLabel}.
       </p>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={props.presentation.retry}>
-          Retry
+      <RepointActions presentation={props.presentation} />
+    </div>
+  );
+}
+
+function RepointActions(props: {
+  readonly presentation: EpicSessionPresentation;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button
+        size="sm"
+        disabled={
+          props.presentation.kind === "failed" &&
+          props.presentation.retryAtCapacity
+        }
+        onClick={props.presentation.retry}
+      >
+        Retry
+      </Button>
+      {props.presentation.originalHostId !== null ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={props.presentation.openOnOriginalHost}
+        >
+          Open on original host
         </Button>
-        {originalHostId !== null ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={props.presentation.openOnOriginalHost}
-          >
-            Open on original host
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
     </div>
   );
 }

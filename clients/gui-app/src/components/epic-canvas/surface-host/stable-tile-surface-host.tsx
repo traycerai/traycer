@@ -51,6 +51,7 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
+import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
 import {
   getTileSurfaceMembership,
@@ -58,13 +59,18 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
   getTileSurfaceEnvironment,
+  isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
+  subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
   registerTileSurfaceGeometryHost,
+  registerTileSurfaceGeometryPassSentinel,
   registerTileSurfaceGeometrySlot,
+  remeasureTileSurfaceGeometrySlot,
+  requestTileSurfaceGeometryPass,
   type TileSurfaceRect,
 } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import {
@@ -98,6 +104,13 @@ export function StableTileSurfaceHost(
     },
     [],
   );
+  const registerPassSentinel = useCallback(
+    (element: HTMLDivElement | null): (() => void) | undefined => {
+      if (element === null) return undefined;
+      return registerTileSurfaceGeometryPassSentinel(element);
+    },
+    [],
+  );
   const claimHostedPointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
       const { target } = event;
@@ -125,6 +138,11 @@ export function StableTileSurfaceHost(
       className="task-ground-scope canvas-token-scope pointer-events-none absolute inset-0 z-0"
       onPointerDownCapture={claimHostedPointerDown}
     >
+      <div
+        ref={registerPassSentinel}
+        aria-hidden
+        className="invisible absolute left-0 top-0 h-0 w-0"
+      />
       {Array.from(memberInstanceIds, (instanceId) => (
         <TileSurfaceRecord
           key={instanceId}
@@ -146,6 +164,19 @@ function isUsableTileSurfaceRect(rect: TileSurfaceRect): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
+function sameTileSurfaceRect(
+  applied: TileSurfaceRect | null,
+  rect: TileSurfaceRect,
+): boolean {
+  return (
+    applied !== null &&
+    applied.left === rect.left &&
+    applied.top === rect.top &&
+    applied.width === rect.width &&
+    applied.height === rect.height
+  );
+}
+
 function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
@@ -162,6 +193,27 @@ function TileSurfaceRecord(props: {
   );
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const elementRef = useRef<HTMLDivElement | null>(null);
+  // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
+  // `data-paint-held` outside React: it is taken and released around a
+  // reveal, and a re-render here would render the whole revealed body again.
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (element === null) return undefined;
+    const mirror = (): void => {
+      if (isTileSurfacePaintHeld(instanceId)) {
+        element.setAttribute("data-paint-held", "true");
+      } else {
+        element.removeAttribute("data-paint-held");
+      }
+    };
+    mirror();
+    return subscribeTileSurfacePaintHold(instanceId, mirror);
+  }, [instanceId]);
+  const appliedRectRef = useRef<TileSurfaceRect | null>(null);
+  const appliedRectHasArea = useCallback((): boolean => {
+    const applied = appliedRectRef.current;
+    return applied !== null && isUsableTileSurfaceRect(applied);
+  }, []);
   const [canMountBody, setCanMountBody] = useState(false);
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const visible = isTileSurfacePresented(environment);
@@ -185,14 +237,31 @@ function TileSurfaceRecord(props: {
         getTileSurfaceEnvironment(instanceId),
       );
       if (!currentlyVisible && !hasUsableRect) return;
-      applyRectToElement(element, rect);
-      if (currentlyVisible || hasUsableRect) setCanMountBody(true);
+      // An unchanged rect is not written: the write would invalidate the
+      // record's layout for nothing.
+      if (!sameTileSurfaceRect(appliedRectRef.current, rect)) {
+        applyRectToElement(element, rect);
+        appliedRectRef.current = rect;
+      }
+      setCanMountBody(true);
     });
-    // Re-register on a visibility transition. Registration synchronously
-    // delivers the current rect, which opens the sticky mount latch for a
-    // visible 0x0 birth without a separate set-state effect. Only records born
-    // hidden wait for usable geometry; once mounted, the body stays mounted.
-  }, [instanceId, slotElement, visible]);
+  }, [instanceId, slotElement]);
+
+  // Showing a record moves nothing by itself, so a show reads no layout: the
+  // slot either still has the rect this record holds, or the coordinator reads
+  // it in its next delivery - after this frame's layout, before its paint -
+  // and delivers the new one, including a slot that stayed 0x0. A body that has never mounted
+  // is the exception: its mount latch opens on a rect read now, so it mounts
+  // in this commit. Only records born hidden wait for usable geometry; once
+  // mounted, the body stays mounted.
+  const wasVisibleRef = useRef(visible);
+  useLayoutEffect(() => {
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!visible || wasVisible) return;
+    if (canMountBody) requestTileSurfaceGeometryPass(instanceId);
+    else remeasureTileSurfaceGeometrySlot(instanceId);
+  }, [canMountBody, instanceId, visible]);
 
   // A hosted record going hidden is a physically distant sibling of
   // `SurfacePresentationBoundary`'s own portal container, so that
@@ -216,7 +285,7 @@ function TileSurfaceRecord(props: {
     <div
       ref={elementRef}
       aria-hidden={!visible}
-      inert={!visible}
+      inert={!visible || environment?.presentation.readOnly === true}
       className={cn(
         "pointer-events-auto absolute left-0 top-0 overflow-hidden",
         // `visibility: hidden` can leave independently composited descendant
@@ -224,6 +293,12 @@ function TileSurfaceRecord(props: {
         // retained record an atomic invisible compositor group while keeping
         // its last usable geometry available to the mounted body.
         !visible && "invisible opacity-0",
+        // A held paint only skips drawing: the record stays visible, focusable
+        // and readable so its body lays out under it. It sets nothing a
+        // descendant inherits: an inherited value (`pointer-events`) restyles
+        // every element of the transcript each time the hold is taken and
+        // released.
+        "data-[paint-held]:opacity-0",
       )}
       data-testid={`stable-tile-surface-record-${instanceId}`}
       {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: instanceId }}
@@ -249,7 +324,9 @@ function TileSurfaceRecord(props: {
           instanceId={instanceId}
           resetKey={environment.services.geometryAnchorElement}
         >
-          <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
+          <ConcealmentKeepsBoxContext value={appliedRectHasArea}>
+            <Suspense fallback={null}>{props.renderBody(environment)}</Suspense>
+          </ConcealmentKeepsBoxContext>
         </HostedTileBodyBoundary>
       ) : null}
     </div>

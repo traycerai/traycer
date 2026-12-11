@@ -9,6 +9,7 @@ import {
 import type { RefObject } from "react";
 import type {
   ChatActiveTurn,
+  ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
@@ -35,6 +36,11 @@ import {
 } from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
@@ -85,6 +91,24 @@ import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordi
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
+/**
+ * A default steer the running turn could take only by restarting goes after
+ * the turn instead: in a bot's or a thread's chat, a person's send never
+ * restarts a turn, and the save of a queued message's edit is only a save.
+ * Every other policy is kept.
+ */
+function defaultSteerOrNextTurn(input: {
+  readonly policy: ChatQueueDeliveryPolicy;
+  readonly steerByDefault: boolean;
+  readonly wouldRestart: () => boolean;
+}): ChatQueueDeliveryPolicy {
+  return input.steerByDefault &&
+    input.policy === "after_safe_point" &&
+    input.wouldRestart()
+    ? "auto"
+    : input.policy;
+}
+
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
   /** This composer's chat in its task: where its draft is kept. */
@@ -110,6 +134,15 @@ interface UseChatComposerSubmitArgs {
   readonly steerCapable: boolean;
   /** App-wide opt-out preference (default ON - decision 17). */
   readonly steerEnabled: boolean;
+  /**
+   * A bot's or a thread's chat: every send while a turn runs is steered into
+   * it, whichever key sent it. A send the running turn could take only by
+   * restarting (its settings differ, or it switches folders) runs after the
+   * turn instead: a person's send never restarts a turn there.
+   */
+  readonly steerByDefault?: boolean;
+  /** Whether a folder change is staged to ride the next send. */
+  readonly hasStagedWorktreeIntent?: () => boolean;
   /**
    * Whether the tab's negotiated `chat.subscribe` protocol version understands
    * `after_safe_point` (host handshake minor >= 5). `false` degrades `Mod-Enter`
@@ -201,6 +234,7 @@ export interface ChatComposerSideChatInput {
 }
 
 interface PendingSteerConflict {
+  readonly press: WritePress;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
   // policy is re-resolved from the CURRENT connection/turn state at confirmation
   // time (see `onRestart`), so a host reconnect/downgrade or turn-end while the
@@ -250,6 +284,8 @@ export function useChatComposerSubmit(
     activeTurnStatus,
     steerCapable,
     steerEnabled,
+    steerByDefault = false,
+    hasStagedWorktreeIntent,
     steerProtocolSupported,
     getActiveTurnForSteer,
     hasPendingApprovals,
@@ -266,6 +302,7 @@ export function useChatComposerSubmit(
     getQueuedSteerRestartConfirmationSupported,
   } = args;
   const appendMessage = useChatStore((state) => state.appendMessage);
+  const takeWritePress = useWritePress();
   const { connectionStatus } = use(QueuedMessageStagesContext);
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
@@ -402,7 +439,9 @@ export function useChatComposerSubmit(
   const submitReentry = useRef<{
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
+    readonly press: WritePress;
   } | null>(null);
+  const startingReentryPress = useRef<WritePress | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -528,6 +567,7 @@ export function useChatComposerSubmit(
     activeTurnStatus,
     steerCapable,
     steerEnabled,
+    steerByDefault,
     steerProtocolSupported,
   });
   useLayoutEffect(() => {
@@ -535,12 +575,24 @@ export function useChatComposerSubmit(
       activeTurnStatus,
       steerCapable,
       steerEnabled,
+      steerByDefault,
       steerProtocolSupported,
     };
-  }, [activeTurnStatus, steerCapable, steerEnabled, steerProtocolSupported]);
+  }, [
+    activeTurnStatus,
+    steerCapable,
+    steerEnabled,
+    steerByDefault,
+    steerProtocolSupported,
+  ]);
 
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      // The account this Send is made as, taken at the press before any wait.
+      // A re-entry is the same Send, so it keeps its press's.
+      const reentryPress = startingReentryPress.current;
+      startingReentryPress.current = null;
+      const press = reentryPress === null ? takeWritePress() : reentryPress;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -749,11 +801,20 @@ export function useChatComposerSubmit(
         // asked to steer on a line that no longer offers it. The synchronous
         // path reads the same ref on the same render, so nothing changes there.
         const liveSteerInputs = steerInputsRef.current;
-        const deliveryPolicy = resolveSubmitDeliveryPolicy({
-          source,
-          activeTurnStatus: liveSteerInputs.activeTurnStatus,
-          steerEnabled: liveSteerInputs.steerEnabled,
-          steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
+        const deliveryPolicy = defaultSteerOrNextTurn({
+          policy: resolveSubmitDeliveryPolicy({
+            source,
+            activeTurnStatus: liveSteerInputs.activeTurnStatus,
+            steerEnabled: liveSteerInputs.steerEnabled,
+            steerProtocolSupported: liveSteerInputs.steerProtocolSupported,
+            steerByDefault: liveSteerInputs.steerByDefault,
+          }),
+          steerByDefault: liveSteerInputs.steerByDefault,
+          wouldRestart: () =>
+            queueEditTargetId !== null ||
+            hasStagedWorktreeIntent?.() === true ||
+            decideSteerSettings(getActiveTurnForSteer(), settings).kind ===
+              "interrupt_restart",
         });
         const sendInput: ChatComposerSubmitInput = {
           content: submittedContent,
@@ -776,6 +837,7 @@ export function useChatComposerSubmit(
           const decision = decideSteerSettings(originTurn, settings);
           if (decision.kind === "interrupt_restart") {
             setPendingConflict({
+              press,
               content: submittedContent,
               contentText: liveContentText,
               attachments,
@@ -923,6 +985,20 @@ export function useChatComposerSubmit(
             annotationRecords.length === 0
               ? EMPTY_ANNOTATION_IMAGES
               : await resolveAnnotationImageAtoms(annotationRecords);
+          if (writePressEnded(press)) return;
+          if (annotationImages === "timed-out") {
+            reportableErrorToast(
+              "The capture's image didn't load in time.",
+              { description: "The capture is kept. Try sending again." },
+              {
+                title: "Annotation image read timed out",
+                message: null,
+                code: null,
+                source: "Composer",
+              },
+            );
+            return;
+          }
           if (annotationImages === null) {
             reportableErrorToast(
               "Couldn't attach the annotation image.",
@@ -933,7 +1009,7 @@ export function useChatComposerSubmit(
                 title: "Annotation image missing",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
             return;
@@ -1008,6 +1084,10 @@ export function useChatComposerSubmit(
                 }
                 return;
               }
+              // The Send's hand-over to its message, after the image and
+              // annotation reads: a Send made as one account is never sent as
+              // the next. It ends here unsent, the text still in the composer.
+              if (writePressEnded(press)) return;
               submitPreparedDraft(annotationImages, draftImageBase64ByHash);
             },
           });
@@ -1054,10 +1134,15 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentry.current = { source, account: submittedAccount };
+          submitReentry.current = {
+            source,
+            account: submittedAccount,
+            press,
+          };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
+        if (writePressEnded(press)) return;
         appLogger.error(
           "[chat-composer] submit image preparation failed",
           { taskId },
@@ -1080,6 +1165,7 @@ export function useChatComposerSubmit(
       // captured at this render is stale by the time an awaited image read
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
+      takeWritePress,
       submitSideChat,
       draftAddress,
       editorRef,
@@ -1087,6 +1173,7 @@ export function useChatComposerSubmit(
       onSideChat,
       pickerStore,
       getActiveTurnForSteer,
+      hasStagedWorktreeIntent,
       queueEditTargetId,
       getDraftBlobBridgeSupported,
       getQueuedSteerRestartConfirmationSupported,
@@ -1140,11 +1227,22 @@ export function useChatComposerSubmit(
       submitReentryAttempt.current = 0;
       return;
     }
+    // The re-entered Send's hand-over: the wait it follows can outlast the
+    // account the Send was made as, and then it ends unsent.
+    if (writePressEnded(reentry.press)) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    startingReentryPress.current = reentry.press;
     submitDraft(reentry.source);
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict): void => {
+      if (writePressEnded(pendingConflict.press)) {
+        setPendingConflict(null);
+        return;
+      }
       // The same guards the live submit path enforces (submitDraft) must block this
       // deferred confirm too. If any holds now, the consent cannot be honored -
       // dismiss the dialog (the composer text is kept, so the user can retry once it
@@ -1195,6 +1293,10 @@ export function useChatComposerSubmit(
 
   const onRestart = useCallback((): void => {
     if (pendingConflict === null) return;
+    if (writePressEnded(pendingConflict.press)) {
+      setPendingConflict(null);
+      return;
+    }
     // The staged content was prepared when the dialog OPENED, and a steer
     // conflict can sit open for as long as the user takes to read it. If the
     // bridge capability has gone false in that time, whatever bare hashes this

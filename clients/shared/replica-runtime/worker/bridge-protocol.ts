@@ -185,10 +185,17 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 25 adds the candidate body's published-position demand command.
  *
- * Version 26 adds `retry-chat-migration` and its `main/lane-unary` request. A
- * v25 worker throws on the unknown command, which is fatal for the runtime.
+ * Version 26 shares a held-body prepare ruling across repeated deliveries.
+ * An older worker would supersede a pending equality check on the second call.
+ *
+ * Version 27 removes the seed requirements from the body carry manifest.
+ * An older renderer can wait indefinitely for that field before installing a body.
+ *
+ * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
+ * v27 worker throws on the unknown command, which is fatal for the runtime.
+ * (It was 26 until main took 26 and 27.)
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 26;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 28;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -435,6 +442,7 @@ export interface BodyCutAcknowledgement {
 
 /** Exact renderer edits proven by this worker's authority-only replica. */
 export interface BodyCutCoverage {
+  readonly archives?: readonly CutUse[];
   readonly docKey: string;
   readonly binding: WriteBinding;
   /**
@@ -672,7 +680,11 @@ export interface RuntimeCommandMap {
   "request-fresh-snapshot": Record<string, never>;
   "retry-migration": Record<string, never>;
   "retry-chat-migration": Record<string, never>;
-  "retry-artifact-body": { readonly artifactId: string };
+  "retry-artifact-body": {
+    readonly artifactId: string;
+    readonly refusal?: string;
+  };
+  "settle-body-carry-owners": BodyOwnerCoverage;
   "artifact-published-seq-demand": {
     readonly artifactId: string;
     readonly need: ArtifactPublishedSeqDemand | null;
@@ -733,6 +745,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "retry-migration": true,
   "retry-chat-migration": true,
   "retry-artifact-body": true,
+  "settle-body-carry-owners": true,
   "artifact-published-seq-demand": true,
   "retry-write-command": true,
   "discard-write-command": true,
@@ -1208,6 +1221,7 @@ export interface RuntimeWorkerCallMap {
       readonly sources?: readonly OwedSource[];
       readonly settledCompletions?: readonly SettledBodyCompletion[];
       readonly workerOwesBodyWork?: true;
+      readonly authoritySnapshot?: Uint8Array;
     };
   };
   /**
@@ -1301,6 +1315,12 @@ export interface RuntimeWorkerCallMap {
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
+          /** Apply an unheld proposal, or await authority coverage of an applied update. */
+          readonly admission: "apply" | "coverage";
+          readonly attemptId?: undefined;
+          readonly update: Uint8Array;
+        }
+      | {
           readonly admission: "prepare" | "commit" | "cancel";
           readonly attemptId: CompletionId;
         }
@@ -1319,7 +1339,7 @@ export interface RuntimeWorkerCallMap {
     );
     readonly response: {
       readonly covered: boolean;
-      /** The worker reserved the named replica for the renderer's handoff. */
+      /** The worker reserved a prepared handoff or integrated an unheld proposal. */
       readonly admitted?: true;
     };
   };
@@ -1333,7 +1353,6 @@ export interface RuntimeWorkerCallMap {
   };
   readonly "body/read-carry": {
     readonly request: {
-      readonly includeSeedRequirements?: true;
       readonly artifactId?: string;
     };
     readonly response: ArtifactBodyCarryManifest;
@@ -1372,6 +1391,8 @@ export interface RuntimeWorkerCallMap {
       readonly replay?: ArtifactBodyReplayCompletion;
       readonly binding?: WriteBinding;
       readonly attachment?: AttachmentId;
+      /** The renderer retained this exact authored edit under binding and localSequence. */
+      readonly rendererOwned?: true;
       readonly completion?: ReplayCompletion;
     };
     readonly response: {
@@ -1393,6 +1414,8 @@ export type ArtifactBodySeedMode = "full" | "delta-against-offer";
 
 /** Same cut of the retired document, before and after its uncovered local edits. */
 export interface ArtifactBodyReplaySource {
+  /** The individual authored frame, when this source represents a single edit. */
+  readonly workerUpdate?: Uint8Array;
   readonly sourceDocGuid: string;
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
@@ -1427,6 +1450,7 @@ export type BodyTarget = Readonly<{
 
 export type OwedSource = ArtifactBodyReplaySource &
   Readonly<{
+    readonly archiveId?: CutId;
     cutId: CutId;
     sourceAttachment?: AttachmentId;
   }>;
@@ -1452,6 +1476,8 @@ export type ReplayCompletion = Readonly<{
     | Readonly<{ kind: "equal"; comparedViewSnapshot: Uint8Array }>;
 }>;
 
+export const SUPERSEDED_BODY_GRANT = "artifact body grant was superseded";
+
 export type Admission =
   | Readonly<{ kind: "refused" }>
   | Readonly<{ kind: "worker-owned"; dirtyRevision: number }>
@@ -1462,25 +1488,30 @@ export type SettledBodyCompletion = Readonly<{
   admission: Exclude<Admission, { kind: "refused" }>;
 }>;
 
+/** Local custody cleared by the successor, without claiming anything about the source host. */
+export interface BodyOwnerCoverage {
+  readonly artifactId: string;
+  readonly binding: WriteBinding;
+  readonly rendererSequences: readonly number[];
+  readonly workerCuts: readonly CutUse[];
+}
+
+export interface BodyCarryAdmissionGroup {
+  readonly artifactId: string;
+  readonly binding: WriteBinding;
+  readonly sequences: readonly number[];
+}
+
 export interface ArtifactBodyCarryManifest {
   readonly bodies: readonly {
     readonly artifactId: string;
     readonly cutId?: CutId;
     readonly source: ArtifactBodyReplaySource;
   }[];
+  /** Transport copies whose original renderer ref still owns delivery. */
+  readonly admittedCuts?: readonly BodyCarryAdmissionGroup[];
   readonly complete: boolean;
   readonly bodyComplete?: boolean;
-  readonly seedRequirements?: readonly {
-    readonly artifactId: string;
-    readonly sourceDocGuid: string | null;
-    readonly sourceAttachment?: AttachmentId;
-    readonly receipt: ArtifactSeedCoverage | null;
-    readonly coveredUpdate: Uint8Array | null;
-    /** The server was given edits of this body that it has not answered. */
-    readonly offered: boolean;
-    /** The highest chain position the server stated on this document. */
-    readonly publishedSeq: number | null;
-  }[];
 }
 
 export interface ArtifactBodyReplayCompletion {
@@ -2040,14 +2071,29 @@ export function isWorkerToMainFrame(
     if (!isRecord(value.event)) return false;
     const { kind, docGuid, attachment } = value.event;
     if (kind === "body/cuts-covered") {
-      const { docKey, binding, sequences, acknowledgement } = value.event;
+      const { docKey, binding, sequences, acknowledgement, archives } =
+        value.event;
+      if (
+        archives !== undefined &&
+        (!Array.isArray(archives) ||
+          !archives.every(
+            (use: unknown) =>
+              isRecord(use) &&
+              isBodyIdentity(use.cutId) &&
+              Number.isSafeInteger(use.throughLocalSequence) &&
+              typeof use.throughLocalSequence === "number" &&
+              use.throughLocalSequence >= 0,
+          ))
+      )
+        return false;
       return (
         isBodyIdentity(docKey) &&
         isBodyIdentity(binding) &&
         Array.isArray(sequences) &&
         sequences.every(isBodySequence) &&
         (acknowledgement === undefined
-          ? sequences.length > 0
+          ? sequences.length > 0 ||
+            (Array.isArray(archives) && archives.length > 0)
           : isBodyCutAcknowledgement(acknowledgement) &&
             (sequences.length > 0 || statesPosition(acknowledgement)))
       );
@@ -2198,7 +2244,13 @@ export const CALL_RESPONSE_PARSERS: {
       sources,
       settledCompletions,
       workerOwesBodyWork,
+      authoritySnapshot,
     } = value;
+    if (
+      authoritySnapshot !== undefined &&
+      (!isUint8Array(authoritySnapshot) || attachment === undefined)
+    )
+      return null;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
     if (docGuid !== null && typeof docGuid !== "string") return null;
@@ -2248,12 +2300,14 @@ export const CALL_RESPONSE_PARSERS: {
         const source = readBodyReplaySource(item);
         if (source === null) return null;
         seen.add(item.cutId);
-        const { sourceAttachment } = item;
+        const { sourceAttachment, archiveId } = item;
+        if (archiveId !== undefined && !isBodyIdentity(archiveId)) return null;
         if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
           return null;
         owedSources.push({
           ...source,
           cutId: item.cutId,
+          ...(archiveId === undefined ? {} : { archiveId }),
           ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
         });
       }
@@ -2275,6 +2329,7 @@ export const CALL_RESPONSE_PARSERS: {
       ...(attachment === undefined ? {} : { attachment }),
       ...(owedSources === undefined ? {} : { sources: owedSources }),
       ...(workerOwesBodyWork === undefined ? {} : { workerOwesBodyWork }),
+      ...(authoritySnapshot === undefined ? {} : { authoritySnapshot }),
       ...(settled === undefined ? {} : { settledCompletions: settled }),
     };
     if (replay === undefined) return materialized;
@@ -2372,45 +2427,17 @@ export const CALL_RESPONSE_PARSERS: {
         ...(body.cutId === undefined ? {} : { cutId: body.cutId }),
       });
     }
-    const manifest = {
+    const admittedCuts = value.admittedCuts;
+    if (admittedCuts !== undefined && !areBodyCarryAdmissions(admittedCuts))
+      return null;
+    return {
       bodies,
+      ...(admittedCuts === undefined ? {} : { admittedCuts }),
       complete: value.complete,
       ...(typeof value.bodyComplete === "boolean"
         ? { bodyComplete: value.bodyComplete }
         : {}),
     };
-    if (value.seedRequirements === undefined) return manifest;
-    if (!Array.isArray(value.seedRequirements)) return null;
-    const seedRequirements: NonNullable<
-      ArtifactBodyCarryManifest["seedRequirements"]
-    >[number][] = [];
-    for (const cut of value.seedRequirements) {
-      if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
-      const { artifactId, sourceDocGuid, sourceAttachment, coveredUpdate } =
-        cut;
-      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string")
-        return null;
-      if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
-        return null;
-      if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
-      if (typeof cut.offered !== "boolean") return null;
-      if (
-        cut.publishedSeq !== null &&
-        !(isBodySequence(cut.publishedSeq) && cut.publishedSeq > 0)
-      )
-        return null;
-      const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
-      seedRequirements.push({
-        artifactId,
-        sourceDocGuid,
-        ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
-        coveredUpdate,
-        receipt: receipt.success ? receipt.data : null,
-        offered: cut.offered,
-        publishedSeq: cut.publishedSeq,
-      });
-    }
-    return { ...manifest, seedRequirements };
   },
   "body/update": (value) => {
     if (!isRecord(value)) return null;
@@ -2579,6 +2606,10 @@ function hasValidBodyUpdateRequest(request: Record<string, unknown>): boolean {
     completion,
   } = request;
   if (
+    (request.rendererOwned !== undefined &&
+      (request.rendererOwned !== true ||
+        !isBodyIdentity(binding) ||
+        completion !== undefined)) ||
     typeof docKey !== "string" ||
     (docGuid !== null && typeof docGuid !== "string") ||
     !isBodySequence(localSequence) ||
@@ -2655,6 +2686,31 @@ function hasValidReplayCompletion(
   );
 }
 
+function areBodyCarryAdmissions(
+  value: unknown,
+): value is readonly BodyCarryAdmissionGroup[] {
+  if (!Array.isArray(value)) return false;
+  const seen = new Map<string, Set<number>>();
+  for (const group of value) {
+    if (
+      !isRecord(group) ||
+      !isBodyIdentity(group.artifactId) ||
+      !isBodyIdentity(group.binding) ||
+      !Array.isArray(group.sequences) ||
+      group.sequences.length === 0
+    )
+      return false;
+    const key = JSON.stringify([group.artifactId, group.binding]);
+    const sequences = seen.get(key) ?? new Set<number>();
+    for (const sequence of group.sequences) {
+      if (!isBodySequence(sequence) || sequences.has(sequence)) return false;
+      sequences.add(sequence);
+    }
+    seen.set(key, sequences);
+  }
+  return true;
+}
+
 function hasExactBodySequences(
   sequences: readonly unknown[],
 ): sequences is readonly number[] {
@@ -2673,13 +2729,12 @@ function hasValidRendererUpdates(
 ): boolean {
   if (value === undefined) return true;
   if (!Array.isArray(value)) return false;
-  const remainingCuts = new Set(cutIds);
   const remainingSequences = new Set(rendererSequences);
   for (const tail of value) {
     if (
       !isRecord(tail) ||
       !isBodyIdentity(tail.cutId) ||
-      !remainingCuts.delete(tail.cutId) ||
+      !cutIds.has(tail.cutId) ||
       !Array.isArray(tail.sequences) ||
       tail.sequences.length === 0 ||
       !isUint8Array(tail.update) ||
@@ -2721,19 +2776,31 @@ function readBodyAdmission(value: unknown): Admission | null {
 
 function readBodyReplaySource(value: unknown): ArtifactBodyReplaySource | null {
   if (!isRecord(value)) return null;
-  const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } =
-    value;
+  const {
+    sourceDocGuid,
+    baseUpdate,
+    localUpdate,
+    workerUpdate,
+    includedLocalSequence,
+  } = value;
   if (
     typeof sourceDocGuid !== "string" ||
     !isUint8Array(baseUpdate) ||
     !isUint8Array(localUpdate) ||
+    (workerUpdate !== undefined && !isUint8Array(workerUpdate)) ||
     typeof includedLocalSequence !== "number" ||
     !Number.isSafeInteger(includedLocalSequence) ||
     includedLocalSequence < 0
   ) {
     return null;
   }
-  return { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence };
+  return {
+    sourceDocGuid,
+    baseUpdate,
+    localUpdate,
+    includedLocalSequence,
+    ...(workerUpdate === undefined ? {} : { workerUpdate }),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

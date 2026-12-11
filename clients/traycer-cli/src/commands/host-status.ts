@@ -31,6 +31,8 @@ import {
   parkedActivationRelaunchable,
 } from "../host/parked-activation-relaunch";
 import { describeUpdateLockHolder } from "../host/update-contender";
+import { readWindowsHostHandoffFailure } from "../service/windows-host-stop";
+import type { HostHandoffStatus } from "../service/windows-handoff-record";
 import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -92,6 +94,7 @@ interface HostStatusOutput {
    * this is the only thing here that moves while one runs.
    */
   readonly updateLockHolder: string | null;
+  readonly lastHandoffFailure?: HostHandoffStatus;
 }
 
 export interface HostStatusUpdateAttempt {
@@ -203,6 +206,7 @@ export const hostStatusCommand: CommandFn = async (
     ctx.runtime.environment,
   );
   const hostHome = hostHomeDir(ctx.runtime.environment);
+  const lastHandoffFailure = await readWindowsHostHandoffFailure();
   const output: HostStatusOutput = {
     running,
     servingState: running
@@ -221,6 +225,7 @@ export const hostStatusCommand: CommandFn = async (
     lastUpdateAttempt: await readHostUpdateLastAttempt(hostHome),
     lastDownloadFailure: await readHostDownloadFailure(hostHome),
     updateLockHolder: await readUpdateLockHolder(ctx.runtime.environment),
+    ...(lastHandoffFailure === null ? {} : { lastHandoffFailure }),
   };
 
   return {
@@ -326,6 +331,26 @@ function renderHumanStatus(
     lines.push("");
     lines.push(c.bold("Last update"));
     lines.push(...kvBlock(c, lastUpdateRows(c, output.lastUpdateAttempt)));
+  }
+
+  if (output.lastHandoffFailure !== undefined) {
+    const status = output.lastHandoffFailure;
+    if ("command" in status) {
+      const { command, kind, message, incompleteReason } = status;
+      const result =
+        kind === "no-relaunch"
+          ? "finished without relaunching"
+          : "did not finish";
+      const prefix =
+        incompleteReason === undefined ? "The last" : "Recorded outcome.";
+      const note = incompleteReason === undefined ? "" : ` ${incompleteReason}`;
+      lines.push(
+        "",
+        `${prefix} \`traycer ${command}\` ${result}: ${message}${note}`,
+      );
+    } else {
+      lines.push("", status.message);
+    }
   }
 
   if (output.lastDownloadFailure !== null) {

@@ -311,6 +311,7 @@ export interface UseCloudChatReadArgs {
    * task - so this hook takes nothing narrower.
    */
   readonly identity: CloudChatIdentity | null;
+  readonly expectedOwnerHostId?: string | undefined;
   readonly enabled: boolean;
   /**
    * The head digest the epic's RECORD row carries for this chat
@@ -380,7 +381,7 @@ export function useCloudChatRead(
 ): UseQueryResult<CloudChatRead, HostRpcError> {
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
-  const { client, identity } = args;
+  const { client, identity, expectedOwnerHostId } = args;
   const hostId = useRequesterHostId(client);
 
   // A named function rather than an inline arrow, matching `useHostQuery`'s own
@@ -395,6 +396,30 @@ export function useCloudChatRead(
       throw new Error("Cloud chat read ran without a client or an identity");
     }
     try {
+      const port = createHostCloudChatReadPort(
+        client,
+        () =>
+          !signal.aborted &&
+          authorizesCloudCapability(useAuthStore.getState().status),
+      );
+      const head =
+        expectedOwnerHostId === undefined
+          ? null
+          : await port.resolveHead(identity);
+      const row = head?.chat;
+      if (
+        row !== null &&
+        row !== undefined &&
+        (row.identity.taskId !== identity.taskId ||
+          row.identity.chatId !== identity.chatId ||
+          row.identity.ownerUserId !== identity.ownerUserId ||
+          row.ownerHostId !== expectedOwnerHostId)
+      ) {
+        return {
+          chat: null,
+          outcome: { kind: "ambiguous-identity", resolvedOwnerUserId: null },
+        };
+      }
       return await readCloudChat({
         identity,
         // The verdict is re-read by the port before every head and part
@@ -403,19 +428,15 @@ export function useCloudChatRead(
         // own signal goes with it: a reader that unmounts mid-read (its chat
         // set aside, its tab closed) cancels the query, and no later head or
         // part request is sent for it.
-        port: createHostCloudChatReadPort(
-          client,
-          () =>
-            !signal.aborted &&
-            authorizesCloudCapability(useAuthStore.getState().status),
-        ),
+        port:
+          head === null
+            ? port
+            : { ...port, resolveHead: () => Promise.resolve(head) },
         // Resolved per read, not captured at module load: sign-out DROPS the
         // store (an already-opened `Cache` handle survives its own deletion, and
         // the no-Cache-API fallback is not in `CacheStorage` at all), so a
         // module-level binding would go on serving the previous account's bytes.
-        cache: activeChatPartCache(
-          viewerUserId.length > 0 ? viewerUserId : null,
-        ),
+        cache: activeChatPartCache(),
         sha256Hex: webCryptoSha256Hex,
       });
     } catch (error) {
@@ -433,14 +454,18 @@ export function useCloudChatRead(
     }
   };
 
+  const readKey = cloudChatQueryKeys.read(
+    hostId,
+    viewerUserId,
+    identity ?? { taskId: "", chatId: "", ownerUserId: "" },
+    args.recordHeadSha256 ?? "",
+  );
   return useQuery<CloudChatRead, HostRpcError>(
     queryOptions<CloudChatRead, HostRpcError>({
-      queryKey: cloudChatQueryKeys.read(
-        hostId,
-        viewerUserId,
-        identity ?? { taskId: "", chatId: "", ownerUserId: "" },
-        args.recordHeadSha256 ?? "",
-      ),
+      queryKey:
+        expectedOwnerHostId === undefined
+          ? readKey
+          : [...readKey, expectedOwnerHostId],
       queryFn: run,
       enabled:
         args.enabled &&

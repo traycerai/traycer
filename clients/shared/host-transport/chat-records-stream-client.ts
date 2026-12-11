@@ -63,6 +63,7 @@ export type ChatRecordDelta =
             | "anchorMessageId"
             | "anchorAt"
             | "chatKind"
+            | "oldHistory"
           >
         >;
     }

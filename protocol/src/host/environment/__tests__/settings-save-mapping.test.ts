@@ -1022,33 +1022,6 @@ describe("settingsSaveItemEdit", () => {
       });
     });
 
-    it("proposes the environment agent definition", () => {
-      expect(
-        settingsSaveItemEdit(
-          {
-            method: "environment.agentDefinitions.put",
-            request: {
-              executableWriteGrant: null,
-              name: "reviewer",
-              text: "Review the change.",
-              expectedRevision: null,
-            },
-          },
-          EMPTY,
-        ),
-      ).toEqual({
-        kind: "proposal",
-        edit: {
-          kind: "agent_definition",
-          key: "reviewer",
-          os: null,
-          operation: "put",
-          value: { text: "Review the change." },
-          canonicalValue: '{"text":"Review the change."}',
-        },
-      });
-    });
-
     it("rename to the base's own name leaves the whole item unchanged, so local_only (the form lays over the base, so no other field can differ)", () => {
       expect(settingsSaveItemEdit(renameSave("Work"), PROFILE_ROW)).toEqual(
         LOCAL_ONLY,
@@ -1270,30 +1243,6 @@ describe("settingsSaveItemEdit", () => {
           EMPTY,
         ),
       ).toEqual({ kind: "mcp_promotion" });
-    });
-  });
-
-  describe("agent definition", () => {
-    it("deletes an agent definition when the environment holds no row", () => {
-      expect(
-        settingsSaveItemEdit(
-          {
-            method: "environment.agentDefinitions.delete",
-            request: { name: "reviewer", expectedRevision: 3 },
-          },
-          EMPTY,
-        ),
-      ).toEqual({
-        kind: "proposal",
-        edit: {
-          kind: "agent_definition",
-          key: "reviewer",
-          os: null,
-          operation: "delete",
-          value: null,
-          canonicalValue: null,
-        },
-      });
     });
   });
 });

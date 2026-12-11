@@ -25,10 +25,10 @@ export function threadParentId(chat: ChatProjection | null): string | null {
 
 /**
  * The task panel list that has a row for a chat: Bots for a bot, Threads for
- * a thread. Any other chat (a bot's agent, an artifact's chat, an archived
- * bot or thread) has no row in the panel.
+ * a thread, Agents for an agent. Any other chat (an artifact's chat, an
+ * archived chat) has no row in the panel.
  */
-export type TaskPanelChatList = "bots" | "threads" | null;
+export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
   state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
@@ -50,10 +50,24 @@ export function taskPanelChatList(
       return bot !== null && bot.archivedAt === null ? "threads" : null;
     }
     case "agent":
+      return "agents";
     case "artifact-chat":
     case null:
       return null;
   }
+}
+
+/**
+ * Whether the task panel lists a chat as a bot or a thread: the chats that
+ * wear a bot's face, unlike an agent, which the Agents tab lists but which
+ * keeps its own status.
+ */
+export function isTaskBotOrThread(
+  state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
+  chatId: string,
+): boolean {
+  const list = taskPanelChatList(state, chatId);
+  return list === "bots" || list === "threads";
 }
 
 /** A chat the task panel may have a row for. */
@@ -63,8 +77,8 @@ export interface PanelRowRef {
 }
 
 /**
- * Whether the open task's panel has a row for a chat: a bot or thread.
- * Outside a task's session there is no panel, so no row.
+ * Whether the open task's panel has a row for a chat: a bot, a thread or an
+ * agent. Outside a task's session there is no panel, so no row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
   return useMaybeEpicStore(

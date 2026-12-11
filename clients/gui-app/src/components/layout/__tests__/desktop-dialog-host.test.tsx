@@ -1,3 +1,4 @@
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -403,7 +404,6 @@ function createBaseRunnerHost(): IRunnerHost {
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
-    accountCaches: null,
     secureStorage: {
       get: () => Promise.resolve(null),
       set: () => Promise.resolve(),
@@ -467,6 +467,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),
@@ -549,6 +550,7 @@ function createDirtyEpicHandle(
   const awareness = new Awareness(doc);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    displayedWriterByArtifactId: {},
     epicId,
     doc,
     awareness,
@@ -564,6 +566,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
@@ -593,6 +596,7 @@ function createDirtyEpicHandle(
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
+    controlTransportStatus: "open",
     cloudSyncStatus: "connected",
     durabilityStatus: null,
     durabilityPauseReason: null,
@@ -660,6 +664,7 @@ function createDirtyEpicHandle(
     applyChatRecords: () => undefined,
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
+    applyChatRecordRefs: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {
@@ -686,6 +691,7 @@ function createDirtyEpicHandle(
       });
     },
     applyChatRecordDelta: () => undefined,
+    applyChatRecordRefDelta: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
@@ -1020,7 +1026,7 @@ describe("<DesktopDialogHost />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     expect(
-      await screen.findByRole("option", { name: "Start page (current)" }),
+      await screen.findByRole("option", { name: "New task (current)" }),
     ).not.toBeNull();
     expect(screen.queryByRole("option", { name: "/ (current)" })).toBeNull();
   });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 
@@ -32,6 +32,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 describe("<EpicMigrationModal />", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     epicSelectorsMockState.migration = {
       status: "idle",
       phase: null,
@@ -67,7 +68,7 @@ describe("<EpicMigrationModal />", () => {
     const layer = screen.getByTestId("epic-migration-layer");
     const overlay = screen.getByTestId("epic-migration-overlay");
     const modal = screen.getByRole("dialog", {
-      name: "Migrating your epic",
+      name: "Migrating your task",
     });
     const shell = screen.getByTestId("epic-shell");
     const tabButton = screen.getByRole("button", { name: "Tab A" });
@@ -101,7 +102,7 @@ describe("<EpicMigrationModal />", () => {
     );
 
     expect(
-      screen.getByRole("dialog", { name: "This epic needs an update" }),
+      screen.getByRole("dialog", { name: "This task needs an update" }),
     ).toBeTruthy();
     expect(
       screen.getByTestId("epic-migration-not-allowed-close-button"),
@@ -110,5 +111,48 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
     // Shell stays blocked - the un-migrated epic must not be interacted with.
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
+  });
+
+  it("gives focus back to a field inside the inerted epic shell when the migration ends", async () => {
+    const tree = () => (
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true">
+          <input aria-label="Composer" />
+        </div>
+        <EpicMigrationModal tabId="tab-a" />
+      </div>
+    );
+    const view = render(tree());
+    const field = screen.getByRole("textbox", { name: "Composer" });
+    field.focus();
+
+    epicSelectorsMockState.migration = {
+      status: "running",
+      phase: "upload",
+      chunksDone: 1,
+      chunksTotal: 2,
+    };
+    view.rerender(tree());
+    const modal = await screen.findByRole("dialog", {
+      name: "Migrating your task",
+    });
+    const shell = screen.getByTestId("epic-shell");
+    expect(shell.getAttribute("inert")).toBe("");
+    expect(modal.contains(document.activeElement)).toBe(true);
+
+    vi.useFakeTimers();
+    epicSelectorsMockState.migration = {
+      status: "idle",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+    };
+    view.rerender(tree());
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(shell.getAttribute("inert")).toBeNull();
+    expect(document.activeElement).toBe(field);
   });
 });

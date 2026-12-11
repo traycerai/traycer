@@ -102,6 +102,8 @@ import {
   CHAT_DOCK_PANEL_ROW,
   CHAT_DOCK_PANEL_ROW_TEXT,
 } from "@/components/chat/chat-dock-panel-row";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 interface QueuedMessageRowActionState {
   readonly canReorder: boolean;
@@ -356,6 +358,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
         count={items.length}
         agentCount={agentCount}
         queueStatus={queueStatus}
+        turnRunning={props.activeTurnStatus !== null}
         canPauseQueue={hasPausableHumanItems}
         canResumeQueue={hasPausedItems}
         canAct={props.canAct}
@@ -620,6 +623,11 @@ export function QueuedMessageHeader(props: {
   /** How many of `count` are received agent messages. */
   readonly agentCount: number;
   readonly queueStatus: ChatSessionState["queue"]["status"];
+  /**
+   * This chat's turn is running. A runnable queue with no turn running is not
+   * moving: its dispatch is held, as through a rate-limit wait.
+   */
+  readonly turnRunning: boolean;
   readonly canPauseQueue: boolean;
   readonly canResumeQueue: boolean;
   readonly canAct: boolean;
@@ -633,6 +641,7 @@ export function QueuedMessageHeader(props: {
     count,
     agentCount,
     queueStatus,
+    turnRunning,
     canPauseQueue,
     canResumeQueue,
     canAct,
@@ -687,6 +696,7 @@ export function QueuedMessageHeader(props: {
             <LivePulse
               size="xs"
               tone="active"
+              running={turnRunning}
               ariaLabel="Queue running"
               className={undefined}
             />
@@ -1186,6 +1196,22 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
   "Queue paused while the host tries a fallback for the failed turn.",
 ]);
 
+// These reasons are stored verbatim so older hosts can resume the same queue.
+// Each label names the chat by its kind ("the bot closed").
+const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
+  new Map([
+    [
+      "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
+      (noun) =>
+        `Queue paused: this message's settings are not supported on the provider the ${noun} switched to, so it was left on the previous one. Resume it to run it anyway.`,
+    ],
+    [
+      "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
+      (noun) =>
+        `This message was accepted but did not start before the ${noun} closed. Resume the queue to send it.`,
+    ],
+  ]);
+
 /**
  * The host's per-row note on why the row is held (`item.fallbackReason`).
  *
@@ -1203,6 +1229,7 @@ function QueuedMessageFallbackReason(props: {
   readonly item: OpenChatQueuedItem;
   readonly pauseReasonInTooltip: boolean;
 }) {
+  const chatKind = useTileChatTitleKind();
   if (props.item.kind !== "prompt") return null;
   const reason = props.item.fallbackReason?.trim();
   if (!reason) return null;
@@ -1211,7 +1238,7 @@ function QueuedMessageFallbackReason(props: {
   }
   return (
     <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
-      {reason}
+      {QUEUE_ROW_REASON_LABELS.get(reason)?.(chatNoun(chatKind)) ?? reason}
     </p>
   );
 }
@@ -1856,6 +1883,7 @@ function QueuedMessageStatusBadge(props: {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel={`${props.label} queued message`}
             className={undefined}
           />

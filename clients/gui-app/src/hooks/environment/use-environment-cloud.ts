@@ -1,7 +1,10 @@
+import {
+  markMayHaveReachedHost,
+  markRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
-  useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -13,6 +16,7 @@ import type {
   EnvironmentCloud,
   EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
   RequestOfMethod,
@@ -33,7 +37,9 @@ import type {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
@@ -45,11 +51,16 @@ import {
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   resolveNamedHostClient,
   resolveSubtreeHostClient,
 } from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import {
+  SettingsSaveSignInEndedError,
+  type SaveNotice,
+} from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -155,26 +166,93 @@ export function useEnvironmentHandOver(): EnvironmentHandOver {
   const activeHostId = useEffectiveHostId();
   return useCallback(
     async (environmentId) => {
-      const scoped = resolveSubtreeHostClient(binding, activeHostId);
-      const scopedHostId =
-        typeof binding?.hostId === "string" ? binding.hostId : activeHostId;
-      const active =
-        activeHostId === null || activeHostId === scopedHostId
-          ? null
-          : resolveNamedHostClient(binding, activeHostId);
-      await Promise.all(
-        [scoped, active].map(async (client) => {
-          if (client === null) return;
-          try {
-            await client.request("environment.readNow", { environmentId });
-          } catch {
-            // The write stands; the host's bell brings it.
-          }
-        }),
+      await handOverToComputerAndActive(
+        binding,
+        activeHostId,
+        {
+          client: resolveSubtreeHostClient(binding, activeHostId),
+          hostId:
+            typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
+        },
+        environmentId,
       );
     },
     [binding, activeHostId],
   );
+}
+
+/** Answers whether `client`'s computer has read the write. */
+export type ClientHandOver = (
+  client: HostClient<HostRpcRegistry>,
+  environmentId: string,
+) => Promise<boolean>;
+
+/**
+ * {@link useEnvironmentHandOver} for a write that belongs to the list one
+ * computer draws, made through that computer's `client`: it is handed to that
+ * computer and, when the app's active one is another computer, to that one
+ * too.
+ */
+export function useHandOverFromClient(): ClientHandOver {
+  const binding = useHostBinding();
+  const activeHostId = useEffectiveHostId();
+  return useCallback(
+    (client, environmentId) =>
+      handOverToComputerAndActive(
+        binding,
+        activeHostId,
+        { client, hostId: client.getActiveHostId() },
+        environmentId,
+      ),
+    [binding, activeHostId],
+  );
+}
+
+/**
+ * Hands a write to `computer` and to the app's active host when it is another
+ * computer. Answers for `computer`.
+ */
+async function handOverToComputerAndActive(
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
+  activeHostId: string | null,
+  computer: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly hostId: string | null;
+  },
+  environmentId: string,
+): Promise<boolean> {
+  const active =
+    activeHostId === null || activeHostId === computer.hostId
+      ? null
+      : resolveNamedHostClient(binding, activeHostId);
+  const [computerRead] = await Promise.all([
+    computer.client === null
+      ? false
+      : handOverToHost(computer.client, environmentId),
+    active === null ? false : handOverToHost(active, environmentId),
+  ]);
+  return computerRead;
+}
+
+/**
+ * Hands a write the app made at authn in `environmentId` to one host, for a
+ * write that belongs to that host's own list. True once a read the host began
+ * after the call is applied; false when it could not read then, or is older,
+ * unreachable or out of time, which leaves the write as today.
+ */
+async function handOverToHost(
+  client: HostClient<HostRpcRegistry>,
+  environmentId: string,
+): Promise<boolean> {
+  try {
+    const answer = await client.request("environment.readNow", {
+      environmentId,
+    });
+    return answer.applied;
+  } catch {
+    // The write stands; the host's bell brings it.
+    return false;
+  }
 }
 
 /** Call it once at the operation's start and send every request of the operation through its answer. */
@@ -358,6 +436,88 @@ export function useEnvironmentCloudOwnRead<
   );
 }
 
+/** A settings save's sign-in and notice, both taken at its press. */
+export interface PressedCloudSave {
+  readonly cloud: EnvironmentCloud | null;
+  readonly notice: SaveNotice;
+}
+
+/**
+ * Takes a press's sign-in, or the one its write was armed with, before
+ * TanStack can hold the save: a held save never borrows a later sign-in.
+ */
+export function useCloudSavePress(): (
+  armed: EnvironmentCloud | null,
+) => PressedCloudSave {
+  const source = useEnvironmentCloud();
+  const notice = useSaveNotice();
+  return useCallback(
+    (armed) => ({
+      cloud: armed ?? (source === null ? null : source()),
+      notice: notice(),
+    }),
+    [source, notice],
+  );
+}
+
+/** {@link useCloudSavePress} for a save sent through `auth`'s own calls. */
+export function useAuthSavePress(
+  auth: { readonly environmentCloud: () => EnvironmentCloud } | null,
+): () => PressedCloudSave {
+  const notice = useSaveNotice();
+  return useCallback(
+    () => ({
+      cloud: auth === null ? null : auth.environmentCloud(),
+      notice: notice(),
+    }),
+    [auth, notice],
+  );
+}
+
+/** Whether the sign-in `pressed` was made on has ended. */
+export function pressedSignInEnded(pressed: PressedCloudSave): boolean {
+  return pressed.cloud !== null && !pressed.cloud.onOriginSignIn();
+}
+
+/**
+ * Runs a save on the sign-in it was pressed on. `run` reads its bearer before
+ * its first await, so no await falls between this check and that read and a
+ * later sign-in's bearer never sends it; an operation begun on the sign-in
+ * sends nothing on its own once it has ended. The failure from then on is the
+ * page's own text, shown only to the account that pressed while its page is
+ * open. A `run` whose failures are answers throws on one once the sign-in has
+ * ended (`pressedSignInEnded`), so it fails the same way.
+ */
+export async function onPressedSignIn<T>(
+  pressed: PressedCloudSave,
+  method: string,
+  pageText: string | null,
+  run: (cloud: EnvironmentCloud | null) => Promise<T>,
+): Promise<T> {
+  const ended = (): boolean => pressedSignInEnded(pressed);
+  if (ended()) {
+    throw markRequestNotSent(
+      new SettingsSaveSignInEndedError(method, pressed.notice, pageText, null),
+    );
+  }
+  try {
+    return await run(pressed.cloud);
+  } catch (error) {
+    if (ended()) {
+      // The run's requests are its own; any of them may have gone out.
+      const failure = new SettingsSaveSignInEndedError(
+        method,
+        pressed.notice,
+        pageText,
+        null,
+      );
+      markMayHaveReachedHost(failure);
+      throw failure;
+    }
+    throw error;
+  }
+}
+
 interface UseEnvironmentCloudMutationArgs<
   Method extends EnvironmentCloudMethod,
   Captured,
@@ -395,24 +555,24 @@ export function useEnvironmentCloudMutation<
   HostScopedMutationContext<Captured>
 > {
   const { method } = args;
-  const begin = useEnvironmentCloudOperation();
+  const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
-  return useMutation<
+  return usePressCapturedMutation<
     EnvironmentCloudResponse<Method>,
     HostRpcError,
     RequestOfMethod<HostRpcRegistry, Method>,
+    PressedCloudSave,
     HostScopedMutationContext<Captured>
-  >({
+  >(() => press(args.takeOrigin?.() ?? null), {
     mutationKey: args.mutationKey,
-    mutationFn: (request) => {
-      const origin = args.takeOrigin?.() ?? null;
-      const send =
-        origin === null
-          ? begin()
-          : beginEnvironmentCloudOperation(() => origin, handOver);
-      return send(method, request);
-    },
+    mutationFn: (request, pressed) =>
+      onPressedSignIn(pressed, method, args.errorMessage, (cloud) =>
+        beginEnvironmentCloudOperation(
+          cloud === null ? null : () => cloud,
+          handOver,
+        )(method, request),
+      ),
     onMutate: (variables) => ({
       hostId: null,
       captured:

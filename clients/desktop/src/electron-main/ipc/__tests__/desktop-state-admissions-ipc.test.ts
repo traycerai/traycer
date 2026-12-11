@@ -47,6 +47,25 @@ import type {
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { PerWindowState } from "../../windows/per-window-state";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
+import {
+  initRemotePartitionStore,
+  remotePartitionWriterId,
+  removeRemotePartitions,
+} from "../../browser-view/remote-network/remote-partition-store";
+
+vi.mock(
+  "../../browser-view/remote-network/remote-partition-store",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../browser-view/remote-network/remote-partition-store")
+      >();
+    return {
+      ...actual,
+      removeRemotePartitions: vi.fn(actual.removeRemotePartitions),
+    };
+  },
+);
 
 const START_MS = 1_735_689_600_000;
 const OPEN_IMPORT_WAIT_MS = 2_000;
@@ -278,6 +297,9 @@ async function withHarnessUsingRoutes(
 ): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
+  );
+  await initRemotePartitionStore(
+    join(directory, "browser-remote-partitions.json"),
   );
   const clock = new FakeClock(START_MS);
   const fs = createTrackedFs(control);
@@ -1311,6 +1333,64 @@ describe("desktop state account ipc", () => {
       );
       expect(noticeFrom()).not.toBe(0);
       expect(cleared).toMatchObject({ revision: noticeFrom() });
+    });
+  });
+
+  it("deletes real tabs' remote storage only after the clear is accepted, and before it replies", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, service, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const removals = vi.mocked(removeRemotePartitions);
+      removals.mockClear();
+
+      // A refused clear deletes nothing: the renderer reports that local
+      // state was not cleared, and the remote partitions must still be there.
+      const refused = vi
+        .spyOn(service, "clear")
+        .mockRejectedValueOnce(
+          new Error("desktop state cannot save retired keys; not cleared"),
+        );
+      await expect(
+        invoke(bridge, RunnerHostInvoke.desktopStateClear, CONTENTS_1, {
+          requestId: "refused-clear",
+        }),
+      ).rejects.toThrow("not cleared");
+      expect(removals).not.toHaveBeenCalled();
+      refused.mockRestore();
+
+      // An accepted clear removes them before its reply goes out.
+      const removal = Promise.withResolvers<void>();
+      removals.mockImplementationOnce(() => removal.promise);
+      let replied = false;
+      const cleared = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateClear,
+        CONTENTS_1,
+        { requestId: "accepted-clear" },
+      ).then((reply) => {
+        replied = true;
+        return reply;
+      });
+      await vi.waitFor(() => expect(removals).toHaveBeenCalledTimes(1));
+      expect(replied).toBe(false);
+      removal.resolve();
+      expect(await cleared).toMatchObject({ requestId: "accepted-clear" });
+    });
+  });
+
+  it("names this desktop anew to every home once local app state is cleared", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
+      const before = remotePartitionWriterId();
+
+      await invoke(bridge, RunnerHostInvoke.desktopStateClear, CONTENTS_1, {
+        requestId: "clear-renews-writer",
+      });
+
+      expect(remotePartitionWriterId()).not.toBe(before);
     });
   });
 

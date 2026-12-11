@@ -148,17 +148,24 @@ function isSpacerShell(element: HTMLElement): boolean {
  * A div with no content and no height of its own is 0 tall in a browser: the
  * list's footer wrapper when the list has no footer (a bot's conversation).
  * Measured at the viewport, it would end the content a whole pane below the
- * last row.
+ * last row. A tile surface's slot is empty too, but its layout gives it the
+ * pane's size, which the tile hosted over it is drawn at.
  */
 function isEmptyBlock(element: HTMLElement): boolean {
   return (
     element instanceof HTMLDivElement &&
     element.childNodes.length === 0 &&
-    element.style.height === ""
+    element.style.height === "" &&
+    element.dataset.testid !== "tile-surface-slot"
   );
 }
 
 function heightFor(element: HTMLElement): number {
+  // An empty block anchor is display:none in the browser. Giving it a
+  // viewport-sized box makes the reading line select a block from another part.
+  if (element.classList.contains("empty:hidden") && !element.hasChildNodes()) {
+    return 0;
+  }
   const itemShell = listItemShellFor(element);
   if (itemShell !== null) {
     const ownMessageId = itemShell.getAttribute("data-message-id");
@@ -182,6 +189,27 @@ function heightFor(element: HTMLElement): number {
 }
 
 /**
+ * Where an element stands down from its list's viewport: the position the
+ * list gave the row container it is in, past the header above the rows, less
+ * what the scroller has scrolled. 0 for anything outside a row container.
+ */
+function topFor(element: HTMLElement): number {
+  const container = element.closest<HTMLElement>('[style*="absolute"]');
+  const rows = container?.parentElement;
+  if (!container || !rows || listItemShellFor(container) === null) return 0;
+  let top = Number.parseFloat(container.style.top) || 0;
+  let above = rows.previousElementSibling;
+  while (above instanceof HTMLElement) {
+    if (isSpacerShell(above)) top += SPACER_HEIGHT_PX;
+    above = above.previousElementSibling;
+  }
+  return (
+    top -
+    (rows.closest<HTMLElement>('[style*="overflow: auto"]')?.scrollTop ?? 0)
+  );
+}
+
+/**
  * jsdom reports zero-size boxes and a non-sticky scrollTop, so LegendList's
  * layout + `initialScrollAtEnd` bootstrap never settle. Give the scroller a
  * real viewport, stick scroll offsets, measure virtualized rows at the
@@ -198,7 +226,7 @@ export function installLegendListViewportMetrics(): void {
   const getBoundingClientRectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
-      return rectOf(0, 0, VIEWPORT_WIDTH_PX, heightFor(this));
+      return rectOf(0, topFor(this), VIEWPORT_WIDTH_PX, heightFor(this));
     });
 
   const clientHeightSpy = vi

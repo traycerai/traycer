@@ -6,13 +6,17 @@ import {
   chatMigrationRowCopy,
   chatMigrationRowState,
   chatMigrationRowStateWhileRunning,
+  chatMigrationRowStateWithResult,
   type ChatMigrationRowState,
 } from "@/components/epic-canvas/chat-migration-row-state";
 import {
   useChatMigrationRetry,
   type ChatMigrationRetry,
 } from "@/components/epic-canvas/use-chat-migration-retry";
-import { useChatMigrationRun } from "@/components/epic-canvas/use-chat-migration-run";
+import {
+  useChatMigrationResultShown,
+  useChatMigrationRun,
+} from "@/components/epic-canvas/use-chat-migration-run";
 import { useChatMigrationState } from "@/lib/epic-selectors";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -26,17 +30,21 @@ import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
  * no chat migration state. Try again only where that host serves it.
  */
 export function ChatMigrationRow(): ReactNode {
-  const { lastFinished } = useChatMigrationState();
+  const { lastFinished, running } = useChatMigrationState();
   const retry = useChatMigrationRetry();
   const laneHostId = useEpicSessionHostId();
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   const runShown = useChatMigrationRun(null) !== null;
+  const justUpdated = useChatMigrationResultShown();
   const state = chatMigrationRowStateWhileRunning(
-    chatMigrationRowState(
-      lastFinished,
-      laneHostId !== null && laneHostRunsOlder ? laneHostId : null,
+    chatMigrationRowStateWithResult(
+      chatMigrationRowState(
+        lastFinished,
+        laneHostId !== null && laneHostRunsOlder ? laneHostId : null,
+      ),
+      justUpdated,
     ),
-    runShown,
+    runShown ? { progress: running?.progress ?? null } : null,
   );
   if (state === null) return null;
   return <ChatMigrationRowView state={state} retry={retry} />;

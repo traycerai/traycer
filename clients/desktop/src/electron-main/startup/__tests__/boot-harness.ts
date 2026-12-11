@@ -511,6 +511,7 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
       notifySystemResumed: () => undefined,
     },
     preparation: null,
+    flushRemotePartitions: async () => undefined,
   }),
 }));
 vi.mock("../../ipc/soundtrack-recording-ipc", () => ({
@@ -521,11 +522,24 @@ vi.mock("../../ipc/soundtrack-recording-ipc", () => ({
 }));
 vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
   browserSavedLoginsFilePath: () => "/tmp/browser-saved-logins.json",
+  acceptKeyringlessKeystore: () => undefined,
   initBrowserSavedLogins: () => Promise.resolve(),
 }));
 vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({
   browserForgetLedgerFilePath: () => "/tmp/browser-forget-ledger.json",
   initBrowserForgetLedger: () => Promise.resolve(),
+}));
+vi.mock(
+  "../../browser-view/storage/browser-primary-unanswered-removals",
+  () => ({
+    browserPrimaryUnansweredRemovalsFilePath: () =>
+      "/tmp/browser-primary-unanswered-removals.json",
+    initBrowserPrimaryUnansweredRemovals: () => Promise.resolve(),
+  }),
+);
+vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
+  keepLegacyBrowserForgets: () => Promise.resolve(),
+  retireLegacyBrowserJar: () => Promise.resolve(false),
 }));
 vi.mock("../../host/host-key-pins", () => ({
   installDesktopHostKeyPins: () => undefined,

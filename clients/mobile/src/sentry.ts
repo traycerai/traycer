@@ -1,6 +1,13 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
-import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
+import {
+  setContext,
+  setTag,
+  type Breadcrumb,
+  type BreadcrumbHint,
+  type BrowserOptions,
+} from "@sentry/browser";
+import type { VisibleScreen } from "@traycer-clients/shared/platform/runner-host";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -10,6 +17,7 @@ import {
 import {
   closedReportTransport,
   projectBreadcrumb,
+  tapTargetOf,
   projectEvent,
   withNonErrorRejectionByType,
   type ApprovedReportDetails,
@@ -61,8 +69,13 @@ export interface SentryBakedConfig {
  * their own allow-list (`CrashReporting.swift`, `CrashReportProjection.java`)
  * and meet the same bar differently: native wording and thread names leave
  * as written with only emails masked, so the native code keeps credentials,
- * object dumps and URL paths out of its own messages. The native SDKs keep no
- * sessions: this SDK's session per page load is the only count of app runs.
+ * object dumps and URL paths out of its own messages.
+ *
+ * App runs are counted once per platform, as `@sentry/capacitor` does it: on
+ * Android by the native SDK, so the page there keeps no sessions
+ * (`pageCountsAppRuns` false); on iOS by this SDK, a session per page load,
+ * because every sentry-cocoa session carries its installation id, stable for
+ * the life of the install.
  *
  * The four hooks are the same egress filter the desktop renderer installs,
  * from the same shared module and the same detection leaf
@@ -127,6 +140,15 @@ export interface SentryBakedConfig {
  * closed set of fields, and they leave through the same projection as any
  * other.
  *
+ * Every report also says which screen was open: gui-app tells the runner host
+ * each time the screen changes (`reportVisibleScreen`), and
+ * `approveVisibleScreen` turns that into the `screen` tag and, for a canvas,
+ * a `screen_details` context of board counts, both approved like the build
+ * and phone details. In the installed app the page's isolation and global
+ * scopes also forward each tag, context and trail entry to the native SDKs
+ * from `init` on (`native-crash-context.ts`), so a native crash, a freeze or
+ * a lost web view process carries the same screen and trail as a page error.
+ *
  * No `setUser` and `sendDefaultPii: false`: the account is never attached to
  * an event. An internal id that appears in an error's own wording stays, by
  * decision: it is opaque, and it is often the detail that makes the report
@@ -135,6 +157,7 @@ export interface SentryBakedConfig {
 export function sentryInitOptions(
   config: SentryBakedConfig,
   network: TransportFactory,
+  pageCountsAppRuns: boolean,
 ): BrowserOptions | null {
   if (config.sentryDsn.length === 0) {
     return null;
@@ -150,6 +173,12 @@ export function sentryInitOptions(
     environment: config.environment,
     attachStacktrace: true,
     sendDefaultPii: false,
+    integrations: (defaults) =>
+      pageCountsAppRuns
+        ? defaults
+        : defaults.filter(
+            (integration) => integration.name !== "BrowserSession",
+          ),
     transport: closedReportTransport(network, source),
     beforeSend: (event, hint) => {
       const kept = withNonErrorRejectionByType(
@@ -159,8 +188,8 @@ export function sentryInitOptions(
       scrubSentryEventInPlace(kept);
       return kept;
     },
-    beforeBreadcrumb: (breadcrumb) => {
-      const kept = projectBreadcrumb(breadcrumb);
+    beforeBreadcrumb: (breadcrumb, hint) => {
+      const kept = projectBreadcrumb(withTapTarget(breadcrumb, hint));
       scrubSentryBreadcrumbInPlace(kept);
       return kept;
     },
@@ -175,8 +204,30 @@ export function sentryInitOptions(
   };
 }
 
-/** One of the contexts the shell approves: plain strings and flags only. */
-type ApprovedContext = Readonly<Record<string, string | boolean>>;
+/**
+ * A tap or a keystroke named by `tapTargetOf`, from the element the SDK's hint
+ * carries, in place of the SDK's own description of it.
+ */
+function withTapTarget(
+  breadcrumb: Breadcrumb,
+  hint: BreadcrumbHint | undefined,
+): Breadcrumb {
+  if (
+    breadcrumb.category !== "ui.click" &&
+    breadcrumb.category !== "ui.input"
+  ) {
+    return breadcrumb;
+  }
+  const event: unknown = hint?.["event"];
+  const target = event instanceof Event ? event.target : event;
+  return {
+    ...breadcrumb,
+    message: target instanceof Element ? tapTargetOf(target) : undefined,
+  };
+}
+
+/** One of the contexts the shell approves: plain strings, numbers and flags. */
+type ApprovedContext = Readonly<Record<string, string | number | boolean>>;
 
 /**
  * The build and phone details the shell approved, kept apart from Sentry's
@@ -200,11 +251,42 @@ function approveContext(name: string, context: ApprovedContext): void {
  * value another event processor added or changed.
  */
 export function approvedBuildAndPhoneDetails(): ApprovedReportDetails {
-  const contexts: Record<string, Record<string, string | boolean>> = {};
+  const contexts: Record<
+    string,
+    Record<string, string | number | boolean>
+  > = {};
   for (const [name, context] of Object.entries(approved.contexts)) {
     contexts[name] = { ...context };
   }
   return { tags: { ...approved.tags }, contexts };
+}
+
+/**
+ * The screen in front of the person, from gui-app through the runner host
+ * (`reportVisibleScreen`): the `screen` tag, and for a canvas the
+ * `screen_details` context with its counts, numbers, and whether it is drawn
+ * in the canvas page, a flag. Leaving a screen
+ * replaces both, so a report never carries a count from the screen before.
+ * Set on the isolation scope, they also reach the native SDKs
+ * (`native-crash-context.ts`), so a native crash, a freeze or a lost web view
+ * process names the screen too. There each write is its own bridge call, and
+ * the web view's process can end between two of them, so the counts go before
+ * the screen changes and come back only after: a native report names the old
+ * screen or the new one without counts, never a screen with another's counts.
+ */
+export function approveVisibleScreen(screen: VisibleScreen): void {
+  delete approved.contexts["screen_details"];
+  setContext("screen_details", null);
+  approved.tags["screen"] = screen.kind;
+  setTag("screen", screen.kind);
+  const counts = screen.kind === "canvas" ? screen.counts : null;
+  if (counts !== null) {
+    approveContext("screen_details", {
+      boards: counts.boards,
+      live_boards: counts.liveBoards,
+      canvas_page: counts.inCanvasPage,
+    });
+  }
 }
 
 /**

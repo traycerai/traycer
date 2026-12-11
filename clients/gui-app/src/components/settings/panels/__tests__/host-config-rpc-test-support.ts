@@ -139,6 +139,7 @@ export function buildConfigHostFixture(options: {
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       };
     },
     "config.shell.get": async () => {

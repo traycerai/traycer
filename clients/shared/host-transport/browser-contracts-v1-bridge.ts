@@ -1,9 +1,11 @@
 import {
   projectBrowserCdpResultToV20,
+  projectBrowserPrimaryProfileDeltaToV26,
   projectElectronTabStateToV20,
   type BrowserScreencastOpenRequest,
   type BrowserSessionInfo,
   type BrowserSessionsClientFrame,
+  type BrowserSessionsClientFrameV26,
   type BrowserSessionsServerFrame,
   type BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
@@ -14,6 +16,7 @@ import type {
   BrowserSessionsServerFrameV10,
   BrowserTabInfoV10,
 } from "@traycer/protocol/host/browser/contracts-v1";
+import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/frozen-line-keys";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "./host-stream-client";
 import type { IStreamSession } from "./i-stream-session";
@@ -80,30 +83,47 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
   | "electronTabState"
+  | "remoteDesktopLifecycleReady"
+  | "openTabOnWindow"
+  | "reopenTabHere"
+  | "remotePartitionCookiesSnapshot"
+  | "remotePartitionCookiesDelta"
+  | "forgetRemotePartitionCookies"
+  | "remotePartitionReleaseFlushed"
+  | "electronTabGuestClosed"
+  | "primaryProfileDelta"
 >;
 
 /**
- * Every key the LIVE line carries on a passed-through kind that the frozen line
- * does not - `never` for as long as the two agree about those kinds.
+ * Every key the frozen line does not know that a frame handed to it carries,
+ * at any depth: on a passed-through kind, and on the primary-jar delta, whose
+ * `@1` arm is the 2.6 projection and passes the rest of that frame through.
+ * `never` for as long as the two lines agree about those frames.
  */
-type LiveOnlyKeyOnPassedThroughClientFrame = {
-  [Kind in PassedThroughClientFrameKind]: Exclude<
-    keyof Extract<BrowserSessionsClientFrame, { readonly kind: Kind }>,
-    keyof Extract<BrowserSessionsClientFrameV10, { readonly kind: Kind }>
-  >;
-}[PassedThroughClientFrameKind];
+type LiveOnlyKeyOnPassedThroughClientFrame =
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrame,
+      BrowserSessionsClientFrameV10,
+      PassedThroughClientFrameKind
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV26,
+      BrowserSessionsClientFrameV10,
+      "primaryProfileDelta"
+    >;
 
 /**
  * The compile-time guard the projection's pass-through arms rest on, and the
  * only one there can be: TypeScript will not object to an extra key on a
- * variable assigned to a narrower type, so `return frame` for a kind the live
- * line has since grown a field on would type-check and then be dropped, whole
- * and silently, by a v1.3.0 host's `.strict()` parse.
+ * variable assigned to a narrower type, at any depth, so `return frame` for a
+ * kind the live line has since grown a field on - on the frame, or on an
+ * object or array element inside it - would type-check and then be dropped,
+ * whole and silently, by a v1.3.0 host's `.strict()` parse.
  *
- * Add a field to any of those kinds on the live line and this stops compiling,
- * with the offending key named in the error. The fix is never to widen this: it
- * is to rebuild that arm field by field, the way `electronTabLifecycleReady`
- * already is, and decide what the `@1` host is told instead.
+ * Add a field to any of those frames on the live line and this stops
+ * compiling. The fix is never to widen this: it is to rebuild that arm field
+ * by field, the way `electronTabLifecycleReady` and `primaryProfileDelta`
+ * already are, and decide what the `@1` host is told instead.
  *
  * Exported because it is a declaration whose whole job is to be checked rather
  * than read, and `noUnusedLocals` would otherwise delete the guard for us.
@@ -174,6 +194,8 @@ function liftSessionInfoFromV10(
     ...rest,
     scope: { kind: "epic", epicId },
     tabs: tabs.map(liftTabInfoFromV10),
+    // `@1` records no opener; read as an agent's, as the live line's default.
+    openedBy: "agent",
   };
 }
 
@@ -185,7 +207,7 @@ function liftSessionInfoFromV10(
  * other window to speak of.
  */
 function liftTabInfoFromV10(tab: BrowserTabInfoV10): BrowserTabInfo {
-  return { ...tab, boundWindowId: null };
+  return { ...tab, boundWindowId: null, nativePlacement: null };
 }
 
 /**
@@ -249,7 +271,7 @@ export function liftBrowserSessionsServerFrameFromV10(
 }
 
 /**
- * One live client frame in the `@1` shape, or a refusal for the two frames that
+ * One live client frame in the `@1` shape, or a refusal for the four frames that
  * line never had.
  *
  * The frozen schemas are `.strict()`, so a field the live line added is not a
@@ -283,10 +305,18 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronDialogOpened":
     case "electronDialogClosed":
     case "nativeGuestReleaseRouteCapability":
+    case "remoteDesktopLifecycleReady":
+    case "remotePartitionCookiesSnapshot":
+    case "remotePartitionCookiesDelta":
+    case "forgetRemotePartitionCookies":
+    case "remotePartitionReleaseFlushed":
+    case "electronTabGuestClosed":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
     case "moveTab":
+    case "openTabOnWindow":
+    case "reopenTabHere":
       return { kind: "unsupported", requestId: frame.requestId };
     case "electronTabLifecycleReady":
       // `desktopWindowId` is the one field stripped here: this line's host
@@ -319,6 +349,14 @@ export function projectBrowserSessionsClientFrameToV10(
     }
     case "electronTabState":
       return { kind: "frame", frame: projectElectronTabStateToV20(frame) };
+    case "primaryProfileDelta":
+      // Its removed keys carry 2.7 fields the frozen key refuses, and a
+      // removal from the desktop's first minute is one this line's desktops
+      // held back.
+      return {
+        kind: "frame",
+        frame: projectBrowserPrimaryProfileDeltaToV26(frame),
+      };
     // Identical on both lines.
     case "openTab":
     case "closeTab":
@@ -326,7 +364,6 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronTabProvisioned":
     case "electronTabCreateFailed":
     case "primaryProfileCaptured":
-    case "primaryProfileDelta":
     case "desktopIdentityAttest":
     case "storeKeyWrapped":
     case "storeKeyUnwrapped":

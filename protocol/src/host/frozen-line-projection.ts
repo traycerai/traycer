@@ -96,14 +96,11 @@ import { z } from "zod";
  * canonical major but an older MINOR - 9.0 against a 9.1 canonical, or either
  * against a future 9.2 - takes a different path in `traycer-host`'s
  * `handler.ts`: `downgradeCanonicalToCaller` returns the canonical value
- * untouched for a matching major, and `projectResponseWithinMajor` has no
- * `providers.list` entry, so the value goes straight to the caller row's
- * `safeParse`. Enum growth there degrades or 500s exactly as it did before.
- * Wiring that up means a `providers.list` case in `projectResponseWithinMajor`
- * keyed on the caller's minor; it is deliberately not in this change, because
- * that seam's own comment records how a projection written for one minor
- * silently captured the next one, and getting it wrong there costs more than
- * the gap does.
+ * untouched for a matching major, and `projectResponseWithinMajor`'s
+ * `providers.list` entries project only named growth (native error codes
+ * below 10.3, Antigravity's per-account tabs below 10.16), not this generic
+ * enum repair, so other values go straight to the caller row's `safeParse`.
+ * Enum growth there degrades or 500s exactly as it did before.
  *
  * WHY IT WALKS THE SCHEMA rather than reading parse errors. The obvious
  * implementation - parse, then delete whatever the issues point at - cannot

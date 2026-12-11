@@ -180,7 +180,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -212,6 +211,7 @@ function interviewState(
 
 const FRESH_ACCESS = {
   isViewer: false,
+  sandboxesReadOnly: false,
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
@@ -273,6 +273,7 @@ describe("the composer of a chat on a resting sandbox", () => {
       const interactionProps = props(
         {
           isViewer,
+          sandboxesReadOnly: isViewer,
           isCopy: true,
           canAct: false,
           readOnlyNotice: null,
@@ -292,7 +293,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         expect(screen.queryByTestId("composer-stub")).toBeNull();
         expect(composerProps).toEqual([]);
         expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+        fireEvent.click(screen.getByRole("button", { name: "Clone" }));
         expect(onClone).toHaveBeenCalledTimes(1);
         return;
       }
@@ -312,6 +313,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         {...props(
           {
             isViewer: true,
+            sandboxesReadOnly: true,
             isCopy: false,
             canAct: false,
             readOnlyNotice: null,
@@ -377,7 +379,7 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
     "is the one state line with its actions, never a composer (viewer: %s)",
     (isViewer) => {
       const line =
-        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.";
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.";
       render(
         <ChatStateLineContext
           value={{
@@ -390,6 +392,7 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
             {...props(
               {
                 isViewer,
+                sandboxesReadOnly: isViewer,
                 isCopy: false,
                 canAct: false,
                 readOnlyNotice: line,

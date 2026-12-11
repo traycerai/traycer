@@ -70,6 +70,7 @@ import {
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
+import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
@@ -95,6 +96,7 @@ import {
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
+  agents: "Agents",
   artifacts: "Artifacts",
   threads: "Threads",
   changes: "Changes",
@@ -104,6 +106,7 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
 /** Each tab's icon; the three today's rail also has are drawn as the rail draws them. */
 const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   bots: Bot,
+  agents: getLeftPanelDefinition("chats").icon,
   artifacts: getLeftPanelDefinition("artifacts").icon,
   threads: MessagesSquare,
   changes: getLeftPanelDefinition("git-diff").icon,
@@ -255,6 +258,16 @@ function TaskPanelBody(props: {
                 sessionHostId={handle.hostId}
                 bots={bots}
                 frontBotId={frontBotId}
+              />
+            </TeammateTaskBotsContext>
+          </ScrollContent>
+          <ScrollContent value="agents">
+            <TeammateTaskBotsContext value={teammateBots}>
+              <TaskPanelAgentsTab
+                epicId={epicId}
+                tabId={tabId}
+                sessionHostId={handle.hostId}
+                bots={bots}
               />
             </TeammateTaskBotsContext>
           </ScrollContent>
@@ -677,6 +690,7 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
     case "open":
       return "Terminals, browsers and simulators in this task.";
     case "bots":
+    case "agents":
     case "changes":
     case "files":
     case "comments":

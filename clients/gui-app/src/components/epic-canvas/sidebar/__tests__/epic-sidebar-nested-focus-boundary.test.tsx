@@ -314,7 +314,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
 }));
 
 vi.mock("@/hooks/worktree/use-worktree-get-binding-query", () => ({

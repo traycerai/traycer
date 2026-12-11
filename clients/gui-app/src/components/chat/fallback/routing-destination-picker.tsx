@@ -66,7 +66,7 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import {
   COUNTDOWN_NOT_PAUSED_LABEL,
-  HOST_UNREACHABLE_LABEL,
+  hostUnreachableLabel,
   describeFallbackOutcome,
   describeManualRungRefusal,
   routingSwitchLine,
@@ -90,6 +90,8 @@ import {
 } from "./use-fallback-targets";
 import { usePublishConfirmedManualFallbackAction } from "./use-confirmed-manual-action";
 import { usePublishUnattendedFallbackOutcome } from "./use-unattended-fallback-outcome";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /**
  * Which card opened the chooser, and what it acts on.
@@ -260,6 +262,7 @@ export function RoutingDestinationPicker(props: {
   );
 
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
+  const chatKind = useChatTitleKind(chatId);
   const onAnswer = useCallback(
     (answer: RoutingAnswer) => {
       if (answer.outcome === "applied") {
@@ -269,13 +272,13 @@ export function RoutingDestinationPicker(props: {
         closeRef.current?.();
         return;
       }
-      setRefusal(answerRefusalText(answer, hostLabel));
+      setRefusal(answerRefusalText(answer, hostLabel, chatKind));
     },
-    [hostLabel, skipNextRelease],
+    [chatKind, hostLabel, skipNextRelease],
   );
   const onTransportError = useCallback(() => {
-    setRefusal(HOST_UNREACHABLE_LABEL);
-  }, []);
+    setRefusal(hostUnreachableLabel(chatKind));
+  }, [chatKind]);
   const verbs = useRoutingVerbs({
     client,
     epicId,
@@ -625,13 +628,16 @@ type RoutingAnswer =
 function answerRefusalText(
   answer: RoutingAnswer,
   hostLabel: string | null,
+  chatKind: ChatTitleKind,
 ): string | null {
-  if (answer.verb === "choose") return describeFallbackOutcome(answer.outcome);
+  if (answer.verb === "choose")
+    return describeFallbackOutcome(answer.outcome, chatKind);
   const copy = describeManualRungRefusal({
     outcome: answer.outcome,
     detail: answer.detail,
     rung: answer.rung,
     hostLabel,
+    chatKind,
   });
   return copy === null ? null : copy.text;
 }

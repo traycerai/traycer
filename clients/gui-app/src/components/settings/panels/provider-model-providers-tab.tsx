@@ -70,8 +70,6 @@ import {
 } from "./provider-list-search-filter";
 import { ProviderListSearchEmptyState } from "./provider-list-search";
 import { ProviderModelProviderConnectDialog } from "./provider-model-provider-connect-dialog";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -384,7 +382,6 @@ function useConfigWriteOwner(): ConfigWriteOwner {
 function useCustomProviderForm(
   providerId: ProviderId,
   configWrite: ConfigWriteOwner,
-  credentialRefusal: string | null,
 ): {
   /** The open form, or null. `initial` is what separates edit from declare. */
   readonly state: { readonly initial: CustomProviderValues | null } | null;
@@ -424,9 +421,6 @@ function useCustomProviderForm(
 
   const send = useCallback(
     (values: CustomProviderValues, declaring: boolean) => {
-      // A custom provider carries its key, headers and env: never to a
-      // sandbox. The buttons that reach here are disabled there already.
-      if (credentialRefusal !== null) return;
       // One config write at a time. Bare re-enable is a button on a row with no
       // form in front of it, so without this a second click - or a click on
       // another row, or a declared row's Disconnect - starts a competing write
@@ -486,14 +480,7 @@ function useCustomProviderForm(
         },
       );
     },
-    [
-      auth,
-      configWrite,
-      credentialRefusal,
-      providerId,
-      submittedAction,
-      submittedValues,
-    ],
+    [auth, configWrite, providerId, submittedAction, submittedValues],
   );
 
   const submit = useCallback(
@@ -552,9 +539,6 @@ export function ProviderModelProvidersTab(props: {
   const binding = useHostBinding();
   const hostId =
     useRequesterHostId(binding?.hostClient ?? null) ?? activeHostId;
-  // A sandbox never takes a model provider's key or sign-in: Connect, the
-  // custom provider form and Re-enable are disabled, Disconnect stays.
-  const credentialRefusal = useHostCredentialRefusal(hostId);
   const visibility = useModelProviderVisibility({
     hostId,
     providerId,
@@ -576,11 +560,7 @@ export function ProviderModelProvidersTab(props: {
   });
   const auth = useProvidersModelProviderAuth(null, null);
   const configWrite = useConfigWriteOwner();
-  const customForm = useCustomProviderForm(
-    providerId,
-    configWrite,
-    credentialRefusal,
-  );
+  const customForm = useCustomProviderForm(providerId, configWrite);
   const pendingAuthEntries = useModelProviderPendingAuthStore((s) => s.entries);
 
   const result: ModelProvidersListResult | undefined = listQuery.data?.result;
@@ -693,8 +673,6 @@ export function ProviderModelProvidersTab(props: {
         />
       </p>
 
-      <CredentialRefusalNote refusal={credentialRefusal} />
-
       <ModelProvidersBody
         // An ORDINARY control in the header area, scrolling with the tab - the
         // Skills tab's shape, where `ProviderListSearch` is a plain sibling
@@ -769,7 +747,6 @@ export function ProviderModelProvidersTab(props: {
         // second instead of showing both.
         busyModelProviderIds={busyModelProviderIds}
         configWriteInFlight={configWrite.activeModelProviderId !== null}
-        credentialRefused={credentialRefusal !== null}
         onConnect={(entry) => {
           setRowError(null);
           setConnectTargetId(entry.id);
@@ -862,8 +839,6 @@ type ModelProvidersBodyProps = {
   readonly canUpdateCustom: boolean;
   /** A config-file write is in flight somewhere on this surface. */
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
-  readonly credentialRefused: boolean;
   readonly onEditCustom: (values: CustomProviderValues) => void;
   readonly onReenableCustom: (values: CustomProviderValues) => void;
   readonly rowError: {
@@ -955,7 +930,6 @@ function ModelProvidersBody(props: ModelProvidersBodyProps): ReactNode {
         controls={props.controls}
         canCreateCustom={props.canCreateCustom}
         configWriteInFlight={props.configWriteInFlight}
-        credentialRefused={props.credentialRefused}
         onAddCustom={props.onAddCustom}
         refreshing={props.refreshing}
       >
@@ -977,7 +951,6 @@ function ModelProvidersBody(props: ModelProvidersBodyProps): ReactNode {
         controls={props.controls}
         canCreateCustom={props.canCreateCustom}
         configWriteInFlight={props.configWriteInFlight}
-        credentialRefused={props.credentialRefused}
         onAddCustom={props.onAddCustom}
         refreshing={props.refreshing}
       >
@@ -996,7 +969,6 @@ function ModelProvidersBody(props: ModelProvidersBodyProps): ReactNode {
         controls={props.controls}
         canCreateCustom={props.canCreateCustom}
         configWriteInFlight={props.configWriteInFlight}
-        credentialRefused={props.credentialRefused}
         onAddCustom={props.onAddCustom}
         refreshing={props.refreshing}
       >
@@ -1014,7 +986,6 @@ function ModelProvidersBody(props: ModelProvidersBodyProps): ReactNode {
       controls={props.controls}
       canCreateCustom={props.canCreateCustom}
       configWriteInFlight={props.configWriteInFlight}
-      credentialRefused={props.credentialRefused}
       onAddCustom={props.onAddCustom}
       refreshing={props.refreshing}
     >
@@ -1046,7 +1017,6 @@ function ModelProviderCards(props: ModelProvidersBodyProps): ReactNode {
       connectable={props.connectable}
       canUpdateCustom={props.canUpdateCustom}
       configWriteInFlight={props.configWriteInFlight}
-      credentialRefused={props.credentialRefused}
       busy={props.busyModelProviderIds.includes(entry.id)}
       rowError={
         props.rowError?.modelProviderId === entry.id
@@ -1195,8 +1165,6 @@ function ModelProviderListShell(props: {
   readonly controls: ReactNode;
   readonly canCreateCustom: boolean;
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
-  readonly credentialRefused: boolean;
   readonly onAddCustom: () => void;
   readonly refreshing: boolean;
   readonly children: ReactNode;
@@ -1221,7 +1189,7 @@ function ModelProviderListShell(props: {
               // Closed while a config write is in flight: declaring through
               // this would open a form whose Save the guard drops, and an older
               // completion would land on the newer dialog's state.
-              disabled={props.configWriteInFlight || props.credentialRefused}
+              disabled={props.configWriteInFlight}
               onClick={props.onAddCustom}
             >
               <Plus className="size-3.5" />
@@ -1300,7 +1268,6 @@ function RefreshingNotice(props: { readonly refreshing: boolean }): ReactNode {
 function modelProviderRowHolds(props: {
   readonly busy: boolean;
   readonly configWriteInFlight: boolean;
-  readonly credentialRefused: boolean;
 }): {
   readonly configBusy: boolean;
   readonly customDisabled: boolean;
@@ -1315,8 +1282,8 @@ function modelProviderRowHolds(props: {
   // sandbox. Disconnect sends nothing secret, so it holds on `configBusy` only.
   return {
     configBusy,
-    customDisabled: configBusy || props.credentialRefused,
-    connectDisabled: props.busy || props.credentialRefused,
+    customDisabled: configBusy,
+    connectDisabled: props.busy,
   };
 }
 
@@ -1329,8 +1296,6 @@ function ModelProviderRow(props: {
   readonly connectable: boolean;
   readonly canUpdateCustom: boolean;
   readonly configWriteInFlight: boolean;
-  /** The host is a sandbox: nothing that carries a key or a sign-in is sent. */
-  readonly credentialRefused: boolean;
   readonly busy: boolean;
   readonly rowError: string | null;
   readonly onConnect: () => void;

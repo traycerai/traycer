@@ -16,11 +16,11 @@ import type {
 } from "@traycer/protocol/host/browser/contracts";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { PipPreviewSurface } from "@/components/epic-canvas/pip/pip-preview-surface";
+import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
-  browserTabFaviconUrl,
   browserTabHostname,
   resolveTabTitle,
 } from "@/lib/browser-view/browser-tab-display";
@@ -427,7 +427,7 @@ function PipWindow(props: {
         className="flex min-h-8 shrink-0 items-center gap-2 px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onPointerDown={props.onHeaderPointerDown}
       >
-        <PipFavicon url={meta.faviconUrl} />
+        <BrowserFavicon isolated={false} className="size-3.5" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-ui-xs font-medium text-foreground">
             {meta.title}
@@ -537,27 +537,6 @@ function PipCaptionBadge(props: {
   );
 }
 
-function PipFavicon(props: { readonly url: string | null }): ReactElement {
-  if (props.url === null) {
-    return (
-      <span
-        aria-hidden
-        className="size-3.5 shrink-0 rounded-sm bg-muted-foreground/30"
-      />
-    );
-  }
-  return (
-    <img
-      src={props.url}
-      alt=""
-      className="size-3.5 shrink-0 rounded-sm"
-      onError={(event) => {
-        event.currentTarget.style.visibility = "hidden";
-      }}
-    />
-  );
-}
-
 function streamHealthTone(health: PipStreamHealth): string {
   if (health === "live") return "bg-emerald-400";
   if (health === "stale") return "bg-amber-400";
@@ -582,15 +561,13 @@ function resolvePipHostLabel(
 function resolvePipTabMeta(tab: BrowserTabInfo | undefined): {
   readonly title: string;
   readonly site: string | null;
-  readonly faviconUrl: string | null;
 } {
   if (tab === undefined) {
-    return { title: "Browser", site: null, faviconUrl: null };
+    return { title: "Browser", site: null };
   }
   return {
     title: resolveTabTitle(tab),
     site: browserTabHostname(tab.url),
-    faviconUrl: browserTabFaviconUrl(tab.url),
   };
 }
 
@@ -600,7 +577,6 @@ function usePipTargetMeta(
 ): {
   readonly title: string;
   readonly site: string | null;
-  readonly faviconUrl: string | null;
   readonly agentName: string | null;
   readonly hostLabel: string | null;
   readonly available: boolean;

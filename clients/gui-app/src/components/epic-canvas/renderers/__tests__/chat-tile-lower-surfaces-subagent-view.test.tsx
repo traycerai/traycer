@@ -116,6 +116,7 @@ function props(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct,
       readOnlyNotice: null,
@@ -185,7 +186,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -407,9 +407,9 @@ describe("subagent view lower surface", () => {
     const notice = screen.getByTestId("subagent-view-notice");
     const continueButton = screen.getByTestId("subagent-view-notice-continue");
     expect(notice.contains(continueButton)).toBe(true);
-    expect(continueButton.textContent).toContain("Continue as chat");
+    expect(continueButton.textContent).toContain("Continue as an agent");
     expect(
-      notice.contains(screen.getByRole("button", { name: "Back to chat" })),
+      notice.contains(screen.getByRole("button", { name: "Back to agent" })),
     ).toBe(true);
   });
 
@@ -421,7 +421,9 @@ describe("subagent view lower surface", () => {
     );
 
     expect(screen.queryByTestId("subagent-view-notice-continue")).toBeNull();
-    expect(screen.getByRole("button", { name: "Back to chat" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Back to agent" }),
+    ).not.toBeNull();
   });
 
   it("closes the subagent view from Back to chat", async () => {
@@ -433,7 +435,7 @@ describe("subagent view lower surface", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+    await user.click(screen.getByRole("button", { name: "Back to agent" }));
 
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -463,6 +465,7 @@ describe("subagent view lower surface", () => {
         {...base}
         access={{
           isViewer: true,
+          sandboxesReadOnly: true,
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
@@ -613,7 +616,9 @@ describe("a chat whose stated kind is agent", () => {
     render(<ChatLowerInteractionSurfaces {...agentProps(true)} />);
 
     expect(screen.getByText(AGENT_NOTICE)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
   });
 });

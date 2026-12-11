@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { chatMigrationRunKey } from "@/components/epic-canvas/use-chat-migration-run";
+import {
+  chatMigrationResultKey,
+  chatMigrationRunKey,
+} from "@/components/epic-canvas/use-chat-migration-run";
 import type {
   ChatMigrationResult,
   ChatMigrationSlice,
@@ -112,5 +115,130 @@ describe("chatMigrationRunKey", () => {
         slice({ generation: "g1", running: { ...RUNNING, runId: 1 } }),
       ),
     );
+  });
+});
+
+describe("chatMigrationResultKey", () => {
+  const FINISHED: ChatMigrationResult = {
+    runId: 4,
+    quiet: false,
+    outcome: "done",
+    reason: null,
+    kindlessAreUpdating: false,
+    exemptChatIds: [],
+    uncheckedChatIds: [],
+    setAsideChatIds: [],
+    counts: { labelled: 12, unchecked: 0, setAside: 0, waiting: 0 },
+    progress: { done: 12, total: 12 },
+  };
+
+  function finishedSlice(
+    overrides: Partial<ChatMigrationSlice>,
+  ): ChatMigrationSlice {
+    return {
+      generation: "generation-1",
+      seq: 9,
+      result: FINISHED,
+      lastFinished: FINISHED,
+      running: null,
+      seenRunning: new Set([4]),
+      ...overrides,
+    };
+  }
+
+  it("is a key for a run this binding saw under way that ended done with chats updated", () => {
+    const key = chatMigrationResultKey("host-a", finishedSlice({}));
+
+    expect(key).not.toBeNull();
+    // One key per run, across host processes.
+    expect(chatMigrationResultKey("host-a", finishedSlice({}))).toBe(key);
+    expect(
+      chatMigrationResultKey("host-a", finishedSlice({ generation: "g-2" })),
+    ).not.toBe(key);
+    expect(chatMigrationResultKey("host-b", finishedSlice({}))).not.toBe(key);
+  });
+
+  it("is null for a result restated on a later binding: the run was not seen under way", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ seenRunning: new Set() }),
+      ),
+    ).toBeNull();
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ seenRunning: new Set([3]) }),
+      ),
+    ).toBeNull();
+    // A slice built without the field reads as none seen.
+    const { seenRunning: _seen, ...bare } = finishedSlice({});
+    expect(chatMigrationResultKey("host-a", bare)).toBeNull();
+  });
+
+  it.each([
+    ["not done", { ...FINISHED, outcome: "could-not-finish" as const }],
+    ["a quiet recheck", { ...FINISHED, quiet: true }],
+    [
+      "a run that updated nothing",
+      { ...FINISHED, progress: { done: 0, total: 3 } },
+    ],
+    ["a host that sent no count", { ...FINISHED, progress: undefined }],
+  ])("is null for a run that ended %s", (_name, ended) => {
+    expect(
+      chatMigrationResultKey("host-a", finishedSlice({ lastFinished: ended })),
+    ).toBeNull();
+  });
+
+  it("is null for a run that updated no chat itself: the task's count did not grow from when the run was first seen", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 12]]) }),
+      ),
+    ).toBeNull();
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 14]]) }),
+      ),
+    ).toBeNull();
+  });
+
+  it("is a key for a run that updated a chat itself, though the task's count was above none when it was first seen", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({
+          lastFinished: { ...FINISHED, progress: { done: 15, total: 15 } },
+          doneWhenSeen: new Map([[4, 12]]),
+        }),
+      ),
+    ).not.toBeNull();
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[4, 11]]) }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("reads another run's count as none for this one", () => {
+    expect(
+      chatMigrationResultKey(
+        "host-a",
+        finishedSlice({ doneWhenSeen: new Map([[3, 12]]) }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("is null without a lane host, a generation or a finished run", () => {
+    expect(chatMigrationResultKey(null, finishedSlice({}))).toBeNull();
+    expect(
+      chatMigrationResultKey("host-a", finishedSlice({ generation: null })),
+    ).toBeNull();
+    expect(
+      chatMigrationResultKey("host-a", finishedSlice({ lastFinished: null })),
+    ).toBeNull();
   });
 });

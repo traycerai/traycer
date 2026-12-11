@@ -13,6 +13,7 @@ import {
   useGlobalResourcesConsumerPresent,
 } from "@/stores/resources/global-resources-consumers";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { acquireSharedGlobalResourceStream } from "@/stores/resources/shared-global-resource-stream";
 import {
   createResourcesStore,
   type ResourcesStreamClientFactory,
@@ -146,11 +147,13 @@ export function GlobalResourcesStreamMount(
                 "GlobalResourcesStreamMount: WsStreamClient missing at open time.",
               );
             }
-            return new ResourcesStreamClient({
-              wsStreamClient,
-              scope,
-              callbacks,
-            });
+            return scope.kind === "global"
+              ? acquireSharedGlobalResourceStream(
+                  wsStreamClient,
+                  hostId,
+                  callbacks,
+                )
+              : new ResourcesStreamClient({ wsStreamClient, scope, callbacks });
           };
     resourcesRegistry.acquireGlobal(clientToken, hostId, () =>
       createResourcesStore({

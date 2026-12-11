@@ -43,6 +43,10 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
 export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import {
+  ConfigurationNotReadError,
+  SettingsSaveSignInEndedError,
+} from "@/lib/environment/settings-save-follow";
 
 /**
  * One stable id for every PRE-SEND transport notice, across every call site.
@@ -361,6 +365,14 @@ export function toastFromHostError(
   // saying "couldn't do X" for something they themselves cancelled is no
   // better.
   if (isSilentHostError(error)) return;
+  // Nothing went wrong on any computer, so there is nothing to report. Told
+  // only on the page that pressed, while it is open to the account that did.
+  if (error instanceof SettingsSaveSignInEndedError) {
+    if (!error.notice.shows()) return;
+    const shown = toast.error(fallback);
+    error.notice.hold(() => toast.dismiss(shown));
+    return;
+  }
   if (error instanceof HostBelowMinimumError) {
     hostUpdateNeededToast();
     return;
@@ -412,6 +424,18 @@ function isTaskStillSettingUp(refusal: EpicShareRefusal): boolean {
     refusal.kind === "promotion-pending" &&
     (refusal.reason === "busy" || refusal.reason === "recent-attempt")
   );
+}
+
+/**
+ * A save's own failure line. One whose sign-in ended shows only where its
+ * notice does (`toastFromHostError`).
+ */
+export function toastSaveFailure(error: unknown, text: string): void {
+  if (error instanceof SettingsSaveSignInEndedError) {
+    toastFromHostError(error, text);
+    return;
+  }
+  toast.error(text);
 }
 
 /**
@@ -565,8 +589,8 @@ function pluralAgentAdvice(message: string, count: number): string {
         : `${count} are still working: wait for them to go idle, or stop them, then archive. Stopping ends a turn, not a running subagent or a scheduled wake.`;
     case AGENT_BUSY_BACKGROUND_MESSAGE:
       return one
-        ? "1 has background items still running, which archiving won't stop: wait for them to finish, or stop them from its chat."
-        : `${count} have background items still running, which archiving won't stop: wait for them to finish, or stop them from their chats.`;
+        ? "1 has background items still running, which archiving won't stop: wait for them to finish, or stop them in its conversation."
+        : `${count} have background items still running, which archiving won't stop: wait for them to finish, or stop them in their conversations.`;
     case AGENT_NOT_LOCAL_MESSAGE:
       return one
         ? "1 runs on another host: archive it from that host."
@@ -835,7 +859,7 @@ function forbiddenToastMessage(message: string): string {
 }
 
 const AGENT_BUSY_BACKGROUND_MESSAGE =
-  "This agent has background items still running. Archiving won't stop them — wait for them to finish, or stop them from its chat.";
+  "This agent has background items still running. Archiving won't stop them — wait for them to finish, or stop them in its conversation.";
 const AGENT_BUSY_TURN_MESSAGE =
   "This agent is still working. Stopping it ends a turn, but not a running subagent or a scheduled wake. Wait for it to go idle, or stop it, then archive.";
 const AGENT_NOT_LOCAL_MESSAGE =
@@ -854,6 +878,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (error.code === "environment-managed") return error.message;
   // A save whose computer left the environment its page read: nothing was saved.
   if (error.code === "host-left-environment") return error.message;
+  // A save whose computer hasn't read its configuration yet: try again soon.
+  if (error instanceof ConfigurationNotReadError) return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }
@@ -972,18 +998,18 @@ function shareRefusalMessage(refusal: EpicShareRefusal): string {
     case "needs-cloud-sync":
       // The host could not show that this epic is in the cloud. Cloud sync is
       // on every plan, so this is a state of the epic, never of the account.
-      return "This epic isn't synced to the cloud yet, so it can't be shared. The epic keeps working locally either way.";
+      return "This task isn't synced to the cloud yet, so it can't be shared. The task keeps working locally either way.";
     case "not-owned":
-      return "This epic was created on this computer by a different account, so it can't be shared from yours. Sign in with the account that created it.";
+      return "This task was created on this computer by a different account, so it can't be shared from yours. Sign in with the account that created it.";
     case "promotion-pending":
       return sharePendingMessage(refusal.reason);
     case "refused":
-      return "Couldn't share this epic right now.";
+      return "Couldn't share this task right now.";
   }
 }
 
 const SHARE_PENDING_OFFLINE_MESSAGE =
-  "Couldn't reach the cloud to finish copying this epic. Check your connection and invite again.";
+  "Couldn't reach the cloud to finish copying this task. Check your connection and invite again.";
 
 /**
  * The host refused because this session holds no cloud verdict. That is all
@@ -998,9 +1024,9 @@ function shareUnverifiedMessage(loss: CloudVerdictLoss): string {
     case "session-rejected":
       return "Your session has expired. Sign in again, then invite.";
     case "account-unavailable":
-      return "This account is no longer available, so this epic can't be shared from it.";
+      return "This account is no longer available, so this task can't be shared from it.";
     case "ended-elsewhere":
-      return "This window's cloud session was ended from another window, so this epic can't be shared from here right now. That window says why.";
+      return "This window's cloud session was ended from another window, so this task can't be shared from here right now. That window says why.";
     case "unreachable":
       return SHARE_PENDING_OFFLINE_MESSAGE;
   }
@@ -1009,15 +1035,15 @@ function shareUnverifiedMessage(loss: CloudVerdictLoss): string {
 function sharePendingMessage(reason: EpicSharePromotionPendingReason): string {
   switch (reason) {
     case "recent-attempt":
-      return "This epic is still being copied to the cloud. Nothing is lost — try inviting again in a moment.";
+      return "This task is still being copied to the cloud. Nothing is lost — try inviting again in a moment.";
     case "busy":
-      return "This epic is busy right now, so it hasn't finished reaching the cloud. Let the current work settle, then invite again.";
+      return "This task is busy right now, so it hasn't finished reaching the cloud. Let the current work settle, then invite again.";
     case "offline":
       return SHARE_PENDING_OFFLINE_MESSAGE;
     case "unverified":
       return shareUnverifiedMessage(useAuthStore.getState().cloudVerdictLoss);
     case "failed":
-      return "This epic couldn't be copied to the cloud, so there's nothing for a collaborator to open yet. Retrying won't help on its own — reopen the epic, or contact support if it persists.";
+      return "This task couldn't be copied to the cloud, so there's nothing for a collaborator to open yet. Retrying won't help on its own — reopen the task, or contact support if it persists.";
   }
 }
 

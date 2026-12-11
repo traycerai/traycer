@@ -192,6 +192,7 @@ export function Fixture() {
           scrollRequest={scrollRequest}
           onScrollRequestSettled={null}
           onReaderMoved={null}
+          layoutHandleRef={null}
           composerOverlayHeight={0}
           subagentDrillIn={subagentDrillIn}
         />
