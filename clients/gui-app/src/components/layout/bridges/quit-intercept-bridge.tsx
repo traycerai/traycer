@@ -208,7 +208,6 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     };
     const releaseFence = (id: string) => {
       fences.delete(id);
-      registry.resumeDeviceCopiesAfterExit(id);
       releaseUnsyncedExitFence(id);
     };
     const releaseSubscription =
@@ -226,7 +225,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           fenceId === undefined ||
           request.reviewOnly !== false ||
           !fences.has(fenceId) ||
-          (await registry.omitDeviceCopiesForExit(fenceId, snapshot));
+          (await registry.discardDeviceCopiesForExit(snapshot));
         await respond({
           requestId: request.requestId,
           ...(releaseSubscription === undefined
@@ -277,8 +276,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return () => {
       subscription.dispose();
       releaseSubscription?.dispose();
-      for (const id of fences.keys()) releaseUnsyncedExitFence(id);
-      fences.clear();
+      for (const id of fences.keys()) releaseFence(id);
     };
   }, [appLifecycle, registry]);
 

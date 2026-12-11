@@ -1467,7 +1467,7 @@ export class OpenEpicSessionRegistry {
     );
     this.bodyCutOrigins.set(cut, handle);
     room.driver.add(cut);
-    this.heldBodyJournal?.hold(userId, epicId, cut);
+    this.heldBodyJournal?.hold(userId, epicId, cut, () => room.driver.cuts());
     this.updateBodyProgress(epicId, artifactId, room);
     room.driver.repoint(
       this.bodyProgressDestination(epicId, artifactId, room, live),
@@ -3306,19 +3306,12 @@ export class OpenEpicSessionRegistry {
     });
   }
 
-  async omitDeviceCopiesForExit(
-    fenceId: string,
+  async discardDeviceCopiesForExit(
     rows: readonly UnsyncedExitRow[],
   ): Promise<boolean> {
     for (const { epicId, isDirty } of rows)
-      if (isDirty)
-        for (const account of this.heldBodyAccounts(epicId))
-          this.heldBodyJournal?.omitForExit(account, epicId, fenceId);
+      if (isDirty) this.discardHeldBodies(epicId);
     return (await this.heldBodyJournal?.flushed()) !== false;
-  }
-
-  resumeDeviceCopiesAfterExit(fenceId: string): void {
-    this.heldBodyJournal?.resumeAfterExit(fenceId);
   }
 
   requestFreshSnapshot(epicId: string): void {
