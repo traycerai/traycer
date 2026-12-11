@@ -69,6 +69,7 @@ export interface QuitDecisionResponse {
 export interface FreshUnsyncedSnapshotRequest {
   readonly requestId: string;
   readonly fenceId?: string;
+  /** With a fence, true reviews the work and false commits its approved discard. */
   readonly reviewOnly?: boolean;
 }
 

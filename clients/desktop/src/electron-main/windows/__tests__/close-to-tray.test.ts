@@ -642,12 +642,15 @@ describe("window-creation count (real WindowRegistry)", () => {
       publishState: () => undefined,
       createUnsyncedEditsGate: () => ({
         check: async () => true,
-        seal: async () => () => undefined,
+        seal: async () => ({
+          release: () => undefined,
+          discard: async () => true,
+        }),
         restorePresentation: () => undefined,
       }),
       runUpdateInstallSequence: async () => undefined,
       authorizeQuitAfterFlush: async (commit) => {
-        if (!commit()) return false;
+        if (!(await commit())) return false;
         quitting = true;
         return true;
       },
@@ -942,7 +945,10 @@ describe("reopen after a native Cancel (composition, counted by window creation)
       publishState: () => undefined,
       createUnsyncedEditsGate: () => ({
         check: async () => true,
-        seal: async () => () => undefined,
+        seal: async () => ({
+          release: () => undefined,
+          discard: async () => true,
+        }),
         restorePresentation: () => undefined,
       }),
       runUpdateInstallSequence: async () => undefined,

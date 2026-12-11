@@ -947,6 +947,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
             });
         }
         closing =
+          (await sealed.discard()) &&
           windowRegistry?.getWindowById(windowId) === window &&
           !window.isDestroyed() &&
           authorize();
@@ -2011,7 +2012,7 @@ function wireAppLifecycle(
   };
 
   const authorizeQuitAfterFlush = async (
-    commit: () => boolean,
+    commit: () => boolean | Promise<boolean>,
   ): Promise<boolean> => {
     const finalBrowserCapture =
       state.bridge?.captureFinalBrowserState() ?? Promise.resolve();
@@ -2037,7 +2038,7 @@ function wireAppLifecycle(
           );
         }),
       ]);
-      if (!commit()) return false;
+      if (!(await commit())) return false;
       quitGate.release();
       return true;
     } catch (error) {
@@ -2090,7 +2091,7 @@ function wireAppLifecycle(
       });
       return {
         check: async () => (await attempt.run(() => true)) === true,
-        seal: async () => (await attempt.seal())?.release,
+        seal: attempt.seal,
         restorePresentation: attempt.restorePresentation,
       };
     },

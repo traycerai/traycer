@@ -293,6 +293,12 @@ export class FakeRenderer {
       if (this.suppressFreshReply) return;
       const fenceId: unknown = Reflect.get(payload, "fenceId");
       const sealing = this.fenceCapable && typeof fenceId === "string";
+      if (
+        sealing &&
+        Reflect.get(payload, "reviewOnly") === false &&
+        this.heldFences.has(fenceId)
+      )
+        this.rows = this.rows.filter((row) => !row.isDirty);
       if (sealing) this.heldFences.add(fenceId);
       void Promise.resolve().then(async () => {
         const snapshot = this.rows;

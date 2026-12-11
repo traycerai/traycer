@@ -1825,7 +1825,9 @@ export class RunnerIpcBridge {
             ...(options.fenceId === undefined
               ? {}
               : { fenceId: options.fenceId }),
-            ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.reviewOnly || options.fenceId !== undefined
+              ? { reviewOnly: options.reviewOnly }
+              : {}),
           },
         )
       ) {

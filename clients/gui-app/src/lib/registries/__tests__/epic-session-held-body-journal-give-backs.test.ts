@@ -21,6 +21,7 @@ import {
   typeAndNeverConfirm,
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
+import { paragraphTexts } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -29,6 +30,47 @@ import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader
 installHeldBodyJournalSuiteHooks();
 
 describe("records given back unplaced: at a leave, and into a replaced session", () => {
+  it("saves new offline words after reopening with a peer’s placed edit still owed", async () => {
+    const options = {
+      name: nextName(),
+      userId: FIRST_ACCOUNT,
+      companionParagraphs: line(),
+    };
+    const writer = await startWorld(options);
+    await typeAndNeverConfirm(writer);
+    await writer.rig.poolAnswers(undefined, undefined);
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+
+    const peer = await startWorld(options);
+    await peer.rig.typeCompanion(peer.edits.append(0, MORE));
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(1));
+    peer.registry.releaseOpenEpicSession(peer.epicId);
+    const companion = writer.companionArtifactId;
+    if (!companion) throw new Error("expected the peer’s document");
+    await waitFor(() => {
+      const fragment = writer
+        .peekHandle()
+        ?.store.getState()
+        .getArtifactFragment(companion);
+      expect(fragment && paragraphTexts(fragment)).toEqual(line(MORE));
+    });
+
+    const registry = writer.registry.__getOpenEpicRegistryForTests();
+    registry.release(writer.epicId, "keep", null);
+    expect(registry.hasUnsyncedEdits(writer.epicId)).toBe(true);
+    const reopened = await writer.open();
+    await reopened.poolLeaves();
+    await reopened.type(writer.edits.append(0, "later"));
+    expect(reopened.poolDelivery().owed).toBe(true);
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
+    endProcess();
+
+    const afterRestart = await startWorld(options);
+    await waitFor(() =>
+      expect(afterRestart.rig.snapshot().shown).toEqual(line("later")),
+    );
+  }, 20_000);
+
   it("a give-back at an involuntary leave of a task whose own words are still unsent hands off only the given-back words, so the window's discard reaches its own", async () => {
     const name = nextName();
     // A holds its own words W unsent.

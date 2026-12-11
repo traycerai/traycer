@@ -212,7 +212,9 @@ export interface QuitTransactionDeps {
     hooks: UpdateInstallQuitHooks,
   ) => Promise<void>;
   /** Flush the authorized exit, then finish the transaction and quit together. */
-  readonly authorizeQuitAfterFlush: (commit: () => boolean) => Promise<boolean>;
+  readonly authorizeQuitAfterFlush: (
+    commit: () => boolean | Promise<boolean>,
+  ) => Promise<boolean>;
   /** Let the quit through now: the update path's second pass. */
   readonly authorizeQuitNow: () => void;
   /** Leave the app running (`quitState.resetQuitting()`, and a reachable window). */
@@ -220,9 +222,14 @@ export interface QuitTransactionDeps {
   readonly deadlineMs: number;
 }
 
+interface QuitEditsFence {
+  release(): void;
+  discard(): Promise<boolean>;
+}
+
 interface UserQuitEditsGate {
   readonly check: () => Promise<boolean>;
-  readonly seal: () => Promise<(() => void) | undefined>;
+  readonly seal: () => Promise<QuitEditsFence | undefined>;
   readonly restorePresentation: () => void;
 }
 
@@ -337,7 +344,7 @@ class QuitTransaction {
   private readonly preset: HostQuitDecision | null;
   private readonly onEnded: () => void;
   private readonly editsGate: UserQuitEditsGate;
-  private exitFence: (() => void) | undefined;
+  private exitFence: QuitEditsFence | undefined;
   private pendingVerdict: DesktopPresenceOnExit | null = null;
   /** Hand this quit to the relaunch whose takeover waited for its stop. */
   private readonly onRelaunchTakeover: () => void;
@@ -962,21 +969,21 @@ class QuitTransaction {
 
   private async authorizeWork(): Promise<boolean> {
     if (this.exitFence !== undefined) return true;
-    const release = await this.editsGate.seal();
+    const fence = await this.editsGate.seal();
     if (this.ended || this.quitting) {
-      release?.();
+      fence?.release();
       return false;
     }
-    if (release === undefined) {
+    if (fence === undefined) {
       this.stayOpen("unsynced-edits");
       return false;
     }
-    this.exitFence = release;
+    this.exitFence = fence;
     return true;
   }
 
   private releaseExitFence(): void {
-    this.exitFence?.();
+    this.exitFence?.release();
     this.exitFence = undefined;
   }
 
@@ -994,10 +1001,14 @@ class QuitTransaction {
       await this.writeVerdict(this.pendingVerdict);
     await this.applyRemember();
     if (this.ended || this.quitting) return;
-    const authorized = await this.deps.authorizeQuitAfterFlush(() => {
+    const authorized = await this.deps.authorizeQuitAfterFlush(async () => {
       if (this.ended || this.quitting || this.relaunchTakeoverPending)
         return false;
       this.quitting = true;
+      if (!(await this.exitFence?.discard().catch(() => false))) {
+        this.quitting = false;
+        return false;
+      }
       this.deps.controller.quiesce();
       this.releaseHold();
       this.deps.publishState({

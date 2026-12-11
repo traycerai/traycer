@@ -19,6 +19,7 @@ import {
   endProcess,
   nextName,
   suite,
+  startWorldWhileJournalHeld,
   typeAndNeverConfirm,
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
@@ -30,6 +31,49 @@ import { waitFor } from "@testing-library/react";
 installHeldBodyJournalSuiteHooks();
 
 describe("the person's discard and the release of a task", () => {
+  it.each([
+    ["access loss", { accessLost: true }],
+    [
+      "task deletion",
+      {
+        epicDeleted: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      },
+    ],
+  ] as const)(
+    "%s purges an unplaced recovery before the next open",
+    async (_label, terminalState) => {
+      const name = nextName();
+      const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+      await typeAndNeverConfirm(first);
+      endProcess();
+
+      const { world: recovering, release } = await startWorldWhileJournalHeld(
+        { name, userId: FIRST_ACCOUNT },
+        () => suite.locks.holdQueries(),
+      );
+      const handle = recovering.peekHandle();
+      if (handle === null) throw new Error("expected the recovery session");
+      handle.store.setState(terminalState);
+      if ("accessLost" in terminalState)
+        handle.store.setState({ accessLost: false });
+      await waitFor(async () => expect(await journalKeys()).toEqual([]));
+      release();
+      await recovering.rig.drive();
+      expect(recovering.rig.snapshot().shown).toEqual(line());
+      endProcess();
+
+      const reopened = await startWorld({ name, userId: FIRST_ACCOUNT });
+      await reopened.rig.drive();
+      expect(reopened.rig.snapshot().shown).toEqual(line());
+      expect(writesToServers(reopened.rig)).toBe(0);
+      expect(await journalKeys()).toEqual([]);
+    },
+    20_000,
+  );
+
   it("Discard from the quit sheet removes the device copy", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -42,6 +86,31 @@ describe("the person's discard and the release of a task", () => {
     const second = await startWorld({ name, userId: FIRST_ACCOUNT });
     expect(second.rig.snapshot().shown).toEqual(line());
     expect(writesToServers(second.rig)).toBe(0);
+  }, 20_000);
+
+  it("a parked original save answers after Discard and leaves the device copy empty", async () => {
+    const name = nextName();
+    const faulty = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const parked = faulty.holdNextWrite();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    try {
+      await first.rig.type(first.edits.append(0, WORDS));
+      await waitFor(() => expect(parked.parked()).toBe(true));
+      first.peekHandle()?.store.getState().discardUnsyncedEdits();
+      first.registry.discardEpicDeviceCopy(first.epicId);
+    } finally {
+      parked.release();
+    }
+    await waitFor(async () => {
+      expect(faulty.writes()).toBeGreaterThanOrEqual(2);
+      expect(await journalKeys()).toEqual([]);
+    });
+    endProcess();
+
+    const reopened = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await reopened.rig.drive();
+    expect(reopened.rig.snapshot().shown).toEqual(line());
+    expect(await journalKeys()).toEqual([]);
   }, 20_000);
 
   it("a discard whose write fails, then the task reopened and typed into: the new words keep their device copy and the discarded ones never come back", async () => {

@@ -213,6 +213,26 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       },
     );
     const subscription = onGet((request) => {
+      if (request.fenceId !== undefined && request.reviewOnly === false) {
+        const id = request.fenceId;
+        const sealed = fences.get(id);
+        void (async () => {
+          const committed =
+            sealed &&
+            (await registry.discardForExit(
+              sealed.filter((row) => row.isDirty).map((row) => row.epicId),
+            ));
+          await respond({
+            requestId: request.requestId,
+            ...(committed ? { heldFenceId: id } : {}),
+            supportsExitFence: true,
+            snapshot: registry.getUnsyncedExitSnapshot(),
+          });
+        })().catch((error: unknown) =>
+          appLogger.error("[quit-intercept] device discard failed", {}, error),
+        );
+        return;
+      }
       if (request.fenceId !== undefined && releaseSubscription !== undefined) {
         holdUnsyncedExitFence(request.fenceId);
         if (!fences.has(request.fenceId)) fences.set(request.fenceId, null);

@@ -258,6 +258,7 @@ describe("an exit in which the person is asked", () => {
         exit === "quit" ? "app quit" : "window closed",
       );
       expect(rig.b.quitQuestions).toHaveLength(1);
+      expect(rig.b.holdsWords()).toBe(false);
     },
   );
 

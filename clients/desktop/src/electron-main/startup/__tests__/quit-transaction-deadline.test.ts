@@ -303,14 +303,17 @@ function newQuitter(
     publishState: () => undefined,
     createUnsyncedEditsGate: () => ({
       check: async () => true,
-      seal: async () => () => undefined,
+      seal: async () => ({
+        release: () => undefined,
+        discard: async () => true,
+      }),
       restorePresentation: () => undefined,
     }),
     runUpdateInstallSequence: async () => {
       updateSeqCalls += 1;
     },
     authorizeQuitAfterFlush: async (commit) => {
-      if (!commit()) return false;
+      if (!(await commit())) return false;
       authorized += 1;
       return true;
     },

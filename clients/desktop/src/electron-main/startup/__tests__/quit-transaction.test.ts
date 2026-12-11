@@ -544,7 +544,10 @@ function buildRigWithForegroundReader(
           events.push("gate");
           return Promise.resolve(scenario.gate === "proceed");
         },
-        seal: async () => () => undefined,
+        seal: async () => ({
+          release: () => undefined,
+          discard: async () => true,
+        }),
         restorePresentation: () => undefined,
       }),
       runUpdateInstallSequence: (received) => {
@@ -555,7 +558,7 @@ function buildRigWithForegroundReader(
         });
       },
       authorizeQuitAfterFlush: async (commit) => {
-        if (!commit()) return false;
+        if (!(await commit())) return false;
         counts.authorize += 1;
         indicatorAtAuthorize.push([...indicator]);
         events.push("authorize");
@@ -1354,6 +1357,7 @@ describe("update-install quit", () => {
       expect(rig.prompts).toEqual([]);
 
       rig.hooks().authorizeQuit();
+      await flush();
       expect(rig.events.at(-1)).toBe("authorize");
       expect(rig.counts.authorize).toBe(1);
     });
@@ -2506,6 +2510,7 @@ describe("update-install takeover never overlaps a stop in flight", () => {
     expect(updateSeqIndex).toBeGreaterThan(handoffIndex);
 
     rig.hooks().authorizeQuit();
+    await flush();
     expect(rig.events.at(-1)).toBe("authorize");
   });
 

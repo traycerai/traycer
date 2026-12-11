@@ -57,16 +57,21 @@ export interface ClaimedBody {
   readonly edits: readonly TakenHeldEdit[];
 }
 
+interface JournalObserver {
+  writerReleased(account: string, epic: string): void;
+  cleared(): void;
+}
+
 export interface HeldBodyJournal {
   /** Keep `cut` on the device: the registry owes it from this turn. */
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
+  purgeEpic(account: string, epic: string): void;
+  flushed(): Promise<boolean>;
   closeTask(account: string, epic: string, keepHeld: boolean): void;
-  onWriterReleased(
-    listener: (account: string, epic: string) => void,
-  ): () => void;
+  observe(listener: JournalObserver): () => void;
   take(accountSubject: string, epicId: string): Promise<readonly ClaimedBody[]>;
   settle(
     edits: readonly TakenHeldEdit[],
@@ -230,7 +235,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
   >();
   let draining = false;
   let wake = 0;
-  const listeners = new Set<(account: string, epic: string) => void>();
+  const listeners = new Set<JournalObserver>();
 
   // Queue behind the live writer. Its release wakes any open task, including
   // after a crash; the ensuing read competes for the durable claim.
@@ -246,7 +251,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
     void locks
       .request(lockPrefix(account, epic) + id, () => {
         watched.delete(id);
-        for (const listener of listeners) listener(account, epic);
+        for (const listener of listeners)
+          listener.writerReleased(account, epic);
       })
       .catch(() => watched.delete(id));
   }
@@ -352,6 +358,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           writers.clear();
           for (const scope of claims.values()) scope.end();
           claims.clear();
+          for (const listener of listeners) listener.cleared();
         };
         return db;
       });
@@ -484,6 +491,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         )
       )
         continue;
+      if (writers.get(task) === id) writers.delete(task);
       scope.closing = true;
     }
     void chain.then(releaseClosed);
@@ -594,9 +602,33 @@ function createHeldBodyJournal(): HeldBodyJournal {
       }
     },
 
+    purgeEpic(account, epic) {
+      if (!browser.indexedDB) return;
+      for (const batch of batches.values()) {
+        if (batch.key[0] !== account || batch.key[1] !== epic) continue;
+        for (const edit of batch.data.edits) edit.pending = false;
+        batch.tail = null;
+      }
+      chain = chain
+        .then(async () => {
+          const tx = await openTransaction("readwrite");
+          tx.objectStore(CUTS_STORE).delete(epicRange(account, epic));
+          await promisifyRequest(tx);
+        })
+        .catch(() =>
+          appLogger.warn("[held-body-journal] task purge failed", {}),
+        );
+      closeTask(account, epic, false);
+    },
+
+    async flushed() {
+      await chain;
+      return dirty.size === 0;
+    },
+
     closeTask,
 
-    onWriterReleased(listener) {
+    observe(listener) {
       if (!listeners.size) window.addEventListener("storage", announced);
       listeners.add(listener);
       return () => {

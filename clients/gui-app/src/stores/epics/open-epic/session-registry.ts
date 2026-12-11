@@ -1070,10 +1070,15 @@ export class OpenEpicSessionRegistry {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
     // Another window let a task go with words still owed (a window transfer):
     // the window that has it open now takes them.
-    this.heldBodyJournal?.onWriterReleased((accountSubject, epicId) => {
-      this.sessions.transact(() =>
-        this.retakeHeldBodies(accountSubject, epicId),
-      );
+    this.heldBodyJournal?.observe({
+      writerReleased: (account, epic) =>
+        this.sessions.transact(() => this.retakeHeldBodies(account, epic)),
+      cleared: () => {
+        for (const state of this.heldBodyRestores.values()) {
+          for (const claim of state.pending) claim.stop();
+          state.pending.clear();
+        }
+      },
     });
     this.sessions = createSessionRegistry<EpicRegistrySession>({
       environment: this.environment,
@@ -1814,23 +1819,30 @@ export class OpenEpicSessionRegistry {
     const install = () => {
       const restored = live.restoreHeldBodyEdits?.(artifactId, edits);
       if (!restored) return;
-      let active = true;
-      const bound = restored.shown
-        ? this.environment.scheduler.schedule(
-            claim.deadline === null
-              ? HELD_BODY_RESTORE_HOLD_MS
-              : Math.max(
-                  0,
-                  claim.deadline - this.environment.clock.monotonicNow(),
-                ),
-            () => {
-              claim.stop();
-              claim.stop = () => undefined;
-              claim.handle = null;
-              claim.deferred = true;
-            },
+      const now = this.environment.clock.monotonicNow();
+      if (restored.shown) {
+        claim.deadline ??= now + HELD_BODY_RESTORE_HOLD_MS;
+        for (const other of state.pending)
+          if (
+            other.handle === live &&
+            other.body.artifactId === artifactId &&
+            other.deadline !== null
           )
-        : null;
+            claim.deadline = Math.min(claim.deadline, other.deadline);
+      } else claim.deadline = null;
+      let active = true;
+      const bound =
+        claim.deadline !== null
+          ? this.environment.scheduler.schedule(
+              Math.max(0, Math.round(claim.deadline - now)),
+              () => {
+                claim.stop();
+                claim.stop = () => undefined;
+                claim.handle = null;
+                claim.deferred = true;
+              },
+            )
+          : null;
       claim.stop = () => {
         active = false;
         bound?.cancel();
@@ -3070,7 +3082,9 @@ export class OpenEpicSessionRegistry {
         // can never be placed.
         if (accessLost || epicDeleted !== null) {
           heldBodiesUnplaceable = true;
-          this.heldBodyJournal?.releaseEpic(handle.userId, epicId);
+          this.heldBodyJournal?.purgeEpic(handle.userId, epicId);
+          if (this.heldBodyRestores.get(epicId)?.userId === handle.userId)
+            this.closeHeldBodies(epicId);
         }
       }
       const previousUnknownSinceMs = session.unknownActivitySinceMs;
@@ -3290,6 +3304,13 @@ export class OpenEpicSessionRegistry {
       );
       this.sessions.notify();
     });
+  }
+
+  async discardForExit(epicIds: readonly string[]): Promise<boolean> {
+    for (const epicId of epicIds) this.discardHeldBodies(epicId);
+    if ((await this.heldBodyJournal?.flushed()) === false) return false;
+    for (const epicId of epicIds) this.drainUnsyncedEdits(epicId);
+    return (await this.heldBodyJournal?.flushed()) !== false;
   }
 
   requestFreshSnapshot(epicId: string): void {
