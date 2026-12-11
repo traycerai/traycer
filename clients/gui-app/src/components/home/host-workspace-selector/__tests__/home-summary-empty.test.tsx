@@ -18,7 +18,9 @@ import {
 } from "../host-workspace-selector";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import type { WorktreeWorkspaceSummaryV15 } from "@traycer/protocol/host/worktree-schemas";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { ResolvedFolder } from "@/lib/workspace/resolved-folder";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -131,6 +133,9 @@ const mocks = vi.hoisted(() => {
       isLoading: false,
     },
   };
+  const sandboxCatalogue: { current: SandboxCatalogue | null } = {
+    current: null,
+  };
   const negotiatedVersion: {
     current: { readonly major: number; readonly minor: number } | null;
   } = { current: null };
@@ -155,6 +160,7 @@ const mocks = vi.hoisted(() => {
     hostClient,
     resolvedWorkspace,
     summariesQuery,
+    sandboxCatalogue,
     negotiatedVersion,
     recentsQuery,
     effectiveHostListeners,
@@ -250,8 +256,68 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: undefined }),
+  useSandboxCatalogue: () => ({
+    data: mocks.sandboxCatalogue.current ?? undefined,
+    isPending: mocks.sandboxCatalogue.current === null,
+    isError: false,
+  }),
 }));
+const sandboxDefaultsLookup = vi.hoisted(() =>
+  vi.fn((_enabled: boolean) => null),
+);
+const sandboxDefaultsCache = vi.hoisted(() => ({
+  byViewer: {} as Record<
+    string,
+    Record<string, SandboxConfigurationDefaults>
+  >,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  useSandboxDefaultsLookup: (enabled: boolean) => {
+    sandboxDefaultsLookup(enabled);
+    const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
+    return (configurationKey: string) =>
+      enabled
+        ? (sandboxDefaultsCache.byViewer[viewerId]?.[configurationKey] ?? null)
+        : null;
+  },
+}));
+
+const PICKER_CATALOGUE = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [
+        {
+          id: "us-east",
+          label: "US East",
+          fromPriceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+          pricing: null,
+        },
+      ],
+    },
+  ],
+} satisfies SandboxCatalogue;
 
 vi.mock("@/components/ui/select", () => ({
   Select: (props: { readonly children: ReactNode }) => (
@@ -299,7 +365,11 @@ vi.mock("@/lib/host", () => {
   >;
   return {
     useHostBinding: () => ({
-      directory: { selectById: mocks.selectHost, ...reads },
+      directory: {
+        selectById: mocks.selectHost,
+        refresh: () => undefined,
+        ...reads,
+      },
     }),
     useHostClient: () => mocks.hostClient.current,
     // The SPINE, a separate export.
@@ -718,6 +788,9 @@ function successfulRecentRecordResponse(): unknown {
 
 describe("landing workspace summary empty state", () => {
   beforeEach(() => {
+    sandboxDefaultsLookup.mockClear();
+    sandboxDefaultsCache.byViewer = {};
+    mocks.sandboxCatalogue.current = null;
     // The submit this suite drives is an epic create, admitted for a session
     // holding a cloud verdict (an unverified one needs the host's local-first
     // line, which this suite does not model).
@@ -765,6 +838,88 @@ describe("landing workspace summary empty state", () => {
     useSettingsStore.setState({
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
     });
+  });
+
+  it("observes sandbox defaults when the landing computer picker is open", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <HostWorkspaceSelector
+            surface={{ kind: "home", draftId: null }}
+            disabled={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(screen.queryByTestId("settings-host-switcher-list")).not.toBeNull();
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true);
+    fireEvent.keyDown(document, {
+      key: "Escape",
+    });
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each([
+    {
+      state: "viewer-cached defaults",
+      defaults: {
+        os: "linux",
+        cpus: 4,
+        memoryMb: 8192,
+        diskMb: 20480,
+        idleMinutes: 45,
+        restingMinutes: 10_080,
+      },
+      expectedShape: "Linux · 4 vCPU · 8 GB",
+    },
+    {
+      state: "pending defaults",
+      defaults: null,
+      expectedShape: "Linux · 2 vCPU · 4 GB",
+    },
+  ])("shows the $state shape on the picker's first open render", ({ defaults, expectedShape }) => {
+    mocks.sandboxCatalogue.current = PICKER_CATALOGUE;
+    if (defaults !== null) {
+      sandboxDefaultsCache.byViewer["user-landing"] = {
+        personal: defaults,
+      };
+      // A different viewer's cache must not supply this picker's shape.
+      sandboxDefaultsCache.byViewer["another-viewer"] = {
+        personal: {
+          ...defaults,
+          cpus: 8,
+          memoryMb: 16_384,
+        },
+      };
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <HostWorkspaceSelector
+            surface={{ kind: "home", draftId: null }}
+            disabled={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    const row = screen.getByTestId("host-switcher-new-sandbox-personal");
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true);
+    expect(row.textContent).toContain(expectedShape);
+    expect(screen.getByTestId("settings-host-switcher-list")).toBeTruthy();
   });
 
   afterEach(() => {

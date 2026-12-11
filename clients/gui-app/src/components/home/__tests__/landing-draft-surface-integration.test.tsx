@@ -372,6 +372,22 @@ describe("where focus goes as the surface comes and goes", () => {
     inactiveComposer.remove();
   });
 
+  it("focuses the registered landing editor in the activation commit", () => {
+    surfaceMocks.tabActivity = { visible: true, focused: false };
+    const { tree, view } = renderLandingFocusHarness(noPaneFocusIntent);
+    const submit = screen.getByTestId("landing-submit");
+    const otherTab = screen.getByTestId("other-tab-control");
+    otherTab.focus();
+    expect(document.activeElement).toBe(otherTab);
+
+    // The landing surface is reactivated by navigation. Its layout commit
+    // must return focus to the editor before any passive effects run.
+    surfaceMocks.tabActivity = { visible: true, focused: true };
+    view.rerender(tree());
+
+    expect(document.activeElement).toBe(submit);
+  });
+
   // The installed mobile app's rule: only a gesture may raise the software
   // keyboard. The surface reaches both endpoints through their focus
   // registries, so neither endpoint's own guard is on this path: the guard has
