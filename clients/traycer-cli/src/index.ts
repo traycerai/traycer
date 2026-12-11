@@ -47,6 +47,7 @@ import {
   windowsHostStopCommand,
   type WindowsHandoffOutcome,
   type WindowsHandoffRequest,
+  type WindowsHostHandoffOutcome,
 } from "./service/windows-handoff-record";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
@@ -205,8 +206,6 @@ import {
   finishAfterProcessFatal,
   finishAndExit,
   isProcessFatal,
-  markCommandSettled,
-  markCommandStarted,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
@@ -452,7 +451,7 @@ export function commanderCommandPath(command: CommanderCommand): string {
 
 type HostStopWorker = {
   readonly command: string;
-  outcome: WindowsHandoffOutcome | null;
+  outcome: WindowsHostHandoffOutcome | null;
 };
 
 let hostStopWorker: HostStopWorker | null = null;
@@ -497,11 +496,21 @@ function withRunner(
         async (ctx) => {
           try {
             const result = await guarded(ctx);
+            const data = result.data;
+            const noRelaunch =
+              typeof data === "object" &&
+              data !== null &&
+              ((worker.command === "host restart" &&
+                "restarted" in data &&
+                data.restarted === false) ||
+                (worker.command === "host free-port-and-restart" &&
+                  "restartedLabel" in data &&
+                  data.restartedLabel === null));
             worker.outcome = {
               exitCode: result.exitCode,
-              error: null,
-              data: result.data ?? null,
-              text: result.human === null ? [] : [result.human],
+              errorMessage: null,
+              noRelaunch,
+              text: result.human,
             };
             return result;
           } catch (error) {
@@ -557,28 +566,15 @@ function withRunner(
         );
         ensureUntilMutate = false;
         if (handoff !== null) {
-          await runCommand(async (ctx) => {
-            if (handoff.wait === null) {
-              return {
+          await runCommand(
+            () =>
+              Promise.resolve({
                 data: { handedOff: true, command: windowsStop },
                 human: hostStopHandoffMessage(windowsStop),
                 exitCode: 0,
-              };
-            }
-            const outcome = await handoff.wait();
-            if (outcome.error !== null) {
-              for (const line of outcome.text) ctx.output.human(line);
-              throw cliError({
-                ...outcome.error,
-                exitCode: outcome.exitCode,
-              });
-            }
-            return {
-              data: outcome.data,
-              human: outcome.text.join("\n") || null,
-              exitCode: outcome.exitCode,
-            };
-          }, flags);
+              }),
+            flags,
+          );
           return;
         }
       } catch (error) {
@@ -4104,10 +4100,8 @@ const hostStopWorkerId = isTraycerCliEntrypoint(entryArgv)
   ? selectWindowsHostStopWorker(process.argv)
   : null;
 if (hostStopWorkerId !== null) {
-  markCommandStarted();
   void runWindowsHostStopWorker(hostStopWorkerId, executeWindowsHostStopRequest)
     .catch(() => 1)
-    .finally(markCommandSettled)
     .then(finishAndExit);
 }
 

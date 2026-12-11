@@ -46,8 +46,8 @@ function armTimeoutKillEscalation(
  * UTF-8 decode of that is what reached the log and the host-start dialog);
  * everywhere else it is UTF-8, unchanged.
  */
-function decodeOutput(bytes: Buffer, asUtf8: boolean): Promise<string> {
-  return process.platform === "win32" && !asUtf8
+function decodeOutput(bytes: Buffer): Promise<string> {
+  return process.platform === "win32"
     ? decodeChildOutput(bytes, systemOemCodePage)
     : Promise.resolve(bytes.toString("utf8"));
 }
@@ -64,8 +64,6 @@ export interface RunOptions {
   readonly timeoutMs: number;
   /** Write UTF-8 input and close the pipe. An empty string sends EOF immediately. */
   readonly stdin?: string;
-  /** Machine replies in ASCII need no subprocess to look up the OEM codepage. */
-  readonly decodeAsUtf8?: true;
   // When true, a non-zero exit code resolves rather than rejects. Use
   // for commands like `launchctl bootout` whose non-zero exit is an
   // expected "already gone" signal.
@@ -106,11 +104,7 @@ export function runCommand(
         disarmEscalation();
         // A decode that throws must still settle the call: nothing awaits
         // this chain, so a rejection here would hang it and crash Node.
-        const asUtf8 = options.decodeAsUtf8 === true;
-        Promise.all([
-          decodeOutput(stdout, asUtf8),
-          decodeOutput(stderr, asUtf8),
-        ])
+        Promise.all([decodeOutput(stdout), decodeOutput(stderr)])
           .then(([stdoutStr, stderrStr]) => {
             settle(err, stdoutStr, stderrStr);
           })
@@ -245,7 +239,7 @@ export function runCommandForBytes(
       },
       (err, stdout, stderr) => {
         disarmEscalation();
-        decodeOutput(stderr, options.decodeAsUtf8 === true)
+        decodeOutput(stderr)
           .then((stderrText) => {
             if (err === null) {
               resolve({ stdout, stderr: stderrText, exitCode: 0 });
