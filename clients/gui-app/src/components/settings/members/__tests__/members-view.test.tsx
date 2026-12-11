@@ -187,6 +187,7 @@ function renderView(options: {
 } {
   useSelectionAuthorityStore.setState({
     effectiveHostId: mockLocalHostEntry.hostId,
+    servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
   });
   const harness = mountTeamPage(
     { kind: "host" },

@@ -1,7 +1,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 afterEach(() => {
@@ -9,14 +9,14 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
 });
 
-describe("usePoolWithoutComputer", () => {
-  it("is true when the pool serves with no retained computer", () => {
+describe("useServedByCloud", () => {
+  it("is true when the pool serves with no computer", () => {
     mountTestSelectionAuthority({ hosts: [] });
-    const { result } = renderHook(() => usePoolWithoutComputer());
+    const { result } = renderHook(() => useServedByCloud());
     expect(result.current).toBe(true);
   });
 
-  it("is false when the pool serves while a computer remains the saved pick", () => {
+  it("is true when the pool serves while a computer remains the saved pick", () => {
     mountTestSelectionAuthority({
       hosts: [
         {
@@ -34,8 +34,8 @@ describe("usePoolWithoutComputer", () => {
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
       "computer-1",
     );
-    const { result } = renderHook(() => usePoolWithoutComputer());
-    expect(result.current).toBe(false);
+    const { result } = renderHook(() => useServedByCloud());
+    expect(result.current).toBe(true);
   });
 
   it("is false when a computer serves", () => {
@@ -50,13 +50,13 @@ describe("usePoolWithoutComputer", () => {
       ],
       readyComputers: ["computer-1"],
     });
-    const { result } = renderHook(() => usePoolWithoutComputer());
+    const { result } = renderHook(() => useServedByCloud());
     expect(result.current).toBe(false);
   });
 
   it("is false when no peer serves", () => {
     mountTestSelectionAuthority({ hosts: [], pool: "disabled" });
-    const { result } = renderHook(() => usePoolWithoutComputer());
+    const { result } = renderHook(() => useServedByCloud());
     expect(result.current).toBe(false);
   });
 });

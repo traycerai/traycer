@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
@@ -207,6 +208,13 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
     }
     clearSidebarNodeRevealRequest(props.tabId, revealRequest.nonce);
   }, [panel.rows, props.tabId, revealRequest]);
+  if (panel.computerNeeded) {
+    return (
+      <ComputerNeededState
+        testId={`${TERMINALS_TEST_ID_PREFIX}-computer-needed`}
+      />
+    );
+  }
   if (panel.isLoading) {
     return <TerminalsLoadingState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />;
   }

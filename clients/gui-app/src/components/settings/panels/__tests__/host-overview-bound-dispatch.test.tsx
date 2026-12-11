@@ -646,7 +646,7 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
   const WATCHING_TOAST =
     "Couldn't confirm the update started on host-a. Watching for progress.";
   const UNKNOWN_OUTCOME_NOTICE =
-    "No reply came back from the Traycer host, so this may or may not have gone through.";
+    "No reply came back, so this may or may not have gone through.";
   const PRE_SEND_TOAST =
     "That didn't go through — the Traycer host never received it.";
   const START_FAILED_TOAST = "Couldn't start the update.";

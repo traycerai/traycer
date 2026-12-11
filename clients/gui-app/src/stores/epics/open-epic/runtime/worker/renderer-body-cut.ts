@@ -26,6 +26,13 @@ export type RendererBodyCutState =
   | "recoverable"
   | "retired";
 
+/** An owed renderer edit as typed: its document, the history it was typed on, and its bytes. */
+interface HeldRendererEdit {
+  readonly docGuid: string;
+  readonly basis: RendererBodyBasis;
+  readonly update: Uint8Array;
+}
+
 export interface RendererBodyCutRef {
   readonly archived?: true;
   readonly artifactId: string;
@@ -37,6 +44,8 @@ export interface RendererBodyCutRef {
   readonly captureWith?: (
     reader: AcknowledgedBodyCutReader,
   ) => CapturedRendererBodyCut | null;
+  /** The renderer edit while it is owed; an archive has none. */
+  readonly readHeld?: () => HeldRendererEdit | null;
   readonly isOwed: () => boolean;
   readonly state: () => RendererBodyCutState;
   readonly workerAttachment: () => AttachmentId | null;
@@ -119,7 +128,7 @@ export type RendererBodyCutEvent =
       readonly content: string | null;
     };
 
-function encodeRendererBasis(basis: RendererBodyBasis): Uint8Array {
+export function encodeRendererBasis(basis: RendererBodyBasis): Uint8Array {
   const frames: Uint8Array[] = [];
   let current: RendererBodyBasis | null = basis;
   while (current !== null) {

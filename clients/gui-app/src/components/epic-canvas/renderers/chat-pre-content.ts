@@ -835,7 +835,8 @@ function describeFatalCopy(
   }
   return {
     paneTitle: `This ${chatNoun(chatKind)} could not be opened.`,
-    detail: reason,
+    // An index state is not an actionable reason for the reader.
+    detail: details.code === "CHAT_INDEX_UNAVAILABLE" ? null : reason,
     reportTitle: "This agent could not be opened",
     offersHostUpdate: false,
     offersTryAgain: true,

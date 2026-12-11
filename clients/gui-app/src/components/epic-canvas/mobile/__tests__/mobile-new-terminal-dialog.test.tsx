@@ -177,6 +177,10 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
       const hostId = actual.useEffectiveHostId();
       return hostOptionsInputs.bindToAuthority ? hostId : "host-1";
     },
+    useDerivedEffectiveHostId: () => {
+      const hostId = actual.useEffectiveHostId();
+      return hostOptionsInputs.bindToAuthority ? hostId : "host-1";
+    },
   };
 });
 
@@ -187,6 +191,8 @@ vi.mock("@/lib/host", async () => ({
     directory: {
       refresh: () => Promise.resolve([]),
       selectById: () => undefined,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
     },
   }),
   useAuthService: () => null,

@@ -12,6 +12,7 @@ import {
   CourierOldHistoryContext,
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -112,7 +113,9 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
     <QueryClientProvider client={props.client}>
       <TooltipProvider>
         <EpicSessionContext value={props.handle}>
-          <Scene {...props.scene} />
+          <TabHostContext value={props.scene.hostId}>
+            <Scene {...props.scene} />
+          </TabHostContext>
         </EpicSessionContext>
       </TooltipProvider>
     </QueryClientProvider>

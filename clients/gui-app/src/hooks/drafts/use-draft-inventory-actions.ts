@@ -31,6 +31,7 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** How long the Undo action stays on screen. */
@@ -120,6 +121,7 @@ export function useDraftInventoryActions(
         used_search: usedSearch,
       });
       if (row.kind === "landing") {
+        useReopenedLandingDraftsStore.getState().markReopened(row.id);
         openLandingDraft(navigate, row.id);
         return;
       }

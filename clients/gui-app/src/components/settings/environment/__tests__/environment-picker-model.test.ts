@@ -9,12 +9,35 @@ import {
   unresolvedSetupText,
   type EnvironmentPickerModel,
 } from "@/components/settings/environment/environment-picker-model";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
   PERSONAL_PICK,
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
+
+/** Personal's host list has not answered, and the account has no other hosts. */
+const PERSONAL_LIST_UNANSWERED = {
+  running: { state: "loading", hosts: [] },
+  accountHosts: [],
+  leases: [],
+} as const;
+
+const awayComputer = (hostId: string, name: string) =>
+  hostScopeOptionFixture({
+    hostId,
+    name,
+    isLocalMachine: false,
+    isActive: false,
+    connectable: false,
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: null,
+      tone: "idle",
+    },
+  });
 
 const V11 = { major: 1, minor: 1 } as const;
 const V10 = { major: 1, minor: 0 } as const;
@@ -80,6 +103,7 @@ describe("localPickerRow", () => {
     expect(localPickerRow(OLD_LAPTOP, teamStatus, V11)).toBeNull();
     expect(
       environmentPickerModel({
+        ...PERSONAL_LIST_UNANSWERED,
         hosts: [OLD_LAPTOP],
         statuses: statusMap([["old", teamStatus]]),
         versions: new Map([["old", V11]]),
@@ -198,6 +222,7 @@ describe("environmentPickerModel", () => {
 
   it("gives a computer that has a Local row its own row", () => {
     const model = environmentPickerModel({
+      ...PERSONAL_LIST_UNANSWERED,
       hosts: [
         { hostId: "a", name: "MacBook Pro", teamOwned: false },
         { hostId: "b", name: "dev-box", teamOwned: false },
@@ -232,17 +257,148 @@ describe("environmentPickerModel", () => {
         ["old", V11],
         ["other", V11],
       ]),
+      // Personal's list has answered, and an away computer is listed too: the
+      // window's own host still decides.
+      running: { state: "ready" as const, hosts: [] },
+      accountHosts: [awayComputer("away", "Away")],
+      leases: [],
     };
     expect(
-      environmentPickerModel({ ...input, windowHostId: "old" }).defaultPick,
+      environmentPickerModel({
+        ...input,
+        windowHostId: "old",
+      }).defaultPick,
     ).toEqual({ kind: "local", hostId: "old", hostName: "Old laptop" });
     expect(
-      environmentPickerModel({ ...input, windowHostId: "elsewhere" })
-        .defaultPick,
+      environmentPickerModel({
+        ...input,
+        windowHostId: "elsewhere",
+      }).defaultPick,
     ).toEqual(UNRESOLVED_PICK);
     expect(
-      environmentPickerModel({ ...input, windowHostId: null }).defaultPick,
-    ).toEqual(PERSONAL_PICK);
+      environmentPickerModel({
+        ...input,
+        windowHostId: null,
+      }).defaultPick,
+    ).toEqual({ kind: "local", hostId: "old", hostName: "Old laptop" });
+  });
+
+  describe("with no computer serving this window", () => {
+    const accountHosts = [
+      awayComputer("x", "Away X"),
+      awayComputer("y", "Away Y"),
+    ];
+    const listed = (hostIds: readonly string[]) => ({
+      state: "ready" as const,
+      hosts: hostIds.map((hostId) => ({ hostId, kind: "personal" as const })),
+    });
+    const input = {
+      hosts: [],
+      statuses: statusMap([]),
+      versions: new Map<string, NegotiatedMethodVersion>(),
+      windowHostId: null,
+      accountHosts,
+      leases: [],
+    };
+
+    it("opens on the first computer that runs its own settings when no computer runs Personal", () => {
+      const model = environmentPickerModel({
+        ...input,
+        running: listed([]),
+      });
+
+      expect(model.localRows.map((row) => row.hostId)).toEqual(["x", "y"]);
+      expect(model.defaultPick).toEqual({
+        kind: "local",
+        hostId: "x",
+        hostName: "Away X",
+      });
+    });
+
+    it("opens on Personal when a computer runs it", () => {
+      expect(
+        environmentPickerModel({ ...input, running: listed(["z"]) })
+          .defaultPick,
+      ).toEqual(PERSONAL_PICK);
+    });
+
+    it("opens on Personal when only a sandbox runs it", () => {
+      // Sandboxes count: Personal's settings are on a host, so no computer's own
+      // settings are the account's.
+      const onSandbox = {
+        state: "ready" as const,
+        hosts: [{ hostId: "sbx", kind: "sandbox" as const }],
+      };
+      expect(
+        environmentPickerModel({ ...input, running: onSandbox }).defaultPick,
+      ).toEqual(PERSONAL_PICK);
+    });
+
+    it("waits while Personal's list has not answered", () => {
+      const model = environmentPickerModel({
+        ...input,
+        running: { state: "loading", hosts: [] },
+      });
+
+      expect(model.localRows).toEqual([]);
+      expect(model.defaultPick).toEqual(UNRESOLVED_PICK);
+    });
+
+    it("skips a computer that needs an update for the next one", () => {
+      const model = environmentPickerModel({
+        ...input,
+        hosts: [OLD_LAPTOP],
+        statuses: statusMap([["old", awaiting]]),
+        versions: new Map([["old", V10]]),
+        running: listed([]),
+      });
+
+      expect(
+        model.localRows.map((row) => [row.hostId, row.needsUpdate]),
+      ).toEqual([
+        ["old", true],
+        ["x", false],
+        ["y", false],
+      ]);
+      expect(model.defaultPick).toEqual({
+        kind: "local",
+        hostId: "x",
+        hostName: "Away X",
+      });
+    });
+
+    it("skips a partly moved computer for the next one, and opens on Personal when none is left", () => {
+      const partly = {
+        ...input,
+        hosts: [OLD_LAPTOP],
+        statuses: statusMap([["old", partlyMovedStopped]]),
+        versions: new Map([["old", V11]]),
+        running: listed([]),
+      };
+      const withAway = environmentPickerModel(partly);
+      expect(withAway.localRows[0]).toMatchObject({
+        hostId: "old",
+        defaultsToLocal: false,
+      });
+      expect(withAway.defaultPick).toEqual({
+        kind: "local",
+        hostId: "x",
+        hostName: "Away X",
+      });
+      expect(
+        environmentPickerModel({ ...partly, accountHosts: [] }).defaultPick,
+      ).toEqual(PERSONAL_PICK);
+    });
+
+    it("waits while Personal's list cannot be read, listing no computer", () => {
+      const model = environmentPickerModel({
+        ...input,
+        running: { state: "failed", hosts: [] },
+      });
+
+      expect(model.localRows).toEqual([]);
+      expect(model.defaultPick).toEqual(UNRESOLVED_PICK);
+    });
   });
 
   it.each([
@@ -261,6 +417,7 @@ describe("environmentPickerModel", () => {
   ])("waits for the window host with $label", ({ hosts, statuses }) => {
     expect(
       environmentPickerModel({
+        ...PERSONAL_LIST_UNANSWERED,
         hosts,
         statuses,
         versions: new Map([["old", V11]]),
@@ -272,6 +429,7 @@ describe("environmentPickerModel", () => {
   it("defaults an answered Personal host to Personal", () => {
     expect(
       environmentPickerModel({
+        ...PERSONAL_LIST_UNANSWERED,
         hosts: [OLD_LAPTOP],
         statuses: statusMap([["old", personalHost]]),
         versions: new Map([["old", V11]]),
@@ -282,6 +440,7 @@ describe("environmentPickerModel", () => {
 
   it("defaults this window to its unresolved setup computer", () => {
     const model = environmentPickerModel({
+      ...PERSONAL_LIST_UNANSWERED,
       hosts: [OLD_LAPTOP],
       statuses: statusMap([["old", applyingStalled]]),
       versions: new Map([["old", V11]]),
@@ -301,6 +460,7 @@ describe("environmentPickerModel", () => {
 
   it("does not default to a partly-moved or greyed window host", () => {
     const partly = environmentPickerModel({
+      ...PERSONAL_LIST_UNANSWERED,
       hosts: [OLD_LAPTOP],
       statuses: statusMap([["old", partlyMovedStopped]]),
       versions: new Map([["old", V11]]),
@@ -309,6 +469,7 @@ describe("environmentPickerModel", () => {
     expect(partly.localRows).toHaveLength(1);
     expect(partly.defaultPick).toEqual(PERSONAL_PICK);
     const greyed = environmentPickerModel({
+      ...PERSONAL_LIST_UNANSWERED,
       hosts: [OLD_LAPTOP],
       statuses: statusMap([["old", awaiting]]),
       versions: new Map([["old", V10]]),
@@ -319,6 +480,33 @@ describe("environmentPickerModel", () => {
   });
 });
 
+describe("a listed-offline account computer's away row", () => {
+  const input = {
+    hosts: [],
+    statuses: statusMap([]),
+    versions: new Map<string, NegotiatedMethodVersion>(),
+    windowHostId: null,
+    running: { state: "ready" as const, hosts: [] },
+    accountHosts: [{ ...awayComputer("m", "M"), connectable: true }],
+  };
+
+  it("gets no away row while a ready lease shows it serving", () => {
+    const model = environmentPickerModel({
+      ...input,
+      leases: [{ hostId: "m", status: "ready", dead: null }],
+    });
+
+    expect(model.localRows).toEqual([]);
+  });
+
+  it("gets the away row when no lease shows it serving", () => {
+    const model = environmentPickerModel({ ...input, leases: [] });
+
+    expect(model.localRows.map((row) => row.hostId)).toEqual(["m"]);
+    expect(model.localRows[0]?.subtitle).toContain("Can't reach");
+  });
+});
+
 describe("isStaleLocalPick", () => {
   const pick = {
     kind: "local",
@@ -326,12 +514,14 @@ describe("isStaleLocalPick", () => {
     hostName: "Old laptop",
   } as const;
   const withRow: EnvironmentPickerModel = environmentPickerModel({
+    ...PERSONAL_LIST_UNANSWERED,
     hosts: [OLD_LAPTOP],
     statuses: statusMap([["old", awaiting]]),
     versions: new Map([["old", V11]]),
     windowHostId: null,
   });
   const withoutRow: EnvironmentPickerModel = environmentPickerModel({
+    ...PERSONAL_LIST_UNANSWERED,
     hosts: [OLD_LAPTOP],
     statuses: statusMap([["old", personalHostMoved()]]),
     versions: new Map([["old", V11]]),
@@ -369,6 +559,7 @@ describe("isStaleLocalPick", () => {
 
   it("drops a pick whose row has turned into the needs-an-update row", () => {
     const greyed = environmentPickerModel({
+      ...PERSONAL_LIST_UNANSWERED,
       hosts: [OLD_LAPTOP],
       statuses: statusMap([["old", awaiting]]),
       versions: new Map([["old", V10]]),

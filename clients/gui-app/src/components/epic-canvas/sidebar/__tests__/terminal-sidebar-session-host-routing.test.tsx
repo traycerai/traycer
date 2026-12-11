@@ -102,6 +102,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
     scope: { kind: "epic", epicId: "epic-1" },
     capability: { status: "legacy" },
     canMutate: false,
+    query: stubHostQueryResult(undefined),
     collection: undefined,
   }),
 }));
@@ -124,6 +125,7 @@ import {
   findOpenArtifactInTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 const RUNNING_SESSION: CanonicalTerminalSessionInfo = {
   sessionId: SESSION_ID,

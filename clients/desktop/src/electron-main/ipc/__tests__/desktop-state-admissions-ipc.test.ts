@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -134,6 +135,7 @@ class RecordingBridge {
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
+  selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
   departedPinHost: string | null = null;
   pinHostAbsentFromCompleteFleet(hostId: string): boolean {
     return hostId === this.departedPinHost;
@@ -1942,4 +1944,111 @@ describe("desktop state account ipc", () => {
       }
     });
   });
+});
+
+describe("an explicit repoint while a computer serves the landing draft", () => {
+  it.each([
+    { pick: "picked", slotHost: "picked", kept: true },
+    { pick: "picked", slotHost: "serving", kept: true },
+    { pick: null, slotHost: "serving", kept: true },
+    { pick: null, slotHost: "departed", kept: false },
+  ])(
+    "checks the $slotHost slot with pick $pick (kept: $kept)",
+    async ({ pick, slotHost, kept }) => {
+      await withHarnessUsingRoutes(
+        new FsControl(),
+        DESKTOP_STATE_ROUTES,
+        async ({ bridge, service, directory }) => {
+          const windows = bridge.perWindowState;
+          if (windows === undefined)
+            throw new Error("window state is required");
+          const draftId = "staged";
+          const slot = `landing:${slotHost}:${draftId}`;
+          const id = {
+            key: "traycer-gui-app:worktree-intent-staging",
+            accountId: ACCOUNT_A,
+          };
+          const intent = {
+            entries: [
+              {
+                kind: "local" as const,
+                workspacePath: "/staged",
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            ],
+          };
+          await windows.update(WINDOW_1, {
+            landingDrafts: [
+              {
+                id: draftId,
+                content: { type: "doc" },
+                selection: null,
+                lastTouchedAt: 0,
+                settings: null,
+                workspace: null,
+                closed: false,
+              },
+            ],
+          });
+          const connecting: SelectionAuthoritySnapshot = {
+            contractVersion: 1,
+            revision: 1,
+            effectiveHostId: pick,
+            preferredHostId: pick,
+            targetHostId: pick,
+            servingPeer: { kind: "computer", hostId: "serving" },
+            noPeerPresentation: null,
+            leases: [],
+          };
+          bridge.selectionSnapshot = () => connecting;
+          await service.setItem({
+            requestId: "stage",
+            id,
+            value: {
+              version: 2,
+              state: { intentByKey: { [slot]: intent }, consumeIdBySlot: {} },
+            },
+          });
+          const path = join(
+            directory,
+            `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
+          );
+          await service.flush();
+          expect(await readFile(path, "utf8")).toContain(slot);
+          const releaseObserved = (requestId: string) =>
+            service.setItem({
+              requestId,
+              id,
+              edit: {
+                version: 2,
+                fields: [],
+                operation: {
+                  kind: "staging-release-observed",
+                  slot,
+                  expected: intent,
+                  expectedConsumeId: null,
+                },
+              },
+            });
+          await releaseObserved("explicit-repoint");
+          await service.flush();
+          expect.soft((await readFile(path, "utf8")).includes(slot)).toBe(kept);
+          if (pick === "picked" && slotHost === "serving") {
+            bridge.selectionSnapshot = () => ({
+              ...connecting,
+              revision: 2,
+              servingPeer: { kind: "computer", hostId: pick },
+            });
+            await service.flush();
+            expect(await readFile(path, "utf8")).toContain(slot);
+            await releaseObserved("repoint-after-pick-serves");
+            await service.flush();
+            expect(await readFile(path, "utf8")).not.toContain(slot);
+          }
+        },
+        { savedWindows: () => Promise.resolve() },
+      );
+    },
+  );
 });

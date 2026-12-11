@@ -13,7 +13,6 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { SANDBOX_COST_REFRESH_MS } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 
 /**
  * What the user's sandboxes accrue now, all rows together: compute while
@@ -141,10 +140,7 @@ export function useSandboxCosts(): UseQueryResult<UserSandboxCost | null> {
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const unavailable = useSandboxControlUnavailableReason() !== null;
-  return useQuery(
-    sandboxCostsQueryOptions(auth, userId, signedIn && !unavailable),
-  );
+  return useQuery(sandboxCostsQueryOptions(auth, userId, signedIn));
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 /**
  * First-use overlay mounting for desktop sidebar chat, artifact, and cloud
  * chat rows.
@@ -26,6 +27,7 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
+  EpicSessionHostClientContext,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
@@ -1325,7 +1327,7 @@ describe("sidebar row first-use overlays", () => {
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 
-  it("blocks a registry-agent drag from the pool until its named owner is ready", async () => {
+  it("allows a registry-agent drag from the pool while its team computer is up but not dialled, and blocks it once that computer's lease is dead", async () => {
     const started: string[] = [];
     const handle = createSession();
     opened.push(handle);
@@ -1369,17 +1371,18 @@ describe("sidebar row first-use overlays", () => {
       { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
       { coords: { x: 40, y: 12 } },
     ]);
-    expect(started).not.toContain(dragId);
+    expect(started).toContain(dragId);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
 
+    started.length = 0;
     act(() => {
-      authority.connectComputer("host-agent");
+      authority.goCold("host-agent");
     });
     await user.pointer([
       { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
       { coords: { x: 40, y: 12 } },
     ]);
-    expect(started).toContain(dragId);
+    expect(started).not.toContain(dragId);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 
@@ -1576,6 +1579,57 @@ describe("sidebar row first-use overlays", () => {
     } finally {
       predecessorReply.resolve({ hostId: POOL_HOST_ID });
       useAuthStore.getState().setSignedOut();
+    }
+  });
+
+  it("applies two New spec menu presses while the first answer is pending", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<{ artifactId: string }>();
+    let count = 0;
+    const host = createKeyedLostAnswerHost("local", (keyed) => ({
+      "epic.createArtifact": keyed("epic.createArtifact", () => {
+        count++;
+        return count === 1
+          ? first.promise
+          : Promise.resolve({ artifactId: "second" });
+      }),
+    }));
+    const press = async () => {
+      const handle = createArtifactSession(0);
+      opened.push(handle);
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicSessionHostClientContext.Provider value={host.requester}>
+              <TooltipProvider delayDuration={150}>
+                <DndContext>
+                  <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+                </DndContext>
+              </TooltipProvider>
+            </EpicSessionHostClientContext.Provider>
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(
+          screen.getByTestId(`epic-sidebar-add-spec-${ART_A}`),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByTestId(`epic-sidebar-add-spec-${ART_A}`));
+      return view;
+    };
+    try {
+      const one = await press();
+      await waitFor(() => expect(count).toBe(1));
+      one.unmount();
+      await press();
+      first.resolve({ artifactId: "first" });
+      await waitFor(() => expect(count).toBe(2));
+    } finally {
+      first.resolve({ artifactId: "first" });
+      host.dispose();
     }
   });
 

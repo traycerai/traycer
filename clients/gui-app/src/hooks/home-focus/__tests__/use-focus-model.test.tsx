@@ -147,6 +147,7 @@ vi.mock("@/hooks/home-focus/use-mounted-epic-projection", () => ({
 // host-directory just to satisfy `useConnectableHostIds`.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => null,
+  useDerivedEffectiveHostId: () => null,
 }));
 
 /**

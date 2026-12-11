@@ -26,7 +26,8 @@ function displayIsSuspended(
   );
 }
 
-function serverBodyStatus(
+/** Whether the server that holds the task can take a write to this body now. */
+export function serverBodyStatus(
   handle: OpenEpicStoreHandle,
   state: OpenEpicState,
   artifactId: string,

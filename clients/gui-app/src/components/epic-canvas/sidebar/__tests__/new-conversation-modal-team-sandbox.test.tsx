@@ -88,6 +88,12 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  createAttachClientRig,
+  type AttachClientRig,
+} from "@/hooks/epic/__tests__/attach-environment-client-rig";
 
 const DIRTY_CONTENT: JsonContent = {
   type: "doc",
@@ -2052,5 +2058,154 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
     expect(
       screen.getByTestId("epic-sidebar-new-conversation-modal"),
     ).toBeDefined();
+  });
+});
+
+describe("new-conversation modal's team send on the client that serves the task", () => {
+  const ASK_OWNER = "Ask the task's owner to continue it on a team host.";
+  let rig: AttachClientRig;
+
+  beforeEach(() => {
+    rig = createAttachClientRig(() => undefined);
+  });
+
+  afterEach(() => {
+    rig.dispose();
+  });
+
+  async function sendFrom(
+    sessionClient: HostClient<HostRpcRegistry>,
+    heldPost: Promise<TaskEnvironmentAttachmentResult>,
+  ): Promise<AttachmentAuthFixture> {
+    const fixture = await createAttachmentAuthBinding(heldPost);
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "modal-user",
+        userName: "Modal User",
+        email: "modal-user@example.com",
+      },
+      { userId: "modal-user", username: "Modal User" },
+      [],
+    );
+    render(
+      <EpicSessionHostClientContext.Provider value={sessionClient}>
+        <HostRuntimeContext.Provider value={fixture.binding}>
+          <Harness />
+        </HostRuntimeContext.Provider>
+      </EpicSessionHostClientContext.Provider>,
+      { wrapper: QueryWrapper },
+    );
+    act(() => {
+      testState.installEditor?.();
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
+      testState.bodySubmit?.();
+    });
+    return fixture;
+  }
+
+  const ATTACH_CALL = {
+    kind: "attach",
+    bearer: "modal-token-a",
+    request: {
+      taskId: "epic-1",
+      environmentId: MODAL_TEAM_ENVIRONMENT.environmentId,
+    },
+  } as const;
+
+  it("attaches the owner's task on their sign-in, then hands the draft to the sandbox", async () => {
+    const held = deferred<TaskEnvironmentAttachmentResult>();
+    const fixture = await sendFrom(rig.poolClient, held.promise);
+
+    await waitFor(() => {
+      expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+    });
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+
+    await act(async () => {
+      held.resolve({ kind: "ok" });
+      await held.promise;
+    });
+    await waitFor(() => {
+      expect(onlyPendingSend()).toMatchObject({
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+      });
+    });
+    expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+    expect(rig.frames).toEqual([]);
+  });
+
+  it("tells a person who is not the task's owner to ask the owner, and keeps the draft", async () => {
+    toastLog.length = 0;
+    const fixture = await sendFrom(
+      rig.poolClient,
+      Promise.resolve({ kind: "forbidden" }),
+    );
+
+    await waitFor(() => {
+      expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+    });
+    await waitFor(() => expect(testState.bodySubmitting).toBe(false));
+
+    expect(toastLog).toEqual([{ via: "error", message: ASK_OWNER }]);
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(draftSurvived()).toBe(true);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(rig.frames).toEqual([]);
+  });
+
+  it("prepares the task on the computer that serves it, then attaches it on the sign-in", async () => {
+    const fixture = await sendFrom(
+      rig.computerClient,
+      Promise.resolve({ kind: "ok" }),
+    );
+
+    await waitFor(() => {
+      expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+    });
+    await waitFor(() => {
+      expect(onlyPendingSend()).toMatchObject({ epicId: "epic-1" });
+    });
+    expect(rig.frames).toEqual(["epic.attachEnvironment"]);
+    expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the draft on when the computer predates the attach, with no sign-in attach", async () => {
+    rig.prepareAnswer.current = () =>
+      Promise.reject(attachRefusal("E_HOST_UNSUPPORTED"));
+    const fixture = await sendFrom(
+      rig.computerClient,
+      Promise.resolve({ kind: "ok" }),
+    );
+
+    await waitFor(() => {
+      expect(onlyPendingSend()).toMatchObject({ epicId: "epic-1" });
+    });
+    expect(rig.frames).toEqual(["epic.attachEnvironment"]);
+    expect(fixture.authnCalls).toEqual([]);
+    expect(testState.onSubmitted).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hand the draft on when the cloud refuses the computer-only prepare", async () => {
+    toastLog.length = 0;
+    const fixture = await sendFrom(
+      rig.cloudAliasClient,
+      Promise.resolve({ kind: "ok" }),
+    );
+
+    // The refusal is told once the attachment has settled.
+    await waitFor(() => {
+      expect(toastLog).toEqual([
+        { via: "error", message: "Couldn't send your message." },
+      ]);
+    });
+    await waitFor(() => expect(testState.bodySubmitting).toBe(false));
+
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    expect(draftSurvived()).toBe(true);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(fixture.authnCalls).toEqual([]);
+    expect(rig.frames).toEqual([]);
   });
 });

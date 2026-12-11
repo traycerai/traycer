@@ -31,9 +31,9 @@ import {
   useEpicLaneCommentThreadsDroppedAt,
   type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
-import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
+import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
@@ -187,6 +187,12 @@ function containsImageTransfer(data: DataTransfer): boolean {
   );
 }
 
+function containsImageFile(data: DataTransfer): boolean {
+  return Array.from(data.items).some(
+    (item) => item.kind === "file" && item.type.startsWith("image/"),
+  );
+}
+
 function artifactPasteHandlers(
   enabled: boolean,
   paste: UseComposerPasteResult | null,
@@ -194,9 +200,17 @@ function artifactPasteHandlers(
   editor: Editor | null,
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
+  // A pasted image file waits in the image hook until the server that holds
+  // the task can take it, so it is not stripped while the task moves.
+  const waitsForMove = (data: DataTransfer): boolean =>
+    paste !== null && containsImageFile(data);
   return {
     onPasteCapture: (event) => {
-      if (!canInsert() && containsImageTransfer(event.clipboardData)) {
+      if (
+        !canInsert() &&
+        !waitsForMove(event.clipboardData) &&
+        containsImageTransfer(event.clipboardData)
+      ) {
         event.preventDefault();
         event.stopPropagation();
         const text = event.clipboardData.getData("text/plain");
@@ -220,7 +234,8 @@ function artifactPasteHandlers(
       }
     },
     onPaste: (event) => {
-      if (canInsert()) paste?.onPaste(event);
+      if (canInsert() || waitsForMove(event.clipboardData))
+        paste?.onPaste(event);
     },
     onDrop: (event) => {
       if (canInsert()) paste?.onDrop(event);
@@ -893,9 +908,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
   const flashThread = useFlashThread(epicId);
-  // Comments and attachment bytes belong to the body session. The tile's
-  // lifetime host stamp can still name the previous peer after a handover.
-  const sessionHostClient = useEpicSessionHostClient();
+  const tabHostClient = useTabHostClient();
   // The byte scope for images inside THIS artifact's body. On the lane arm the
   // root doc is never seeded, so its `attachments` map cannot answer and the
   // node view asks the host instead; the id pair is the authorization subject
@@ -905,8 +918,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const artifactAttachmentScope = useArtifactAttachmentScopeValue(
     epicId,
     node.id,
-    useEpicSessionHostId(),
-    sessionHostClient,
+    useTabHostId(),
+    tabHostClient,
   );
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
@@ -917,7 +930,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     artifactId: node.id,
   };
   const threadsQuery = useEpicCommentThreadsForClient({
-    client: sessionHostClient,
+    client: tabHostClient,
     ...commentThreadAddress,
     options: { enabled: commentsSupported, laneDroppedAt },
   });
@@ -1019,7 +1032,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [activeHandle, editor, heldSource, node.id]);
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
-    return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+    // A restore that ends after this registration's cleanup (the tile turned
+    // read-only or unmounted) must not make the editor editable again.
+    let registered = true;
+    const unregister = bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      if (!registered) return;
       if (suspended && canRestoreFocus()) focusHandover.capture(editor);
       const selection = editor.view.hasFocus()
         ? readEditorSelection(editor.view)
@@ -1030,6 +1047,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       }
       if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
     });
+    return () => {
+      registered = false;
+      unregister?.();
+    };
   }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
@@ -1043,18 +1064,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
   const { cacheKeyIdentity } = useCommentThreadsReadScope(
-    sessionHostClient,
+    tabHostClient,
     epicId,
   );
   const commentThreadReadHash = useHostQueryEntryHash({
-    client: sessionHostClient,
+    client: tabHostClient,
     method: "epic.listCommentThreads",
     params: commentThreadAddress,
     cacheKeyIdentity,
   });
   const repairReadScope = useMemo(
-    () => ({ sessionHostClient, commentThreadReadHash }),
-    [sessionHostClient, commentThreadReadHash],
+    () => ({ hostClient: tabHostClient, commentThreadReadHash }),
+    [tabHostClient, commentThreadReadHash],
   );
   useRepairCommentHighlights({
     editor,
@@ -1382,7 +1403,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
           preserveDraft={preserveDraftDuringMove}
           draft={{
             epicId,
-            hostClient: sessionHostClient,
+            hostClient: tabHostClient,
             artifactId: node.id,
             tileId,
             onCreated: activateThread,
@@ -1393,7 +1414,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             blocked: !canNavigate,
             canInteract: canNavigateNow,
             epicId,
-            hostClient: sessionHostClient,
+            hostClient: tabHostClient,
             artifactId: node.id,
             laneThreads,
             laneDroppedAt,

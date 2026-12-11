@@ -229,7 +229,10 @@ beforeEach(() => {
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
   // The window points at the OTHER host. This is the whole fixture: without it
   // every assertion below passes against a re-derived host id too.
-  useSelectionAuthorityStore.setState({ effectiveHostId: EFFECTIVE_HOST_ID });
+  useSelectionAuthorityStore.setState({
+    effectiveHostId: EFFECTIVE_HOST_ID,
+    servingPeer: { kind: "computer", hostId: EFFECTIVE_HOST_ID },
+  });
 });
 
 afterEach(() => {

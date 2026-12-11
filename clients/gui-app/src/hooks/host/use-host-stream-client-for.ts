@@ -312,6 +312,8 @@ function buildSharedSessionTransport(
       clientIdentity: getGuiClientIdentity(),
       windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
+      // The task card names what opens a task the cloud cannot.
+      readsTaskUnavailable: true,
     });
     if (poolTransport === null) return null;
     if (params.autoStart) {

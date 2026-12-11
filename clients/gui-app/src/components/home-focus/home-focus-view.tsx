@@ -614,8 +614,8 @@ const REASON_SEVERITY: Readonly<Record<FocusDegradedReason, number>> = {
 function orderByReasonSeverity(
   hosts: ReadonlyArray<FocusDegradedHost>,
 ): ReadonlyArray<FocusDegradedHost> {
-  // A copy and `sort`, not `toSorted`: the installed mobile app still runs on
-  // iOS 15.5 WebViews, which predate it, and its bundle carries no polyfill.
+  // A copy and `sort`; `toSorted` would do as well, within the phone's
+  // WebView floor (`clients/mobile/platform-floor.json`).
   return [...hosts].sort(
     (a, b) => REASON_SEVERITY[a.reason] - REASON_SEVERITY[b.reason],
   );

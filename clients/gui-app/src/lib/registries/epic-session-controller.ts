@@ -1,3 +1,4 @@
+import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import {
   createReturnPauseLifecycle,
   type ReturnPauseHost,
@@ -127,6 +128,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { SESSION_SILENCE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { NoPeerPresentation } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
@@ -138,8 +140,10 @@ import { streamPresentsSignIn } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hasReadyRemoteSession,
+  readyRemoteSessionServes,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote";
+import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -161,7 +165,10 @@ import {
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
   type EpicSessionTransportCloseTrigger,
+  type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
+import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   createEpicSessionHandle,
   type EpicSessionRequesterTarget,
@@ -237,6 +244,17 @@ export interface EpicSessionControllerEnvironment {
    * port. `null` makes those write-throughs a no-op; the tab name needs none.
    */
   readonly queryClient: QueryClient | null;
+  /**
+   * Brings the shared session to `hostId` to the end of one attach attempt
+   * (`settleSharedSessionAttempt`, as `useSharedSessionAttempt` builds it).
+   * `null`: nothing here dials a host on its own.
+   */
+  readonly attemptSharedSession:
+    | ((
+        hostId: string,
+        signal: AbortSignal,
+      ) => Promise<"settled" | "not-shared">)
+    | null;
 }
 
 /**
@@ -412,6 +430,8 @@ interface ReconcileInputs {
   readonly userId: string | null;
   readonly targetHostId: string | null;
   readonly authorityAttached: boolean;
+  /** While no server serves: whether one may still come back, or the time ran out. */
+  readonly noPeerPresentation: NoPeerPresentation | null;
   readonly ownershipClaimed: boolean;
   readonly parked: boolean;
   readonly mounted: boolean;
@@ -513,6 +533,19 @@ interface ControllerEntry {
   /** The client for `session?.hostId ?? targetHostId`, stamped onto the handle. */
   sessionHostClient: HostClient<HostRpcRegistry> | null;
   unsubscribeSessionReplacement: (() => void) | null;
+  /**
+   * The stops of the lifts watching for this entry's unserved card to clear.
+   * Ended together whenever the card goes, the entry goes, or the account the
+   * card was shown for does.
+   */
+  readonly unservedLifts: Set<() => void>;
+  /**
+   * The host of the session this entry last dropped (`forgetSession`) if it
+   * served the person as owner, else `null`. A park or a registry release
+   * drops the outgoing session, and the next open, which has none, reads
+   * this instead (`refusedOwnComputerTask`). Gone on leave.
+   */
+  ownComputerHold: string | null;
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
@@ -587,7 +620,8 @@ function presentationEquals(
     (left.kind !== "failed" ||
       right.kind !== "failed" ||
       (left.successorPending === right.successorPending &&
-        left.retryAtCapacity === right.retryAtCapacity))
+        left.retryAtCapacity === right.retryAtCapacity &&
+        left.unserved === right.unserved))
   );
 }
 
@@ -622,6 +656,14 @@ export interface EpicSessionController {
    * wakes a suspended entry.
    */
   attachSurface(epicId: string, tabId: string): () => void;
+  /**
+   * Work this window still owes the epic's session (an image whose bytes are
+   * not committed yet) demands its residency as a pane does, for as long as
+   * the returned release is not called, so the session is built, kept and
+   * woken without one. An epic with no open tab in this window has no entry,
+   * and the hold changes nothing for it.
+   */
+  holdOwedWrite(epicId: string): () => void;
   readTabSnapshot(epicId: string, tabId: string): EpicSessionTabSnapshot;
   subscribe(listener: () => void): () => void;
   /**
@@ -831,6 +873,194 @@ function createEpicSessionController(): EpicSessionController {
     return snapshot;
   }
 
+  function presentUnserved(
+    entry: ControllerEntry,
+    targetHostId: string,
+    unserved: EpicSessionUnserved,
+  ): void {
+    publishPresentation(entry, {
+      kind: "failed",
+      targetHostId,
+      originalHostId: entry.originalHostId,
+      unserved,
+    });
+  }
+
+  /**
+   * What opens a pool task whose session is `unserved`, or `null` when that
+   * cannot be read - which keeps today's card, Retry included. A `lanes`
+   * cause is resolved here, on the transport that refused them: the worker
+   * reads method support as three values and cannot tell which side is
+   * behind.
+   */
+  function readUnserved(
+    handle: OpenEpicStoreHandle,
+  ): EpicSessionUnserved | null {
+    const { poolTaskStatus, poolTaskUnserved } = handle.store.getState();
+    if (poolTaskStatus !== "unserved") return null;
+    if (poolTaskUnserved === "task") return "computer";
+    const client = handleStreamClients.get(handle);
+    const guidance = EPIC_LANE_METHODS.map(
+      (method) => client?.getMethodUpgradeGuidance?.(method) ?? null,
+    );
+    if (guidance.some((entry) => entry?.clientShouldUpgrade === true))
+      return "update-app";
+    if (guidance.some((entry) => entry?.hostShouldUpgrade === true))
+      return "computer";
+    return null;
+  }
+
+  function showsUnserved(presentation: EpicSessionPresentationState): boolean {
+    return (
+      presentation.kind === "failed" && presentation.unserved !== undefined
+    );
+  }
+
+  /** Ends every lift this entry holds; see `ControllerEntry.unservedLifts`. */
+  function stopUnservedLifts(entry: ControllerEntry): void {
+    for (const stop of Array.from(entry.unservedLifts)) stop();
+  }
+
+  /**
+   * The lifts holding the controller's one paced pool dial, each with the
+   * entry it waits for. One dial for every waiting card, so N cards cost one
+   * dial per rung rather than N.
+   */
+  const poolDialHolders = new Map<() => void, ControllerEntry>();
+  let stopPoolDial: (() => void) | null = null;
+
+  /**
+   * Holds the pool dial for `lift` until the returned release: started by the
+   * first holder and stopped with the last.
+   */
+  function holdPoolDial(lift: () => void, entry: ControllerEntry): () => void {
+    poolDialHolders.set(lift, entry);
+    stopPoolDial ??= dialPoolUntilStopped();
+    return () => {
+      if (!poolDialHolders.delete(lift) || poolDialHolders.size > 0) return;
+      stopPoolDial?.();
+      stopPoolDial = null;
+    };
+  }
+
+  /**
+   * Dials the pool on a widening schedule until stopped: 1 s, doubling to
+   * 30 s, on a process rebuild pacer. Each attempt brings the shared pool
+   * session to the end of one attach, so `readyRemoteSessionServes` answers
+   * off that session's `openAck`. A pool still refusing the session ends each
+   * attempt terminally and changes nothing on screen. Before each attempt a
+   * holder whose card or entry is gone is let go, so a dial never outlives
+   * every card it serves.
+   */
+  function dialPoolUntilStopped(): () => void {
+    const pacer = processReconnectEngine().createRebuildPacer();
+    // The refusing session's own close is the streak's first quick close, so
+    // the first attempt waits the first rung rather than none.
+    pacer.markBuilt(Date.now(), POOL_HOST_ID);
+    pacer.nextRebuildDelayMs(Date.now());
+    let stopped = false;
+    let timer: number | null = null;
+    let inFlight: AbortController | null = null;
+    const schedule = (): void => {
+      if (stopped) return;
+      timer = window.setTimeout(run, pacer.nextRebuildDelayMs(Date.now()));
+    };
+    const run = (): void => {
+      timer = null;
+      for (const [lift, owner] of Array.from(poolDialHolders)) {
+        if (
+          entries.get(owner.epicId) !== owner ||
+          !showsUnserved(owner.presentation)
+        )
+          lift();
+      }
+      if (stopped) return;
+      const attempt = environment?.attemptSharedSession ?? null;
+      if (attempt === null) {
+        schedule();
+        return;
+      }
+      const controller = new AbortController();
+      inFlight = controller;
+      pacer.markBuilt(Date.now(), POOL_HOST_ID);
+      void attempt(POOL_HOST_ID, controller.signal)
+        .catch(() => undefined)
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+          schedule();
+        });
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
+      inFlight?.abort();
+    };
+  }
+
+  /**
+   * An unserved task clears by itself. Once the pool serves the task lanes
+   * again - the reconnect a redeploy produces - the entry rebuilds exactly as
+   * Retry does. Read off the refused handle's own transport, which stays open
+   * for as long as the caller keeps the handle. A transport that ended on its
+   * own fatal (a pool missing this app's RPC floor) reports nothing again and
+   * nothing else on a window a computer serves dials the pool, so while it is
+   * closed the lift holds the controller's pool dial and reads the next ready
+   * session of the handle's own account.
+   *
+   * Registered in `entry.unservedLifts`; the returned stop is idempotent.
+   */
+  function watchUnservedLift(
+    entry: ControllerEntry,
+    handle: OpenEpicStoreHandle,
+  ): () => void {
+    const client = handleStreamClients.get(handle);
+    if (client === undefined) return () => undefined;
+    const userId = handle.userId;
+    const lanesServed = (): boolean =>
+      client.isClosed()
+        ? userId !== null &&
+          readyRemoteSessionServes(POOL_HOST_ID, userId, EPIC_LANE_METHODS)
+        : EPIC_LANE_METHODS.every(
+            (method) => client.getMethodSupport(method) === "supported",
+          );
+    // A transport that already ended served nothing this entry saw, so the
+    // first ready session that serves the lanes is the change.
+    let served = !client.isClosed() && lanesServed();
+    let stopped = false;
+    let releaseDial: (() => void) | null = null;
+    const unsubscribes: (() => void)[] = [];
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      entry.unservedLifts.delete(stop);
+      for (const unsubscribe of unsubscribes) unsubscribe();
+      releaseDial?.();
+    };
+    const check = (): void => {
+      if (stopped) return;
+      if (entries.get(entry.epicId) !== entry) {
+        stop();
+        return;
+      }
+      const wasServed = served;
+      served = lanesServed();
+      if (wasServed || !served) return;
+      if (showsUnserved(entry.presentation)) retry(entry.epicId);
+    };
+    const dialWhileClosed = (): void => {
+      if (!stopped) releaseDial ??= holdPoolDial(stop, entry);
+    };
+    entry.unservedLifts.add(stop);
+    unsubscribes.push(
+      client.subscribeMethodSupport(check),
+      subscribeRemoteSessionReadiness(check),
+    );
+    if (client.isClosed()) dialWhileClosed();
+    else unsubscribes.push(client.onClosed(dialWhileClosed));
+    return stop;
+  }
+
   function present(
     entry: ControllerEntry,
     kind: EpicSessionPresentationState["kind"],
@@ -847,8 +1077,16 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     next: EpicSessionPresentationState,
   ): void {
-    if (next.kind === "failed" && entry.run?.hasPendingSuccessor() === true)
+    // A gap names no server, so nothing behind it is pending: the run it
+    // replaces ends in the same pass.
+    if (
+      next.kind === "failed" &&
+      next.targetHostId !== null &&
+      next.unserved === undefined &&
+      entry.run?.hasPendingSuccessor() === true
+    )
       next = { ...next, successorPending: true };
+    if (!showsUnserved(next)) stopUnservedLifts(entry);
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
@@ -914,7 +1152,10 @@ function createEpicSessionController(): EpicSessionController {
       if (membership.ownership !== "unclaimed") continue;
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
-      if (shown || holdsMetadataDemand) claimTab(entry, tabId);
+      const holdsOwedDemand =
+        !entry.suspended && registry.owedWrites.has(entry.epicId);
+      if (shown || holdsMetadataDemand || holdsOwedDemand)
+        claimTab(entry, tabId);
     }
   }
 
@@ -1062,6 +1303,9 @@ function createEpicSessionController(): EpicSessionController {
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
       cancelGapDeadline(entry);
+      // A card shown for the account that ended waits for nothing now, and
+      // must not dial the pool as the next one.
+      stopUnservedLifts(entry);
       // Nothing writes after the identity ends - the Query-cache subscription
       // above all, which would otherwise outlive the sign-out.
       detachWriteThroughs(entry);
@@ -1117,6 +1361,8 @@ function createEpicSessionController(): EpicSessionController {
       metadataHold: null,
       sessionHostClient: null,
       unsubscribeSessionReplacement: null,
+      unservedLifts: new Set(),
+      ownComputerHold: null,
       tabSnapshots: new Map(),
       lastTabSnapshots: new Map(),
       suspendedInputKey: null,
@@ -1273,6 +1519,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     entries.delete(entry.epicId);
     detachWriteThroughs(entry);
+    stopUnservedLifts(entry);
     // Decided from the tabs that are leaving NOW, not remembered on the entry:
     // a denial of one tab must not turn a later, confirmed close of another
     // into a "keep".
@@ -1303,7 +1550,11 @@ function createEpicSessionController(): EpicSessionController {
   // ── Demand ────────────────────────────────────────────────────────────────
 
   function wantsDemand(entry: ControllerEntry): boolean {
-    return surfaceCount(entry.epicId) > 0 || entry.metadataHold !== null;
+    return (
+      surfaceCount(entry.epicId) > 0 ||
+      entry.metadataHold !== null ||
+      registry.owedWrites.has(entry.epicId)
+    );
   }
 
   /**
@@ -1411,6 +1662,28 @@ function createEpicSessionController(): EpicSessionController {
     };
   }
 
+  function holdOwedWrite(epicId: string): () => void {
+    // The node may already be synced while the paste alone holds the bytes.
+    // Keep the task out of the hidden-tab park for the life of its write.
+    const holdId = crypto.randomUUID();
+    setEpicDraftHeld(epicId, holdId, true);
+    registry.changeOwedWriteCount(epicId, 1);
+    const entry = entries.get(epicId);
+    if (entry !== undefined && !isEpicParked(epicId)) {
+      entry.suspended = false;
+      restartRunIfSessionless(entry);
+    }
+    requestReconcile(epicId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      registry.changeOwedWriteCount(epicId, -1);
+      setEpicDraftHeld(epicId, holdId, false);
+      requestReconcile(epicId);
+    };
+  }
+
   // ── Reconciliation ────────────────────────────────────────────────────────
 
   function requestReconcile(epicId: string): void {
@@ -1470,7 +1743,14 @@ function createEpicSessionController(): EpicSessionController {
    * meanings and only one is a gap: until this window's kernel has ATTACHED,
    * nobody has answered yet. Hold `establishing` while detached - bounded by
    * the same deadline, since an unbounded skeleton is the defect - and fail
-   * at once only once the authority IS attached and still names no host.
+   * once the authority IS attached and still names no host.
+   *
+   * An entry that shows a session never fails for a gap the authority itself
+   * presents (`noPeerPresentation`, Traycer cloud builds): the window's own
+   * card says it, "connecting" and then "offline", with Retry, and closes when
+   * a server answers. The session stays behind `establishing`, so the canvas
+   * is never inert and the focused editor keeps its keys. With no Traycer
+   * cloud the authority presents nothing, and the gap fails as before.
    */
   function syncGapPresentation(
     entry: ControllerEntry,
@@ -1481,9 +1761,13 @@ function createEpicSessionController(): EpicSessionController {
     // tab has nobody to show a gap to, and N restored tabs must not arm N
     // deadlines at boot.
     const wantsSession = inputs.mounted || !entry.suspended;
+    const windowPresentsGap =
+      authorityAttached &&
+      inputs.noPeerPresentation !== null &&
+      entry.session !== null;
     const key =
       wantsSession && ownershipClaimed && targetHostId === null
-        ? `${authorityAttached ? 1 : 0}:${entry.retryGeneration}`
+        ? `${authorityAttached ? 1 : 0}:${windowPresentsGap ? 1 : 0}:${entry.retryGeneration}`
         : null;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
@@ -1492,6 +1776,10 @@ function createEpicSessionController(): EpicSessionController {
     const presentGap = (): void => {
       present(entry, "failed", null);
     };
+    if (windowPresentsGap) {
+      present(entry, "establishing", null);
+      return;
+    }
     if (authorityAttached) {
       presentGap();
       return;
@@ -1515,6 +1803,7 @@ function createEpicSessionController(): EpicSessionController {
       userId: readUserId(),
       targetHostId,
       authorityAttached: selection.attached,
+      noPeerPresentation: selection.noPeerPresentation,
       ownershipClaimed: Array.from(entry.tabs.values()).some(
         (tab) => tab.ownership === "claimed" || tab.ownership === "browser",
       ),
@@ -1621,16 +1910,13 @@ function createEpicSessionController(): EpicSessionController {
     )
       return readReconcileInputs(entry);
 
-    // The pool move still owns the displayed handle until a successor installs.
-    // Dropping it before comparing scopes would read owner identity from the
-    // target instead, making an unchanged notification cancel the move.
+    // A move, to any server, still owns the displayed handle until a successor
+    // installs: the canvas stays, and so do the words typed into it. Dropping
+    // it before comparing scopes would read owner identity from the target
+    // instead, making an unchanged notification cancel the move.
     if (entry.run?.hasPendingSuccessor() === true) {
       const inputs = readReconcileInputs(entry);
-      if (
-        inputs.targetHostId === POOL_HOST_ID &&
-        computeRunKey(entry, inputs) === entry.runKey
-      )
-        return inputs;
+      if (computeRunKey(entry, inputs) === entry.runKey) return inputs;
     }
     forgetSession(entry);
     return readReconcileInputs(entry);
@@ -1674,10 +1960,17 @@ function createEpicSessionController(): EpicSessionController {
     publishSnapshots(entry);
   }
 
+  function ownerHostOf(session: MountedSessionState): string | null {
+    const { permissionRole } = session.handle.store.getState();
+    return permissionRole === "owner" ? session.hostId : null;
+  }
+
   /** Clear THIS controller's reference; the registry decides the retirement. */
   function forgetSession(entry: ControllerEntry): void {
     entry.unsubscribeSessionReplacement?.();
     entry.unsubscribeSessionReplacement = null;
+    if (entry.session !== null)
+      entry.ownComputerHold = ownerHostOf(entry.session);
     entry.session = null;
     entry.published = null;
     entry.demandHeld = false;
@@ -1714,25 +2007,36 @@ function createEpicSessionController(): EpicSessionController {
     entry.unsubscribeSessionReplacement = null;
     if (session.hostId !== POOL_HOST_ID && surfaceCount(entry.epicId) === 0)
       return;
-    entry.unsubscribeSessionReplacement = session.handle.store.subscribe(
-      (state, previous) => {
-        if (state.poolTaskStatus === previous.poolTaskStatus) return;
-        if (state.poolTaskStatus === "replace") {
-          requestReconcile(entry.epicId);
-        } else if (
-          session.hostId === POOL_HOST_ID &&
-          (state.poolTaskStatus === "failed" ||
-            state.poolTaskStatus === "refused") &&
-          // A session that lost the task is closed by the access coordinator.
-          !state.accessLost &&
-          state.epicDeleted === null &&
-          entry.presentation.targetHostId === session.hostId &&
-          entry.presentation.kind === "ready"
-        ) {
+    let stopUnservedLift: (() => void) | null = null;
+    const unsubscribe = session.handle.store.subscribe((state, previous) => {
+      if (state.poolTaskStatus === previous.poolTaskStatus) return;
+      if (state.poolTaskStatus === "replace") {
+        requestReconcile(entry.epicId);
+      } else if (
+        session.hostId === POOL_HOST_ID &&
+        (state.poolTaskStatus === "failed" ||
+          state.poolTaskStatus === "refused" ||
+          state.poolTaskStatus === "unserved") &&
+        // A session that lost the task is closed by the access coordinator.
+        !state.accessLost &&
+        state.epicDeleted === null &&
+        entry.presentation.targetHostId === session.hostId &&
+        entry.presentation.kind === "ready"
+      ) {
+        const unserved = readUnserved(session.handle);
+        if (unserved === null) {
           present(entry, "failed", session.hostId);
+          return;
         }
-      },
-    );
+        presentUnserved(entry, session.hostId, unserved);
+        stopUnservedLift?.();
+        stopUnservedLift = watchUnservedLift(entry, session.handle);
+      }
+    });
+    entry.unsubscribeSessionReplacement = () => {
+      unsubscribe();
+      stopUnservedLift?.();
+    };
   }
 
   /** PUBLISHED ON A MICROTASK - see the module doc on publish channels. */
@@ -2068,11 +2372,9 @@ function createEpicSessionController(): EpicSessionController {
       present(entry, "ready", targetHostId);
       return;
     }
-    // A hidden session keeps its warm handle and takes the safe re-point arm
-    // when a surface attaches - a derivation move is not a reason to churn
-    // every hidden session's transport, and it never was: an unmounted
-    // provider re-pointed nothing.
-    if (!inputs.mounted) return;
+    // An inserted picture can still need its successor after the last pane
+    // closes. Other hidden sessions keep their warm handle until shown.
+    if (!inputs.mounted && !registry.owedWrites.has(entry.epicId)) return;
     startRepoint({
       entry,
       run,
@@ -2126,7 +2428,8 @@ function createEpicSessionController(): EpicSessionController {
     return (
       isEpicSessionHandleDead(current.handle) ||
       poolTaskStatus === "failed" ||
-      poolTaskStatus === "refused"
+      poolTaskStatus === "refused" ||
+      poolTaskStatus === "unserved"
     );
   }
 
@@ -2310,8 +2613,9 @@ function createEpicSessionController(): EpicSessionController {
     let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
     let lostReturn = false;
+    // An attempt that is still running, whether or not a session is displayed:
+    // a first open has none.
     run.hasPendingSuccessor = () =>
-      current !== null &&
       entry.session === current &&
       !run.cancelled &&
       ((lostReturn &&
@@ -2404,6 +2708,17 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     run.outlivesCandidate = (candidate) => {
+      // A computer's runtime that ends under a move to another server is no
+      // failure of the move: the move keeps its display, and the words typed
+      // into it, until the successor installs.
+      if (
+        current !== null &&
+        candidate === current.handle &&
+        current.hostId !== POOL_HOST_ID &&
+        current.hostId !== targetHostId &&
+        run.hasPendingSuccessor()
+      )
+        return true;
       if (
         candidate !== nextHandle ||
         entry.session !== current ||
@@ -2442,6 +2757,25 @@ function createEpicSessionController(): EpicSessionController {
       entry.poolRetry = null;
       run.cleanup();
       present(entry, "failed", targetHostId);
+    }
+    /**
+     * The candidate was refused in a way no Retry clears. The run ends as a
+     * failure does, except that the candidate is kept: its transport is the
+     * one whose method support says when the task can open, so it is released
+     * - with that watch - only when the run is.
+     */
+    function holdUnserved(unserved: EpicSessionUnserved): void {
+      if (run.cancelled || settled) return;
+      settled = true;
+      entry.poolRetry = null;
+      run.cleanup();
+      current?.handle.refreshDisplayedWriterAuthority?.();
+      const stopLift = watchUnservedLift(entry, nextHandle);
+      run.cleanup = () => {
+        stopLift();
+        disposeRepointCandidate();
+      };
+      presentUnserved(entry, targetHostId, unserved);
     }
     /**
      * The registry's mounted handle changed underneath this run to something
@@ -2606,13 +2940,34 @@ function createEpicSessionController(): EpicSessionController {
       return state.accessLost || state.epicDeleted !== null;
     }
 
+    /**
+     * The pool refused a task this tab had open as its owner on the person's
+     * own computer. The cloud holds no row for a task that computer has not
+     * synced, and its owner is refused as anyone is, so the refusal waits for
+     * the computer as a task not yet in the cloud does. With no outgoing
+     * session (parked or released), the one the entry last dropped.
+     */
+    function refusedOwnComputerTask(): boolean {
+      if (
+        targetHostId !== POOL_HOST_ID ||
+        nextHandle.store.getState().epicDeleted !== null
+      )
+        return false;
+      const hostId =
+        current === null ? entry.ownComputerHold : ownerHostOf(current);
+      const row = resolveClient(hostId)?.getActiveHost() ?? null;
+      const { userId } = nextHandle;
+      return row !== null && userId !== null && opensReleasedWay(row, userId);
+    }
+
     function replaceLostPoolWinner(): boolean {
       if (poolWinner === undefined) return false;
       const state = poolWinner.store.getState();
       if (
         state.accessLost ||
         state.epicDeleted !== null ||
-        state.poolTaskStatus === "refused"
+        state.poolTaskStatus === "refused" ||
+        state.poolTaskStatus === "unserved"
       )
         return false;
       if (
@@ -2642,6 +2997,7 @@ function createEpicSessionController(): EpicSessionController {
         state.epicDeleted !== null ||
         state.poolTaskStatus === "failed" ||
         state.poolTaskStatus === "refused" ||
+        state.poolTaskStatus === "unserved" ||
         state.poolTaskStatus === "replace" ||
         state.hostTransportStatus === "closed" ||
         (state.poolTaskStatus === "status-ready" && state.snapshotLoaded)
@@ -2661,8 +3017,13 @@ function createEpicSessionController(): EpicSessionController {
       // A session that proves the task gone is installed, first open or
       // replacement, so the mounted session carries the verdict and the access
       // coordinator closes the tab. Presenting it "failed" offered a Retry
-      // that meets the same verdict.
-      if (candidateRevoked()) return true;
+      // that meets the same verdict. A refusal of the owner's own computer's
+      // task is held instead (`refusedOwnComputerTask`).
+      if (candidateRevoked()) {
+        if (!refusedOwnComputerTask()) return true;
+        holdUnserved("computer");
+        return false;
+      }
       if (replaceLostPoolWinner()) return false;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer)
         return state.snapshotLoaded;
@@ -2678,19 +3039,31 @@ function createEpicSessionController(): EpicSessionController {
         bumpRetry(entry);
         return false;
       }
-      if (
-        state.poolTaskStatus === "failed" ||
-        state.poolTaskStatus === "refused" ||
-        isEpicSessionHandleDead(nextHandle)
-      ) {
-        failPending(state.poolTaskStatus === "refused");
-        return false;
-      }
+      if (endFailedCandidate()) return false;
       return (
         state.snapshotLoaded &&
         state.poolTaskStatus === "status-ready" &&
         (!restartingComputer || state.hostTransportStatus === "open")
       );
+    }
+
+    /** Ends the run when its candidate failed or was refused. */
+    function endFailedCandidate(): boolean {
+      const { poolTaskStatus } = nextHandle.store.getState();
+      if (poolTaskStatus === "unserved") {
+        const unserved = readUnserved(nextHandle);
+        if (unserved === null) failPending(false);
+        else holdUnserved(unserved);
+        return true;
+      }
+      if (
+        poolTaskStatus !== "failed" &&
+        poolTaskStatus !== "refused" &&
+        !isEpicSessionHandleDead(nextHandle)
+      )
+        return false;
+      failPending(poolTaskStatus === "refused");
+      return true;
     }
 
     function shouldTransferRoot(outgoing: MountedSessionState): boolean {
@@ -2965,7 +3338,24 @@ function createEpicSessionController(): EpicSessionController {
         return;
       }
       if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn()) return;
+      // A candidate that is only slow keeps going: the presentation says it is
+      // still connecting (`successorPending`), and it installs when it answers.
+      // Only a definite outcome ends the attempt.
+      if (candidateStillTrying()) {
+        present(entry, "failed", targetHostId);
+        return;
+      }
       failPending(false);
+    }
+
+    function candidateStillTrying(): boolean {
+      const { poolTaskStatus } = nextHandle.store.getState();
+      return (
+        !isEpicSessionHandleDead(nextHandle) &&
+        !candidateRevoked() &&
+        poolTaskStatus !== "failed" &&
+        poolTaskStatus !== "refused"
+      );
     }
     function resumeDeadlineAfterRead(): void {
       if (!deadlineMissed || settled || run.cancelled) return;
@@ -3177,6 +3567,7 @@ function createEpicSessionController(): EpicSessionController {
   return {
     syncOpenTabs,
     attachSurface,
+    holdOwedWrite,
     readTabSnapshot: (epicId, tabId) => {
       const entry = entries.get(epicId);
       if (entry === undefined) return NO_SESSION_SNAPSHOT;
@@ -3237,6 +3628,7 @@ function createEpicSessionController(): EpicSessionController {
       for (const entry of Array.from(entries.values())) {
         cancelRun(entry);
         entry.unsubscribeSessionReplacement?.();
+        stopUnservedLifts(entry);
         cancelGapDeadline(entry);
         cancelMetadataHold(entry);
         detachWriteThroughs(entry);
@@ -3244,6 +3636,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
+      registry.owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;
       authEpoch += 1;

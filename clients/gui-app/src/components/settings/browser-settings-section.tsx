@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   useEffect,
@@ -226,6 +227,7 @@ function BrowserSavedLoginsRows(props: {
         <SavedWebsiteSessionsRow
           browserView={props.browserView}
           data={sites.data ?? null}
+          computerNeeded={sites.computerNeeded}
           loading={sites.isLoading}
           failed={sites.isError}
           error={sites.error}
@@ -364,6 +366,8 @@ function siteCountLabel(count: number): string {
 }
 
 function SavedWebsiteSessionsRow(props: {
+  /** No computer serves this window while Traycer cloud does. */
+  readonly computerNeeded: boolean;
   readonly browserView: BrowserViewBridge;
   readonly data: BrowserSavedLoginSitesResponse | null;
   readonly loading: boolean;
@@ -396,6 +400,18 @@ function SavedWebsiteSessionsRow(props: {
     return true;
   };
 
+  if (data === null && props.computerNeeded) {
+    return (
+      <div className="border-b border-border/40">
+        <SettingsRow
+          row={BROWSER.definitions.savedWebsiteSessions}
+          control={
+            <ComputerNeededState testId="saved-website-sessions-computer-needed" />
+          }
+        />
+      </div>
+    );
+  }
   if (data === null) {
     if (props.loading) {
       return (

@@ -32,6 +32,7 @@ import {
 } from "@/stores/auth/auth-store";
 import { blobHashesOfWrite } from "./draft-write-codec";
 import { isDraftsCapabilityMissing } from "./draft-capability";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const blobUnsupportedHosts = new Set<string>();
 
@@ -358,7 +359,7 @@ function awaitVerdict(hostId: string, wake: () => void): () => void {
 function isBlobUnsupported(error: unknown): boolean {
   return (
     isDraftsCapabilityMissing(error) ||
-    (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED")
+    (error instanceof HostRpcError && isUnservedMethodCode(error.code))
   );
 }
 

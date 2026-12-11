@@ -1,3 +1,4 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   useCallback,
   useLayoutEffect,
@@ -37,6 +38,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   StreamRuntimeContext,
+  useStreamComputerNeeded,
   useStreamMethodSupport,
 } from "@/lib/host/stream-runtime-context";
 import { makePrDetailTile, prDetailTileId } from "@/lib/pr/pr-detail-tile";
@@ -94,7 +96,9 @@ function PrPanelBodyLive(
   const hostId = props.hostId;
   const mainCollapsed = useMainPanelCollapsed(props.tabId);
   const methodSupport = useStreamMethodSupport("pr.subscribeListForEpic");
-  const methodSupported = methodSupport !== "unsupported";
+  // A task served by Traycer cloud has no computer to read its checkouts on.
+  const computerNeeded = useStreamComputerNeeded("pr.subscribeListForEpic");
+  const methodSupported = methodSupport !== "unsupported" && !computerNeeded;
   const isMobileViewport = useIsMobileViewport();
 
   const surfaceHidden = isMobileViewport ? false : mainCollapsed;
@@ -125,9 +129,11 @@ function PrPanelBodyLive(
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-        {!methodSupported ? (
-          <PrHostUpdateRequired />
-        ) : (
+        {computerNeeded ? (
+          <ComputerNeededState testId="pr-panel-computer-needed" />
+        ) : null}
+        {!computerNeeded && !methodSupported ? <PrHostUpdateRequired /> : null}
+        {methodSupported ? (
           <PrPanelBodyContent
             key={hostId}
             epicId={props.epicId}
@@ -139,7 +145,7 @@ function PrPanelBodyLive(
             isPending={subscription.isPending}
             hasCachedData={subscription.data !== null}
           />
-        )}
+        ) : null}
       </div>
     </div>
   );
