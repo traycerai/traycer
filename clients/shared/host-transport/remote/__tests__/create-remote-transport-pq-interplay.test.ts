@@ -3,7 +3,10 @@ import {
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  defineVersionedRpcRegistry,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/index";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { defineVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -13,7 +16,11 @@ import {
   NOISE_V1_MESSAGE0_BYTES,
   NOISE_V2_MESSAGE0_BYTES,
 } from "@traycer/protocol/crypto/noise";
-import { RELAY_DIAL_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
+import {
+  RECONNECT_INITIAL_BACKOFF_MS,
+  RELAY_DIAL_TIMEOUT_MS,
+} from "@traycer/protocol/host-transport/remote/config";
+import { NoiseChannel } from "@traycer/protocol/host-transport/remote/noise-channel";
 import {
   countWebCrypto,
   settleNoise,
@@ -21,6 +28,7 @@ import {
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import type { OpenFrameBearerSource } from "../../../auth/bearer-source";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -28,11 +36,14 @@ import {
 } from "../../../auth/host-token-source";
 import {
   applyHostKeyPins,
+  applyHostPqKeySignal,
   clearHostKeyPinStore,
   installHostKeyPinStore,
   type HostKeyPinStore,
 } from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
+import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
+import { cursorStreamRegistry } from "./cursor-stream-registry";
 import { createRemoteHostTransport } from "../create-remote-transport";
 import { FakeRelayHost } from "./fake-relay-host";
 
@@ -44,6 +55,19 @@ import { FakeRelayHost } from "./fake-relay-host";
 const rpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({});
+
+const RELEASED_REFUSAL: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "released-host-token-refusal",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
+
+/** One object for every transport, so two of one route share a cache entry. */
+const BEARER_SOURCE: OpenFrameBearerSource = {
+  getBearerToken: () => "bearer-token",
+  identity: { userId: "user-pq-interplay" },
+};
 
 const WAIT = { timeout: 10_000, interval: 20 } as const;
 const TEST_BUDGET_MS = 15_000;
@@ -60,6 +84,11 @@ interface TransportInput {
   readonly hostPqPublicKey: string | null;
   readonly evidence: TransportEvidenceReporter;
   readonly mintSignal: AbortSignal;
+  readonly relayAttachUrl: string;
+  readonly webSocketFactory: IStreamWebSocketFactory;
+  readonly streamRegistry: VersionedStreamRpcRegistry;
+  readonly opensReleasedWay: () => boolean;
+  readonly confirmRow: (() => Promise<void>) | null;
 }
 
 function transportInput(
@@ -73,6 +102,11 @@ function transportInput(
     hostPqPublicKey,
     evidence: NO_TRANSPORT_EVIDENCE,
     mintSignal: new AbortController().signal,
+    relayAttachUrl: "wss://relay.invalid/attach",
+    webSocketFactory: relay.factory,
+    streamRegistry,
+    opensReleasedWay: () => false,
+    confirmRow: null,
   };
 }
 
@@ -83,18 +117,15 @@ function buildTransport(input: TransportInput) {
     VersionedStreamRpcRegistry
   >({
     clientIdentity: TEST_CLIENT_IDENTITY,
-    opensReleasedWay: () => false,
-    confirmRowBeforeSignIn: null,
+    opensReleasedWay: input.opensReleasedWay,
+    confirmRowBeforeSignIn: input.confirmRow,
     hostId,
     userId: "user-pq-interplay",
-    relayAttachUrl: "wss://relay.invalid/attach",
+    relayAttachUrl: input.relayAttachUrl,
     authnBaseUrl: "https://authn.invalid",
     hostPublicKey: toHex(relay.hostStaticPublicKey),
     hostPqPublicKey,
-    bearer: () => ({
-      getBearerToken: () => "bearer-token",
-      identity: { userId: "user-pq-interplay" },
-    }),
+    bearer: () => BEARER_SOURCE,
     hostTokens: createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
       mint: (): Promise<HostTokenMintOutcome> =>
@@ -109,8 +140,8 @@ function buildTransport(input: TransportInput) {
     auth: null,
     clock: null,
     rpcRegistry,
-    streamRegistry,
-    webSocketFactory: relay.factory,
+    streamRegistry: input.streamRegistry,
+    webSocketFactory: input.webSocketFactory,
     requestId: () => "req-pq-interplay",
     proactiveWakeEligible: true,
     evidence,
@@ -118,9 +149,13 @@ function buildTransport(input: TransportInput) {
   });
 }
 
+/** Every opened view: a displaced one is no longer the cache's to close. */
+const opened: Array<{ readonly close: () => void }> = [];
+
 function openTransport(input: TransportInput) {
   const built = buildTransport(input);
   if (built === null) throw new Error("expected a built transport");
+  opened.push(built.session);
   return built;
 }
 
@@ -144,6 +179,7 @@ function stubGrantMint(answer: () => Promise<Response>) {
 }
 
 function resetSharedState(): void {
+  for (const session of opened.splice(0)) session.close();
   retireAllRemoteSessions();
   clearHostKeyPinStore();
   vi.useRealTimers();
@@ -267,6 +303,23 @@ function recordDialOutcomes() {
     reportDialIndeterminate: () => outcomes.push("indeterminate"),
   };
   return { evidence, outcomes };
+}
+
+/** Runs `seconds` of fake time, letting handshake work finish between steps. */
+async function advanceSettling(seconds: number): Promise<void> {
+  for (let second = 0; second < seconds; second += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settleNoise();
+  }
+}
+
+/** Advances fake time until `done`, at most one minute of it. */
+async function advanceUntilSettled(done: () => boolean): Promise<void> {
+  for (let step = 0; step < 600 && !done(); step += 1) {
+    await vi.advanceTimersByTimeAsync(100);
+    await settleNoise();
+  }
+  expect(done()).toBe(true);
 }
 
 function installStore(
@@ -470,4 +523,248 @@ describe("a first K write that loses to another stored K", () => {
     expect(relay.attachGrants).toEqual([]);
     expect(relay.firstMessageLengths).toEqual([]);
   });
+});
+
+describe("retiring a session whose key can no longer be dialed", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubGrantMint(() => Promise.resolve(grantResponse()));
+    countWebCrypto();
+  });
+
+  afterEach(resetSharedState);
+
+  it("closes a held session that a re-acquire of its own route had displaced", async () => {
+    const relay = new FakeRelayHost();
+    const socketCloses: Array<() => number> = [];
+    const input: TransportInput = {
+      ...transportInput(
+        relay,
+        "host-displaced-held",
+        relay.hostPqPublicKeyWire,
+      ),
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory: {
+        create: (url, priority) => {
+          const socket = relay.factory.create(url, priority);
+          const close = vi.spyOn(socket, "close");
+          socketCloses.push(() => close.mock.calls.length);
+          return socket;
+        },
+      },
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await vi.waitFor(() => {
+      expect(held.session.isReady()).toBe(true);
+    }, WAIT);
+    openTransport({
+      ...input,
+      relayAttachUrl: "wss://other-relay.invalid/attach",
+    });
+    openTransport(input);
+
+    applyHostPqKeySignal({
+      kind: "conflict",
+      hostId: input.hostId,
+      publicKey: toHex(relay.hostStaticPublicKey),
+    });
+
+    expect(held.session.isClosed()).toBe(true);
+    expect(socketCloses.map((count) => count())).toEqual([1]);
+    held.session.subscribe("cursor.subscribe", { cursor: null });
+    await settleNoise();
+    expect(relay.subscribeStreamIds).toEqual([]);
+  });
+
+  it.each([
+    { late: "another K", offered: pqKeyWire("stale-route-key") },
+    { late: "no K", offered: null },
+  ])(
+    "keeps the stored winner when a view offering $late arrives during the first stored-K read",
+    async ({ offered }) => {
+      const relay = new FakeRelayHost();
+      const stored = Promise.withResolvers<string | null>();
+      const readStarted = Promise.withResolvers<void>();
+      installStore(relay, {
+        read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
+        readPq: () => {
+          readStarted.resolve();
+          return stored.promise;
+        },
+        pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+      });
+      const hostId = `host-winner-then-${offered === null ? "keyless" : "stale"}`;
+      const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
+      await readStarted.promise;
+      const winner = openTransport(
+        transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      );
+      const late = openTransport(transportInput(relay, hostId, offered));
+      expect(winner.session.isClosed()).toBe(false);
+      winner.session.start();
+      late.session.start();
+
+      stored.resolve(relay.hostPqPublicKeyWire);
+      await expect(admission).resolves.toHaveLength(1);
+
+      await vi.waitFor(() => {
+        expect(winner.session.isReady()).toBe(true);
+      }, WAIT);
+      expect(late.session.isClosed()).toBe(true);
+      expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "reads the row no further for a view another route has superseded",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.decideOpen = (_bearer, openIndex) =>
+        relay.openAuthz[openIndex] === null
+          ? { kind: "ack" }
+          : { kind: "fatal", details: RELEASED_REFUSAL };
+      let rowReads = 0;
+      const input: TransportInput = {
+        ...transportInput(
+          relay,
+          "host-superseded-row-reads",
+          relay.hostPqPublicKeyWire,
+        ),
+        opensReleasedWay: () => true,
+        confirmRow: () => {
+          rowReads += 1;
+          return Promise.resolve();
+        },
+      };
+      const held = openTransport(input);
+      held.session.start();
+      await vi.waitFor(() => {
+        expect(held.session.isReady()).toBe(true);
+      }, WAIT);
+      // While the view is current, a redial does read the row.
+      const readsWhenReady = rowReads;
+      relay.dropCurrentConnection();
+      await vi.waitFor(() => {
+        expect(rowReads).toBeGreaterThan(readsWhenReady);
+        expect(held.session.isReady()).toBe(true);
+      }, WAIT);
+
+      openTransport({
+        ...input,
+        relayAttachUrl: "wss://other-relay.invalid/attach",
+      });
+      const readsWhenSuperseded = rowReads;
+      vi.useFakeTimers();
+      relay.dropCurrentConnection();
+      await advanceSettling(90);
+
+      expect(rowReads).toBe(readsWhenSuperseded);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it("opens no socket and records no outcome when superseded while the handshake is being prepared", async () => {
+    const relay = new FakeRelayHost();
+    const prepared = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const begin = NoiseChannel.begin.bind(NoiseChannel);
+    vi.spyOn(NoiseChannel, "begin").mockImplementation(async (...args) => {
+      const channel = await begin(...args);
+      prepared.resolve();
+      await release.promise;
+      return channel;
+    });
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(
+        relay,
+        "host-superseded-in-begin",
+        relay.hostPqPublicKeyWire,
+      ),
+      evidence,
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await prepared.promise;
+
+    openTransport({
+      ...input,
+      relayAttachUrl: "wss://other-relay.invalid/attach",
+    });
+    release.resolve();
+    await settleNoise();
+
+    expect(relay.attachGrants).toEqual([]);
+    expect(outcomes).toEqual([]);
+  });
+});
+
+describe("withheld attaches and the reconnect schedule", () => {
+  afterEach(resetSharedState);
+
+  it(
+    "counts only the real failed dial after several withheld ones",
+    async () => {
+      const warnings: string[] = [];
+      const recoveries: string[] = [];
+      vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(" "));
+      });
+      vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
+        recoveries.push(args.map(String).join(" "));
+      });
+      countWebCrypto();
+      const relay = new FakeRelayHost();
+      relay.releasedResponder = true;
+      const mint = stubGrantMint(() => Promise.resolve(grantResponse()));
+      const stored = Promise.withResolvers<string | null>();
+      const readStarted = Promise.withResolvers<void>();
+      installStore(relay, {
+        read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
+        readPq: () => {
+          readStarted.resolve();
+          return stored.promise;
+        },
+        pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+      });
+      const hostId = "host-withheld-then-failed";
+      const aboutHost = (lines: readonly string[]): string[] =>
+        lines.filter((line) => line.includes(`host ${hostId})`));
+      vi.useFakeTimers();
+      const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
+      await readStarted.promise;
+      const { session } = openTransport(
+        transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      );
+      session.start();
+      // Several reads time out, each one a withheld attach.
+      await advanceSettling(60);
+      expect(mint).not.toHaveBeenCalled();
+      const withheldLines = aboutHost(warnings).length;
+
+      stored.resolve(relay.hostPqPublicKeyWire);
+      await expect(admission).resolves.toHaveLength(1);
+      await advanceUntilSettled(() => relay.firstMessageLengths.length === 1);
+      await advanceUntilSettled(
+        () => aboutHost(warnings).length > withheldLines,
+      );
+      const retryInMs = /retrying in (\d+)ms/.exec(
+        aboutHost(warnings)[withheldLines] ?? "",
+      )?.[1];
+      expect(Number(retryInMs)).toBeLessThanOrEqual(
+        RECONNECT_INITIAL_BACKOFF_MS,
+      );
+
+      relay.releasedResponder = false;
+      await advanceUntilSettled(() => session.isReady());
+      // The recovery line follows the connection's stable dwell.
+      await advanceUntilSettled(() => aboutHost(recoveries).length > 0);
+      expect(aboutHost(recoveries).join("\n")).toContain(
+        "recovered after 1 consecutive failures",
+      );
+    },
+    TEST_BUDGET_MS,
+  );
 });
