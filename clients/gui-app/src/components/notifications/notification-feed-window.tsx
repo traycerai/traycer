@@ -39,10 +39,12 @@ const SEPARATOR_CLASS =
   "sticky top-5 z-10 bg-popover px-4 py-1 text-micro text-muted-foreground/60 first:mt-0";
 
 /**
- * Pulls the following list back up, so the stand-in adds no flow height.
- * `-mb-7` is the separator estimate (28px).
+ * The in-flow separator gets its full-bleed bar from `ul.-mx-4`. This stand-in
+ * is outside that list, so it pulls itself out the same way. The negative
+ * margin is the separator's own box, `py-1` plus the micro line height, not
+ * the 28px row estimate: a taller pull covers the row underneath.
  */
-const STUCK_SEPARATOR_CLASS = `${SEPARATOR_CLASS} -mb-7`;
+const STUCK_SEPARATOR_CLASS = `${SEPARATOR_CLASS} -mx-4 -mb-[calc(0.5rem+var(--text-micro--line-height))]`;
 
 const NO_MOUNTED_KEYS: ReadonlySet<string> = new Set();
 
@@ -390,12 +392,31 @@ export function NotificationFeedWindow(
     });
   }, [registerScroller]);
   useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    const departing = new Set<string>();
+    for (const item of presented) {
+      if (item.kind === "row" && item.departing) departing.add(item.feedId);
+    }
+    const rows = list.querySelectorAll<HTMLElement>("[data-notification-id]");
+    for (const row of rows) {
+      const feedId = row.dataset.notificationId;
+      if (feedId !== undefined && departing.has(feedId)) {
+        row.setAttribute("data-notification-departing", "");
+      } else {
+        row.removeAttribute("data-notification-departing");
+      }
+    }
+  }, [presented]);
+  useLayoutEffect(() => {
     const feedId = pendingFocusRef.current;
     if (feedId === null || virtualItems.length === 0) return;
     const list = listRef.current;
     if (list === null) return;
+    // An exiting Attention copy is not the live row. Leave the pending id so
+    // the list that still contains it can scroll and focus that copy.
     const row = list.querySelector<HTMLElement>(
-      `[data-notification-id="${CSS.escape(feedId)}"]`,
+      `[data-notification-id="${CSS.escape(feedId)}"]:not([data-notification-departing])`,
     );
     if (row === null) return;
     pendingFocusRef.current = null;

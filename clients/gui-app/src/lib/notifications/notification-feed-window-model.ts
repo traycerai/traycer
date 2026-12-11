@@ -43,7 +43,7 @@ export interface NotificationFeedRowItem {
   readonly highlightRelocation: boolean;
 }
 
-export interface NotificationFeedSeparatorItem {
+interface NotificationFeedSeparatorItem {
   readonly kind: "separator";
   readonly key: string;
   readonly group: NotificationTemporalGroup;
@@ -53,7 +53,7 @@ export type NotificationFeedItem =
   | NotificationFeedRowItem
   | NotificationFeedSeparatorItem;
 
-export interface NotificationFeedRowPlacement {
+interface NotificationFeedRowPlacement {
   readonly indexByFeedId: ReadonlyMap<string, number>;
   readonly positionByFeedId: ReadonlyMap<string, number>;
   readonly setSize: number;

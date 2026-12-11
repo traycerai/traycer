@@ -44,7 +44,7 @@ import {
   NOTIFICATION_EVENT_TYPES,
 } from "@traycer/protocol/notifications/notification-entry";
 
-export interface NotificationRowVirtualPlacement {
+interface NotificationRowVirtualPlacement {
   readonly index: number;
   /** The virtualizer's measure callback. Called with null when the row unmounts. */
   readonly measure: (element: HTMLLIElement | null) => void;
