@@ -558,6 +558,64 @@ function installRemoteTransport(sessionsByKey: {
   );
 }
 
+/** A fake session that announces its close, as the real one does. */
+function closingRemoteSession(): FakeRemoteSession {
+  const closed = new Set<() => void>();
+  const session = fakeRemoteSession();
+  return {
+    ...session,
+    get closeCalls() {
+      return session.closeCalls;
+    },
+    onClosed: (listener) => {
+      closed.add(listener);
+      return () => closed.delete(listener);
+    },
+    close: () => {
+      session.close();
+      for (const listener of [...closed]) listener();
+    },
+  };
+}
+
+/**
+ * Drives the real cache from the mocked transport boundary, handing out the
+ * given sessions in the order the cache asks for one.
+ */
+function installRemoteTransportSequence(
+  sessions: readonly FakeRemoteSession[],
+): void {
+  let next = 0;
+  mocks.createRemoteHostTransport.mockImplementation(
+    (options: {
+      readonly hostId: string;
+      readonly userId: string;
+      readonly relayAttachUrl: string;
+      readonly hostPublicKey: string;
+    }) => {
+      const session = acquireRemoteSession(
+        {
+          ...keylessSessionPq,
+          hostId: options.hostId,
+          userId: options.userId,
+          hostPublicKey: options.hostPublicKey,
+          relayAttachUrl: options.relayAttachUrl,
+          authRecovery: "revalidate",
+          authEpoch: FIXTURE_AUTH_EPOCH,
+          openAuth: "session-grant-or-sign-in",
+        },
+        { proactiveWakeEligible: true },
+        () => sessions[next++] ?? fakeRemoteSession(),
+      );
+      return {
+        session,
+        messenger: new RemoteHostMessenger(session),
+        streamClient: new RemoteStreamClient(session),
+      };
+    },
+  );
+}
+
 const DEFAULT_PRESENTATION: DefaultHostReadinessPresentation = {
   targetKind: "remote",
   localBootIntent: false,
@@ -1172,6 +1230,57 @@ describe("HostStreamProvider", () => {
     });
     expect(sessionForKeyA.closeCalls).toBe(1);
     expect(sessionForKeyB.closeCalls).toBe(0);
+  });
+
+  describe("a session the cache hands back already ended or about to", () => {
+    it("rebuilds at once onto the current row when the session comes back closed", () => {
+      const closedAtAcquire = closingRemoteSession();
+      closedAtAcquire.close();
+      const live = closingRemoteSession();
+      installRemoteTransportSequence([closedAtAcquire, live]);
+      const directory = new TestHostDirectory();
+      directory.publishUnannounced([remoteTarget("pubkey-a")]);
+      installDirectory(directory);
+      pointWindowAt(buildClient(directory), "remote-host-a");
+
+      const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+
+      expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(2);
+      expect(result.current).toBeInstanceOf(RemoteStreamClient);
+      expect(result.current?.isClosed()).toBe(false);
+      expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-a"))).toBe(1);
+      expect(live.closeCalls).toBe(0);
+    });
+
+    it("rebuilds on the close when the session comes back held but superseded", () => {
+      const superseded = closingRemoteSession();
+      const live = closingRemoteSession();
+      installRemoteTransportSequence([superseded, live]);
+      const directory = new TestHostDirectory();
+      directory.publishUnannounced([remoteTarget("pubkey-a")]);
+      installDirectory(directory);
+      pointWindowAt(buildClient(directory), "remote-host-a");
+      const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+      const first = result.current;
+      expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+      // Another route of the host supersedes it: it stays open for its holder.
+      const newer = acquireRemoteSession(
+        { ...remoteIdentity("pubkey-a"), relayAttachUrl: `${RELAY_URL}-2` },
+        { proactiveWakeEligible: true },
+        () => fakeRemoteSession(),
+      );
+      expect(first?.isClosed()).toBe(false);
+
+      // Its first send is refused, which closes it.
+      act(() => {
+        superseded.close();
+      });
+
+      expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(2);
+      expect(result.current).not.toBe(first);
+      expect(result.current?.isClosed()).toBe(false);
+      newer.close();
+    });
   });
 
   it("re-dials the SAME client once when its remote's owner changes, and not on an unchanged row or a rename", () => {
