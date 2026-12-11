@@ -212,6 +212,7 @@ function ThreadRow(props: {
   const readOnly = powers !== "full";
   return (
     <PanelRow
+      subtitleLines="two"
       drag={drag}
       testId="task-panel-threads-row"
       nodeId={thread.chat.id}

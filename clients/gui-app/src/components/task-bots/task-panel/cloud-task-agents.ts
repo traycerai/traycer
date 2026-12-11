@@ -1,5 +1,8 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { TaskChatRole } from "@/lib/bots-in-tasks";
+import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import { cloudChatRoles } from "./cloud-chat-roles";
 import type { TeammateTaskBot } from "./teammate-task-chats";
 
 /** An agent only the cloud lists for this task, as the Agents tab shows it. */
@@ -10,6 +13,8 @@ export interface CloudAgentRow {
   readonly depth: number;
   /** A teammate's: marked as theirs, as the Bots tab marks a teammate's bot. */
   readonly theirs: boolean;
+  /** Its own computer has not labelled it yet: an agent by its position. */
+  readonly unlabelled: boolean;
 }
 
 /** Where the cloud-listed agents go in the Agents tab. */
@@ -26,23 +31,36 @@ export interface CloudTaskAgents {
  * The agents among the cloud rows the task's own rows do not hold (the
  * command palette's cloud-only chats), placed under the bot each works for.
  *
- * An agent is a row that states the kind `agent` and is not archived. A
- * teammate's follows the Bots tab's rule for a teammate's bot: a team
- * computer's chats (`env_` owners) stay out. Each is placed by its parent
- * chain, read under its own owner: up through cloud rows to the first row
- * that is not an agent; the bot of a local chat (`localBotOf`) for one of
- * the person's own, a listed teammate's bot for a teammate's; else among the
- * others.
+ * An agent is a row whose role (`cloudChatRoles`) is `agent`, stated or, for
+ * a row its own computer has not labelled yet, by its position, and that is
+ * not archived. A teammate's follows the Bots tab's rule for a teammate's
+ * bot: a team computer's chats (`env_` owners) stay out. Each is placed by
+ * its parent chain, read under its own owner: up through cloud rows to the
+ * first row that is not an agent; the bot of a local chat (`localBotOf`) for
+ * one of the person's own, a listed teammate's bot for a teammate's; else
+ * among the others.
  */
 export function cloudTaskAgents(input: {
   readonly cloudRows: ReadonlyArray<CloudChatSummaryV13>;
   /** The bot a local chat of the task belongs to: a bot itself, its threads and agents. */
   readonly localBotOf: ReadonlyMap<string, string>;
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
+  /** Whether the list states kinds (`cloudChatListStatesKinds`). */
+  readonly statesKinds: boolean;
+  /** The task's artifacts, deleted ones included. */
+  readonly artifactIds: ReadonlyArray<string>;
+  /** The person's own chats of the task, archived ones included. */
+  readonly ownChatIds: ReadonlyArray<string>;
 }): CloudTaskAgents {
   const byKey = new Map(
     input.cloudRows.map((chat) => [cloudChatRowKey(chat.identity), chat]),
   );
+  const roles = cloudChatRoles({
+    rows: input.cloudRows,
+    statesKinds: input.statesKinds,
+    artifactIds: input.artifactIds,
+    ownChatIds: input.ownChatIds,
+  });
   const teammateBotKeys = new Set(input.teammateBots.map((bot) => bot.key));
   const byLocalBot = new Map<string, CloudAgentRow[]>();
   const byTeammateBot = new Map<string, CloudAgentRow[]>();
@@ -50,7 +68,7 @@ export function cloudTaskAgents(input: {
   const rows = input.cloudRows
     .filter(
       (chat) =>
-        chat.chatKind === "agent" &&
+        roles.get(cloudChatRowKey(chat.identity)) === "agent" &&
         !chat.isArchived &&
         !chat.identity.ownerUserId.startsWith("env_"),
     )
@@ -64,8 +82,14 @@ export function cloudTaskAgents(input: {
         ownerUserId: chat.identity.ownerUserId,
         chatId,
       });
-    const { depth, parentId } = workedFor(chat, key, byKey, keyOf);
-    const entry: CloudAgentRow = { key, chat, depth, theirs };
+    const { depth, parentId } = workedFor(chat, key, byKey, roles, keyOf);
+    const entry: CloudAgentRow = {
+      key,
+      chat,
+      depth,
+      theirs,
+      unlabelled: isUnlabelledCloudChat(chat),
+    };
     const localBot =
       !theirs && parentId !== null ? input.localBotOf.get(parentId) : undefined;
     const teammateBot =
@@ -150,6 +174,7 @@ function workedFor(
   chat: CloudChatSummaryV13,
   key: string,
   byKey: ReadonlyMap<string, CloudChatSummaryV13>,
+  roles: ReadonlyMap<string, TaskChatRole>,
   keyOf: (chatId: string) => string,
 ): { readonly depth: number; readonly parentId: string | null } {
   let depth = 0;
@@ -158,7 +183,7 @@ function workedFor(
   while (parentId !== null) {
     const parentKey = keyOf(parentId);
     const row = byKey.get(parentKey);
-    if (row === undefined || row.chatKind !== "agent") break;
+    if (row === undefined || roles.get(parentKey) !== "agent") break;
     if (seen.has(parentKey)) break;
     seen.add(parentKey);
     depth += 1;

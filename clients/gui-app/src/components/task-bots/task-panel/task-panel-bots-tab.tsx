@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -69,6 +69,7 @@ import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { TeammateBotRows } from "./task-panel-teammate-rows";
 import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
+import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -126,11 +127,13 @@ function TaskBotsList(props: {
 }): ReactNode {
   const { epicId, showArchived } = props;
   const addBot = addBotAction;
+  // Every row listed under the heading: the person's bots and a teammate's.
+  const teammateBots = use(TeammateTaskBotsContext);
   return (
     <>
       <PanelGroupHeading
         label="Bots"
-        count={props.bots.length}
+        count={props.bots.length + teammateBots.length}
         end={null}
         add={
           addBot === null ? null : (

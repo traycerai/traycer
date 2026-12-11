@@ -2,10 +2,17 @@ import { use, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
+import {
+  NOT_UPDATED_ROW_LINE,
+  teammateUnlabelledNotice,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import { PanelGroupHeading, PanelRow } from "./task-panel-parts";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { panelTimeLabel } from "./task-thread-state";
 import type { TeammateTaskBot } from "./teammate-task-chats";
 import {
@@ -20,6 +27,7 @@ import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
  * A teammate's bots, after the person's own in the Bots list: read-only,
  * marked as theirs. Nothing on them acts: no settings, no new thread, no drag,
  * and no state, since nothing here knows whether they need anyone or work.
+ * One their computer has not labelled yet says so, and what makes it a bot.
  */
 export function TeammateBotRows(props: { readonly epicId: string }): ReactNode {
   const bots = use(TeammateTaskBotsContext);
@@ -33,30 +41,26 @@ function TeammateBotList(props: {
 }): ReactNode {
   const open = useOpenCloudTaskChat(props.epicId);
   return props.bots.map((bot) => (
-    <TeammateBotRow
-      key={bot.key}
-      epicId={props.epicId}
-      chat={bot.chat}
-      open={open}
-    />
+    <TeammateBotRow key={bot.key} epicId={props.epicId} bot={bot} open={open} />
   ));
 }
 
 function TeammateBotRow(props: {
   readonly epicId: string;
-  readonly chat: CloudChatSummaryV13;
+  readonly bot: TeammateTaskBot;
   readonly open: (
     chat: CloudChatSummaryV13,
     name: string,
     pane: CloudChatPane,
   ) => void;
 }): ReactNode {
-  const { chat } = props;
+  const { chat, unlabelled } = props.bot;
   const title = displayTitle(chat.title ?? "", "bot");
-  const line = useTeammateChatLine(props.epicId, chat);
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   return (
     <PanelRow
+      subtitleLines={unlabelled && inDrawer ? "all" : "two"}
       drag={null}
       testId="task-panel-teammate-bot-row"
       nodeId={null}
@@ -65,7 +69,17 @@ function TeammateBotRow(props: {
       }
       title={title}
       bold={false}
-      subtitle={<TeammateLine line={line} />}
+      subtitle={
+        unlabelled ? (
+          <TeammateNotUpdatedLine
+            epicId={props.epicId}
+            chat={chat}
+            inDrawer={inDrawer}
+          />
+        ) : (
+          <TeammateChatLine epicId={props.epicId} chat={chat} />
+        )
+      }
       right={null}
       active={inFront}
       onClick={() => {
@@ -133,6 +147,7 @@ function TeammateThreadRow(props: {
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   return (
     <PanelRow
+      subtitleLines="two"
       drag={null}
       testId="task-panel-teammate-thread-row"
       nodeId={null}
@@ -146,6 +161,78 @@ function TeammateThreadRow(props: {
         props.open(chat, title, "side");
       }}
     />
+  );
+}
+
+/** The side list's words for a teammate's chat, on its row. */
+export function TeammateChatLine(props: {
+  readonly epicId: string;
+  readonly chat: CloudChatSummaryV13;
+}): ReactNode {
+  return <TeammateLine line={useTeammateChatLine(props.epicId, props.chat)} />;
+}
+
+/**
+ * A teammate's chat their computer has not labelled yet: "Not updated yet",
+ * with what to ask of them on hover, said in full in the phone's drawer.
+ */
+export function TeammateNotUpdatedLine(props: {
+  readonly epicId: string;
+  readonly chat: CloudChatSummaryV13;
+  readonly inDrawer: boolean;
+}): ReactNode {
+  const ownerName = useCollaboratorDisplayName(
+    props.epicId,
+    props.chat.identity.ownerUserId,
+  );
+  return (
+    <NotUpdatedLine
+      notice={teammateUnlabelledNotice(ownerName)}
+      inDrawer={props.inDrawer}
+    />
+  );
+}
+
+/**
+ * A row's mark for a chat its own computer has not labelled yet, and why, on
+ * hover and read out, or under it where there is no hover. `notice` is
+ * `null` where there is nothing to add to the mark.
+ */
+export function NotUpdatedLine(props: {
+  readonly notice: string | null;
+  readonly inDrawer: boolean;
+}): ReactNode {
+  const { notice } = props;
+  const mark = (
+    <span
+      className="flex min-w-0 items-start gap-1.5"
+      data-testid="task-panel-not-updated"
+    >
+      <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+      <span className="min-w-0">{NOT_UPDATED_ROW_LINE}</span>
+    </span>
+  );
+  if (notice === null) return mark;
+  if (props.inDrawer) {
+    return (
+      <span className="flex min-w-0 flex-col gap-0.5">
+        {mark}
+        <span className="min-w-0">{notice}</span>
+      </span>
+    );
+  }
+  return (
+    <TooltipWrapper
+      label={notice}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="flex min-w-0">
+        {mark}
+        <span className="sr-only">{notice}</span>
+      </span>
+    </TooltipWrapper>
   );
 }
 

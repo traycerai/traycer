@@ -6,6 +6,7 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useCloudChatListStatesKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { selectUnfoldedCloudChats } from "@/lib/chats/unified-chat-list";
 import {
   useEpicChatIds,
@@ -18,6 +19,7 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { cloudTaskAgents, type CloudTaskAgents } from "./cloud-task-agents";
 import type { TaskBotAgents, TaskChatRow } from "./task-bots-model";
 import type { TeammateTaskBot } from "./teammate-task-chats";
+import { useTaskArtifactIds } from "./use-teammate-task-bots";
 
 const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
 
@@ -77,6 +79,8 @@ export function useTaskCloudAgents(input: {
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
 }): CloudTaskAgents {
   const cloudRows = useUnfoldedTaskCloudChats(input.epicId);
+  const statesKinds = useCloudChatListStatesKinds();
+  const artifactIds = useTaskArtifactIds();
   const { groups, chats, teammateBots } = input;
   return useMemo(() => {
     const localBotOf = new Map<string, string>();
@@ -94,6 +98,13 @@ export function useTaskCloudAgents(input: {
         localBotOf.set(chat.id, chat.threadOf);
       }
     }
-    return cloudTaskAgents({ cloudRows, localBotOf, teammateBots });
-  }, [chats, cloudRows, groups, teammateBots]);
+    return cloudTaskAgents({
+      cloudRows,
+      localBotOf,
+      teammateBots,
+      statesKinds,
+      artifactIds,
+      ownChatIds: chats.map((chat) => chat.id),
+    });
+  }, [artifactIds, chats, cloudRows, groups, statesKinds, teammateBots]);
 }

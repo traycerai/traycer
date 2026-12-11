@@ -100,6 +100,11 @@ export function PanelRow(props: {
   readonly title: ReactNode;
   readonly bold: boolean;
   readonly subtitle: ReactNode;
+  /**
+   * How much of the subtitle shows: two lines, or all of it where a row says
+   * in full what a hover would say elsewhere (the phone's drawer).
+   */
+  readonly subtitleLines: "two" | "all";
   readonly right: ReactNode;
   readonly active: boolean;
   readonly onClick: () => void;
@@ -141,7 +146,12 @@ export function PanelRow(props: {
           {props.title}
         </span>
         {props.subtitle === null ? null : (
-          <span className="line-clamp-2 min-w-0 text-ui-xs break-words text-muted-foreground">
+          <span
+            className={cn(
+              "min-w-0 text-ui-xs break-words text-muted-foreground",
+              props.subtitleLines === "two" && "line-clamp-2",
+            )}
+          >
             {props.subtitle}
           </span>
         )}

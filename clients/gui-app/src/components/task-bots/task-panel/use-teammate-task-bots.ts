@@ -1,13 +1,15 @@
 import { createContext, use, useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useCloudChatListStatesKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { teammateTaskBots, type TeammateTaskBot } from "./teammate-task-chats";
 
 /**
  * The open task's teammates' bots, from the same cloud chat list the side
  * list shows them from (one cached read, no request of its own). Empty while
- * the list has not answered, when the session's host cannot serve it, and
- * from a host or server that states no kinds.
+ * the list has not answered and when the session's host cannot serve it. A
+ * host whose list states no kinds lists none by position.
  */
 export function useTeammateTaskBots(
   epicId: string,
@@ -19,10 +21,25 @@ export function useTeammateTaskBots(
     enabled: epicId.length > 0,
   });
   const rows = list.data?.chats;
+  const statesKinds = useCloudChatListStatesKinds();
+  const artifactIds = useTaskArtifactIds();
   return useMemo(
-    () => (rows === undefined ? [] : teammateTaskBots(rows)),
-    [rows],
+    () =>
+      rows === undefined
+        ? []
+        : teammateTaskBots(rows, { statesKinds, artifactIds }),
+    [artifactIds, rows, statesKinds],
   );
+}
+
+/**
+ * The open task's artifact ids, deleted ones included, changing only as
+ * artifacts are added or removed.
+ */
+export function useTaskArtifactIds(): ReadonlyArray<string> {
+  const live = useEpicStore((state) => state.artifacts.allIds);
+  const deleted = useEpicStore((state) => state.deletedArtifacts.allIds);
+  return useMemo(() => [...live, ...deleted], [deleted, live]);
 }
 
 /**
