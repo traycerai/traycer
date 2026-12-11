@@ -299,8 +299,19 @@ const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
 // A displaced held relay entry is no longer leasable, but its holders can
-// still send on it, so key retirement must reach it until its last release.
+// still send on it, so every retirement must reach it until its last release.
 const displacedEntries = new Map<CacheEntry, string>();
+
+/** Every entry a retirement must reach: the cached ones and the displaced. */
+function retirableEntries(): Array<[string, CacheEntry]> {
+  return [
+    ...entriesByKey,
+    ...[...displacedEntries].map(([entry, key]): [string, CacheEntry] => [
+      key,
+      entry,
+    ]),
+  ];
+}
 
 /** Only extends the ordinary linger of a matching, already parked socket. */
 export function refreshReturnParks(
@@ -988,13 +999,7 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
 // Held views are closed too: none of them may dial again.
 observeHostPqKeySignals((signal) => {
   retireEntries(
-    [
-      ...entriesByKey,
-      ...[...displacedEntries].map(([entry, key]): [string, CacheEntry] => [
-        key,
-        entry,
-      ]),
-    ].filter(
+    retirableEntries().filter(
       ([, entry]) =>
         entry.identity.openAuth !== "pool-bearer" &&
         entry.identity.hostId === signal.hostId &&
@@ -1016,7 +1021,7 @@ observeHostPqKeySignals((signal) => {
  * The cache contains remote sessions only, so local host access is unaffected.
  */
 export function retireAllRemoteSessions(): void {
-  for (const [key, entry] of [...entriesByKey]) {
+  for (const [key, entry] of retirableEntries()) {
     retireEntry(key, entry);
   }
 }
@@ -1024,8 +1029,8 @@ export function retireAllRemoteSessions(): void {
 /**
  * {@link retireAllRemoteSessions} for one authorization boundary in a process
  * that holds sessions for one account at a time: every entry NOT opened for
- * `userId` is retired - held or lingering in its keep-warm - and `userId`'s
- * own are left alone. `null` retires them all.
+ * `userId` is retired - held, displaced while held, or lingering in its
+ * keep-warm - and `userId`'s own are left alone. `null` retires them all.
  *
  * The keep-warm linger is the reason a process needs this at sign-out even
  * when every consumer has already let go: a released entry stays connected
@@ -1039,7 +1044,7 @@ export function retireRemoteSessionsExcept(
   userId: string | null,
 ): readonly string[] {
   const retiredHostIds: string[] = [];
-  for (const [key, entry] of [...entriesByKey]) {
+  for (const [key, entry] of retirableEntries()) {
     if (userId !== null && entry.identity.userId === userId) continue;
     retiredHostIds.push(entry.identity.hostId);
     retireEntry(key, entry);
@@ -1060,8 +1065,10 @@ function retireEntry(key: string, entry: CacheEntry): void {
   // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
   // `close()` fires `onClosed` listeners synchronously, and a listener that
   // re-enters `acquireRemoteSession` for this key must take a clean miss
-  // rather than adopt the corpse this loop is in the middle of retiring.
-  entriesByKey.delete(key);
+  // rather than adopt the corpse this loop is in the middle of retiring. A
+  // displaced entry's key already names its successor, which stays.
+  if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
+  displacedEntries.delete(entry);
   entry.disposeReadinessWiring();
   entry.session.close();
   notifyReadinessChanged();
