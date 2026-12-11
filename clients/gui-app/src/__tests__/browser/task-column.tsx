@@ -1,0 +1,331 @@
+import { useEffect, type ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
+import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  createFixtureSessionHostClient,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * THE TASK'S DESKTOP COLUMN, in real Chrome.
+ *
+ * The real `EpicSidebarColumn` (side "left", the default width) beside an
+ * empty main area, inside the real `RootDndProvider`, over a task of one bot
+ * ("Release helper"), two artifacts, one skill and one running terminal.
+ * `window.__taskColumnProbe` collapses and expands the column, reads which
+ * panel is open, and forces Simulators shown (the task holds none, so its
+ * panel's own rule leaves it out).
+ */
+interface TaskColumnProbe {
+  readonly ready: true;
+  readonly setCollapsed: (collapsed: boolean) => void;
+  readonly showSimulators: () => void;
+}
+
+declare global {
+  interface Window {
+    __taskColumnProbe?: TaskColumnProbe;
+  }
+}
+
+const EPIC_ID = "task-column-epic";
+const HOST_ID = "task-column-host";
+const OWNER_ID = "task-column-owner";
+const NOW = Date.now();
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+// The host serves the legacy terminal list: its rows rename through
+// `terminal.rename`.
+recordNegotiatedHostManifest(HOST_ID, {
+  "epic.createChat": { major: 1, minor: 6 },
+});
+const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "terminal.list": () => ({
+    sessions: [
+      {
+        sessionId: "task-column-terminal",
+        scope: { kind: "epic", epicId: EPIC_ID },
+        sessionKind: "terminal",
+        cwd: "/home/fixture/work",
+        shellCommand: "/bin/zsh",
+        shellArgs: [],
+        cols: 80,
+        rows: 24,
+        status: "running",
+        exitCode: null,
+        createdAt: NOW - 90_000,
+        title: "Integration test watcher running in the release worktree",
+        currentCwd: "/home/fixture/work",
+        lifecycleOwner: "manager",
+      },
+    ],
+    homeCwd: "/home/fixture",
+  }),
+};
+
+const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
+  queryClient,
+  requestId: () => "task-column-session",
+  bearerToken: "tok-1",
+  handlers: TERMINAL_HANDLERS,
+});
+
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "task-column",
+  extra: TERMINAL_HANDLERS,
+});
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+function artifact(id: string, title: string, age: number): ArtifactProjection {
+  return {
+    id,
+    kind: "spec",
+    title,
+    layout: "file",
+    folderName: id,
+    parentId: null,
+    artifactRoomId: `${id}-room`,
+    createdAt: NOW - age,
+    updatedAt: NOW - age,
+    status: null,
+    createdManually: false,
+  };
+}
+
+const ARTIFACTS = [
+  artifact("task-column-plan", "Release plan", 3_600_000),
+  artifact("task-column-notes", "Rollout notes", 7_200_000),
+  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
+  // Artifacts leaves out.
+  {
+    ...artifact("task-column-skill", "SKILL.md", 10_800_000),
+    relativePath: "skills/greeter/SKILL.md",
+  },
+];
+
+// The Artifacts panel's tree reads the tree index, which the projector derives
+// from the task's documents; the two plain artifacts are its roots.
+const TREE_ARTIFACTS = ARTIFACTS.filter(
+  (entry) => entry.relativePath === undefined,
+);
+
+SESSION.store.setState({
+  tree: {
+    rootIds: TREE_ARTIFACTS.map((entry) => entry.id),
+    childrenByParent: {},
+    nodeById: Object.fromEntries(
+      TREE_ARTIFACTS.map((entry) => [
+        entry.id,
+        {
+          id: entry.id,
+          parentId: null,
+          title: entry.title,
+          type: entry.kind,
+          status: null,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        },
+      ]),
+    ),
+  },
+  artifacts: {
+    allIds: ARTIFACTS.map((entry) => entry.id),
+    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+  },
+  chats: {
+    allIds: ["task-column-bot"],
+    byId: {
+      "task-column-bot": chatProjection("task-column-bot", {
+        title: "Release helper",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "bot",
+        createdAt: NOW - 120_000,
+        updatedAt: NOW - 60_000,
+      }),
+    },
+  },
+});
+
+// One open browser, so the Browsers panel has something to search: the header's
+// search button waits for a row.
+const BROWSER_SESSIONS: BrowserSessionsState = {
+  hostId: HOST_ID,
+  lifecycle: "live",
+  inventoryReady: false,
+  canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+  remoteDesktopPlacementPending: false,
+  reopenTabHere: null,
+  openTabOnWindow: () => Promise.reject(new Error("not used")),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
+  connectionGeneration: 0,
+  items: [],
+  viewports: {},
+  setViewport: () => Promise.reject(new Error("not used")),
+  reportViewport: () => undefined,
+  errorMessage: null,
+  retry: () => undefined,
+  openTab: () => Promise.reject(new Error("not used")),
+  prepareOpenTab: () => {
+    throw new Error("not used");
+  },
+  closeTab: () => Promise.reject(new Error("not used")),
+  attachTab: () => Promise.reject(new Error("not used")),
+  moveTab: () => Promise.reject(new Error("not used")),
+};
+
+const BROWSER_CATALOG = {
+  status: "ready" as const,
+  scope: "cloud" as const,
+  records: [
+    {
+      epicId: EPIC_ID,
+      hostId: HOST_ID,
+      sessionId: "task-column-browser-session",
+      inventoryRevision: 1,
+      lastActivityAt: 1,
+      tabs: [
+        {
+          tabId: "task-column-docs",
+          title: "Docs",
+          url: "https://docs.example.com",
+        },
+      ],
+    },
+  ],
+  refetch: () => undefined,
+};
+
+const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+// The header's chip and title read the task's tab from the strip's own store.
+useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+
+export function Column(): ReactNode {
+  useEffect(() => {
+    window.__taskColumnProbe = {
+      ready: true,
+      setCollapsed: (collapsed) => {
+        useLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, collapsed);
+      },
+      showSimulators: () => {
+        useLayoutStore
+          .getState()
+          .setRegionValues("railSimulators", { shown: "shown" });
+      },
+    };
+    return () => {
+      window.__taskColumnProbe = undefined;
+    };
+  }, []);
+  return (
+    <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
+      <RootDndProvider>
+        <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
+        <main data-testid="task-column-main" className="min-w-0 flex-1" />
+      </RootDndProvider>
+    </div>
+  );
+}
+
+export function ColumnFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
+          <EpicViewTabContext value={VIEW_TAB_ID}>
+            <TabHostContext value={HOST_ID}>
+              <BrowserSessionsProvider epicId={EPIC_ID}>
+                <BrowserCatalogContext.Provider value={BROWSER_CATALOG}>
+                  <BrowserSessionsContext.Provider value={BROWSER_SESSIONS}>
+                    <Column />
+                  </BrowserSessionsContext.Provider>
+                </BrowserCatalogContext.Provider>
+              </BrowserSessionsProvider>
+            </TabHostContext>
+          </EpicViewTabContext>
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <ColumnFixture />);

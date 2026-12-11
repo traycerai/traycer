@@ -163,58 +163,18 @@ for (const width of [360, 390] as const) {
   });
 }
 
-test.describe("desktop column with a mouse", () => {
-  test.use({ viewport: { width: 1280, height: 800 } });
+test.describe("a 390 window with a mouse, the terminal row's menu", () => {
+  test.use({ viewport: { width: 390, height: 740 } });
 
-  test("an artifact row's menu is hidden until the row is hovered", async ({
-    page,
-  }) => {
-    await openPanel(page, "artifacts", false);
-    const row = page.locator(".group\\/artifact-row").first();
-    await expect(row).toBeVisible();
-
-    expect(await opacityOf(artifactMenu(page))).toBe(0);
-    await row.hover();
-    await expect.poll(() => opacityOf(artifactMenu(page))).toBe(1);
-  });
-
-  test("a terminal row is 28px tall and its actions wait for hover", async ({
-    page,
-  }) => {
-    await openPanel(page, "open", false);
+  test("stays 24px, in a 28px row", async ({ page }) => {
+    await openPanel(page, "open", true);
     await expect(terminalRow(page)).toBeVisible();
 
-    const box = await terminalRow(page).boundingBox();
-    expect(Math.abs((box?.height ?? 0) - 28)).toBeLessThanOrEqual(1);
-    const actions = terminalRow(page)
-      .locator("xpath=..")
-      .getByRole("button")
-      .last();
-    expect(await opacityOf(actions.locator("xpath=.."))).toBe(0);
-    await terminalRow(page).hover();
-    await expect
-      .poll(async () => opacityOf(actions.locator("xpath=..")))
-      .toBe(1);
+    const trigger = await boxOf(terminalMenu(page));
+    expect(Math.abs(trigger.width - 24)).toBeLessThanOrEqual(1);
+    expect(Math.abs(trigger.height - 24)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((await boxOf(terminalRow(page))).height - 28),
+    ).toBeLessThanOrEqual(1);
   });
 });
-
-for (const [name, width, height] of [
-  ["a 390 window with a mouse", 390, 740],
-  ["desktop at 1280", 1280, 800],
-] as const) {
-  test.describe(`${name}, the terminal row's menu`, () => {
-    test.use({ viewport: { width, height } });
-
-    test("stays 24px, in a 28px row", async ({ page }) => {
-      await openPanel(page, "open", width === 390);
-      await expect(terminalRow(page)).toBeVisible();
-
-      const trigger = await boxOf(terminalMenu(page));
-      expect(Math.abs(trigger.width - 24)).toBeLessThanOrEqual(1);
-      expect(Math.abs(trigger.height - 24)).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs((await boxOf(terminalRow(page))).height - 28),
-      ).toBeLessThanOrEqual(1);
-    });
-  });
-}
