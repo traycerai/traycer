@@ -51,6 +51,9 @@ const guestPublishers = new Map<string, Entry[]>();
 // Hosts whose reading a suspension kept on screen, for the resumed stream's
 // publisher to take over.
 const keptThroughSuspension = new Set<string>();
+// Kept hosts not yet stamped as carried: each is stamped on the first resume
+// edge after its keep, once, so a host no stream ever reclaims ages out.
+const awaitingCarryStamp = new Set<string>();
 let stampingOnResume = false;
 
 /**
@@ -65,12 +68,13 @@ function stampKeptReadingsOnResume(): void {
   subscribeResourcesSuspension(() => {
     if (areResourcesSuspended()) return;
     const readings = useGuestResourceReadings.getState();
-    for (const hostId of keptThroughSuspension) {
+    for (const hostId of awaitingCarryStamp) {
       const reading = readings.byHost.get(hostId);
       const publisher = readings.publishers.get(hostId);
       if (reading === undefined || publisher === undefined) continue;
       readings.put(hostId, { ...reading, carriedAt: Date.now() }, publisher);
     }
+    awaitingCarryStamp.clear();
   });
 }
 
@@ -126,8 +130,12 @@ function releasePublisher(entry: Entry, keepReading: boolean): void {
         useGuestResourceReadings.getState().claim(entry.hostId, next, false);
       if (keepReading && next === null) {
         keptThroughSuspension.add(entry.hostId);
+        awaitingCarryStamp.add(entry.hostId);
         stampKeptReadingsOnResume();
-      } else keptThroughSuspension.delete(entry.hostId);
+      } else {
+        keptThroughSuspension.delete(entry.hostId);
+        awaitingCarryStamp.delete(entry.hostId);
+      }
     }
   }
   if (!keepReading) clearGuest(entry);

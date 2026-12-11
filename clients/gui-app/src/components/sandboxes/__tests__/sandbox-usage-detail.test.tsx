@@ -1952,6 +1952,44 @@ describe("sandbox usage while the window's resources streams are suspended", () 
     });
     expect(readout()).toBe("Unavailable");
   });
+
+  it("stamps a kept reading that no stream takes back once, on the first return, so a later return does not extend it", () => {
+    vi.useFakeTimers();
+    const monitor = render(<GlobalResourcesStreamMount interactive />);
+    render(<GuestReadout />);
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onConnectionStatus("open", null);
+      first.options.callbacks.onSnapshot(guestFrame(25));
+    });
+    const readout = () => screen.getByTestId("guest-readout").textContent;
+
+    suspendResources();
+    // No stream opens for the host again: its reading is kept with nothing
+    // behind it.
+    monitor.unmount();
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    resumeResources();
+    expect(fake.streams).toHaveLength(1);
+    expect(readout()).toBe("25");
+
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    suspendResources();
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    resumeResources();
+    // 35 s after the first stamp, which the second return does not renew.
+    expect(readout()).toBe("25");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(readout()).toBe("Unavailable");
+  });
 });
 
 const openedStores: OpenedStoreForTest[] = [];
