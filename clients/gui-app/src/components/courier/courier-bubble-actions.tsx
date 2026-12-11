@@ -32,14 +32,6 @@ import {
   setCourierReply,
   type CourierQuotedMessage,
 } from "@/stores/courier/courier-reply-store";
-import { CourierReactionPicker } from "@/components/courier/courier-reaction-marks";
-import type { CourierReactionEmoji } from "@/components/courier/courier-reactions";
-
-/** The person's reaction on a bot's bubble, as its line offers it. */
-export interface CourierBubbleReaction {
-  readonly current: CourierReactionEmoji | null;
-  readonly onPick: (emoji: CourierReactionEmoji | null) => void;
-}
 
 /** What the line under a bubble shows only while it is hovered or holds focus. */
 const HOVER_REVEAL =
@@ -235,12 +227,6 @@ export function CourierBubbleActions(props: {
   readonly anchor: BotThreadAnchor;
   readonly quoted: CourierQuotedMessage;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
-  /**
-   * React, on a bot's bubble the person may react to: the reaction they left
-   * and how to pick or take one back. `null` on the person's own bubbles and
-   * where they may not write.
-   */
-  readonly reaction: CourierBubbleReaction | null;
 }): ReactNode {
   const { scope, anchor } = props;
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
@@ -280,12 +266,6 @@ export function CourierBubbleActions(props: {
           )}
         </BubbleActionButton>
       ) : null}
-      {props.reaction === null ? null : (
-        <CourierReactionPicker
-          current={props.reaction.current}
-          onPick={props.reaction.onPick}
-        />
-      )}
       <CourierBubbleMore entries={props.more} />
     </>
   );

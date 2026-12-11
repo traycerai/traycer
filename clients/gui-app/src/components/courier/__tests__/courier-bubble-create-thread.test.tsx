@@ -60,7 +60,6 @@ function BubbleOfBot(): React.ReactNode {
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
       quoted={{ kind: "message", messageId: "m-1" }}
       more={[]}
-      reaction={null}
     />
   );
 }
@@ -146,7 +145,6 @@ function BubbleOf(props: {
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
       quoted={{ kind: "message", messageId: "m-1" }}
       more={[]}
-      reaction={null}
     />
   );
 }

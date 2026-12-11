@@ -14,6 +14,12 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isPersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
 import { cn } from "@/lib/utils";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import {
+  useCourierReactions,
+  useCourierSendReactions,
+} from "@/components/courier/courier-reactions-context";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -281,5 +287,61 @@ export function CourierPersonReactionLines(props: {
         />
       ))}
     </>
+  );
+}
+
+/**
+ * The people's reactions under the bot's send `blockId` in the row being
+ * drawn, from the chat's reactions: what a bot's bubble draws under itself,
+ * whole, so the bubble holds only this.
+ */
+export function CourierSendReactions(props: {
+  readonly blockId: string;
+}): ReactNode {
+  const { own, others, pick } = useCourierSendReactions(props.blockId);
+  return (
+    <CourierPersonReactionMarks
+      own={own}
+      others={others}
+      onRemove={
+        pick === null || own === null
+          ? null
+          : () => {
+              pick(null);
+            }
+      }
+    />
+  );
+}
+
+/**
+ * React, for the bot's send `blockId`, beside the bubble's other actions; or
+ * nothing where the person may not react to it.
+ */
+export function CourierSendReactPicker(props: {
+  readonly blockId: string;
+}): ReactNode {
+  const { own, pick } = useCourierSendReactions(props.blockId);
+  if (pick === null) return null;
+  return <CourierReactionPicker current={own} onPick={pick} />;
+}
+
+/**
+ * The bot's reaction under the person's message `messageId`, on the bubble's
+ * side, in a bot's conversation: what the person's bubble draws under itself,
+ * whole. Nothing, and no room, without one.
+ */
+export function CourierPersonMessageReaction(props: {
+  readonly messageId: string;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const scope = useCourierChatScope();
+  const { reactions } = useCourierReactions();
+  if (!courierSkin || scope === null) return null;
+  return (
+    <CourierBotReactionMark
+      emoji={reactions.botReactionByMessageId.get(props.messageId) ?? null}
+      botName={scope.botName}
+    />
   );
 }

@@ -88,9 +88,9 @@ import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import {
   CourierBotReactionCallLine,
-  CourierPersonReactionMarks,
+  CourierSendReactPicker,
+  CourierSendReactions,
 } from "@/components/courier/courier-reaction-marks";
-import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
 import {
   courierSegmentQuote,
   courierSegmentTime,
@@ -646,24 +646,22 @@ function CourierTextItem({
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
   const copyText = useCopyTextEntry(segment.markdown);
-  const sendReactions = useCourierSendReactions(segment.id);
-  const { pick } = sendReactions;
   const actions =
     scope === null || segment.isStreaming ? null : (
-      <CourierBubbleActions
-        scope={scope}
-        author={scope.botName}
-        more={[copyText]}
-        anchor={{
-          messageId: segment.id,
-          at: courierSegmentTime(segment) ?? sentAt,
-          text: segment.markdown,
-        }}
-        quoted={{ kind: "block", blockId: segment.id }}
-        reaction={
-          pick === null ? null : { current: sendReactions.own, onPick: pick }
-        }
-      />
+      <>
+        <CourierBubbleActions
+          scope={scope}
+          author={scope.botName}
+          more={[copyText]}
+          anchor={{
+            messageId: segment.id,
+            at: courierSegmentTime(segment) ?? sentAt,
+            text: segment.markdown,
+          }}
+          quoted={{ kind: "block", blockId: segment.id }}
+        />
+        <CourierSendReactPicker blockId={segment.id} />
+      </>
     );
   return (
     <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
@@ -682,17 +680,7 @@ function CourierTextItem({
             />
           </CourierBotBubble>
         </ChatBlockNavigationAnchor>
-        <CourierPersonReactionMarks
-          own={sendReactions.own}
-          others={sendReactions.others}
-          onRemove={
-            pick === null || sendReactions.own === null
-              ? null
-              : () => {
-                  pick(null);
-                }
-          }
-        />
+        <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
