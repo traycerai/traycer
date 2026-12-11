@@ -975,6 +975,8 @@ export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
+  /** Outstanding writes that hold a session, including uncommitted image bytes. */
+  readonly owedWrites = new Map<string, number>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
     string,
@@ -1203,6 +1205,13 @@ export class OpenEpicSessionRegistry {
 
   size(): number {
     return this.sessions.size();
+  }
+
+  changeOwedWriteCount(epicId: string, delta: 1 | -1): void {
+    const count = (this.owedWrites.get(epicId) ?? 0) + delta;
+    if (count > 0) this.owedWrites.set(epicId, count);
+    else this.owedWrites.delete(epicId);
+    this.sessions.notify();
   }
 
   private publishBodyProgress(epicId: string): void {
@@ -3359,18 +3368,21 @@ export class OpenEpicSessionRegistry {
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
+      ...(forExit ? this.owedWrites.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
       const live = this.peek(epicId);
       const work = liveUnsyncedWork(live?.store.getState());
       const retained = this.retained.get(epicId) ?? [];
-      if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
-        return [];
       const handles = retained.map((buffer) => buffer.handle);
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
-      if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
-        return [];
+      if (!(forExit && this.owedWrites.has(epicId))) {
+        if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
+          return [];
+        if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
+          return [];
+      }
       return [
         {
           epicId,
