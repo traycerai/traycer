@@ -872,7 +872,8 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       style: "ring",
       pinBreakdown: true,
       pinnedFields: ["used", "output"],
-      compactButton: "hidden",
+      // The v1.4.0 composer record above also stores `compactButton:
+      // "hidden"`; the button is gone, so nothing of it is carried.
     },
     changedFiles: { size: "chip" },
     runningAgents: { size: "chip" },
@@ -1115,6 +1116,65 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     const { state } = await relaunchStore();
 
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
+    // An untouched v1.4.0 `"text"` is what v1.4.0 drew, not a pick: it gets
+    // today's Default, the gauge alone.
+    expect(
+      effectiveLayoutValues("default", state().overrides).contextUsage.style,
+    ).toBe("ring-only");
+  });
+
+  describe("the context usage style against what v1.4.0 drew", () => {
+    async function stateForStyle(contextIndicatorStyle: string) {
+      writeLayoutRecordAtVersion(
+        {
+          statusBar: { placement: "status-bar" },
+          composer: {},
+        },
+        1,
+      );
+      writeSettingsRecord({ contextIndicatorStyle });
+      const { state } = await relaunchStore();
+      return state();
+    }
+
+    it("carries no override for the untouched text style, and draws the gauge alone", async () => {
+      const snapshot = await stateForStyle("text");
+
+      expect(snapshot.overrides.contextUsage).toBeUndefined();
+      expect(
+        effectiveLayoutValues("default", snapshot.overrides).contextUsage.style,
+      ).toBe("ring-only");
+    });
+
+    it("keeps the ring style a person picked as an override", async () => {
+      const snapshot = await stateForStyle("ring");
+
+      expect(snapshot.overrides.contextUsage).toEqual({ style: "ring" });
+      expect(
+        effectiveLayoutValues("default", snapshot.overrides).contextUsage.style,
+      ).toBe("ring");
+    });
+
+    it("keeps the ring-only style a person picked as an override", async () => {
+      const snapshot = await stateForStyle("ring-only");
+
+      expect(snapshot.overrides.contextUsage).toEqual({ style: "ring-only" });
+    });
+  });
+
+  it("ignores the composer's retired compact button without error and records nothing about it", async () => {
+    writeLayoutRecordAtVersion(
+      {
+        statusBar: { placement: "status-bar" },
+        composer: { compactButton: "hidden" },
+      },
+      1,
+    );
+
+    const { state } = await relaunchStore();
+
+    expect(JSON.stringify(state().overrides)).not.toContain("compactButton");
+    expect(state().overrides.contextUsage).toBeUndefined();
   });
 });
 
