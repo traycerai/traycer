@@ -1,5 +1,6 @@
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside the section it mounts. */
 import "../../../../__tests__/test-browser-apis";
+import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -529,6 +530,8 @@ export function registerSweepHarness(shell: WindowShell): void {
     settleProcessHostRpcTierPlan(poolEntry);
   });
   beforeEach(() => {
+    // A read's answer reaches its readers inside the act round that sees the read finish.
+    notifyManager.setScheduler((notify) => notify());
     applyWindowShell(shell);
     resetRecords();
     expectedNullBoundReads = [];
@@ -681,6 +684,7 @@ export function registerSweepHarness(shell: WindowShell): void {
     serveFromCloud();
   });
   afterEach(() => {
+    notifyManager.setScheduler(defaultScheduler);
     cleanup();
     resetTeamPageHarness();
     resetNegotiatedManifests();
