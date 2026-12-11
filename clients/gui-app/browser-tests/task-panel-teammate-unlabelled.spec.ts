@@ -8,8 +8,6 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 // fixture is the real Bots and Agents tabs with no bot of the viewer's own.
 // The claims: the Bots heading counts the one chat, its row says "Not updated
 // yet", and the Agents tab lists the 2 unarchived chats under it.
-//
-// WRITTEN, NOT RUN on the machine it was written on; it runs in CI.
 
 interface TeammateUnlabelledProbe {
   readonly ready: true;
@@ -37,7 +35,7 @@ test("the Bots heading counts the one chat, and its row says Not updated yet", a
   await expect(bots.getByTestId("task-panel-bot-row")).toHaveCount(0);
   await expect(
     bots.getByText("Bots", { exact: true }).locator(".."),
-  ).toContainText("1");
+  ).toHaveText(/^Bots\s*1$/);
   const row = bots.getByTestId("task-panel-teammate-bot-row");
   await expect(row).toContainText("Planning chat");
   await expect(row.getByTestId("task-panel-not-updated")).toHaveText(
