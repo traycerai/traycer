@@ -81,7 +81,7 @@ export function useCanvasPresentation({
   );
   useCanvasFullscreenSurface(
     surface,
-    activeFullscreen !== null,
+    activeFullscreen,
     closeFullscreen,
     stepFullscreen,
   );

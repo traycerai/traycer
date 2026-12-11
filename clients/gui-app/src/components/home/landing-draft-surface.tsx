@@ -164,18 +164,16 @@ export function LandingDraftSurface() {
           letting content reflow. */}
       {/* The bot's greeting takes every row above the composer, as a
           conversation does, so its choices fit; the composer keeps its own
-          height at the bottom. The greeting starts at the top of its row,
-          leaving the spare height below its choices. Below md the body
-          scrolls and the composer track keeps its own height, so a grown
-          composer and an expanded setup failure stay reachable; in short
-          landscape the greeting keeps its full height above the composer and
-          the page scrolls to its choices. */}
+          height at the bottom, on a phone too. The greeting starts at the top
+          of its row, leaving the spare height below its choices. Below md the
+          body scrolls, so a grown composer and an expanded setup failure stay
+          reachable; in short landscape the greeting keeps its full height
+          above the composer and the page scrolls to its choices. */}
       <div
         ref={appearanceSurfaceRef}
         className={cn(
           "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden max-md:overflow-y-auto max-md:short-landscape:content-start",
-          "md:grid-rows-[auto_minmax(0,1fr)_auto]",
-          "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_auto_auto]",
+          "grid-rows-[auto_minmax(0,1fr)_auto] max-md:short-landscape:grid-rows-[auto_auto_auto]",
         )}
       >
         <LandingAppearanceWallpaper />

@@ -89,7 +89,9 @@ function SandboxUsageDetailContent(
   return (
     <div className="space-y-4">
       <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-        <aside className="min-w-0 space-y-2">
+        {/* Stacked, the numbers for the chosen sandbox come first and the
+            list to switch from follows them. */}
+        <aside className="order-last min-w-0 space-y-2 @lg:order-none">
           <h3 className="text-ui-sm font-semibold">Sandboxes in this task</h3>
           {hosts.kind !== "hosts" &&
           !(hosts.kind === "none" && hosts.resolved === true) ? (

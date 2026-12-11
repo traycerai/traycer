@@ -22,7 +22,18 @@ import type {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
+import {
+  createUsageHostClient,
+  hostBucket,
+  response as usageSummaryResponse,
+} from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   sandboxCostFixture,
@@ -45,7 +56,33 @@ import {
   clearSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+/**
+ * `?native=1` loads the installed app's rules for a dialog's width, the ones
+ * in `clients/mobile/src/web/index.native.css` that apply to
+ * `[data-slot="dialog-content"]`. That file loads only in the app's bundle, so
+ * they are read from it here and adopted as an unlayered sheet, as the app
+ * loads them. The page also gets two buttons: one opens the task's Usage
+ * dialog, one an ordinary centred dialog.
+ */
+const NATIVE =
+  new URLSearchParams(window.location.search).get("native") === "1";
+if (NATIVE) {
+  // A constructed sheet drops what it cannot use (the import, the theme and
+  // the variants); the dialog rules stay.
+  const whole = new CSSStyleSheet();
+  whole.replaceSync(nativeStylesheet);
+  const dialogRules = new CSSStyleSheet();
+  for (const rule of Array.from(whole.cssRules)) {
+    if (rule.cssText.includes("dialog-content")) {
+      dialogRules.insertRule(rule.cssText, dialogRules.cssRules.length);
+    }
+  }
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, dialogRules];
+}
 
 const EPIC = "epic-fixture";
 const TOKEN = "fixture-token";
@@ -169,9 +206,27 @@ const router = createRouter({
   routeTree: createRootRoute(),
   history: createMemoryHistory(),
 });
+/**
+ * `?usage=1` gives the task's Usage dialog a host that answers its summary, so
+ * its overview has figures and its footer the export buttons, and adds the
+ * open buttons `?native=1` has.
+ */
+const USAGE = new URLSearchParams(window.location.search).get("usage") === "1";
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
+const usageClient = USAGE
+  ? createUsageHostClient(
+      () =>
+        usageSummaryResponse({
+          servedBy: "cloud",
+          hostBuckets: [hostBucket("usage-host", 2.5)],
+        }),
+      null,
+    ).client
+  : null;
+
 const taskHosts = {
   epicId: EPIC,
   view: {
@@ -190,6 +245,7 @@ export function Surface(): ReactNode {
   const detailsId = useSandboxDetailsStore((state) => state.sandboxId);
   const request = useSandboxUsageNavigation((state) => state.request);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [plainOpen, setPlainOpen] = useState(false);
   return (
     <main
       className="mx-auto max-w-3xl space-y-3 p-6"
@@ -211,9 +267,39 @@ export function Surface(): ReactNode {
           />
         </div>
       ))}
+      {NATIVE || USAGE ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            data-testid="open-usage"
+            onClick={() => {
+              setOverviewOpen(true);
+            }}
+          >
+            Open usage
+          </button>
+          <button
+            type="button"
+            data-testid="open-plain"
+            onClick={() => {
+              setPlainOpen(true);
+            }}
+          >
+            Open ordinary dialog
+          </button>
+        </div>
+      ) : null}
+      <Dialog open={plainOpen} onOpenChange={setPlainOpen}>
+        <DialogContent data-testid="plain-dialog">
+          <DialogTitle>An ordinary dialog</DialogTitle>
+          <DialogDescription>
+            Centred, with the width every dialog has.
+          </DialogDescription>
+        </DialogContent>
+      </Dialog>
       <EpicUsageDialog
         epicId={EPIC}
-        client={null}
+        client={usageClient}
         open={overviewOpen || request !== null}
         onOpenChange={(open) => {
           setOverviewOpen(open);

@@ -85,24 +85,39 @@ const BOARD_B_SHA = "b".repeat(64);
 function boardHtml(
   name: string,
   link: { readonly href: string; readonly label: string } | null,
+  withControls: boolean,
 ): string {
   const anchor =
     link === null
       ? ""
       : `<a href="${link.href}" data-tid="link">${link.label}</a>`;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}</style></head><body><div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());</script></body></html>`;
+  // Pinned to separate corners so a click on the board's centre, which
+  // several specs use to focus the frame, never lands on a control, and the
+  // two controls never share a hit-test target in the scaled fullscreen frame.
+  const controls = withControls
+    ? `<input data-tid="field" type="text" aria-label="Field" style="position:absolute;top:0;left:0"><input data-tid="check" type="checkbox" aria-label="Check" style="position:absolute;top:0;left:240px;width:24px;height:24px">`
+    : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}</style></head><body>${controls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());</script></body></html>`;
 }
 // A's link carries a query so a click exercises the query-reload path
 // (`canvas-bootstrap.ts`'s "navigate" handler); B's carries none, so the
 // trip back never needs one.
-const BOARD_A_HTML = boardHtml(BOARD_A_TITLE, {
-  href: "b.html?step=2",
-  label: "Go to B",
-});
-const BOARD_B_HTML = boardHtml(BOARD_B_TITLE, {
-  href: "a.html",
-  label: "Go to A",
-});
+const BOARD_A_HTML = boardHtml(
+  BOARD_A_TITLE,
+  {
+    href: "b.html?step=2",
+    label: "Go to B",
+  },
+  true,
+);
+const BOARD_B_HTML = boardHtml(
+  BOARD_B_TITLE,
+  {
+    href: "a.html",
+    label: "Go to A",
+  },
+  false,
+);
 
 interface ServedFile {
   readonly status: number;
