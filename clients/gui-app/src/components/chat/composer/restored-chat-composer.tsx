@@ -157,7 +157,7 @@ function pendingComposerInput(
 }
 
 function selectionEndpointStillValid(
-  element: HTMLElement,
+  element: Element,
   node: Node,
   offset: number,
   text: string | null,
@@ -169,77 +169,136 @@ function selectionEndpointStillValid(
   );
 }
 
-function putComposerIn(element: HTMLElement, slot: HTMLElement): void {
-  if (element.parentElement === slot) return;
+interface ComposerSelection {
+  readonly active: Element;
+  readonly anchor: Node;
+  readonly focus: Node;
+  readonly anchorOffset: number;
+  readonly focusOffset: number;
+  readonly anchorText: string | null;
+  readonly focusText: string | null;
+}
+
+function captureComposerSelection(
+  active: Element,
+  selection: Selection,
+): ComposerSelection | null {
+  const {
+    anchorNode: anchor,
+    focusNode: focus,
+    anchorOffset,
+    focusOffset,
+  } = selection;
   if (
-    !element.isConnected ||
-    !slot.isConnected ||
-    typeof slot.moveBefore !== "function"
+    anchor === null ||
+    focus === null ||
+    !active.contains(anchor) ||
+    !active.contains(focus)
+  )
+    return null;
+  return {
+    active,
+    anchor,
+    focus,
+    anchorOffset,
+    focusOffset,
+    anchorText: anchor.nodeValue,
+    focusText: focus.nodeValue,
+  };
+}
+
+function selectionLooksDropped(editor: Element, selection: Selection): boolean {
+  if (
+    !editor.contains(selection.anchorNode) ||
+    !editor.contains(selection.focusNode)
+  )
+    return true;
+  if (!selection.isCollapsed || selection.anchorOffset !== 0) return false;
+  // Chromium may collapse the range into the first text node of the editor.
+  for (
+    let node = selection.anchorNode;
+    node !== null && node !== editor;
+    node = node.parentNode
   ) {
-    slot.append(element);
-    return;
+    if (node.previousSibling !== null) return false;
   }
+  return true;
+}
 
-  const document = element.ownerDocument;
-  const active = document.activeElement;
-  const selection = element.contains(active) ? document.getSelection() : null;
-  const anchor = selection?.anchorNode ?? null;
-  const focus = selection?.focusNode ?? null;
-  const caret =
-    selection !== null &&
-    anchor !== null &&
-    focus !== null &&
-    element.contains(anchor) &&
-    element.contains(focus)
-      ? {
-          anchor,
-          focus,
-          anchorOffset: selection.anchorOffset,
-          focusOffset: selection.focusOffset,
-          anchorText: anchor.nodeValue,
-          focusText: focus.nodeValue,
-        }
-      : null;
-  slot.moveBefore(element, null);
-  if (caret === null) return;
-
-  // Chromium keeps focus on the editor but can drop its range during the
-  // move. Restore the range after the placement commit and before fresh input.
-  queueMicrotask(() => {
+function createComposerMover(container: HTMLElement) {
+  const document = container.ownerDocument;
+  let move: { readonly caret: ComposerSelection } | null = null;
+  return (slot: HTMLElement): void => {
+    if (container.parentElement === slot) return;
+    const previous = move;
+    move = null;
     if (
-      document.activeElement !== active ||
-      element.parentElement !== slot ||
-      !selectionEndpointStillValid(
-        element,
-        caret.anchor,
-        caret.anchorOffset,
-        caret.anchorText,
-      ) ||
-      !selectionEndpointStillValid(
-        element,
-        caret.focus,
-        caret.focusOffset,
-        caret.focusText,
-      )
+      !container.isConnected ||
+      !slot.isConnected ||
+      typeof slot.moveBefore !== "function"
     ) {
+      slot.append(container);
       return;
     }
-    const current = document.getSelection();
-    if (
-      current !== null &&
-      (current.anchorNode !== caret.anchor ||
-        current.anchorOffset !== caret.anchorOffset ||
-        current.focusNode !== caret.focus ||
-        current.focusOffset !== caret.focusOffset)
-    ) {
+
+    const active = document.activeElement;
+    const selection = container.contains(active)
+      ? document.getSelection()
+      : null;
+    let caret: ComposerSelection | null = null;
+    if (active !== null && selection !== null) {
+      caret =
+        previous?.caret.active === active &&
+        selectionLooksDropped(active, selection)
+          ? previous.caret
+          : captureComposerSelection(active, selection);
+    }
+    slot.moveBefore(container, null);
+    if (caret === null) return;
+
+    // A slot remount can move through the fallback and into a new slot in one
+    // commit. Only the final move repairs the range, using the last good capture.
+    const placed = { caret };
+    move = placed;
+    queueMicrotask(() => {
+      if (move !== placed) return;
+      move = null;
+      const { caret } = placed;
+      const current = document.getSelection();
+      if (
+        current === null ||
+        document.activeElement !== caret.active ||
+        container.parentElement !== slot ||
+        !selectionLooksDropped(caret.active, current) ||
+        !selectionEndpointStillValid(
+          caret.active,
+          caret.anchor,
+          caret.anchorOffset,
+          caret.anchorText,
+        ) ||
+        !selectionEndpointStillValid(
+          caret.active,
+          caret.focus,
+          caret.focusOffset,
+          caret.focusText,
+        )
+      )
+        return;
+      if (
+        current.anchorNode === caret.anchor &&
+        current.anchorOffset === caret.anchorOffset &&
+        current.focusNode === caret.focus &&
+        current.focusOffset === caret.focusOffset
+      )
+        return;
       current.setBaseAndExtent(
         caret.anchor,
         caret.anchorOffset,
         caret.focus,
         caret.focusOffset,
       );
-    }
-  });
+    });
+  };
 }
 
 function createComposerPlacement(
@@ -248,12 +307,14 @@ function createComposerPlacement(
 ) {
   const container = document.createElement("div");
   container.className = "contents";
+  const place = createComposerMover(container);
   let fallback: HTMLDivElement | null = null;
   let settled = !pending;
   let confirm: (() => void) | null = null;
   return {
     binding,
     container,
+    place,
     pendingDraft: {
       mayEdit: binding.mayEdit,
       onConfirmation(callback) {
@@ -273,12 +334,11 @@ function createComposerPlacement(
     },
     setFallback: (slot: HTMLDivElement | null): void => {
       fallback = slot;
-      if (slot !== null && container.parentElement === null)
-        putComposerIn(container, slot);
+      if (slot !== null && container.parentElement === null) place(slot);
     },
     release(slot: HTMLElement): boolean {
       if (container.parentElement !== slot) return false;
-      if (fallback !== null) putComposerIn(container, fallback);
+      if (fallback !== null) place(fallback);
       return true;
     },
   };
@@ -319,7 +379,7 @@ export function RestoredChatComposerOwner(props: {
       binding,
       setFallback: placement.setFallback,
       place: (slot) => {
-        putComposerIn(placement.container, slot);
+        placement.place(slot);
         return () => {
           if (placement.release(slot)) setLive(null);
         };

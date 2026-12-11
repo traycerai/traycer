@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { use } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -27,6 +35,10 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import {
+  HostReadinessControllerContext,
+  type HostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
@@ -721,13 +733,23 @@ describe("<EpicShell />", () => {
       mayEdit: () => true,
     };
 
+    // The controller as the window starts: no host has answered, and the
+    // stage is still the quick one.
+    const STARTING: HostReadinessController = {
+      ...renderHook(() => use(HostReadinessControllerContext)).result.current,
+      readinessFor: () => ({ kind: "loading-host" }),
+    };
+
     async function renderRestored(
       presentation: EpicSessionPresentation,
-    ): Promise<QueryClient> {
+    ): Promise<{
+      readonly queryClient: QueryClient;
+      readonly setReadiness: (next: HostReadinessController) => void;
+    }> {
       desktopOwnership.claims = true;
       installControlledFactory();
       const queryClient = new QueryClient();
-      render(
+      const tree = (readiness: HostReadinessController) => (
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
             <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
@@ -735,15 +757,21 @@ describe("<EpicShell />", () => {
                 value={{ ...presentation, desktopOwnershipClaimed: true }}
               >
                 <SelectedRestoredChatDraftContext value={RESTORED}>
-                  <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+                  <HostReadinessControllerContext value={readiness}>
+                    <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+                  </HostReadinessControllerContext>
                 </SelectedRestoredChatDraftContext>
               </EpicSessionPresentationContext.Provider>
             </TestEpicSessionTab>
           </TooltipProvider>
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
+      const view = render(tree(STARTING));
       await waitForSessionReady();
-      return queryClient;
+      return {
+        queryClient,
+        setReadiness: (next) => view.rerender(tree(next)),
+      };
     }
 
     afterEach(() => {
@@ -751,7 +779,7 @@ describe("<EpicShell />", () => {
     });
 
     it("shows the editor, not the failure card, while the authority names no host yet", async () => {
-      const queryClient = await renderRestored(
+      const { queryClient } = await renderRestored(
         buildPresentation({
           kind: "failed",
           targetHostId: null,
@@ -768,8 +796,64 @@ describe("<EpicShell />", () => {
       queryClient.clear();
     });
 
+    it.each([
+      {
+        trigger: "default-host readiness publishes",
+        next: {
+          ...STARTING,
+          hasBeenDefaultHostReady: true,
+          readinessFor: () => ({ kind: "ready" as const }),
+        },
+      },
+      {
+        trigger: "the local host answers without a serving selection",
+        next: {
+          ...STARTING,
+          defaultHostPresentation: {
+            ...STARTING.defaultHostPresentation,
+            localHostState: "ready" as const,
+          },
+        },
+      },
+      {
+        trigger: "the startup stage becomes slow",
+        next: {
+          ...STARTING,
+          defaultHostPresentation: {
+            ...STARTING.defaultHostPresentation,
+            stage: "slow" as const,
+          },
+        },
+      },
+    ])(
+      "adds the Retry card beside the same usable editor once $trigger",
+      async ({ next }) => {
+        const { queryClient, setReadiness } = await renderRestored(
+          buildPresentation({
+            kind: "failed",
+            targetHostId: null,
+            originalHostId: null,
+          }),
+        );
+        const editor = await screen.findByLabelText("Restored draft");
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+
+        setReadiness(next);
+
+        expect(await screen.findByTestId("epic-repoint-failure")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expect(screen.getByLabelText("Restored draft")).toBe(editor);
+        expect(editor.isConnected).toBe(true);
+        expect(editor.closest("[hidden], [inert]")).toBeNull();
+        fireEvent.change(editor, { target: { value: "kept typing" } });
+        expect(editor).toHaveProperty("value", "kept typing");
+
+        queryClient.clear();
+      },
+    );
+
     it("keeps the failure card, and no editor, when the failed target is a named host", async () => {
-      const queryClient = await renderRestored(
+      const { queryClient } = await renderRestored(
         buildPresentation({
           kind: "failed",
           targetHostId: "host-b",

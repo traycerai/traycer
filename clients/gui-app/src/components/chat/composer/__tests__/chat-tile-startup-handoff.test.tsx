@@ -5,7 +5,7 @@
  * host and cloud reads around the composer are answered, as in
  * `chat-composer-draft-address.test.tsx`.
  */
-import { useLayoutEffect, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -575,6 +575,21 @@ function tileUi(
   );
 }
 
+// A new key remounts the live slot, so one commit releases the old slot into
+// the fallback and places the editor in the new one.
+let liveSlotKey = "slot-a";
+// Runs once, in the layout phase of the commit after the placement.
+let afterPlacement: (() => void) | null = null;
+
+function AfterPlacement(): null {
+  useLayoutEffect(() => {
+    const run = afterPlacement;
+    afterPlacement = null;
+    run?.();
+  });
+  return null;
+}
+
 function restoredPlacementUi(
   verdict: "pending" | "writable" | "refused",
   hasLiveSlot: boolean,
@@ -586,14 +601,17 @@ function restoredPlacementUi(
           <RestoredChatComposerFallbackSlot visible />
           <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
           {hasLiveSlot ? (
-            <TileContext value={TILE}>
-              <Surfaces
-                {...surfaceProps(verdict !== "pending", {
-                  restoredDraft: { mayEdit: () => true },
-                })}
-              />
-            </TileContext>
+            <Fragment key={liveSlotKey}>
+              <TileContext value={TILE}>
+                <Surfaces
+                  {...surfaceProps(verdict !== "pending", {
+                    restoredDraft: { mayEdit: () => true },
+                  })}
+                />
+              </TileContext>
+            </Fragment>
           ) : null}
+          <AfterPlacement />
         </RestoredChatComposerOwner>
       </TooltipProvider>
     </QueryClientProvider>
@@ -626,10 +644,12 @@ function installCaretDroppingMoveBefore(): () => void {
       focused.focus({ preventScroll: true });
       window.getSelection()?.removeAllRanges();
       queueMicrotask(() => {
+        const selection = window.getSelection();
+        if (selection === null || selection.rangeCount > 0) return;
         const firstText = document
           .createTreeWalker(focused, NodeFilter.SHOW_TEXT)
           .nextNode();
-        window.getSelection()?.collapse(firstText ?? focused, 0);
+        selection.collapse(firstText ?? focused, 0);
       });
     },
   });
@@ -725,6 +745,60 @@ describe("text typed before the chat's host answers", () => {
     } finally {
       restoreMoveBefore();
     }
+  });
+
+  describe("when the editor changes slots twice in one commit", () => {
+    afterEach(() => {
+      liveSlotKey = "slot-a";
+      afterPlacement = null;
+    });
+
+    async function typedInFirstSlot() {
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi("pending", false));
+      const editor = await screen.findByRole("textbox");
+      await user.click(editor);
+      await user.keyboard("unsent");
+      view.rerender(restoredPlacementUi("pending", true));
+      expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
+      return { user, view, editor };
+    }
+
+    it("keeps the caret after the typed text through a release and a new placement", async () => {
+      const restoreMoveBefore = installCaretDroppingMoveBefore();
+      try {
+        const { user, view, editor } = await typedInFirstSlot();
+
+        liveSlotKey = "slot-b";
+        view.rerender(restoredPlacementUi("pending", true));
+
+        expect(document.activeElement).toBe(editor);
+        await user.keyboard(" and more");
+        expect(editor.textContent).toBe("unsent and more");
+      } finally {
+        restoreMoveBefore();
+      }
+    });
+
+    it("lets a selection set during the placement commit win over the old caret", async () => {
+      const restoreMoveBefore = installCaretDroppingMoveBefore();
+      try {
+        const { user, view, editor } = await typedInFirstSlot();
+        const typed = document
+          .createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+          .nextNode();
+        if (typed === null) throw new Error("the editor holds no text");
+
+        liveSlotKey = "slot-b";
+        afterPlacement = () => window.getSelection()?.collapse(typed, 2);
+        view.rerender(restoredPlacementUi("pending", true));
+
+        await user.keyboard("Z");
+        expect(editor.textContent).toBe("unZsent");
+      } finally {
+        restoreMoveBefore();
+      }
+    });
   });
 
   it("discards window-local input when access is refused", async () => {

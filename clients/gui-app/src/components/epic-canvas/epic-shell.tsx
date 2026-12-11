@@ -14,6 +14,7 @@ import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm"
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
+import { HostReadinessControllerContext } from "@/components/layout/host-readiness-controller-context";
 import {
   useEpicSnapshotFetchError,
   useEpicSnapshotLoaded,
@@ -87,15 +88,12 @@ export function EpicShell(props: EpicShellProps) {
     selectedRestore.tile.viewTabId === tabId
       ? selectedRestore
       : null;
-  const admitsLocalRestore =
-    active &&
-    presentation?.desktopOwnershipClaimed === true &&
-    restored?.mayEdit() === true;
-  const { failure, successor, readOnly } = epicShellPresentation(
-    sessionReady,
-    presentation,
-    admitsLocalRestore,
-  );
+  const { failure, successor, readOnly, localSelectionGap } =
+    useEpicShellPresentation(
+      sessionReady,
+      presentation,
+      active ? restored : null,
+    );
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
@@ -118,7 +116,7 @@ export function EpicShell(props: EpicShellProps) {
     presentation,
     sessionReady,
     snapshotLoaded,
-    canOpen,
+    canPresentDraft: !snapshotFailed && (failure === null || localSelectionGap),
     restored,
   });
   const showPrewarm =
@@ -202,7 +200,7 @@ function useRestoredLaunchSurfaces(
     readonly presentation: EpicSessionPresentation | null;
     readonly sessionReady: boolean;
     readonly snapshotLoaded: boolean;
-    readonly canOpen: boolean;
+    readonly canPresentDraft: boolean;
     readonly restored: BoundRestoredChatDraft | null;
   },
 ) {
@@ -213,7 +211,7 @@ function useRestoredLaunchSurfaces(
     presentation,
     sessionReady,
     snapshotLoaded,
-    canOpen,
+    canPresentDraft,
     restored,
   } = input;
   const desktopOwnershipClaimed =
@@ -223,7 +221,8 @@ function useRestoredLaunchSurfaces(
     !sessionReady && desktopOwnershipClaimed ? targetHostId : null,
   );
   const openingHostId = openingHost?.kind === "local" ? targetHostId : null;
-  const pendingEditorVisible = desktopOwnershipClaimed && active && canOpen;
+  const pendingEditorVisible =
+    desktopOwnershipClaimed && active && canPresentDraft;
   const ownedDraft = useOwnedRestoredDraft({
     epicId,
     tabId,
@@ -239,21 +238,42 @@ function useRestoredLaunchSurfaces(
   };
 }
 
-function epicShellPresentation(
+function useEpicShellPresentation(
   sessionReady: boolean,
   presentation: EpicSessionPresentation | null,
-  admitsLocalRestore: boolean,
+  selectedLocalDraft: BoundRestoredChatDraft | null,
 ) {
   const failed = presentation?.kind === "failed" ? presentation : null;
   const waitsForSuccessor = sessionReady && failed?.successorPending === true;
-  // The attached host selector can have no serving target until the local
-  // process answers. This chat already proved its local draft and tab claim.
-  const localSelectionGap = admitsLocalRestore && failed?.targetHostId === null;
+  const localSelectionGap =
+    failed?.targetHostId === null &&
+    failed.desktopOwnershipClaimed === true &&
+    selectedLocalDraft?.mayEdit() === true;
+  const hideSelectionFailure =
+    useHideStartupSelectionFailure(localSelectionGap);
   return {
-    failure: waitsForSuccessor || localSelectionGap ? null : failed,
+    localSelectionGap,
+    failure: waitsForSuccessor || hideSelectionFailure ? null : failed,
     successor: waitsForSuccessor ? failed : null,
     readOnly: failed !== null || presentation?.kind === "establishing",
   };
+}
+
+function useHideStartupSelectionFailure(localSelectionGap: boolean): boolean {
+  if (!localSelectionGap) return false;
+  const { hasBeenDefaultHostReady, defaultHostPresentation: localHost } = use(
+    HostReadinessControllerContext,
+  );
+  // Keep the local draft editable during the gap and show Retry once
+  // startup reaches a verdict or runs slow.
+  return (
+    !hasBeenDefaultHostReady &&
+    localHost.localHostState !== "ready" &&
+    localHost.stage === "loading" &&
+    !localHost.removed &&
+    localHost.provisioningError === null &&
+    localHost.ensureFailure === null
+  );
 }
 
 function EpicRestoredComposer(props: {
