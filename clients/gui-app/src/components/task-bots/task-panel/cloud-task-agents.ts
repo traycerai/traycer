@@ -83,7 +83,8 @@ export function cloudTaskAgents(input: {
   return {
     byLocalBot: depthFirstByGroup(byLocalBot),
     byTeammateBot: depthFirstByGroup(byTeammateBot),
-    others: depthFirst(others),
+    // Every row of the last group is drawn flat, so its order stays as it came.
+    others,
   };
 }
 
@@ -99,7 +100,10 @@ function depthFirstByGroup(
  * A group's rows in the order the tab draws a tree in, as a bot's own agents
  * come: each agent, then its own agents under it, depth-first, siblings
  * oldest first. Rows come in oldest first, so a child would otherwise follow
- * a later sibling of its parent and be drawn under the wrong agent.
+ * a later sibling of its parent and be drawn under the wrong agent. Each
+ * row's depth is read off this tree: a row whose parent the group does not
+ * list (one under an archived agent) starts at 0, as the task's own agents
+ * leave an archived agent's subtree out.
  */
 function depthFirst(
   rows: ReadonlyArray<CloudAgentRow>,
@@ -125,15 +129,15 @@ function depthFirst(
   }
   const ordered: CloudAgentRow[] = [];
   const seen = new Set<string>();
-  const visit = (row: CloudAgentRow): void => {
+  const visit = (row: CloudAgentRow, depth: number): void => {
     if (seen.has(row.key)) return;
     seen.add(row.key);
-    ordered.push(row);
-    for (const child of children.get(row.key) ?? []) visit(child);
+    ordered.push({ ...row, depth });
+    for (const child of children.get(row.key) ?? []) visit(child, depth + 1);
   };
-  for (const root of roots) visit(root);
+  for (const root of roots) visit(root, 0);
   // A cycle of parents leaves rows no root reaches: keep them, in order.
-  for (const row of rows) visit(row);
+  for (const row of rows) visit(row, 0);
   return ordered;
 }
 
