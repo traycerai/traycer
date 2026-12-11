@@ -844,6 +844,35 @@ describe("the Agents tab's list", () => {
     );
   });
 
+  it("updates the offscreen extent witness when canonical agent powers change", async () => {
+    warm(
+      Array.from({ length: 120 }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId: "bot-alpha",
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+
+    expect(rowIds()).not.toContain("agent-020");
+
+    setResult({
+      setAsideChatIds: [{ ownerUserId: OWNER, chatId: "agent-020" }],
+      counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+    });
+
+    await waitFor(() => expect(rowIds()).toContain("agent-020"));
+    expect(marked("agent-020").dataset.chatPowers).toBe("set-aside");
+
+    setResult({ setAsideChatIds: [] });
+
+    await waitFor(() => expect(rowIds()).not.toContain("agent-020"));
+  });
+
   it("releases the focused row and its neighbor pins when that control becomes set aside", async () => {
     warm(
       Array.from({ length: 120 }, (_, index) =>
@@ -867,8 +896,11 @@ describe("the Agents tab's list", () => {
     );
 
     setResult({
-      setAsideChatIds: [{ ownerUserId: OWNER, chatId: "agent-020" }],
-      counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+      setAsideChatIds: [
+        { ownerUserId: OWNER, chatId: "agent-010" },
+        { ownerUserId: OWNER, chatId: "agent-020" },
+      ],
+      counts: { labelled: 0, unchecked: 0, setAside: 2, waiting: 0 },
     });
 
     await waitFor(() => expect(document.activeElement).not.toBe(control));
@@ -1742,7 +1774,11 @@ describe("Reveal in sidebar on an agent's tile", () => {
       ),
     ]);
     setResult({
-      setAsideChatIds: [{ ownerUserId: OWNER, chatId: "agent-060" }],
+      setAsideChatIds: [
+        { ownerUserId: OWNER, chatId: "agent-060" },
+        { ownerUserId: OWNER, chatId: "agent-080" },
+      ],
+      counts: { labelled: 0, unchecked: 0, setAside: 2, waiting: 0 },
     });
     chatTreeLayout.setViewport(240);
     showAgentsTab();

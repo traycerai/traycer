@@ -1,4 +1,4 @@
-import { use, useId, useLayoutEffect, type ReactNode } from "react";
+import { use, useId, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import {
   FailedIcon,
@@ -10,7 +10,7 @@ import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
@@ -28,8 +28,8 @@ import {
   pickAgentsBot,
   toggleAgentsGroup,
   type AgentGroup,
-  } from "./task-agents-view";
-import type { TaskAgentRow, TaskBotSummary, TaskChatRow } from "./task-bots-model";
+} from "./task-agents-view";
+import type { TaskAgentRow, TaskBotSummary } from "./task-bots-model";
 import { AgentsFilterBar } from "./task-panel-agents-filter";
 import { PanelFoldingGroupHeading } from "./task-panel-fold-heading";
 import { openAgentChat } from "./task-panel-open";
@@ -44,7 +44,8 @@ import {
   TaskPanelVirtualList,
   type PanelVirtualRow,
 } from "./task-panel-virtual-list";
-import { usePanelSetAside } from "./use-panel-set-aside";
+import { usePanelAgentPowers } from "./use-panel-agent-powers";
+import type { PanelExtentLabel } from "./use-panel-inline-extent";
 import { useTaskCloudAgents } from "./use-task-cloud-agents";
 import {
   useInFrontOnCanvas,
@@ -82,7 +83,6 @@ export function TaskPanelAgentsTab(props: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
   const { epicId } = props;
-  const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
     (state) => state.reportIssueAvailable,
   );
@@ -96,29 +96,33 @@ export function TaskPanelAgentsTab(props: {
     chats,
     teammateBots,
   });
-  const groups: AgentGroup[] = [
-    ...local.map(({ bot, agents }) => ({
-      key: bot.id,
-      label: displayTitle(bot.title, "bot"),
-      agents,
-      cloudAgents: cloud.byLocalBot.get(bot.id) ?? [],
-    })),
-    ...teammateBots.map((bot) => ({
-      key: bot.key,
-      label: displayTitle(bot.chat.title ?? "", "bot"),
-      agents: [],
-      cloudAgents: cloud.byTeammateBot.get(bot.key) ?? [],
-    })),
-    {
-      key: "other-agents",
-      label: OTHER_AGENTS_LABEL,
-      agents: outside,
-      cloudAgents: cloud.others,
-    },
-  ].filter((group) => group.agents.length + group.cloudAgents.length > 0);
+  const groups: AgentGroup[] = useMemo(
+    () =>
+      [
+        ...local.map(({ bot, agents }) => ({
+          key: bot.id,
+          label: displayTitle(bot.title, "bot"),
+          agents,
+          cloudAgents: cloud.byLocalBot.get(bot.id) ?? [],
+        })),
+        ...teammateBots.map((bot) => ({
+          key: bot.key,
+          label: displayTitle(bot.chat.title ?? "", "bot"),
+          agents: [],
+          cloudAgents: cloud.byTeammateBot.get(bot.key) ?? [],
+        })),
+        {
+          key: "other-agents",
+          label: OTHER_AGENTS_LABEL,
+          agents: outside,
+          cloudAgents: cloud.others,
+        },
+      ].filter((group) => group.agents.length + group.cloudAgents.length > 0),
+    [local, teammateBots, outside, cloud],
+  );
   const view = useTaskAgentsView(props.tabId);
   const setAgentsView = useTaskPanelStore((state) => state.setAgentsView);
-  const layout = layoutAgentsTab(groups, view);
+  const layout = useMemo(() => layoutAgentsTab(groups, view), [groups, view]);
   // A reveal of an agent this view hides (another bot picked, "Working" on,
   // or its group folded) widens the view; the reveal below then finds its row.
   const revealRequest = useSidebarNodeRevealRequest(props.tabId);
@@ -134,6 +138,27 @@ export function TaskPanelAgentsTab(props: {
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const open = useOpenCloudTaskChat(epicId);
   const now = useSampledNow();
+  const localCandidates = useMemo(() => layout.groups.flatMap((group) =>
+    group.open ? group.agents.map(({ row: agent, depth }) => ({ key: `agent:${group.key}:${agent.chat.id}`, agent, depth })) : [],
+  ), [layout]);
+  const agentModel = usePanelAgentPowers(localCandidates);
+  const extentLabels = useMemo(() => {
+    const unique = new Map<string, PanelExtentLabel>();
+    for (const group of layout.groups) {
+      const count = String(group.count);
+      unique.set(`count:${count}`, { key: `heading:${group.key}`, label: count, indent: 0, kind: "count" });
+      if (!group.open) continue;
+      for (const { row: agent, depth } of group.cloudAgents) {
+        const label = panelTimeLabel(cloudChatLastActiveAt(agent.chat), now);
+        const indent = depth * 12;
+        const id = `time:${label}`;
+        const previous = unique.get(id);
+        if (previous === undefined || indent > previous.indent)
+          unique.set(id, { key: `cloud:${group.key}:${agent.key}`, label, indent, kind: "time" });
+      }
+    }
+    return [...unique.values()];
+  }, [layout, now]);
   const rows: PanelVirtualRow[] = [
     {
       key: "filter",
@@ -169,7 +194,7 @@ export function TaskPanelAgentsTab(props: {
         key: `agent:${group.key}:${agent.chat.id}`,
         nodeId: agent.chat.id,
         estimate: 48,
-        content: <AgentRow epicId={epicId} sessionHostId={props.sessionHostId} agent={agent} depth={depth} line={botStateLine(agent.state, agent.chat, { byChatId }, now)} />,
+        content: <AgentRow epicId={epicId} sessionHostId={props.sessionHostId} agent={agent} depth={depth} powers={panelAgentPower(agentModel.powers, `agent:${group.key}:${agent.chat.id}`)} line={botStateLine(agent.state, agent.chat, { byChatId }, now)} />,
       })) : []),
       ...(group.open ? group.cloudAgents.map(({ row: agent, depth }) => ({
         key: `cloud:${group.key}:${agent.key}`,
@@ -181,13 +206,9 @@ export function TaskPanelAgentsTab(props: {
     ...(layout.groups.length === 0 ? [{ key: "empty", nodeId: null, estimate: 28, content: <PanelEmpty text={NO_WORKING_AGENTS_TEXT} action={null} /> }] : []),
   ];
   if (groups.length === 0) return <div data-testid="task-panel-agents"><PanelEmpty text={NO_AGENTS_TEXT} action={null} /></div>;
-  const focusChats = new Map<string, TaskChatRow>(layout.groups.flatMap((group) => group.agents.map(({ row: agent }) => [`agent:${group.key}:${agent.chat.id}`, agent.chat] as const)));
-  return <TaskPanelVirtualList id={listId} rows={rows} testId="task-panel-agents" canFocusRow={(key) => {
-    const chat = focusChats.get(key);
-    return chat === undefined || reportAvailable || !isSetAside(chat);
-  }} canReveal={(nodeId) => {
-    const agent = groups.flatMap((group) => group.agents).find((row) => row.chat.id === nodeId);
-    return agent === undefined || !isSetAside(agent.chat);
+  return <TaskPanelVirtualList id={listId} rows={rows} testId="task-panel-agents" extentKeys={agentModel.extentKeys} extentLabels={extentLabels} extentReportAvailable={reportAvailable} canFocusRow={(key) => reportAvailable || agentModel.powers.get(key) !== "set-aside"} canReveal={(nodeId) => {
+    const candidate = localCandidates.find(({ agent }) => agent.chat.id === nodeId);
+    return candidate === undefined || agentModel.powers.get(candidate.key) !== "set-aside";
   }} />;
 }
 
@@ -222,19 +243,29 @@ function NestedRow(props: {
   );
 }
 
+function panelAgentPower(
+  powers: ReadonlyMap<string, ChatPowers>,
+  key: string,
+): ChatPowers {
+  const power = powers.get(key);
+  if (power === undefined)
+    throw new Error(`Missing task agent power for ${key}`);
+  return power;
+}
+
 function AgentRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly agent: TaskAgentRow;
-  /** The level it is drawn at (`drawnRows`). */
   readonly depth: number;
+  readonly powers: ChatPowers;
   /** Its state line, as a bot's row says it. */
   readonly line: string;
 }): ReactNode {
   const { agent } = props;
   const { chat } = agent;
   const title = displayTitle(chat.title, "agent");
-  const powers = useChatPowers(chat.id, chat.hostId);
+  const powers = props.powers;
   const inFront = useInFrontOnCanvas([chat.id]);
   // Set aside: it does not open, and Report is all it offers, as a thread's
   // row in the Threads tab.

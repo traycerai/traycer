@@ -31,6 +31,11 @@ import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  usePanelInlineExtent,
+  type PanelExtentLabel,
+} from "./use-panel-inline-extent";
+import { PanelExtentFloor } from "./panel-extent-floor";
 
 export interface PanelVirtualRow {
   readonly key: string;
@@ -38,6 +43,8 @@ export interface PanelVirtualRow {
   readonly estimate: number;
   readonly content: ReactNode;
 }
+
+const NO_MOUNTED_KEYS: ReadonlySet<string> = new Set();
 
 function measureRow(
   element: HTMLDivElement,
@@ -230,10 +237,19 @@ export function TaskPanelVirtualList(props: {
     | ((key: string, cache: Map<string, boolean>) => boolean)
     | null;
   readonly canReveal: ((nodeId: string) => boolean) | null;
+  readonly extentKeys: ReadonlySet<string> | null;
+  readonly extentLabels: readonly PanelExtentLabel[] | null;
+  readonly extentReportAvailable: boolean;
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow, canReveal } = props;
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
+  const regionRef = useRef<HTMLDivElement | null>(null);
+  const bindRegion = useCallback((element: HTMLDivElement | null): void => {
+    regionRef.current = element;
+    setRegion(element);
+  }, []);
+  const inlineExtent = usePanelInlineExtent(regionRef, props.extentLabels);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));
@@ -302,6 +318,9 @@ export function TaskPanelVirtualList(props: {
     return indexes;
   }, [canFocusRow, rows]);
   const edgeKeys = new Set(pinnedKeys);
+  for (const key of inlineExtent.keys) edgeKeys.add(key);
+  if (props.extentKeys !== null)
+    for (const key of props.extentKeys) edgeKeys.add(key);
   const focusedIndex =
     focusedKey === null ? undefined : indexByKey.get(focusedKey);
   const position =
@@ -526,6 +545,10 @@ export function TaskPanelVirtualList(props: {
   const tabId = useEpicViewTabId();
   const request = useSidebarNodeRevealRequest(tabId ?? "");
   const range = items.map((item) => item.key).join("\n");
+  const mountedKeys =
+    props.extentLabels === null
+      ? NO_MOUNTED_KEYS
+      : new Set(items.map((item) => String(item.key)));
   const revealIndex = useMemo(
     () =>
       request === null
@@ -648,10 +671,21 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  const itemNodes = items.map((item) => (
+    <VirtualPanelItem
+      key={item.key}
+      row={rows[item.index]}
+      index={item.index}
+      top={item.start - margin}
+      measure={virtualizer.measureElement}
+      pin={pins.pin}
+      onLostFocus={clearFocusedKey}
+    />
+  ));
   return (
     <VirtualRowPinContext.Provider value={pins}>
       <div
-        ref={setRegion}
+        ref={bindRegion}
         id={props.id}
         data-testid={props.testId}
         onFocus={(event) => {
@@ -667,17 +701,23 @@ export function TaskPanelVirtualList(props: {
         className="relative"
         style={{ height: totalSize }}
       >
-        {items.map((item) => (
-          <VirtualPanelItem
-            key={item.key}
-            row={rows[item.index]}
-            index={item.index}
-            top={item.start - margin}
-            measure={virtualizer.measureElement}
-            pin={pins.pin}
-            onLostFocus={clearFocusedKey}
-          />
-        ))}
+        {props.extentLabels === null ? (
+          itemNodes
+        ) : (
+          <PanelExtentFloor
+            pending={inlineExtent.pending}
+            typographyPending={inlineExtent.typographyPending}
+            typographyVersion={inlineExtent.version}
+            labels={props.extentLabels}
+            reportAvailable={props.extentReportAvailable}
+            range={range}
+            mountedKeys={mountedKeys}
+            localKeys={props.extentKeys}
+            measuredKeys={inlineExtent.keys}
+          >
+            {itemNodes}
+          </PanelExtentFloor>
+        )}
       </div>
     </VirtualRowPinContext.Provider>
   );

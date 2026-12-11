@@ -63,9 +63,10 @@ interface BottomScrollGeometry {
 
 test.use({ viewport: { width: 420, height: 560 }, deviceScaleFactor: 1 });
 test.use({
-  launchOptions: chromeLaunchOptions([
-    "--enable-features=OverlayScrollbar:mode/classic",
-  ]),
+  launchOptions: {
+    ...chromeLaunchOptions(["--enable-features=OverlayScrollbar:mode/classic"]),
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  },
 });
 
 async function open(page: Page): Promise<Locator> {

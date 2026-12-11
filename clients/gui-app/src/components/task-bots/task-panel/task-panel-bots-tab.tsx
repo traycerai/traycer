@@ -326,6 +326,9 @@ export function TaskPanelBotsTab(props: {
       rows={shownRows}
       testId="task-panel-bots"
       canReveal={null}
+      extentKeys={null}
+      extentLabels={null}
+      extentReportAvailable={false}
       canFocusRow={(key, cache) =>
         canFocusBotRow(key, {
           cache,

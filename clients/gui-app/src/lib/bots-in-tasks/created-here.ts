@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 /**
  * The chats this window created in this session. Such a chat is open for the
@@ -41,4 +41,17 @@ function subscribe(listener: () => void): () => void {
 /** {@link chatCreatedHere}, as this window's creates change it. */
 export function useChatCreatedHere(chatId: string): boolean {
   return useSyncExternalStore(subscribe, () => createdChatIds.has(chatId));
+}
+
+/** The selected chats this window created, with one shared subscription. */
+export function useChatsCreatedHere(
+  chatIds: readonly string[],
+): ReadonlySet<string> {
+  const snapshot = useSyncExternalStore(subscribe, () =>
+    chatIds.map((chatId) => (createdChatIds.has(chatId) ? "1" : "0")).join(""),
+  );
+  return useMemo(
+    () => new Set(chatIds.filter((_, index) => snapshot[index] === "1")),
+    [chatIds, snapshot],
+  );
 }

@@ -57,6 +57,31 @@ describe("chatPowersIn", () => {
     ).toBe("set-aside");
   });
 
+  it("does not apply a same-id set-aside result to a different owner on the lane host", () => {
+    const differentOwner = {
+      ...STATE,
+      chats: {
+        allIds: [CHAT],
+        byId: {
+          [CHAT]: chatProjection(CHAT, {
+            hostId: LANE_HOST,
+            userId: "owner-2",
+            chatKind: "agent",
+          }),
+        },
+      },
+    };
+
+    expect(
+      chatPowersIn(
+        differentOwner,
+        { chatId: CHAT, hostId: LANE_HOST },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("full");
+  });
+
   it("sets aside the lane host's chat the result names while the task holds no row of it, or another host's chat of the same id", () => {
     const withoutRow = { ...STATE, chats: { allIds: [], byId: {} } };
     const otherHostsRow = {
