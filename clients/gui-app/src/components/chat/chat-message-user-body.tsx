@@ -85,8 +85,13 @@ import {
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
+import {
+  CourierStampedBubble,
+  type CourierBubbleMark,
+} from "@/components/courier/courier-bubble-stamp";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -813,34 +818,44 @@ function UserMessageDisplayView({
         className={userBubbleFrameClass(courierSkin, sending)}
       >
         <UserMessageBubble>
-          <UserMessageAttachmentGallery
-            attachments={message.attachments}
-            browserAnnotations={message.browserAnnotations}
-            align="start"
-          />
-          <BrowserReferenceChips
-            annotations={message.browserAnnotations ?? []}
-          />
-          <UserMessageReplyQuote quote={replyQuote} message={message} />
-          <div
-            ref={contentRef}
-            data-chat-find-unit={findUnitId}
-            style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
-            className={cn(
-              "min-w-0",
-              clamped && [
-                "overflow-hidden",
-                "[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
-              ],
-            )}
+          <UserMessageStamp
+            messageId={message.id}
+            status={userRowStatusLabel(message, actions)}
           >
-            <SentImageBytesContext.Provider value={imageBytes}>
-              {body}
-            </SentImageBytesContext.Provider>
-          </div>
-          {isOverflowing ? (
-            <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
-          ) : null}
+            <UserMessageAttachmentGallery
+              attachments={message.attachments}
+              browserAnnotations={message.browserAnnotations}
+              align="start"
+            />
+            <BrowserReferenceChips
+              annotations={message.browserAnnotations ?? []}
+            />
+            <UserMessageReplyQuote quote={replyQuote} message={message} />
+            <div
+              ref={contentRef}
+              data-chat-find-unit={findUnitId}
+              // Plain text is the person's own lines, which end the bubble's
+              // last line of text where a time in its corner can share it.
+              data-courier-stamp-text={
+                courierSkin && displayContent === null ? "" : undefined
+              }
+              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              className={cn(
+                "min-w-0",
+                clamped && [
+                  "overflow-hidden",
+                  "[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
+                ],
+              )}
+            >
+              <SentImageBytesContext.Provider value={imageBytes}>
+                {body}
+              </SentImageBytesContext.Provider>
+            </div>
+            {isOverflowing ? (
+              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+            ) : null}
+          </UserMessageStamp>
         </UserMessageBubble>
         {/* The action chip floats over the bubble's bottom-right border instead
             of reserving a row beneath it, so the assistant reply sits close
@@ -859,7 +874,6 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
-        status={userRowStatusLabel(message, actions)}
         sending={sending}
         steered={message.steerBadge?.status === "steered"}
         copyText={copyText}
@@ -921,12 +935,42 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/**
+ * In a bot's conversation, the bubble's content with its time in the corner,
+ * or, until the model has the message, its one status in the time's place, as
+ * the transcript's sender line has it; the content alone anywhere else.
+ */
+function UserMessageStamp(props: {
+  readonly messageId: string;
+  /** Its one status until the model has it, or `null` once it is a message. */
+  readonly status: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
+  if (!courierSkin) return props.children;
+  return (
+    <CourierStampedBubble
+      side="person"
+      mark={userMessageMark(props.status, time ?? null)}
+    >
+      {props.children}
+    </CourierStampedBubble>
+  );
+}
+
+function userMessageMark(
+  status: string | null,
+  time: CourierBubbleTime | null,
+): CourierBubbleMark | null {
+  if (status !== null) return { kind: "status", label: `${status}…` };
+  return time === null ? null : { kind: "time", time };
+}
+
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
   readonly messageId: string;
   readonly at: number;
-  /** Its one status until the model has it, or `null` once it is a message. */
-  readonly status: string | null;
   readonly sending: boolean;
   /** Whether it was steered into the bot's running turn. */
   readonly steered: boolean;
@@ -941,9 +985,7 @@ interface UserMessageCourierInput {
  * from it, then the line with the same actions a bot's bubble has, the last of
  * which copies the message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
- * its confirm shows no Edit here. The person's own messages show no time; one
- * the model does not have yet shows its status there instead, as the
- * transcript's sender line does, and one the host has not accepted yet offers
+ * its confirm shows no Edit here, and one the host has not accepted yet offers
  * only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
@@ -977,17 +1019,10 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
       )}
       <CourierBubbleLine
         side="person"
-        time={courierStatusMark(props.status)}
         actions={userMessageCourierLineActions(scope, props, more)}
-        actionsShown={false}
       />
     </>
   );
-}
-
-/** Where a time would sit: the row's status, while it has one. */
-function courierStatusMark(status: string | null): CourierBubbleTime | null {
-  return status === null ? null : { label: `${status}…`, shown: true };
 }
 
 function userMessageCourierLineActions(

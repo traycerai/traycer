@@ -91,6 +91,7 @@ import {
 } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
+import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
   courierLiftedSendCard,
   courierSegmentQuote,
@@ -679,9 +680,9 @@ function courierTurnDetails(input: {
 }
 
 /**
- * A text block in a bot's conversation: the bot's bubble, the thread opened
- * from it, the pull requests opened just before it, and the line under them
- * with its time and its actions.
+ * A text block in a bot's conversation: the bot's bubble with its time in
+ * its corner, the thread opened from it, the pull requests opened just before
+ * it, and the line under them with its actions.
  */
 function CourierTextItem({
   id,
@@ -750,14 +751,19 @@ function CourierTextItem({
       <div className="flex w-full min-w-0 flex-col gap-2">
         <ChatBlockNavigationAnchor blockId={id}>
           <CourierBotBubble focusable={actions !== null}>
-            {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-            <TextSegment
-              findUnitId={chatFindSegmentUnitId(id)}
-              markdown={segment.markdown}
-              isStreaming={segment.isStreaming}
-              nextStepActions={nextStepActions}
-              imageContext={segment.assistantImageContext}
-            />
+            <CourierStampedBubble
+              side="bot"
+              mark={time === null ? null : { kind: "time", time }}
+            >
+              {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+              <TextSegment
+                findUnitId={chatFindSegmentUnitId(id)}
+                markdown={segment.markdown}
+                isStreaming={segment.isStreaming}
+                nextStepActions={nextStepActions}
+                imageContext={segment.assistantImageContext}
+              />
+            </CourierStampedBubble>
           </CourierBotBubble>
         </ChatBlockNavigationAnchor>
         {scope === null ? null : (
@@ -778,12 +784,7 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine
-        side="bot"
-        time={time}
-        actions={actions}
-        actionsShown={false}
-      />
+      <CourierBubbleLine side="bot" actions={actions} />
     </div>
   );
 }

@@ -1,0 +1,305 @@
+/*
+ * The time in a bubble's bottom-right corner (`CourierStampedBubble`).
+ *
+ * When the bubble ends on a line of text, that line ends on a hidden copy of
+ * the time's label (`--courier-stamp`), so it wraps exactly as the label
+ * would: the time then sits over that copy, on the last line when it has room
+ * and on a line of its own inside the bubble when it does not. When the bubble
+ * ends on anything else, a code block, a table, images, the time takes a short
+ * line of its own under it.
+ *
+ * "Ends on a line of text": the bubble's last element at every depth, down to
+ * a paragraph, a heading, a list item whose text is its own, or the person's
+ * plain text (`data-courier-stamp-text`). A list item ending on a paragraph or
+ * a list leaves the copy to that paragraph or list. The copy is generated
+ * content with empty alternative text, so it is not read, found or copied.
+ */
+
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :is(p, h1, h2, h3, h4, h5, h6, [data-courier-stamp-text]):last-child::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after,
+[data-courier-stamp-frame]
+  > [data-courier-stamp-body]
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > li:last-child:not(:has(> :is(p, ul, ol, blockquote):last-child))::after {
+  content: var(--courier-stamp) / "";
+  display: inline-block;
+  visibility: hidden;
+  padding-inline-start: 0.5rem;
+  font-size: var(--text-ui-xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+[data-courier-bubble-stamp] {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+[data-courier-stamp-frame]:has(
+    > [data-courier-stamp-body]
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(
+        p,
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6,
+        li,
+        [data-courier-stamp-text]
+      ):last-child,
+    > [data-courier-stamp-body]
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :last-child
+      > :is(p, h1, h2, h3, h4, h5, h6, li, [data-courier-stamp-text]):last-child
+  )
+  > [data-courier-bubble-stamp] {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 0;
+  margin-top: 0;
+}
