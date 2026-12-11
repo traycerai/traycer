@@ -271,6 +271,8 @@ function KeyboardSpacer(): ReactNode {
 function AllTasksLink(props: { readonly query: string }): ReactNode {
   const openWith = useChatSearchStore((state) => state.openWith);
   const chord = useBindingForAction("app.chat-search.open");
+  // A phone has no keyboard to press the shortcut on.
+  const phone = useIsMobileViewport();
   return (
     <Button
       variant="link"
@@ -284,7 +286,7 @@ function AllTasksLink(props: { readonly query: string }): ReactNode {
       }}
     >
       All tasks
-      {chord === null ? null : (
+      {chord === null || phone ? null : (
         <span className="text-muted-foreground">
           {formatChordForDisplay(chord)}
         </span>
