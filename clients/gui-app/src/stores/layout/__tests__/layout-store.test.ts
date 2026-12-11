@@ -1413,6 +1413,73 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(11);
   });
 
+  describe("the context usage style a stored record carries into the gauge Default", () => {
+    function styleAfterRelaunch(state: LayoutSnapshot): unknown {
+      return effectiveLayoutValues(state.basePreset, state.overrides)
+        .contextUsage.style;
+    }
+
+    it.each([
+      { version: 10, label: "version-10" },
+      { version: LAYOUT_VERSION, label: "current-version" },
+    ])(
+      "keeps a text style picked in a $label record, and draws it as text",
+      async ({ version }) => {
+        writeLayoutRecordAtVersion(
+          {
+            basePreset: "default",
+            overrides: { contextUsage: { style: "text" } },
+            arrangement: DEFAULT_ARRANGEMENT,
+          },
+          version,
+        );
+
+        const state = (await relaunchStore()).state();
+
+        expect(state.overrides.contextUsage).toEqual({ style: "text" });
+        expect(styleAfterRelaunch(state)).toBe("text");
+      },
+    );
+
+    it("still moves a version-10 shipped rail to today's default beside a kept text style", async () => {
+      writeLayoutRecordAtVersion(
+        {
+          basePreset: "default",
+          overrides: { contextUsage: { style: "text" } },
+          arrangement: { ...DEFAULT_ARRANGEMENT, rail: VERSION_9_RAIL },
+        },
+        10,
+      );
+
+      const state = (await relaunchStore()).state();
+
+      expect(state.overrides.contextUsage).toEqual({ style: "text" });
+      expect(state.arrangement.rail).toEqual(DEFAULT_RAIL);
+    });
+
+    it.each([
+      { version: 10, label: "version-10" },
+      { version: LAYOUT_VERSION, label: "current-version" },
+    ])(
+      "draws the gauge alone for a $label record with no style pick",
+      async ({ version }) => {
+        writeLayoutRecordAtVersion(
+          {
+            basePreset: "default",
+            overrides: {},
+            arrangement: DEFAULT_ARRANGEMENT,
+          },
+          version,
+        );
+
+        const state = (await relaunchStore()).state();
+
+        expect(state.overrides.contextUsage).toBeUndefined();
+        expect(styleAfterRelaunch(state)).toBe("ring-only");
+      },
+    );
+  });
+
   /** The arrangement fields a pre-change install holds, whatever else its record says. */
   const EARLIER_INSTALL_FIELDS: Partial<LayoutSnapshot["arrangement"]> = {
     tabStripPlacement: "top",
