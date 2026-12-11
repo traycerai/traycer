@@ -1,6 +1,6 @@
 import { Trash2, UserPlus, Users } from "lucide-react";
 import type { ReactNode } from "react";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";

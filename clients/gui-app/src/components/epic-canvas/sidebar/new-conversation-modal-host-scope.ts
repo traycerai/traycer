@@ -1,6 +1,5 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /**
@@ -16,6 +15,8 @@ export function modalWorkspaceHostScope(input: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly callerNamedHost: boolean;
   readonly onSelect: (hostId: string) => void;
+  /** Per-host words for the rows a chat cannot be started on. */
+  readonly refusalByHostId: ReadonlyMap<string, string>;
 }): HostWorkspaceControlsHostScope {
   if (input.resolvedHostId === null) return { kind: "active" };
   if (input.callerNamedHost) {
@@ -30,7 +31,7 @@ export function modalWorkspaceHostScope(input: {
     hostId: input.resolvedHostId,
     hostClient: input.hostClient,
     onSelect: input.onSelect,
-    refusalByHostId: NO_HOST_OPTION_REFUSALS,
+    refusalByHostId: input.refusalByHostId,
     unselectableExceptHostId: null,
     onlyHostIds: null,
   };

@@ -6,8 +6,8 @@ import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environme
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
-} from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+} from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   usePersonalEnvironment,

@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
   act,
   cleanup,
@@ -1063,6 +1064,68 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeDefined();
     expect(container.textContent).not.toMatch(/reconnect/i);
   });
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["agent", "agent"],
+    ["chat", "agent"],
+  ] as const)(
+    "names a %s tile's chat as %s when the tab's host cannot be reached",
+    (kind, noun) => {
+      mocks.tabClient = null;
+      render(
+        <ChatTitleKindContext value={kind}>
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId="claude-code"
+            state={claudeState(CLAUDE_CAP)}
+            reason="provider_unauthenticated"
+            profileId={null}
+            profileLabel={null}
+            onContinueOnAmbient={null}
+          />
+        </ChatTitleKindContext>,
+      );
+
+      expect(
+        screen.getByText(
+          `This ${noun}'s host is unavailable. Sign in once it's back online.`,
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["chat", "agent"],
+  ] as const)(
+    "names a %s tile's chat as %s when its profile is gone",
+    (kind, noun) => {
+      render(
+        <ChatTitleKindContext value={kind}>
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId="claude-code"
+            state={claudeState(CLAUDE_CAP)}
+            reason="profile_missing"
+            profileId="removed-profile"
+            profileLabel={null}
+            onContinueOnAmbient={vi.fn()}
+          />
+        </ChatTitleKindContext>,
+      );
+
+      expect(
+        screen.getByText(
+          `This ${noun}'s Claude Code profile is no longer available.`,
+        ),
+      ).toBeDefined();
+    },
+  );
 
   // The host-gating redesign: a control that spawns a CLI is refused for a
   // provider that is off, whatever its login capability says. The banner

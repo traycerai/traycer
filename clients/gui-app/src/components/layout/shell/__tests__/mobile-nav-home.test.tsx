@@ -28,26 +28,10 @@ import "../../../../../__tests__/test-browser-apis";
  * `executeActivation` in `src/lib/tab-navigation.ts`), and the shared
  * `TestRouterProvider` only defines a root route - too thin to resolve a real
  * Home destination.
- *
- * The fixed Tracy row beneath Home is covered here too, over the same real
- * pipeline: it opens as the desktop strip's entry does, first moving a tab
- * whose host this client can no longer dial onto this window's host.
  */
 
 import type { UseNavigateResult } from "@tanstack/react-router";
-import {
-  drawsColouredMascot,
-  expectedTracyGlyph,
-  renderedTracyGlyphs,
-} from "@/components/bots/__tests__/mascot-drawing";
-import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { domMax, LazyMotion } from "motion/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,9 +42,6 @@ import * as TabNav from "@/lib/tab-navigation";
 import { existingEpicTabIntent } from "@/lib/tab-navigation/intents";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { emptyTabStripLayout, tabItemId } from "@/stores/tabs/layout";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -69,7 +50,6 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabRef } from "@/stores/tabs/types";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 
 // One-time, real reconciliation install - mirrors `tab-navigation.test.ts`,
@@ -94,24 +74,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   return { ...actual, useNavigate: () => asNavigate(navigateMock) };
 });
 
-// The Tracy row reads this window's host and the hosts this client can dial;
-// the directory behind them needs a host runtime this suite does not mount.
-const directory = vi.hoisted(
-  (): { connectable: { hostIds: readonly string[]; resolved: boolean } } => ({
-    connectable: { hostIds: [], resolved: true },
-  }),
-);
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-a",
-}));
-vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
-  useConnectableHostIds: () => directory.connectable,
-}));
-vi.mock("@/hooks/bots/use-bot-activity", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/bots/use-bot-activity")>()),
-  useBotActivity: () => null,
-}));
-
 vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
   useEpicActivityStatus: () => "idle",
 }));
@@ -131,14 +93,10 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
   }),
 }));
 
-// The notification host's answer for the bot's epic; each test sets it.
-const indicators = vi.hoisted(
-  (): { epics: Record<string, HostNotificationsIndicatorState> } => ({
-    epics: {},
-  }),
-);
+// The rows' unread marks read the notification host, which needs a host
+// runtime this suite does not mount.
 vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
-  useNotificationIndicators: () => ({ epics: indicators.epics, chats: {} }),
+  useNotificationIndicators: () => ({ epics: {}, chats: {} }),
 }));
 
 const openLink = vi.hoisted(() => vi.fn());
@@ -234,10 +192,6 @@ function setHomeTabEnabled(enabled: boolean): void {
     .setRegionValues("homeTab", { shown: enabled ? "shown" : "hidden" });
 }
 
-const TRACY: TabRef = TRACY_TAB_REF;
-/** The channel the Tracy surface shows, whose unread state the row carries. */
-const TRACY_BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-
 describe("MobileNavDrawer rows", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -257,11 +211,6 @@ describe("MobileNavDrawer rows", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
     TabNav.__resetTabNavigationControllerForTesting();
-    directory.connectable = { hostIds: [], resolved: true };
-    indicators.epics = {};
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
-    // The window's host, which a surface the row opens is bound to.
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-a" });
   });
 
   afterEach(() => {
@@ -275,7 +224,6 @@ describe("MobileNavDrawer rows", () => {
     setHomeTabEnabled(false);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
     setMobileApp(false);
   });
 
@@ -325,102 +273,5 @@ describe("MobileNavDrawer rows", () => {
     // dropping it from the layout.
     expect(useTabsStore.getState().activeItemId).toBeNull();
     expect(useTabsStore.getState().items.length).toBe(1);
-  });
-
-  it("opens the Tracy row's surface on this window's host when its own host can no longer be dialled, and closes the drawer", async () => {
-    directory.connectable = { hostIds: ["host-a"], resolved: true };
-    useTracySurfaceStore.setState({
-      open: true,
-      hostId: "host-gone",
-      botId: TRACY_BOT_ID,
-      visitedBotIds: [],
-    });
-    useTabsStore.setState({
-      ...emptyTabStripLayout(),
-      items: [{ kind: "tab", id: tabItemId(TRACY), ref: TRACY }],
-      stripOrder: [TRACY],
-    });
-    renderDrawer();
-
-    const row = await screen.findByTestId("mobile-nav-tracy");
-    expect(row.textContent).toBe("Tracy");
-    expect(renderedTracyGlyphs(row)).toEqual([expectedTracyGlyph(16)]);
-    expect(drawsColouredMascot(row)).toBe(false);
-    fireEvent.click(row);
-
-    expect(useTracySurfaceStore.getState().hostId).toBe("host-a");
-    expect(useMobileNavStore.getState().open).toBe(false);
-    expect(useTabsStore.getState().activeItemId).toBe(tabItemId(TRACY));
-  });
-
-  describe("the Tracy row's unread signal", () => {
-    function openTracyRow(): void {
-      useTracySurfaceStore.setState({
-        open: true,
-        hostId: "host-a",
-        botId: TRACY_BOT_ID,
-        visitedBotIds: [],
-      });
-      useTabsStore.setState({
-        ...emptyTabStripLayout(),
-        items: [{ kind: "tab", id: tabItemId(TRACY), ref: TRACY }],
-        stripOrder: [TRACY],
-      });
-    }
-
-    function tracyIndicators(
-      unreadDone: boolean,
-      unreadCount: number | null,
-    ): void {
-      indicators.epics = {
-        [TRACY_BOT_ID]: {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: false,
-          unreadFailure: false,
-          unreadDone,
-          unreadCount,
-        },
-      };
-    }
-
-    it("names the unread count and bolds the label without drawing a count", async () => {
-      openTracyRow();
-      tracyIndicators(true, 3);
-      renderDrawer();
-
-      const row = await screen.findByRole("button", {
-        name: "Tracy, 3 unread",
-      });
-      expect(within(row).queryByText("3")).toBeNull();
-      expect(row.hasAttribute("data-unread")).toBe(true);
-      expect(within(row).getByText("Tracy").className).toContain(
-        "font-semibold",
-      );
-    });
-
-    it("is unmarked and unbolded at zero", async () => {
-      openTracyRow();
-      tracyIndicators(false, 0);
-      renderDrawer();
-
-      const row = await screen.findByRole("button", { name: "Tracy" });
-      expect(row.hasAttribute("data-unread")).toBe(false);
-      expect(within(row).getByText("Tracy").className).not.toContain(
-        "font-semibold",
-      );
-    });
-
-    it("keeps the bold name for a host that does not count", async () => {
-      openTracyRow();
-      tracyIndicators(true, null);
-      renderDrawer();
-
-      const row = await screen.findByRole("button", { name: "Tracy" });
-      expect(row.hasAttribute("data-unread")).toBe(true);
-      expect(within(row).getByText("Tracy").className).toContain(
-        "font-semibold",
-      );
-    });
   });
 });

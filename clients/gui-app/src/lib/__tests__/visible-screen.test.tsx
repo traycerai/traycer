@@ -234,7 +234,6 @@ describe("resolveVisibleScreenKind", () => {
     expect(kindOf({ focused: { kind: "history", id: "history" } })).toBe(
       "task_history",
     );
-    expect(kindOf({ focused: { kind: "tracy", id: "tracy" } })).toBe("tracy");
     expect(kindOf({ focused: { kind: "settings", id: "settings" } })).toBe(
       "settings",
     );

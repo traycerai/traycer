@@ -1,0 +1,181 @@
+import {
+  chatRow,
+  taskPanelChatList,
+  threadParentId,
+} from "@/components/task-bots/chat-rows";
+import {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  settledTaskChatRole,
+  taskArtifactIds,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
+import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import type { EpicChatMentionEntry } from "@/lib/composer/types";
+import { displayTitle } from "@/lib/display-title";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/** The open task's bots and threads as @-mention rows. */
+export interface TaskBotMentionEntries {
+  /** As the Bots tab lists them: live bots, in the order they were added. */
+  readonly bots: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * As the Threads tab lists them: grouped under their bot in the Bots tab's
+   * order, newest first within a bot.
+   */
+  readonly threads: ReadonlyArray<EpicChatMentionEntry>;
+}
+
+export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
+  bots: [],
+  threads: [],
+};
+
+type TaskChatsState = Pick<
+  OpenEpicState,
+  "chats" | "artifacts" | "deletedArtifacts"
+>;
+
+/**
+ * The open task's bots and threads, for the @-menu's Bots and Threads
+ * categories. A bot and a thread are chats of the task, so each row is the
+ * same chat mention the Agents category inserts - the host resolves it as a
+ * chat - named the way the task panel names it.
+ *
+ * `currentChatId` is the chat whose composer the menu belongs to: its own bot
+ * is not offered to it, and neither is the chat itself. `null` where there is
+ * no chat yet (a new task or a new conversation).
+ */
+export function taskBotMentionEntries(input: {
+  readonly state: TaskChatsState;
+  readonly epicId: string;
+  readonly epicTitle: string;
+  readonly currentChatId: string | null;
+}): TaskBotMentionEntries {
+  const { state, epicId, epicTitle, currentChatId } = input;
+  if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  const rows = state.chats.allIds.flatMap((id) => {
+    const chat = chatRow(state.chats.byId, id);
+    return chat === null ? [] : [chat];
+  });
+  const ownBotId =
+    currentChatId === null
+      ? null
+      : owningBotId(state.chats.byId, currentChatId, census);
+  const botRows = botsForPane(
+    rows.map((chat) => classifiableChat(chat)),
+    census,
+  ).flatMap((bot) => {
+    const chat = chatRow(state.chats.byId, bot.id);
+    return chat === null ? [] : [chat];
+  });
+  const bots = botRows
+    .filter((bot) => bot.id !== ownBotId && bot.id !== currentChatId)
+    .map((bot) =>
+      chatMentionEntry(bot, {
+        epicId,
+        epicTitle,
+        label: displayTitle(bot.title, "bot"),
+        description: epicTitle,
+      }),
+    );
+  const threads = botRows.flatMap((bot) =>
+    rows
+      .filter(
+        (chat) =>
+          chat.id !== currentChatId &&
+          threadParentId(chat) === bot.id &&
+          taskPanelChatList(state, chat.id) === "threads" &&
+          threadWasWritten(chat),
+      )
+      .toSorted(newestFirst)
+      .map((thread) =>
+        chatMentionEntry(thread, {
+          epicId,
+          epicTitle,
+          // A thread with no title yet is named by its anchor message in the
+          // panel, which this list does not read: it shows the panel's own
+          // fallback until its first message titles it.
+          label: threadDisplayTitle(thread.title, null),
+          description: displayTitle(bot.title, "bot"),
+        }),
+      ),
+  );
+  return { bots, threads };
+}
+
+/**
+ * The bot a chat belongs to: the chat itself for a bot, a thread's bot, and
+ * for an agent the bot (or thread's bot) it was started under. `null` for a
+ * chat in no bot, or whose rows are not all loaded.
+ */
+function owningBotId(
+  chats: Readonly<Record<string, ChatProjection>>,
+  chatId: string,
+  census: TaskChatCensus,
+): string | null {
+  const seen = new Set<string>();
+  let id: string | null = chatId;
+  while (id !== null && !seen.has(id)) {
+    seen.add(id);
+    const chat = chatRow(chats, id);
+    if (chat === null) return null;
+    const threadOf = threadParentId(chat);
+    if (threadOf !== null) return threadOf;
+    if (settledTaskChatRole(classifiableChat(chat), census) === "bot")
+      return chat.id;
+    id = chat.parentId;
+  }
+  return null;
+}
+
+/**
+ * The Threads tab lists a thread someone has written in: one is made untitled
+ * and its first message titles it, unless it branched from a message.
+ */
+function threadWasWritten(chat: ChatProjection): boolean {
+  return chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0;
+}
+
+function newestFirst(left: ChatProjection, right: ChatProjection): number {
+  if (right.updatedAt !== left.updatedAt)
+    return right.updatedAt - left.updatedAt;
+  if (left.id < right.id) return -1;
+  if (left.id > right.id) return 1;
+  return 0;
+}
+
+/**
+ * A chat of the open task as an @-mention row: the chat mention the host
+ * resolves (`chat:<taskId>/<chatId>`), under the name the row shows. The
+ * Agents, Bots and Threads categories all insert this one mention.
+ */
+export function chatMentionEntry(
+  chat: ChatProjection,
+  naming: {
+    readonly epicId: string;
+    readonly epicTitle: string;
+    readonly label: string;
+    readonly description: string;
+  },
+): EpicChatMentionEntry {
+  return {
+    kind: "epic-chat",
+    id: `chat:${naming.epicId}:${chat.id}`,
+    token: `chat:${naming.epicId}/${chat.id}`,
+    epicId: naming.epicId,
+    epicTitle: naming.epicTitle,
+    chatId: chat.id,
+    label: naming.label,
+    description: naming.description,
+    parentId: chat.parentId,
+    updatedAt: chat.updatedAt,
+    archived: chat.archivedAt !== null,
+  };
+}

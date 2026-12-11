@@ -43,6 +43,9 @@ import {
 import { managedCommandMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { isOwnerHostUnreachableFailure } from "@/lib/owner-host-write-error-toast";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 /**
  * The three human capabilities over a managed command: start,
@@ -581,9 +584,10 @@ export function useManagedCommandDelete(): UseMutationResult<
  */
 function reportDeliverHeldOutcome(
   response: ResponseOfMethod<HostRpcRegistry, "managedCommand.deliverHeld">,
+  chatKind: ChatTitleKind,
 ): void {
   if (response.unattributed.length > 0) {
-    reportUnattributedDeliverFailure(response.unattributed);
+    reportUnattributedDeliverFailure(response.unattributed, chatKind);
     return;
   }
   if (response.unresolved.length === 0) return;
@@ -598,12 +602,13 @@ function reportDeliverHeldOutcome(
  */
 function reportUnattributedDeliverFailure(
   failures: readonly ManagedCommandHeldReleaseUnattributed[],
+  chatKind: ChatTitleKind,
 ): void {
   const detail =
     failures.length === 1 ? { description: failures[0].message } : undefined;
   if (failures.every((failure) => !failure.retryable)) {
     toast.error(
-      "Nothing was delivered — this host can't tell what it's holding for this agent.",
+      `Nothing was delivered — this host can't tell what it's holding for this ${chatNoun(chatKind)}.`,
       detail,
     );
     return;
@@ -698,6 +703,7 @@ export function useManagedCommandDeliverHeld(
 > {
   const defaultClient = useHostClient();
   const directory = useHostDirectory();
+  const chatKind = useChatTitleKind(chatId);
 
   return useMutation(
     withHostMutationLifecycleBoundary("managedCommand.deliverHeld", {
@@ -720,7 +726,7 @@ export function useManagedCommandDeliverHeld(
               variables.commandIds === null ? null : [...variables.commandIds],
           });
         }),
-      onSuccess: reportDeliverHeldOutcome,
+      onSuccess: (response) => reportDeliverHeldOutcome(response, chatKind),
       onError: (error: HostRpcError) =>
         toastFromHostError(error, "Couldn't deliver it."),
     }),

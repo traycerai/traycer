@@ -50,10 +50,6 @@ import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  ownsLastCall,
-  useVoiceSessionStore,
-} from "@/stores/voice/voice-session-store";
 
 // Companion to `auth-service.test.ts`, isolated into its own file because it
 // straddles TWO module-level singletons at once - the auth store AND the
@@ -1706,47 +1702,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
       // Demoting to `unverified` here would leave an admitted app with neither
       // plane; the auth surface is the honest destination.
       expect(useAuthStore.getState().status).toBe("signed-out");
-    });
-
-    it("ends the last call's line when that verdict loss drops the bearer, so the same account's next sign-in draws none of it", async () => {
-      const { service, host } = makeServiceOnShell(false);
-      trackedServices.push(service);
-      await service.start();
-      await deviceSignIn(service, host, "mobile-dead-token");
-      const account = useAuthStore.getState().contextMetadata?.userId;
-      useVoiceSessionStore.setState(
-        useVoiceSessionStore.getInitialState(),
-        true,
-      );
-      useVoiceSessionStore
-        .getState()
-        .sessionConnecting(
-          { botId: "bot-1", hostId: "remote-host", threadId: null },
-          "Tracy",
-        );
-      useVoiceSessionStore.getState().sessionEnded("connection");
-      expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
-
-      restoreFetch();
-      restoreFetch = installFetch((input) => {
-        const url = typeof input === "string" ? input : String(input);
-        if (url === VALIDATION_URL || url === REFRESH_URL) {
-          return status(401);
-        }
-        return status(500);
-      });
-      await service.revalidateCurrentContext();
-      // The fallback projects a failed attempt's display, over a bearer it
-      // really dropped.
-      expect(service.getCurrentSessionSnapshot().token).toBeNull();
-      expect(useAuthStore.getState().signedOutCause).toBe("attempt-failed");
-
-      restoreFetch();
-      restoreFetch = installFetch(() => okWithProfile());
-      await deviceSignIn(service, host, "mobile-next-token");
-
-      expect(useAuthStore.getState().contextMetadata?.userId).toBe(account);
-      expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
     });
   });
 

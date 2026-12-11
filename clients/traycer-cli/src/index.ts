@@ -74,10 +74,6 @@ import {
 } from "./commands/agent-role";
 import { buildAgentSelectionGuideCommand } from "./commands/agent-selection-guide";
 import { buildAgentSendCommand } from "./commands/agent-send";
-import { buildBotCheckinsCommand } from "./commands/bot-checkins";
-import { buildBotListCommand } from "./commands/bot-list";
-import { buildBotThreadsCommand } from "./commands/bot-threads";
-import { buildBotPostCommand, buildBotReplyCommand } from "./commands/bot-post";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
 import { buildTerminalListCommand } from "./commands/terminal-list";
 import { buildTerminalOutputCommand } from "./commands/terminal-output";
@@ -1108,7 +1104,6 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerWorktreeCommands(program);
   registerTaskCommands(program);
   registerAgentCommands(program, agentRolesEnabled);
-  registerBotCommands(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -4095,110 +4090,6 @@ function registerAgentCommands(
         }),
     );
   }
-}
-
-function registerBotCommands(program: Command): void {
-  const bot = program
-    .command("bot")
-    .description(
-      "List your bots, post to them, follow their threads, and see what they follow",
-    );
-  const botArgument = "Bot id, or its title";
-
-  withRunner(
-    bot
-      .command("list")
-      .description(
-        "List your bots in every environment you belong to, with the host each runs on and its open requests",
-      ),
-    () => buildBotListCommand(),
-  );
-
-  const waitOption =
-    "Wait up to this long for the bot to answer, e.g. 30s, 5m or 2h. Works only on the host the bot runs on.";
-  withRunner(
-    bot
-      .command("post")
-      .description(
-        "Post to a bot and print the request it opens. The bot answers in a new thread, in turns that count toward your usage like any other agent's.",
-      )
-      .argument("<bot>", botArgument)
-      .argument("<text>", "The post")
-      .option("--wait <duration>", waitOption),
-    (opts, args) =>
-      buildBotPostCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        text: expectRequiredPositional(args[1], "text"),
-        wait: typeof opts.wait === "string" ? opts.wait : null,
-      }),
-  );
-
-  withRunner(
-    bot
-      .command("threads")
-      .description(
-        "List a bot's threads with the post each answers, its replies, open requests and cost, most recent activity first. Works only on the host the bot runs on.",
-      )
-      .argument("<bot>", botArgument)
-      .option("--limit <count>", "List at most this many threads")
-      .option(
-        "--cursor <cursor>",
-        "Continue after the page a listing ended, with the cursor it printed",
-      ),
-    (opts, args) => {
-      const limit =
-        typeof opts.limit === "string"
-          ? parsePositiveIntegerArg(opts.limit)
-          : null;
-      if (typeof opts.limit === "string" && limit === null) {
-        throw cliError({
-          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-          message: "bot threads: --limit must be a positive whole number",
-          details: { limit: opts.limit },
-          exitCode: 1,
-        });
-      }
-      return buildBotThreadsCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        limit,
-        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
-      });
-    },
-  );
-
-  withRunner(
-    bot
-      .command("reply")
-      .description(
-        "Write in one of a bot's threads and print the request it opens. The bot answers there, in turns that count toward your usage like any other agent's.",
-      )
-      .argument("<bot>", botArgument)
-      .argument("<thread>", "Thread id, from `traycer bot threads`")
-      .argument("<text>", "The message")
-      .option("--wait <duration>", waitOption),
-    (opts, args) =>
-      buildBotReplyCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        threadId: expectRequiredPositional(args[1], "thread"),
-        text: expectRequiredPositional(args[2], "text"),
-        wait: typeof opts.wait === "string" ? opts.wait : null,
-      }),
-  );
-
-  withRunner(
-    bot
-      .command("checkins")
-      .description(
-        "List the tasks a bot follows, how often it checks in on each, and when it last did",
-      )
-      .argument("<bot>", botArgument)
-      .option("--task <id>", "Show only this task"),
-    (opts, args) =>
-      buildBotCheckinsCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        taskId: typeof opts.task === "string" ? opts.task : null,
-      }),
-  );
 }
 
 // Script entry. Skipped when this module is imported (e.g. by the

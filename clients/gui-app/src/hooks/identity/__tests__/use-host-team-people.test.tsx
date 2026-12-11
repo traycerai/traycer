@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import {
   collaboratorEntry,
   collaboratorsResponse,
@@ -107,7 +107,7 @@ function outerDirectory(userId: string) {
 
 async function renderAuthor(
   userId: string,
-  outer: BotMemberResolver,
+  outer: MemberResolver,
 ): Promise<void> {
   render(
     harness.wrap(

@@ -157,8 +157,10 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       render(
         <div style={{ height: 700, width: 800 }}>
           <ChatTimeline
+            oldHistory={null}
             rows={transcriptListRows({
               splitLongTurns: true,
+              oldHistory: null,
               window: null,
               rendered: [makeMessage(0, "user")],
             })}
@@ -573,6 +575,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     sandboxesReadOnly: true,
     canAct: false,
     readOnlyNotice: null,
+    messageInput: true,
   };
   const turn: ChatLowerTurnState = {
     activeTurnStatus: null,

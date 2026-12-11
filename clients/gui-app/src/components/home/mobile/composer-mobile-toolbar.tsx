@@ -1,6 +1,8 @@
-import { memo, useMemo, useState } from "react";
+import { memo, use, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { cn } from "@/lib/utils";
 import { ComposerSendButton } from "@/components/home/composer/composer-send-button";
 import { ComposerOptionsSheet } from "@/components/home/mobile/composer-options-sheet";
 import {
@@ -161,6 +163,9 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
       ? `${permissionOption.label} — Experimental`
       : permissionOption.label;
 
+  // Beside the editor while the keyboard is up, down to Send (and Stop), as on
+  // desktop; the rest stays mounted, so the pickers keep what they hold.
+  const focusRow = use(ComposerFocusLayoutContext);
   // While dictation is active the whole row becomes the recording strip, as on
   // desktop - the controls return on stop.
   const recordingDictation =
@@ -183,12 +188,18 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-1 px-2.5 pb-2.5 pt-1">
-      <ComposerAttachImageButton
-        onAttachImages={onAttachImages}
-        onAttachFiles={onAttachFiles}
-      />
-      {/* Icon-only, exactly as `PermissionsPicker` renders itself under
+    <div
+      className={cn(
+        "flex min-w-0 items-center",
+        focusRow ? "shrink-0 pr-1.5" : "gap-1 px-2.5 pb-2.5 pt-1",
+      )}
+    >
+      <div hidden={focusRow} className="contents">
+        <ComposerAttachImageButton
+          onAttachImages={onAttachImages}
+          onAttachFiles={onAttachFiles}
+        />
+        {/* Icon-only, exactly as `PermissionsPicker` renders itself under
           `@max-lg` on desktop - the label would truncate to "Full acce..." at
           this width and steal room the model name needs. The mode still reads
           from the glyph, and the accessible name spells it out.
@@ -203,40 +214,43 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           own - where the editor never opens (the width gate is 1100px) and the
           only thing a smaller box changes is how easy the control is to hit
           with a thumb. */}
-      <ToolbarPillButton
-        aria-label={`Permissions: ${permissionLabel}`}
-        data-testid="composer-mobile-options-trigger"
-        className="size-8 shrink-0 justify-center px-0"
-        onClick={() => {
-          setOptionsOpen(true);
-        }}
-      >
-        <PermissionIcon className="size-4 shrink-0" />
-      </ToolbarPillButton>
+        <ToolbarPillButton
+          aria-label={`Permissions: ${permissionLabel}`}
+          data-testid="composer-mobile-options-trigger"
+          className="size-8 shrink-0 justify-center px-0"
+          onClick={() => {
+            setOptionsOpen(true);
+          }}
+        >
+          <PermissionIcon className="size-4 shrink-0" />
+        </ToolbarPillButton>
+      </div>
       <div className="ml-auto flex min-w-0 shrink items-center gap-1">
-        <HarnessModelPicker
-          withUltracode
-          store={store}
-          maxModeContext={maxModeContext}
-          withServiceTier
-          withReasoning
-          disabled={settingsLocked}
-          registerActivation
-          createProfileHostId={createProfileHostId}
-          runTargetHostId={runTargetHostId}
-          terminalLoginSurface={terminalLoginSurface}
-          profileAdmission={null}
-          // Model name only: the row has room for it, but the thinking-effort
-          // suffix the desktop pill adds reads as clutter at this width.
-          labelDisplay="model-only"
-          embedding={null}
-        />
-        {/* The slot, not the bare button: it is what honours Layout's
+        <div hidden={focusRow} className="contents">
+          <HarnessModelPicker
+            withUltracode
+            store={store}
+            maxModeContext={maxModeContext}
+            withServiceTier
+            withReasoning
+            disabled={settingsLocked}
+            registerActivation
+            createProfileHostId={createProfileHostId}
+            runTargetHostId={runTargetHostId}
+            terminalLoginSurface={terminalLoginSurface}
+            profileAdmission={null}
+            // Model name only: the row has room for it, but the thinking-effort
+            // suffix the desktop pill adds reads as clutter at this width.
+            labelDisplay="model-only"
+            embedding={null}
+          />
+          {/* The slot, not the bare button: it is what honours Layout's
           Microphone switch, which this row used to ignore. */}
-        <ComposerMicSlot
-          dictation={dictation}
-          dictationPreparing={dictationPreparing}
-        />
+          <ComposerMicSlot
+            dictation={dictation}
+            dictationPreparing={dictationPreparing}
+          />
+        </div>
         <ComposerSendButton
           canSubmit={canSubmitResolved}
           attachmentPending={attachmentPending}

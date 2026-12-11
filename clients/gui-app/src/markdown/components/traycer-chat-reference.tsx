@@ -9,6 +9,7 @@ import { titleOrUntitled } from "./agent-chip-label";
 import { extractText } from "./extract-react-node-text";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { useTraycerReferenceOpenHandler } from "./use-traycer-reference-open";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 interface TraycerChatReferenceProps {
   "data-epic-id"?: string;
@@ -80,7 +81,8 @@ function ChatReferenceLabel(props: {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
   if (live !== null) {
-    return titleOrUntitled(live.title);
+    // Named as the task's panel names it, the task being mounted here.
+    return titleOrUntitled(live.title, chatTitleKindForTask(taskId, chatId));
   }
   // Markdown also renders with no host or query client behind it (the layout
   // editor's sample transcript).
@@ -114,5 +116,5 @@ function LookedUpChatReferenceLabel(props: {
   if (chat === undefined || chat === null) {
     return labelAsWritten(props.children);
   }
-  return titleOrUntitled(chat.title);
+  return titleOrUntitled(chat.title, "agent");
 }

@@ -8,6 +8,9 @@ import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit"
 import { isMac, modLabel } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
+import { useCourierNarrowPlaceholder } from "@/components/courier/use-courier-chat";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
   ComposerPromptEditor,
@@ -31,6 +34,7 @@ const NARROW_STEER_HINT_PLACEHOLDER = `${modLabel()}+Enter to steer`;
 const NOOP = (): void => undefined;
 interface ChatComposerEditorSlotProps {
   readonly ref: Ref<ComposerPromptEditorHandle>;
+  readonly chatId: string;
   readonly pickerStore: ComposerPickerStore;
   readonly initialContent: JsonContent;
   readonly initialSelection: { from: number; to: number } | null;
@@ -56,6 +60,11 @@ interface ChatComposerEditorSlotProps {
   readonly onSubmit: (source: ChatComposerSubmitSource) => void;
   /** True while a Cmd+Enter here would steer the running turn (decision 8 hint). */
   readonly steerHintActive: boolean;
+  /**
+   * The prompt a bot's greeting asks for in place of the composer's own, or
+   * `null`. Only an empty chat greets, so no steer hint competes.
+   */
+  readonly introPlaceholder: string | null;
   readonly onPaste: ClipboardEventHandler<HTMLElement>;
   readonly onDragOver: DragEventHandler<HTMLElement>;
   readonly onDrop: DragEventHandler<HTMLElement>;
@@ -72,6 +81,7 @@ interface ChatComposerEditorSlotProps {
 export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const {
     ref,
+    chatId,
     pickerStore,
     initialContent,
     initialSelection,
@@ -86,6 +96,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onSelectionChange,
     onSubmit,
     steerHintActive,
+    introPlaceholder,
     onPaste,
     onDragOver,
     onDrop,
@@ -93,12 +104,22 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onFocus,
   } = props;
   const isNarrow = useIsComposerNarrow();
-  const basePlaceholder = isNarrow ? NARROW_PLACEHOLDER : PLACEHOLDER;
+  // A narrow box in a bot's chat or a thread names where the message goes,
+  // so two panes side by side do not read alike.
+  const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
+  const basePlaceholder =
+    introPlaceholder ??
+    (isNarrow ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER) : PLACEHOLDER);
+  // A phone held in the hand, the installed app's or a browser's, has no
+  // keyboard to name; a narrow window with a mouse still has one.
+  const phoneLayout = useIsMobileViewport();
+  const coarsePointer = useCoarsePointer();
+  const phoneInHand = phoneLayout && coarsePointer;
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints
   // are suppressed there is nothing left of it to show - the composer keeps
   // its ordinary placeholder rather than a hint stripped of its chord.
-  if (steerHintActive && shortcutHintsVisible()) {
+  if (steerHintActive && shortcutHintsVisible() && !phoneInHand) {
     placeholder = isNarrow
       ? NARROW_STEER_HINT_PLACEHOLDER
       : STEER_HINT_PLACEHOLDER;

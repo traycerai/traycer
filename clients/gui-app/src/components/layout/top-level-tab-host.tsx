@@ -32,7 +32,7 @@ import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -55,11 +55,6 @@ import {
   type TopLevelFillableTarget,
 } from "@/components/layout/tabs/top-level-tab-dnd";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
-import {
-  TracyOpening,
-  TracyPlaybackScope,
-} from "@/components/bots/tracy-playback-slot";
-import { useInstalledAppTileForm } from "@/hooks/ui/use-installed-app-level2-form";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migration-controller-host";
 import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-surface";
@@ -433,7 +428,10 @@ function TopLevelSurfaceMount(props: {
     <PaneActivationFocusIntentContext.Provider value={focusIntent}>
       <div
         aria-hidden={!mount.activity.visible}
-        className={surfaceClassName(mount.placement)}
+        className={cn(
+          surfaceClassName(mount.placement),
+          mount.tab.kind === "epic" && "task-ground-scope canvas-token-scope",
+        )}
         data-focused={mount.activity.focused ? "true" : "false"}
         data-shell-sheet={mount.tab.kind === "epic" ? undefined : "route"}
         data-surface-kind={mount.tab.kind}
@@ -464,29 +462,13 @@ function TopLevelSurfaceMount(props: {
               ) : null}
               {/* A retained hidden tab must start its loading delay only when
                 the user actually opens it. */}
-              {mount.tab.kind === "tracy" ? (
-                // The tab's one group of playback controls is held out here,
-                // so it is there while the surface's code is still loading.
-                <TracyPlaybackScope>
-                  <Suspense
-                    fallback={
-                      mount.activity.visible ? <TracySurfacePending /> : null
-                    }
-                  >
-                    <TabSurface tab={mount.tab} />
-                  </Suspense>
-                </TracyPlaybackScope>
-              ) : (
-                <Suspense
-                  fallback={
-                    mount.activity.visible ? (
-                      <DelayedRoutePendingScreen />
-                    ) : null
-                  }
-                >
-                  <TabSurface tab={mount.tab} />
-                </Suspense>
-              )}
+              <Suspense
+                fallback={
+                  mount.activity.visible ? <DelayedRoutePendingScreen /> : null
+                }
+              >
+                <TabSurface tab={mount.tab} />
+              </Suspense>
             </SurfacePresentationBoundary>
           </TabSurfaceActivityProvider>
         </TopLevelSurfaceOwnActivationContext.Provider>
@@ -521,17 +503,17 @@ function useHomeTabDisabledFallback(
     previouslyEnabledRef.current = enabled;
     if (enabled || !previouslyEnabled || activeItemId !== null) return;
     const existingDraftId = resumableLandingDraftId();
-    navigateToTabIntent(
-      navigate,
-      existingDraftId === null
-        ? openNewEpicIntent()
-        : draftTabIntent(existingDraftId),
-      // REPLACE, because the entry being left is Home's own and Home has just
-      // stopped existing. Pushing over it puts a destination that renders
-      // nothing one Back press away, and Back is the one gesture a user
-      // reaches for when a surface changes under them.
-      { replace: true },
-    );
+    // REPLACE, because the entry being left is Home's own and Home has just
+    // stopped existing. Pushing over it puts a destination that renders
+    // nothing one Back press away, and Back is the one gesture a user
+    // reaches for when a surface changes under them.
+    if (existingDraftId === null) {
+      startNewTask({ replace: true });
+      return;
+    }
+    navigateToTabIntent(navigate, draftTabIntent(existingDraftId), {
+      replace: true,
+    });
   }, [activeItemId, enabled, navigate]);
 }
 
@@ -648,19 +630,6 @@ function FillableSplitSlot(props: {
   );
 }
 
-/** A Tracy tab whose surface is loading: on its way to a channel. */
-function TracySurfacePending(): ReactNode {
-  const level2 = useInstalledAppTileForm(1)?.level2 ?? null;
-  return (
-    <TracyOpening
-      titled={level2 !== "menu" && level2 !== "bar"}
-      identity={null}
-    >
-      <DelayedRoutePendingScreen />
-    </TracyOpening>
-  );
-}
-
 /**
  * Whether releasing the current drag here would actually commit.
  *
@@ -707,8 +676,6 @@ function TabSurface(props: { readonly tab: HeaderTab }): ReactNode {
       return tabSurfaceDescriptor("sample-workspace").render(props.tab);
     case "draft":
       return tabSurfaceDescriptor("draft").render(props.tab);
-    case "tracy":
-      return tabSurfaceDescriptor("tracy").render(props.tab);
     case "history":
       return tabSurfaceDescriptor("history").render(props.tab);
     case "settings":

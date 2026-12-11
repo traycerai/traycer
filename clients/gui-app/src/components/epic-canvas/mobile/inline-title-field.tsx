@@ -55,22 +55,89 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
     testId,
     className,
   } = props;
-  // `null` means "not editing"; a string is the in-flight draft, which owns the
-  // displayed text until the edit ends (so a projection update mid-edit cannot
-  // yank the characters out from under the caret).
-  const [draft, setDraft] = useState<string | null>(null);
-  // Return and Escape both settle the edit and then drop focus; without this the
-  // blur they cause would run the commit path a second time.
-  const settledRef = useRef(false);
+  const [editing, setEditing] = useState(false);
   const startEdit = (): void => {
-    if (isBlocked?.() !== true) setDraft(value);
+    if (isBlocked?.() !== true) setEditing(true);
   };
   const longPress = useLongPress({
     onLongPress: startEdit,
-    disabled: !editable || disabled === true || draft !== null,
+    disabled: !editable || disabled === true || editing,
     acceptsMouse: true,
     acceptsPen: false,
   });
+
+  if (editing) {
+    return (
+      <InlineTitleInput
+        value={value}
+        onCommit={onCommit}
+        isBlocked={isBlocked}
+        onEnd={() => setEditing(false)}
+        inputLabel={inputLabel}
+        testId={testId}
+        className={className}
+      />
+    );
+  }
+
+  if (!editable) {
+    return (
+      <span className={className} data-testid={testId}>
+        {value}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      {...longPress.handlers}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        startEdit();
+      }}
+      data-testid={testId}
+      // `touch-chrome` on every pointer, not only coarse ones: the hold is
+      // the gesture here, and the platform's own hold behaviours (the iOS
+      // callout, a text selection under a held mouse) would claim it first.
+      className={cn(
+        className,
+        "touch-chrome self-stretch rounded-sm text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden disabled:opacity-50",
+      )}
+    >
+      {value}
+    </button>
+  );
+}
+
+/**
+ * The edit itself, as {@link InlineTitleField} opens it: mounting it enters
+ * the edit with the whole title selected, and `onEnd` fires once as it ends,
+ * after `onCommit` for a title worth committing.
+ */
+export function InlineTitleInput(props: {
+  /** The title as it reads; the edit starts from it. */
+  readonly value: string;
+  /** Fires only with a non-empty title that differs from `value`. */
+  readonly onCommit: (next: string) => void;
+  /** While it answers true, a commit is held: the edit stays open. */
+  readonly isBlocked?: () => boolean;
+  readonly onEnd: () => void;
+  readonly inputLabel: string;
+  readonly testId: string;
+  readonly className: string;
+}): ReactNode {
+  const { value, onCommit, isBlocked, onEnd, inputLabel, testId, className } =
+    props;
+  // The in-flight draft owns the displayed text until the edit ends, so a
+  // projection update mid-edit cannot yank the characters out from under the
+  // caret.
+  const [draft, setDraft] = useState(value);
+  // Return and Escape both settle the edit and then drop focus; without this the
+  // blur they cause would run the commit path a second time.
+  const settledRef = useRef(false);
 
   const focusOnMount = useCallback((node: HTMLInputElement | null) => {
     if (node === null) return;
@@ -80,7 +147,7 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
 
   const commit = (raw: string): void => {
     if (isBlocked?.() === true) return;
-    setDraft(null);
+    onEnd();
     const trimmed = raw.trim();
     if (trimmed.length === 0 || trimmed === value) return;
     onCommit(trimmed);
@@ -118,64 +185,31 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
       event.preventDefault();
       event.stopPropagation();
       settledRef.current = true;
-      setDraft(null);
+      onEnd();
       event.currentTarget.blur();
     }
   };
 
-  if (draft !== null) {
-    return (
-      <input
-        type="text"
-        value={draft}
-        // Mounting the input IS entering the edit, so focus follows it in and
-        // the whole title starts selected - typing replaces, as in any rename.
-        ref={focusOnMount}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={handleBlur}
-        onKeyDown={handleKeyDown}
-        aria-label={inputLabel}
-        data-testid={`${testId}-input`}
-        // No padding in either state, so entering an edit swaps the control
-        // without shifting the text sideways. `self-stretch` takes the tap
-        // target (and the field box) up to the full height of the row the title
-        // sits in, which is where the touch-target size comes from.
-        className={cn(
-          className,
-          "self-stretch rounded-sm border-0 bg-transparent outline-hidden ring-1 ring-ring/60",
-        )}
-      />
-    );
-  }
-
-  if (!editable) {
-    return (
-      <span className={className} data-testid={testId}>
-        {value}
-      </span>
-    );
-  }
-
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      {...longPress.handlers}
-      onKeyDown={(event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        startEdit();
-      }}
-      data-testid={testId}
-      // `touch-chrome` on every pointer, not only coarse ones: the hold is
-      // the gesture here, and the platform's own hold behaviours (the iOS
-      // callout, a text selection under a held mouse) would claim it first.
+    <input
+      type="text"
+      value={draft}
+      // Mounting the input IS entering the edit, so focus follows it in and
+      // the whole title starts selected - typing replaces, as in any rename.
+      ref={focusOnMount}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
+      aria-label={inputLabel}
+      data-testid={`${testId}-input`}
+      // No padding in either state, so entering an edit swaps the control
+      // without shifting the text sideways. `self-stretch` takes the tap
+      // target (and the field box) up to the full height of the row the title
+      // sits in, which is where the touch-target size comes from.
       className={cn(
         className,
-        "touch-chrome self-stretch rounded-sm text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden disabled:opacity-50",
+        "self-stretch rounded-sm border-0 bg-transparent outline-hidden ring-1 ring-ring/60",
       )}
-    >
-      {value}
-    </button>
+    />
   );
 }

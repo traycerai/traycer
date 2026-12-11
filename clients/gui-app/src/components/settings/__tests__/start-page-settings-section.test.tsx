@@ -76,8 +76,6 @@ describe("StartPageSettingsSection", () => {
     analyticsMocks.trackSettingChanged.mockReset();
     useSettingsStore.setState({
       startPageWallpaper: null,
-      showGreeting: true,
-      showRecentHistory: true,
     });
   });
 
@@ -88,13 +86,11 @@ describe("StartPageSettingsSection", () => {
   it("hides wallpaper effects until a wallpaper is set", () => {
     renderSection();
     expect(
-      screen.queryByRole("heading", { level: 2, name: "Start page" }),
+      screen.queryByRole("heading", { level: 2, name: "Wallpaper" }),
     ).toBeNull();
     expect(rowLabels()).toEqual([
       "Wallpaper",
       "Traycer team curated wallpapers",
-      "Show greeting",
-      "Show tasks on the start page",
     ]);
     expect(screen.getByText("None")).not.toBeNull();
   });
@@ -135,8 +131,6 @@ describe("StartPageSettingsSection", () => {
       "Wallpaper effect",
       "Effect strength",
       "Tint wallpaper with theme accent color",
-      "Show greeting",
-      "Show tasks on the start page",
     ]);
     expect(
       screen
@@ -170,8 +164,6 @@ describe("StartPageSettingsSection", () => {
       "Traycer team curated wallpapers",
       "Wallpaper effect",
       "Effect strength",
-      "Show greeting",
-      "Show tasks on the start page",
     ]);
   });
 
@@ -192,8 +184,6 @@ describe("StartPageSettingsSection", () => {
       "Traycer team curated wallpapers",
       "Wallpaper effect",
       "Effect strength",
-      "Show greeting",
-      "Show tasks on the start page",
     ]);
   });
 
@@ -260,8 +250,6 @@ describe("StartPageSettingsSection", () => {
     expect(rowLabels()).toEqual([
       "Wallpaper",
       "Traycer team curated wallpapers",
-      "Show greeting",
-      "Show tasks on the start page",
     ]);
     choose.resolve();
   });
@@ -322,8 +310,6 @@ describe("StartPageSettingsSection: curated wallpaper gallery", () => {
     analyticsMocks.trackSettingChanged.mockReset();
     useSettingsStore.setState({
       startPageWallpaper: null,
-      showGreeting: true,
-      showRecentHistory: true,
     });
   });
 

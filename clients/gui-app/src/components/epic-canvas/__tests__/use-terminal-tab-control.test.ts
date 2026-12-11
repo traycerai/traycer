@@ -8,6 +8,7 @@ function controlIn(mode: TerminalTabControl["mode"]): TerminalTabControl {
   return {
     mode,
     displayTitle: "Title",
+    hiddenProcessName: null,
     canMutate: false,
     rename: () => undefined,
   };

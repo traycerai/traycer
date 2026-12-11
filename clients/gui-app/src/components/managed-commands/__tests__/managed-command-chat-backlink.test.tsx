@@ -1,0 +1,112 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ManagedCommandChatBacklink } from "@/components/managed-commands/managed-command-chat-backlink";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: () => null }),
+}));
+
+const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+const handles: OpenedStoreForTest[] = [];
+
+function chat(id: string, overrides: Partial<ChatProjection>): ChatProjection {
+  return {
+    id,
+    title: "",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: null,
+    ownedByViewer: true,
+    hostId: "host-1",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+    ...overrides,
+  };
+}
+
+function renderBacklink(rows: readonly ChatProjection[], chatId: string) {
+  const handle = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: {
+      streamClientFactory: fakeStreamClientFactory,
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  handles.push(handle);
+  handle.store.setState({
+    chats: {
+      allIds: rows.map((row) => row.id),
+      byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+    },
+  });
+  return render(
+    <EpicSessionContext.Provider value={handle}>
+      <TooltipProvider>
+        <ManagedCommandChatBacklink
+          tabId="tab-1"
+          chatId={chatId}
+          fallbackHostId="host-1"
+          testId="backlink"
+          className={undefined}
+        />
+      </TooltipProvider>
+    </EpicSessionContext.Provider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  for (const handle of handles) handle.dispose();
+  handles.length = 0;
+});
+
+describe("ManagedCommandChatBacklink names its chat", () => {
+  const untitledTask = [
+    chat("bot-chat", {}),
+    chat("thread-chat", { chatKind: "thread" }),
+    chat("agent-chat", { parentId: "bot-chat" }),
+  ];
+
+  it.each([
+    ["bot-chat", "New bot"],
+    ["thread-chat", "New thread"],
+    ["agent-chat", "Untitled agent"],
+  ])("reads an untitled %s as %s", (chatId, expected) => {
+    renderBacklink(untitledTask, chatId);
+    const link = screen.getByTestId("backlink");
+    expect(link.textContent).toBe(expected);
+    expect(link.getAttribute("aria-label")).toBe(`Open ${expected}`);
+  });
+
+  it("shows a title the chat has", () => {
+    renderBacklink([chat("bot-chat", { title: "Deploy" })], "bot-chat");
+    expect(screen.getByTestId("backlink").textContent).toBe("Deploy");
+  });
+
+  it("renders nothing for a chat the task does not hold", () => {
+    renderBacklink([], "gone");
+    expect(screen.queryByTestId("backlink")).toBeNull();
+  });
+});

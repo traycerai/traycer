@@ -1,0 +1,62 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { StripAgentRow } from "../strip-agent-row";
+import type { StripAgent } from "../strip-task-agents";
+
+afterEach(cleanup);
+
+function agentOf(
+  title: string | null,
+  titleKind: StripAgent["titleKind"],
+): StripAgent {
+  return {
+    id: "a1",
+    title,
+    titleKind,
+    status: "turn",
+    kind: "running",
+    since: 0,
+  };
+}
+
+function rowText(agent: StripAgent): {
+  readonly name: string | null | undefined;
+  readonly label: string | null;
+} {
+  render(
+    <StripAgentRow
+      agent={agent}
+      onScreen={false}
+      onClick={undefined}
+      onHoverChange={undefined}
+    />,
+  );
+  const row = screen.getByTestId("strip-agent-a1");
+  return {
+    name: row.children[1]?.textContent,
+    label: row.getAttribute("aria-label"),
+  };
+}
+
+describe("StripAgentRow names an untitled agent by its kind", () => {
+  it("shows New bot for a bot", () => {
+    const shown = rowText(agentOf(null, "bot"));
+    expect(shown.name).toBe("New bot");
+    expect(shown.label ?? "").toContain("New bot");
+  });
+
+  it("shows New thread for a thread", () => {
+    expect(rowText(agentOf("", "thread")).name).toBe("New thread");
+  });
+
+  it.each(["agent", "chat"] as const)(
+    "shows Untitled agent for the %s kind",
+    (kind) => {
+      expect(rowText(agentOf(null, kind)).name).toBe("Untitled agent");
+    },
+  );
+
+  it("shows a real title whatever the kind", () => {
+    expect(rowText(agentOf("Fix login", "bot")).name).toBe("Fix login");
+  });
+});

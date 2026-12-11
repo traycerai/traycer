@@ -132,7 +132,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
       /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*useMeasuredElementHeight\(!view\.surfaceVisible\)/,
     );
     expect(source).toMatch(
-      /composerOverlayHeight=\{\s*lowerSurfacesElement === null\s*\?\s*0\s*:\s*lowerSurfacesHeight\s*\}/,
+      /composerOverlayHeight=\{\s*lowerSurfacesElement\s*===\s*null\s*\?\s*0\s*:\s*lowerSurfacesHeight\s*\}/,
     );
   });
 

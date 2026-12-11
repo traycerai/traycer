@@ -18,7 +18,7 @@ import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useMobileHeaderRightActions } from "@/stores/layout/mobile-header-right-actions";
-import { useMobileBotHeaderSlot } from "@/components/layout/header/mobile-bot-header-context";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
@@ -29,9 +29,10 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
  * right slot the focused surface fills with its own actions. Rendered only
  * below md (see `AppHeader`), so desktop is untouched. While the form draws the
  * strip, the strip carries the menu and Notifications, so the header gives up
- * the hamburger and the bell. While the focus layout serves a composer or a
- * terminal, the row gives its height up; it stays mounted, so its chords stay
- * registered.
+ * the hamburger and the bell. On a task showing one tile, the title is the tab
+ * in front and the task's menu follows the bell, both drawn by that task's
+ * view. While the focus layout serves a composer or a terminal, the row gives
+ * its height up; it stays mounted, so its chords stay registered.
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
@@ -52,13 +53,23 @@ export function MobileAppHeader(): ReactNode {
   // The same switch the desktop header and the strip follow; the phone header
   // drew the glyph whatever it said.
   const usageLimitsShown = useRegionShown("usageLimits");
-  const showGlobalResourceMonitor = !footerShown && resourceMonitorShown;
-  const showUsageLimits = !footerShown && usageLimitsShown;
   const surface = useMobileHeaderSurface();
-  const botHeaderSlot = useMobileBotHeaderSlot();
   const epicTabId = surface.kind === "epic" ? surface.tabId : null;
   const epicId = useMobileHeaderEpicId(epicTabId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
+  // An epic tab whose one-tile view names its front tab here: the view draws
+  // that name, and the task's menu after the bell, into the two slots.
+  const frontTab = useMobileHeaderStore(
+    (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
+  );
+  // A task's row is its tab's name, the bell and the task's own controls, and
+  // nothing else: the two readings stay on the footer when it is on.
+  const showGlobalResourceMonitor =
+    !frontTab && !footerShown && resourceMonitorShown;
+  const showUsageLimits = !frontTab && !footerShown && usageLimitsShown;
+  const setTaskActionsSlot = useMobileHeaderStore(
+    (state) => state.setTaskActionsSlot,
+  );
   const settingsSection = settingsSectionLabel(surface);
   const collapsed = useKeyboardFocusOwner() !== null;
   return (
@@ -96,19 +107,12 @@ export function MobileAppHeader(): ReactNode {
           <Menu className="size-4" />
         </Button>
       )}
-      {surface.kind === "bot" ? (
-        <div
-          ref={botHeaderSlot?.setTarget}
-          className="flex h-full min-w-0 flex-1 items-center"
-          data-testid="mobile-bot-header-slot"
-        />
-      ) : (
-        <MobileHeaderTitleSlot
-          title={title}
-          settingsSection={settingsSection}
-          epicId={epicId}
-        />
-      )}
+      <MobileHeaderTitleSlot
+        title={title}
+        settingsSection={settingsSection}
+        epicId={epicId}
+        frontTab={frontTab}
+      />
       {/* Right cluster: global status controls sit parallel to the hamburger,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
@@ -132,7 +136,11 @@ export function MobileAppHeader(): ReactNode {
         {epicId === null ? null : (
           <MobileArtifactSyncControl key={epicId} epicId={epicId} />
         )}
-        {rightActions}
+        {frontTab ? (
+          <span ref={setTaskActionsSlot} className="contents" />
+        ) : (
+          rightActions
+        )}
       </div>
     </header>
   );
@@ -143,6 +151,8 @@ interface MobileHeaderTitleSlotProps {
   readonly settingsSection: string | null;
   /** The open epic on the presented epic tab; null on every other surface. */
   readonly epicId: string | null;
+  /** Whether the presented epic tab's view names its front tab here. */
+  readonly frontTab: boolean;
 }
 
 /**
@@ -156,6 +166,9 @@ interface MobileHeaderTitleSlotProps {
  */
 function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
   const { title, settingsSection, epicId } = props;
+  const setFrontTabSlot = useMobileHeaderStore(
+    (state) => state.setFrontTabSlot,
+  );
   if (settingsSection !== null) {
     return (
       // Drill-down breadcrumb for settings section routes: the parent crumb
@@ -180,6 +193,15 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
           {settingsSection}
         </span>
       </span>
+    );
+  }
+  if (props.frontTab) {
+    return (
+      <span
+        ref={setFrontTabSlot}
+        className="flex h-full min-w-0 flex-1 items-center"
+        data-testid="mobile-header-title"
+      />
     );
   }
   if (title === null) {
@@ -219,13 +241,9 @@ type MobileHeaderSurface =
   | { readonly kind: "history" }
   | { readonly kind: "home" }
   | { readonly kind: "settings"; readonly path: string | null }
-  | { readonly kind: "composer" }
-  // Tracy supplies its own title to the header slot when the installed
-  // layout uses a compact picker.
-  | { readonly kind: "bot" };
+  | { readonly kind: "composer" };
 
 const COMPOSER_SURFACE: MobileHeaderSurface = { kind: "composer" };
-const BOT_SURFACE: MobileHeaderSurface = { kind: "bot" };
 const HISTORY_SURFACE: MobileHeaderSurface = { kind: "history" };
 const HOME_SURFACE: MobileHeaderSurface = { kind: "home" };
 
@@ -269,8 +287,6 @@ function useMobileHeaderSurface(): MobileHeaderSurface {
             kind: "settings",
             path: state.systemTabs.settings?.lastPath ?? null,
           };
-        case "tracy":
-          return BOT_SURFACE;
         case "sample-workspace":
         case "draft":
           return COMPOSER_SURFACE;

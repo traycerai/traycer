@@ -72,6 +72,8 @@ import {
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
@@ -184,9 +186,10 @@ function ProfileUnavailableBanner({
   readonly onContinueOnAmbient: (() => void) | null;
 }) {
   const providerLabel = PROVIDER_DISPLAY_NAMES[providerId];
+  const noun = chatNoun(useTileChatTitleKind());
   const message =
     reason === "profile_missing"
-      ? `This agent's ${providerLabel} profile is no longer available.`
+      ? `This ${noun}'s ${providerLabel} profile is no longer available.`
       : `"${profileLabel ?? providerLabel}" is signed out.`;
   const { openSettings } = useSystemTabModalActions();
   const openProviderSettings = (): void => {
@@ -440,6 +443,7 @@ export function ProviderReauthBanner({
   onContinueOnAmbient,
 }: ProviderReauthBannerProps) {
   const tabHostId = useTabHostId();
+  const tileChatKind = useTileChatTitleKind();
   const directory = useHostDirectoryList();
   const tabClient = useTabHostClient();
   const realBinding = useHostBinding();
@@ -510,8 +514,8 @@ export function ProviderReauthBanner({
       >
         <span className="text-foreground/90">{message}</span>
         <span className="text-ui-xs text-muted-foreground">
-          This agent&apos;s host is unavailable. Sign in once it&apos;s back
-          online.
+          This {chatNoun(tileChatKind)}&apos;s host is unavailable. Sign in once
+          it&apos;s back online.
         </span>
       </ReauthBannerShell>
     );

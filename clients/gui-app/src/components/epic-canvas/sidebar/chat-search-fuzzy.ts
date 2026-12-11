@@ -22,6 +22,7 @@ import type { TreeNode } from "@/stores/epics/open-epic/types";
 import { collectWithAncestors } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
 import { displayTitle } from "@/lib/display-title";
 import { isEpicNodeKind } from "@/lib/artifacts/node-display";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 interface ChatSearchRow {
   readonly id: string;
@@ -102,8 +103,8 @@ export function filterCloudChatsBySearch(
       chats.map((chat) => ({
         id: chat.identity.chatId,
         // The literal `EpicSidebarCloudChatRow` renders: a cloud row's title is
-        // nullable on the wire and falls back to the same "Untitled chat".
-        title: displayTitle(chat.title ?? "", "chat"),
+        // nullable on the wire and falls back to the same name by kind.
+        title: displayTitle(chat.title ?? "", statedChatTitleKind(chat)),
       })),
       query,
     ).map((row) => row.id),

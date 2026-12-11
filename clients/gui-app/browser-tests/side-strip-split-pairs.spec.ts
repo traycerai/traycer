@@ -242,10 +242,12 @@ test("forms a pair in its target's place and separates it, with no row overlappe
   ]);
 });
 
+// A pair's section detail and its agents drawn under it are the open tabs'
+// rows', which the phone shell's strip keeps (`form=expanded`).
 test("drops a pair's Needs you line once its waiting agent is drawn below, with no row overlapped on any frame", async ({
   page,
 }) => {
-  await open(page, "&scene=sections&agents=waiting");
+  await open(page, "&scene=sections&agents=waiting&form=expanded");
   const pair = page.getByTestId("split-tab-group-split-current");
   await expect(pair.getByTestId("side-tab-section-detail")).toBeVisible();
   expect((await pair.boundingBox())?.height).toBeCloseTo(52, 0);
@@ -275,10 +277,10 @@ test.describe("the arrow keys", () => {
       () => document.activeElement?.getAttribute("data-testid") ?? null,
     );
 
-  test("move through a pair's halves and across a section boundary, and stop at the ends", async ({
+  test("move through a pair's halves and across a section boundary, and stop at the ends, on the open tabs' rows", async ({
     page,
   }) => {
-    await open(page, "&scene=sections");
+    await open(page, "&scene=sections&form=expanded");
     // Cookie Sync working puts the current pair in Working, above Idle.
     await page.evaluate(`(async () => {
       const { __setAgentActivityStateForTests } = await import("/src/stores/agent-activity-store.ts");
@@ -303,5 +305,34 @@ test.describe("the arrow keys", () => {
     expect(await focusedTestId(page)).toBe("tab-epic-fixture-gui");
     await page.keyboard.press("ArrowUp");
     expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
+  });
+
+  // The task list keeps one category here: Gui, the current pair, the other
+  // pair and Start, top to bottom.
+  test("move through the task list's rows and a pair's halves in reading order, and stop at the ends", async ({
+    page,
+  }) => {
+    await open(page, "&scene=sections");
+    await page.getByTestId("tab-epic-fixture-gui").focus();
+
+    const walk: ReadonlyArray<readonly [string, string]> = [
+      ["ArrowUp", "tab-epic-fixture-gui"],
+      ["ArrowDown", "tab-epic-fixture-cookie"],
+      ["ArrowRight", "tab-epic-fixture-react"],
+      ["ArrowRight", "tab-epic-fixture-react"],
+      ["ArrowLeft", "tab-epic-fixture-cookie"],
+      // Down from a pair's left half is its right half, then the next row.
+      ["ArrowDown", "tab-epic-fixture-react"],
+      ["ArrowDown", "tab-epic-fixture-release"],
+      ["ArrowDown", "tab-epic-fixture-host"],
+      ["ArrowDown", "tab-epic-fixture-start"],
+      ["ArrowDown", "tab-epic-fixture-start"],
+      ["ArrowUp", "tab-epic-fixture-host"],
+      ["ArrowLeft", "tab-epic-fixture-release"],
+    ];
+    for (const [key, focused] of walk) {
+      await page.keyboard.press(key);
+      expect(await focusedTestId(page), `after ${key}`).toBe(focused);
+    }
   });
 });

@@ -53,6 +53,7 @@ function renderEditorSlot(): void {
   render(
     <ChatComposerEditorSlot
       ref={createRef<ComposerPromptEditorHandle>()}
+      chatId="chat-1"
       pickerStore={createComposerPickerStore()}
       initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
       initialSelection={null}
@@ -66,6 +67,7 @@ function renderEditorSlot(): void {
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
       steerHintActive
+      introPlaceholder={null}
       onPaste={() => undefined}
       onDragOver={() => undefined}
       onDrop={() => undefined}
