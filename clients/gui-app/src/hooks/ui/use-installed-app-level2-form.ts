@@ -1,4 +1,7 @@
-import { useMobileLayoutForm } from "@/hooks/ui/use-mobile-layout-form";
+import {
+  useMobileLayoutForm,
+  useMobileLayoutFormWhen,
+} from "@/hooks/ui/use-mobile-layout-form";
 import type {
   MobileLevel2Form,
   MobileTileCount,
@@ -21,5 +24,13 @@ export function useInstalledAppTileForm(
   openTiles: MobileTileCount,
 ): InstalledAppTileForm | null {
   const { level2, tiles } = useMobileLayoutForm(openTiles);
+  return isPhoneLayoutOnly() ? { level2, tiles } : null;
+}
+
+export function useInstalledAppTileFormWhen(
+  openTiles: MobileTileCount,
+  enabled: boolean,
+): InstalledAppTileForm | null {
+  const { level2, tiles } = useMobileLayoutFormWhen(openTiles, enabled);
   return isPhoneLayoutOnly() ? { level2, tiles } : null;
 }
