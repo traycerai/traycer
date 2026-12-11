@@ -1356,8 +1356,8 @@ describe("a leg already under way when its session is superseded", () => {
     const held = openTransport(input);
     held.session.start();
     await prepared.promise;
-    // The socket is up before the handshake finishes; the leg is superseded
-    // only after the grant's and the socket's checks have passed.
+    // The handshake is begun before the socket is built, so the leg is
+    // superseded after the grant's check and before the socket's.
     openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
     release.resolve();
 
@@ -1365,6 +1365,7 @@ describe("a leg already under way when its session is superseded", () => {
     await settleNoise();
     expect(held.session.isClosed()).toBe(true);
     expect(held.session.terminalFatal()).toBeNull();
+    expect(relay.attachGrants).toEqual([]);
     expect(relay.openBearers).toEqual([]);
     expect(outcomes).toEqual([]);
   });
@@ -1611,10 +1612,12 @@ describe("a first stored-K read that stays pending", () => {
         stored.resolve(relay.hostPqPublicKeyWire);
         await expect(admission).resolves.toHaveLength(1);
       } else {
-        await advanceSettling(RELAY_DIAL_TIMEOUT_MS / 1_000 + 1);
+        // To the read's deadline and no further: the withheld retry is a
+        // second later, and is not what ends the session.
+        await vi.advanceTimersByTimeAsync(RELAY_DIAL_TIMEOUT_MS);
+        await settleNoise();
       }
 
-      await advanceSettling(0);
       expect(held.session.isClosed()).toBe(true);
       expect(held.session.terminalFatal()).toBeNull();
       expect(fetchMock).not.toHaveBeenCalled();

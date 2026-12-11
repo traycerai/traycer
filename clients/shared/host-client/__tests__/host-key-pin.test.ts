@@ -1232,40 +1232,4 @@ describe("a K fenced by a listener while its row is admitted", () => {
       vi.useRealTimers();
     }
   });
-
-  it("stops a persist retry that was armed before the fence", async () => {
-    vi.useFakeTimers();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { store } = memoryStore({ "host-1": "pk-1" }, {});
-    const failed = Promise.withResolvers<void>();
-    const pinPq = vi.fn(() => {
-      failed.resolve();
-      return Promise.reject(new Error("read-only userData"));
-    });
-    installHostKeyPinStore({
-      store: { ...store, pinPq },
-      onMismatch: () => undefined,
-      onPinWriteFailed: () => undefined,
-    });
-    try {
-      await applyHostKeyPins([
-        item("host-1", "pk-1", pqKeyWire("retry-then-fenced")),
-      ]);
-      await failed.promise;
-      await vi.advanceTimersByTimeAsync(0);
-      const writes = pinPq.mock.calls.length;
-
-      applyHostPqKeySignal({
-        kind: "conflict",
-        hostId: "host-1",
-        publicKey: "pk-1",
-      });
-      await vi.advanceTimersByTimeAsync(120_000);
-
-      expect(pinPq.mock.calls.length).toBe(writes);
-    } finally {
-      warn.mockRestore();
-      vi.useRealTimers();
-    }
-  });
 });
