@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -14,9 +14,13 @@ import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { acquireSharedGlobalResourceStream } from "../shared-global-resource-stream";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it("settles resource and capability-gated chat subscriptions after owner sign-in", async () => {
+  vi.useFakeTimers();
   const sockets: StubStreamWebSocket[] = [];
   const signedIn = new MutableBearerLease("sign-in", "user-a");
   const hosts = createReleasedHostMemory();
@@ -87,13 +91,15 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
     </StreamRuntimeContext.Provider>,
   );
   try {
-    await waitFor(() => expect(sockets).toHaveLength(2));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sockets).toHaveLength(2);
     for (let i = 0; i < 2; i++) {
       await act(async () => {
         sockets[i].fireOpen();
-        await vi.waitFor(() =>
-          expect(sockets[i].textSent.length).toBeGreaterThan(0),
-        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sockets[i].textSent.length).toBeGreaterThan(0);
         const open = JSON.parse(sockets[i].textSent[0]) as Record<
           string,
           unknown
@@ -112,12 +118,14 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
         });
       });
     }
-    await waitFor(() => expect(sockets).toHaveLength(4));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sockets).toHaveLength(4);
     await act(async () => {
       sockets[2].fireOpen();
-      await vi.waitFor(() =>
-        expect(sockets[2].textSent.length).toBeGreaterThan(0),
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets[2].textSent.length).toBeGreaterThan(0);
       const open = JSON.parse(sockets[2].textSent[0]) as Record<
         string,
         unknown
@@ -129,12 +137,14 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
     expect(client.getMethodSupport("host.chatRecords.subscribe")).toBe(
       "supported",
     );
-    await waitFor(() => expect(sockets).toHaveLength(5));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sockets).toHaveLength(5);
     await act(async () => {
       sockets[4].fireOpen();
-      await vi.waitFor(() =>
-        expect(sockets[4].textSent.length).toBeGreaterThan(0),
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets[4].textSent.length).toBeGreaterThan(0);
       const open = JSON.parse(sockets[4].textSent[0]) as Record<
         string,
         unknown
@@ -152,18 +162,23 @@ it("settles resource and capability-gated chat subscriptions after owner sign-in
         },
       });
     });
-    await waitFor(() => expect(sockets).toHaveLength(6));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sockets).toHaveLength(6);
     await act(async () => {
       sockets[5].fireOpen();
-      await vi.waitFor(() =>
-        expect(sockets[5].textSent.length).toBeGreaterThan(0),
-      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets[5].textSent.length).toBeGreaterThan(0);
       const open = JSON.parse(sockets[5].textSent[0]) as Record<
         string,
         unknown
       >;
       expect(open.token).toBe("sign-in");
       sockets[5].fireText({ kind: "openAck", manifest: open.manifest });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3001);
     });
     expect(sockets).toHaveLength(6);
   } finally {
