@@ -10,7 +10,7 @@ import {
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { defineVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { MuxFrameType } from "@traycer/protocol/host-transport/mux";
+import { MuxFrameType, QosClass } from "@traycer/protocol/host-transport/mux";
 import {
   NOISE_SUITE_V1,
   NOISE_SUITE_V2,
@@ -551,6 +551,53 @@ describe("retiring a session whose key can no longer be dialed", () => {
   });
 
   afterEach(resetSharedState);
+
+  it("closes an open stream when K is learned, and gives a later subscriber a closed one", async () => {
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const hostId = "host-stream-retired";
+    const { session } = openTransport({
+      ...transportInput(relay, hostId, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    session.start();
+    const live: string[] = [];
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    stream.onStatusChange((status) => live.push(status));
+    // A stream opens on the first server frame its consumer takes.
+    stream.onServerFrame(() => undefined);
+    await vi.waitFor(() => {
+      expect(relay.subscribeStreamIds).toHaveLength(1);
+    }, WAIT);
+    await relay.sendStreamFrame(
+      relay.subscribeStreamIds[0] ?? 0,
+      { kind: "snapshot", hasBinaryPayload: false },
+      null,
+      QosClass.INTERACTIVE,
+    );
+    await vi.waitFor(() => {
+      expect(live.at(-1)).toBe("open");
+    }, WAIT);
+
+    applyHostPqKeySignal({
+      kind: "held",
+      hostId,
+      publicKey: toHex(relay.hostStaticPublicKey),
+      pqPublicKey: relay.hostPqPublicKeyWire,
+    });
+
+    expect(live.at(-1)).toBe("closed");
+    const late: string[] = [];
+    session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange((status) => late.push(status));
+    await settleNoise();
+    expect(late).toEqual(["closed"]);
+    expect(relay.subscribeStreamIds).toHaveLength(1);
+  });
 
   it("closes a held session that a re-acquire of its own route had displaced", async () => {
     const relay = new FakeRelayHost();

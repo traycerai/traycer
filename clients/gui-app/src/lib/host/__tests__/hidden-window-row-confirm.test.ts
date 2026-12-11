@@ -204,6 +204,7 @@ function personalRow(
     ...remoteEntry(hostId, null),
     version: "9.9.9",
     publicKey: hex(relay.hostStaticPublicKey),
+    pqPublicKey: relay.hostPqPublicKeyWire,
     owner,
     remoteStatus: {
       ...remoteEntry(hostId, null).remoteStatus,
