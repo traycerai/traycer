@@ -267,8 +267,8 @@ vi.mock(
 
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
-  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-artifacts",
+  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-terminals",
   "mobile-switcher-tab-browsers",
   "mobile-switcher-tab-simulators",
