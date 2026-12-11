@@ -528,7 +528,7 @@ describe("DesktopAuthSession removed bearers", () => {
     session.discardCredentialSet(held);
   });
 
-  it("settles a verified set whose follow-up throws, so its removed bearer is released", async () => {
+  it("settles a verified set whose credential acceptance throws, so its removed bearer is released", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const key = createSigningKey("settle-on-throw", "bearer");
     const token = key.sign(userBearerClaims("u1", Date.now() + 60_000));
@@ -543,8 +543,8 @@ describe("DesktopAuthSession removed bearers", () => {
     registerAuthSessionIpc(
       {
         authTokenStore: {
-          reconcileAccountRetirements: () =>
-            Promise.reject(new Error("credentials WAL could not be read")),
+          acceptVerifiedSignIn: () =>
+            Promise.reject(new Error("credential acceptance failed")),
         },
         options: { authnBaseUrl: "http://authn.settle.test" },
         authSession: session,
@@ -561,7 +561,7 @@ describe("DesktopAuthSession removed bearers", () => {
         Promise.resolve(
           set(null, { ...SIGNED_IN, token, credentialVersion: 0 }),
         ),
-      ).rejects.toThrow("credentials WAL could not be read");
+      ).rejects.toThrow("credential acceptance failed");
       session.fenceRemovedToken(token);
       vi.setSystemTime(Date.now() + ONE_HOUR_MS);
       session.settleSet(session.beginLocalSet(BEARER_4));

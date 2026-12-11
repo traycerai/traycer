@@ -26,10 +26,6 @@ export const isWindows = process.platform === "win32";
 // real caller's wait absorbs and a sub-second test wait does not.
 export const PRODUCTION_LOCK_WAIT_MS = 12_000;
 
-// The desktop's wait for a retirement read (`INIT_GATE_WAIT_MS` in
-// `file-token-store.ts`), the shortest a real caller passes.
-export const PRODUCTION_RETIREMENT_READ_WAIT_MS = 2_000;
-
 export function credentialsMutationFixture() {
   let workDir: string;
   let credentialsPath: string;

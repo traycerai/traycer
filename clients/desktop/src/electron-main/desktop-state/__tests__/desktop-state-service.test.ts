@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { EMPTY_RETIREMENT_HISTORY } from "@traycer/protocol/config/credentials-wal";
 import {
   mkdtemp,
   readFile,
@@ -2092,7 +2091,7 @@ describe("DesktopStateService", () => {
     ]);
   });
 
-  it("commits a sign-out heard before a Clear's proof on top of the Clear", async () => {
+  it("commits an account cutoff queued before a Clear's proof on top of the Clear", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const { service, clock } = start(dir, control);
@@ -2110,7 +2109,6 @@ describe("DesktopStateService", () => {
     const retiring = service.retireAccount({
       requestId: "sign-out-before-proof",
       accountId,
-      retirementId: "receipt-a",
       accepted: () => undefined,
     });
 
@@ -2128,7 +2126,9 @@ describe("DesktopStateService", () => {
       await readFile(join(dir, "import.json"), "utf8"),
     );
     expect(ledger).toMatchObject({
-      accountRetirements: { [accountHash(accountId)]: "receipt-a" },
+      recordCutoffs: {
+        [`staging-account.${accountHash(accountId)}`]: expect.any(Number),
+      },
     });
   });
 
@@ -2466,67 +2466,57 @@ describe("DesktopStateService", () => {
     },
   );
 
-  it.each(["credentials", "preferences"] as const)(
-    "keeps the credentials WAL hold separate from the device ledger (%s EIO)",
-    async (fault) => {
-      const dir = requireDirectory();
-      const first = start(dir, new FsControl());
-      await first.service.load();
-      await scanEmpty(first.service);
-      const before = themeRecord("saved-device-theme");
-      await first.service.setItem({
-        requestId: "seed-device",
-        id: layoutId,
-        value: before,
-      });
-      const accountId = "account-a";
-      await first.service.setItem({
-        requestId: "seed-account",
-        id: { key: PINS_KEY, accountId },
-        value: pinRecord("saved-account"),
-      });
-      await first.service.flush();
+  it("keeps an unreadable preferences ledger from serving device or account records", async () => {
+    const dir = requireDirectory();
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await scanEmpty(first.service);
+    const before = themeRecord("saved-device-theme");
+    await first.service.setItem({
+      requestId: "seed-device",
+      id: layoutId,
+      value: before,
+    });
+    const accountId = "account-a";
+    await first.service.setItem({
+      requestId: "seed-account",
+      id: { key: PINS_KEY, accountId },
+      value: pinRecord("saved-account"),
+    });
+    await first.service.flush();
 
-      const control = new FsControl();
-      control.readFileError = (path) =>
-        fault === "preferences" && basename(path) === "import.json"
-          ? errno("EIO")
-          : null;
-      const blocked = new DesktopStateService({
-        directory: dir,
-        routes,
-        fs: createTrackedFs(control),
-        clock: new FakeClock(START_MS),
-        logger: new RecordingLogger(),
-        readAccountRetirements: async () => {
-          if (fault === "credentials") throw errno("EIO");
-          return EMPTY_RETIREMENT_HISTORY;
-        },
-      });
-      const current = await blocked.open({
-        requestId: "device-during-read-fault",
-        importReport: { kind: "complete", values: {} },
-      });
-      const device = current.records[LAYOUT_KEY];
-      expect(device.value).toEqual(fault === "credentials" ? before : null);
-      expect(await shownPins(blocked, "hold-account", accountId)).toBeNull();
-      const edited = pinnedOn(before, "picked-during-wal-fault");
-      const saved = await blocked.saveConfirmed(
-        confirmPin("change-device-only", edited),
-      );
-      expect(saved.saved).toBe(fault === "credentials");
+    const control = new FsControl();
+    control.readFileError = (path) =>
+      basename(path) === "import.json" ? errno("EIO") : null;
+    const blocked = new DesktopStateService({
+      directory: dir,
+      routes,
+      fs: createTrackedFs(control),
+      clock: new FakeClock(START_MS),
+      logger: new RecordingLogger(),
+    });
+    const current = await blocked.open({
+      requestId: "device-during-read-fault",
+      importReport: { kind: "complete", values: {} },
+    });
+    expect(current.records[LAYOUT_KEY].value).toBeNull();
+    expect(await shownPins(blocked, "hold-account", accountId)).toBeNull();
+    const edited = pinnedOn(before, "picked-during-ledger-fault");
+    const saved = await blocked.saveConfirmed(
+      confirmPin("change-device-only", edited),
+    );
+    expect(saved.saved).toBe(false);
 
-      const fresh = start(dir, new FsControl());
-      expect(
-        (
-          await fresh.service.open({
-            requestId: "device-reopen",
-            importReport: { kind: "failed" },
-          })
-        ).records[LAYOUT_KEY].value,
-      ).toEqual(fault === "credentials" ? edited : before);
-    },
-  );
+    const fresh = start(dir, new FsControl());
+    expect(
+      (
+        await fresh.service.open({
+          requestId: "device-reopen",
+          importReport: { kind: "failed" },
+        })
+      ).records[LAYOUT_KEY].value,
+    ).toEqual(before);
+  });
 
   it("finishes a scoped cutoff against a newer-format leftover and leaves B alone", async () => {
     const dir = requireDirectory();
