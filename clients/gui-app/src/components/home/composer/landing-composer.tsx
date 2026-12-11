@@ -548,6 +548,7 @@ function ComputerLandingComposer(
   const [initialSelection] = useState<DraftSelection | null>(
     () => runtimeState.selection,
   );
+  const initialContentRevision = useRef(runtimeState.contentRevision);
   const draftId = props.draftId;
   // Phones collapse the composer toolbar into a single options-sheet trigger.
   // Only the toolbar slot swaps, so the editor keeps its position in the tree
@@ -620,13 +621,12 @@ function ComputerLandingComposer(
     isForeign: isForeignDraft,
     fork: forkDraft,
   });
-  // Every local mutation of the draft row bumps `generation`, including the
+  // Every local edit of the draft row bumps `generation`, including the
   // workspace controls, whose handlers write the store without passing
   // through this component. A bump past the one seen at mount counts as an
-  // edit only when a substantive field moved with it: a caret move bumps
-  // `generation` but changes no field, and merely looking at a draft must
-  // not fork it. A host echo changes fields without bumping `generation`,
-  // so it does not count either.
+  // edit only when a substantive field moved with it, so merely looking at a
+  // draft never forks it. A caret move does not bump `generation`, and a host
+  // echo changes fields without bumping it, so neither counts.
   const landingEditMark = useLandingDraftStore(
     useShallow((state) => {
       const draft =
@@ -967,17 +967,81 @@ function ComputerLandingComposer(
     editor.syncContent(snapshot.content, snapshot.selection);
     runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
   }, [runtime, runtimeStore]);
+  const syncHostProjection = useCallback(() => {
+    const pending = runtime?.pendingHostProjection() ?? null;
+    const editor = editorRef.current;
+    if (pending === null || editor?.isReady() !== true) return;
+    const snapshot = runtimeStore.getState();
+    const recoveryRevision =
+      runtime?.hasPendingRecovery() === true &&
+      snapshot.recoveryRevision === snapshot.contentRevision
+        ? snapshot.recoveryRevision
+        : undefined;
+    if (
+      !editor.projectHostDraft(
+        snapshot.content,
+        snapshot.selection,
+        pending.bodyChanged || recoveryRevision !== undefined,
+        {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        },
+      )
+    )
+      return;
+    if (runtime?.consumeHostProjection(pending) !== true) return;
+    if (recoveryRevision !== undefined) {
+      appliedRecoveryRevision.current = recoveryRevision;
+      runtime.confirmRecoveryUpgrade(recoveryRevision);
+    }
+  }, [runtime, runtimeStore]);
   useLayoutEffect(() => {
-    syncRecoveredContent();
-  }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+    if (runtime === null) return;
+    const stop = runtime.store.subscribe(() => {
+      if (runtime.isApplyingHostDocument()) syncHostProjection();
+    });
+    const current = runtime.store.getState();
+    const sameSelection =
+      current.selection === initialSelection ||
+      (current.selection !== null &&
+        initialSelection !== null &&
+        current.selection.from === initialSelection.from &&
+        current.selection.to === initialSelection.to);
+    if (runtime.pendingHostProjection() !== null) {
+      syncHostProjection();
+    } else if (
+      !runtime.hasPendingRecovery() &&
+      appliedRecoveryRevision.current !== current.contentRevision &&
+      (current.contentRevision !== initialContentRevision.current ||
+        !sameSelection)
+    ) {
+      runtime.queueHostProjection(
+        current.contentRevision !== initialContentRevision.current,
+      );
+      syncHostProjection();
+    }
+    return stop;
+  }, [initialSelection, runtime, syncHostProjection]);
+  useLayoutEffect(() => {
+    if (runtime === null || runtime.pendingHostProjection() === null)
+      syncRecoveredContent();
+  }, [runtime, syncRecoveredContent, runtimeState.recoveryRevision]);
   // Counts editor-ready transitions, so a greeting's choice made before the
   // editor was ready is taken once it is.
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const handleEditorReady = useCallback((): void => {
-    syncRecoveredContent();
+    syncHostProjection();
+    if (runtime === null || runtime.pendingHostProjection() === null)
+      syncRecoveredContent();
     reingestPendingImages();
     setEditorReadyTick((tick) => tick + 1);
-  }, [syncRecoveredContent, reingestPendingImages]);
+  }, [
+    runtime,
+    syncRecoveredContent,
+    syncHostProjection,
+    reingestPendingImages,
+  ]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
