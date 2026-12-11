@@ -628,6 +628,7 @@ function installLandingStore(
       installLandingSends: (
         store: LandingSendStore,
         windows: PerWindowState,
+        undelivered: null,
       ) => void;
     };
   },
@@ -644,7 +645,7 @@ function installLandingStore(
   );
   store.load();
   windows.perWindowState.bindDeliveredLandingDrafts(store);
-  windows.bridge.installLandingSends(store, windows.perWindowState);
+  windows.bridge.installLandingSends(store, windows.perWindowState, null);
   return store;
 }
 

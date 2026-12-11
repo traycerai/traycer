@@ -13,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyUndeliveredSendWrites,
   NO_WRITER_JUDGE,
@@ -42,11 +43,18 @@ import {
   accountDeliveredSendKeys,
   deliveredSendEntryOwnedBy,
   failedHandoffExpiresAt,
+  failedLandingHandoff,
   markImportedInitialChatDeadline,
   normalizeLegacySendHeaders,
+  sameLandingHandoffAttempt,
 } from "./undelivered-send-retirement";
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
+export interface LandingHandoffClaim {
+  readonly value: string;
+  /** The stamp retired in the same write that saved this failure. */
+  readonly deadlineFailed?: true;
+}
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
 /**
  * Files a clear leaves to this store. Unlinking them from the service's
@@ -513,16 +521,31 @@ export class UndeliveredSendsStore {
     for (const key of accountDeliveredSendKeys(entries, this.retiredAccounts))
       keys.add(key);
     const now = this.options.clock.now();
-    for (const [key, value] of current.entries) {
+    const landingClaims = this.landingClaims();
+    for (const [key, value] of this.withLandingClaims(current.entries)) {
       const expires = failedHandoffExpiresAt(key, value);
       if (expires !== null && expires <= now) keys.add(key);
     }
     const removed = [...keys].filter(
-      (key) => saved.has(key) || entries.has(key),
+      (key) =>
+        saved.has(key) || entries.has(key) || landingClaims?.has(key) === true,
     );
     const changed = [...headers, ...removed];
     if (changed.length === 0) return true;
-    for (const key of removed) entries.delete(key);
+    for (const key of removed) {
+      const claim = landingClaims?.get(key);
+      const old = entries.get(key) ?? "";
+      if (
+        (claim !== undefined && !this.retiredEntry(key, claim.value)) ||
+        (landingClaims === null &&
+          !this.retiredEntry(key, old) &&
+          failedHandoffExpiresAt(key, old) !== null)
+      ) {
+        entries.set(key, UNDELIVERED_SEND_TOMBSTONE);
+      } else {
+        entries.delete(key);
+      }
+    }
     const next = { ...current, entries };
     const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
@@ -537,7 +560,10 @@ export class UndeliveredSendsStore {
     }
     this.state = next;
     this.text = text;
-    for (const key of removed) this.tombstoneWriters.delete(key);
+    for (const key of removed) {
+      this.tombstoneWriters.delete(key);
+      this.unprovenLandingClaims.delete(key);
+    }
     this.emit(changed);
     return true;
   }
@@ -547,7 +573,7 @@ export class UndeliveredSendsStore {
     this.expiry = null;
     if (this.state.kind !== "ready") return;
     let next = Infinity;
-    for (const [key, value] of this.state.entries) {
+    for (const [key, value] of this.withLandingClaims(this.state.entries)) {
       const timestamp = failedHandoffExpiresAt(key, value);
       if (timestamp !== null) next = Math.min(next, timestamp);
     }
@@ -599,6 +625,101 @@ export class UndeliveredSendsStore {
     this.rewrite = null;
   }
 
+  private landingClaims: () => ReadonlyMap<string, LandingHandoffClaim> | null =
+    () => new Map();
+  private unprovenLandingClaims = new Set<string>();
+
+  bindLandingClaims(
+    read: () => ReadonlyMap<string, LandingHandoffClaim> | null,
+  ): void {
+    this.landingClaims = read;
+  }
+
+  landingClaimSourceChanged(): void {
+    this.scheduleFailedHandoffExpiry();
+    this.emit([UNDELIVERED_SEND_STORE_NAMES[0]]);
+  }
+
+  admitLandingClaim(
+    key: string,
+    value: string,
+    clearRevision: number,
+  ): "allowed" | "legacy" | "changed" {
+    const fence = this.options.ledger.clearFence();
+    if (
+      fence === null ||
+      fence.revision !== clearRevision ||
+      this.retiredEntry(key, value)
+    )
+      return "changed";
+    if (
+      !this.accountEvidenceReady() ||
+      this.state.kind !== "ready" ||
+      this.options.ledger.legacyFamilyPending("sends")
+    )
+      return "legacy";
+    return this.state.entries.has(key) ? "changed" : "allowed";
+  }
+
+  hasPromotedLandingClaim(key: string, claim: LandingHandoffClaim): boolean {
+    if (this.state.kind !== "ready" || this.unprovenLandingClaims.has(key))
+      return false;
+    const stored = this.state.entries.get(key);
+    return (
+      stored !== undefined &&
+      (claim.deadlineFailed !== true ||
+        stored === claim.value ||
+        !sameLandingHandoffAttempt(claim.value, stored))
+    );
+  }
+
+  /** Read the exact failure to save with the stamp's retirement. */
+  prepareLandingDeadlineFailure(
+    key: string,
+    stamp: LandingSendStamp,
+  ): { readonly value: string | null } | null {
+    const { response: read } = this.call(
+      { kind: "get", key },
+      { windowId: null },
+    );
+    // A missing entry in the launch journal is only a partial answer.
+    if (
+      read.kind !== "value" ||
+      this.state.kind !== "ready" ||
+      (this.options.ledger.legacyFamilyPending("sends") && !this.state.imported)
+    )
+      return null;
+    if (this.unprovenLandingClaims.has(key)) {
+      if (!this.syncFolder()) return null;
+      this.unprovenLandingClaims.delete(key);
+    }
+    return {
+      value:
+        read.value === null
+          ? null
+          : failedLandingHandoff(read.value, stamp, this.options.clock.now()),
+    };
+  }
+
+  private withLandingClaims(
+    entries: ReadonlyMap<string, string>,
+  ): ReadonlyMap<string, string> {
+    const claims = this.landingClaims();
+    if (claims === null || claims.size === 0) return entries;
+    const merged = new Map(entries);
+    for (const [key, claim] of claims) {
+      const stored = merged.get(key);
+      if (
+        (stored === undefined ||
+          (claim.deadlineFailed === true &&
+            sameLandingHandoffAttempt(claim.value, stored))) &&
+        !this.retiredEntry(key, claim.value)
+      )
+        merged.set(key, claim.value);
+    }
+    return merged;
+  }
+
   onChange(listener: (keys: readonly string[]) => void): () => void {
     this.changeListeners.add(listener);
     return () => {
@@ -611,10 +732,16 @@ export class UndeliveredSendsStore {
    * held, which makes image collection hold.
    */
   rootHashes(): Iterable<string> {
-    if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
+    if (
+      !this.accountEvidenceReady() ||
+      this.state.kind !== "ready" ||
+      this.landingClaims() === null
+    ) {
       throw new Error("undelivered sends are not readable");
     }
-    return undeliveredSendImageHashes(this.state.entries);
+    return undeliveredSendImageHashes(
+      this.withLandingClaims(this.state.entries),
+    );
   }
 
   /**
@@ -747,11 +874,15 @@ export class UndeliveredSendsStore {
     if (fence === null || ready.kind !== "ready") {
       return unavailable(ready.kind === "held" ? ready.reason : "not read yet");
     }
+    const landingClaims = this.landingClaims();
+    if (landingClaims === null && touchesInitialHandoff(request))
+      return unavailable("landing Send claims are not readable");
+    const liveEntries = this.withLandingClaims(ready.entries);
     switch (request.kind) {
       case "list": {
         const prefix = undeliveredSendRecordPrefix(request.name);
         const entries: Record<string, string> = {};
-        for (const [key, value] of ready.entries) {
+        for (const [key, value] of liveEntries) {
           if (key === request.name || key.startsWith(prefix))
             entries[key] = value;
         }
@@ -766,7 +897,7 @@ export class UndeliveredSendsStore {
           response: {
             kind: "value",
             revision: fence.revision,
-            value: ready.entries.get(request.key) ?? null,
+            value: liveEntries.get(request.key) ?? null,
           },
           changedKeys: [],
           evictedKeys: [],
@@ -782,7 +913,7 @@ export class UndeliveredSendsStore {
           };
         }
         const applied = applyUndeliveredSendWrites(
-          ready.entries,
+          liveEntries,
           request.writes,
           this.judge(caller.windowId),
         );
@@ -806,7 +937,17 @@ export class UndeliveredSendsStore {
         ) {
           return written;
         }
-        const entries = applied.entries;
+        // Carry a claim into the normal ledger only when this write
+        // owns its next state. Other claims keep their original one-write
+        // owner and their image roots.
+        const entries = new Map(applied.entries);
+        const changed = new Set(applied.changedKeys);
+        for (const key of landingClaims?.keys() ?? []) {
+          if (changed.has(key)) continue;
+          const stored = ready.entries.get(key);
+          if (stored === undefined) entries.delete(key);
+          else entries.set(key, stored);
+        }
         const committed = this.commit(
           {
             kind: "ready",
@@ -836,12 +977,17 @@ export class UndeliveredSendsStore {
         // Memory holds the change the disk shows, so every window is told
         // of it. The answer says it is not proven saved: a value read back
         // afterwards proves nothing.
-        if (committed.kind === "unproven")
+        if (committed.kind === "unproven") {
+          for (const key of changed)
+            if (landingClaims?.has(key) === true)
+              this.unprovenLandingClaims.add(key);
           return {
             ...undecided("the change could not be proven saved"),
             changedKeys: applied.changedKeys,
             evictedKeys: applied.evictedKeys,
           };
+        }
+        this.unprovenLandingClaims.clear();
         return written;
       }
     }
@@ -1689,6 +1835,18 @@ export class UndeliveredSendsStore {
       }
     }
   }
+}
+
+function touchesInitialHandoff(request: UndeliveredSendsRequest): boolean {
+  const name = UNDELIVERED_SEND_STORE_NAMES[0];
+  if (request.kind === "list") return request.name === name;
+  if (request.kind === "get")
+    return undeliveredSendStoreOf(request.key) === name;
+  return request.writes.some((write) =>
+    "key" in write
+      ? undeliveredSendStoreOf(write.key) === name
+      : write.name === name,
+  );
 }
 
 function isQuarantinedFile(name: string): boolean {

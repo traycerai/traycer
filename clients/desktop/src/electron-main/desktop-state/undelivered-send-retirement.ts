@@ -1,5 +1,9 @@
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import {
+  LANDING_SEND_CREATE_FAILED,
+  type LandingSendStamp,
+} from "@traycer-clients/shared/landing-send-operations";
+import {
   UNDELIVERED_SEND_STORE_NAMES,
   legacySendHeader,
   undeliveredSendRecordKey,
@@ -128,4 +132,51 @@ export function failedHandoffExpiresAt(
     Number.isFinite(handoff.updatedAt)
     ? handoff.updatedAt + FAILED_HANDOFF_LIFETIME_MS
     : 0;
+}
+
+export function failedLandingHandoff(
+  value: string,
+  stamp: LandingSendStamp,
+  now: number,
+): string | null {
+  const handoff = readSendEntry(value);
+  if (
+    handoff === null ||
+    handoff.importedPending === true ||
+    handoff.userId !== stamp.accountId ||
+    handoff.epicId !== stamp.epicId ||
+    handoff.hostId !== stamp.hostId ||
+    handoff.createdAt !== stamp.sentAt
+  )
+    return null;
+  if (
+    handoff.status === "failed" &&
+    handoff.failureReason === LANDING_SEND_CREATE_FAILED
+  )
+    return value;
+  return JSON.stringify({
+    ...handoff,
+    status: "failed",
+    failureReason: LANDING_SEND_CREATE_FAILED,
+    updatedAt: now,
+  });
+}
+
+export function sameLandingHandoffAttempt(
+  left: string,
+  right: string,
+): boolean {
+  const original = readSendEntry(left);
+  const current = readSendEntry(right);
+  return (
+    original !== null &&
+    current !== null &&
+    original.userId === current.userId &&
+    original.epicId === current.epicId &&
+    original.hostId === current.hostId &&
+    original.chatId === current.chatId &&
+    original.clientActionId === current.clientActionId &&
+    original.messageId === current.messageId &&
+    original.createdAt === current.createdAt
+  );
 }

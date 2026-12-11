@@ -828,6 +828,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     ledger: desktopStateService,
   });
+  undeliveredSends.bindLandingClaims(() =>
+    landingSends.claimedHandoffsForRead(),
+  );
+  landingSends.bindUndeliveredSends(undeliveredSends);
   let livePerWindowState: PerWindowState | null = null;
   const stopSharedAccountRetirement = bindDesktopAccountRetirement(
     desktopStateService,
@@ -847,8 +851,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       error: loggableError(error),
     });
   });
-  undeliveredSends.load();
   landingSends.load();
+  undeliveredSends.load();
   // A send not yet delivered keeps its images; unread or held, collection holds.
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),
@@ -1323,7 +1327,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
-  bridge.installLandingSends(landingSends, perWindowState);
+  bridge.installLandingSends(landingSends, perWindowState, undeliveredSends);
   bridge.disposeFns.push(() => {
     stopSharedAccountRetirement();
     landingSends.dispose();

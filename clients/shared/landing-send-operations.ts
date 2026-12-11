@@ -140,6 +140,7 @@ export type ChatDraftSendScope = Pick<
 
 /** Time allowed for an outstanding create or an edit from an earlier process. */
 export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+export const LANDING_SEND_CREATE_FAILED = "Couldn't create the task.";
 
 export interface ChatDraftTakeProjection {
   readonly scope: ChatDraftSendScope;
@@ -163,6 +164,21 @@ const stampSchema = z.strictObject({
   sentAt: z.number().int().nonnegative(),
   fingerprint: z.string().min(1).max(64),
 });
+
+/** A desktop-only claim, saved with the stamp in the same commit. */
+export const landingClaimHandoffSchema = z.strictObject({
+  key: z.string().max(1024),
+  value: z.string().max(64 * 1024 * 1024),
+});
+export type LandingClaimHandoff = z.infer<typeof landingClaimHandoffSchema>;
+
+export const landingSendClaimSchema = z.strictObject({
+  draftId: idSchema,
+  stamp: stampSchema,
+  clearRevision: z.number().int().nonnegative(),
+  handoff: landingClaimHandoffSchema,
+});
+export type LandingSendClaim = z.infer<typeof landingSendClaimSchema>;
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
@@ -268,6 +284,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
    * Compare-and-set: only a draft with no stamp is stamped, and only when
    * the sending window's own copy in main is the content being sent.
    */
+  z.strictObject({
+    kind: z.literal("check-claim"),
+    draftId: idSchema,
+    stamp: stampSchema,
+  }),
   z.strictObject({
     kind: z.literal("stamp"),
     draftId: idSchema,
@@ -383,8 +404,19 @@ export interface LandingDraftRetirementSnapshot {
   readonly pendingIds?: readonly string[];
 }
 
+export type LandingSendClaimResponse =
+  | {
+      readonly kind: "claimed";
+      readonly view: LandingSendsView;
+      readonly clearRevision: number;
+    }
+  | {
+      readonly kind: "legacy" | "sending" | "changed" | "stale" | "unavailable";
+    };
+
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
+  | { readonly kind: "claim-checked"; readonly dispatchable: boolean }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];

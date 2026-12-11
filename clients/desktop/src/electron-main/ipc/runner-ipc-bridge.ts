@@ -1058,8 +1058,9 @@ export class RunnerIpcBridge {
   installLandingSends(
     store: LandingSendStore,
     windows: LandingSendWindows,
+    undelivered: UndeliveredSendsStore | null,
   ): void {
-    registerLandingSendsIpc(this, store, windows);
+    registerLandingSendsIpc(this, store, windows, undelivered);
   }
 
   install(): void {

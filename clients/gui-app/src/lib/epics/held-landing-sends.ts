@@ -1,3 +1,4 @@
+import type { LandingClaimHandoff } from "@traycer-clients/shared/landing-send-operations";
 /**
  * A landing Send on the desktop, from Send until it is settled, as 1.5.x
  * does it ("Keep 1.5.x: give up after 90 s").
@@ -24,6 +25,7 @@ import { v5 as uuidv5 } from "uuid";
 import {
   desktopDraftDeliverySchema,
   HELD_LANDING_SEND_DEADLINE_MS,
+  LANDING_SEND_CREATE_FAILED,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
@@ -41,6 +43,7 @@ import { markEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import {
   acknowledgeLandingDeliveries,
   confirmDeliveredLandingDraftDelete,
+  claimLandingSend,
   desktopLandingSends,
   hasSavedLandingRecovery,
   readLandingSendStamps,
@@ -125,8 +128,6 @@ export interface HeldLandingSendsDeps {
 
 export type LandingSendOutcome = "landed" | "given-up";
 
-const CREATE_FAILED = "Couldn't create the task.";
-
 /** This window's creates in flight, each cancelled at its send's deadline. */
 const deadlines = new Map<string, AbortController>();
 
@@ -165,7 +166,7 @@ export type LandingSendStart =
   /** Nothing goes: another Send of the draft, or main did not save it. */
   | {
       readonly kind: "refused";
-      readonly reason: "sending" | "changed" | "unavailable";
+      readonly reason: "sending" | "changed" | "stale" | "unavailable";
     };
 
 /** A Send that goes as before, with nothing to settle. */
@@ -188,31 +189,75 @@ const UNSTAMPED: LandingSendStart = {
  * window has it now. A stamped Send's create is cancelled at its deadline.
  * A Send with no sending account (no first message) is not stamped.
  */
-export function beginLandingSend(input: {
+export type LandingSendStartInput = {
   readonly draftId: string;
   readonly epicId: string;
   readonly hostId: string;
   readonly accountId: string | null;
   readonly sentAt: number;
-}): LandingSendStart {
+};
+
+export function beginLandingSend(
+  input: LandingSendStartInput,
+): LandingSendStart {
   if (!desktopLandingSends() || input.accountId === null) return UNSTAMPED;
+  const stamp = readStampForSend(input, input.accountId);
+  if (stamp === null) return { kind: "refused", reason: "changed" };
+  const result = stampLandingSend(input.draftId, stamp);
+  if (result !== "stamped") return { kind: "refused", reason: result };
+  return startedLandingSend(input, stamp);
+}
+
+/** A null answer uses the existing path for an older or temporarily held ledger. */
+export function beginClaimedLandingSend(
+  input: LandingSendStartInput,
+  handoff: LandingClaimHandoff,
+): Promise<{
+  readonly start: LandingSendStart;
+  readonly clearRevision?: number;
+} | null> | null {
+  if (!desktopLandingSends() || input.accountId === null) return null;
+  const stamp = readStampForSend(input, input.accountId);
+  if (stamp === null)
+    return Promise.resolve({ start: { kind: "refused", reason: "changed" } });
+  return (
+    claimLandingSend(input.draftId, stamp, handoff)?.then((answer) => {
+      if (answer.kind === "legacy") return null;
+      if (answer.kind === "claimed")
+        return {
+          start: startedLandingSend(input, stamp),
+          clearRevision: answer.clearRevision,
+        };
+      return { start: { kind: "refused", reason: answer.kind } };
+    }) ?? null
+  );
+}
+
+function readStampForSend(
+  input: LandingSendStartInput,
+  accountId: string,
+): LandingSendStamp | null {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find(({ id }) => id === input.draftId);
-  if (draft === undefined) return { kind: "refused", reason: "changed" };
+  if (draft === undefined) return null;
   const draftHostId =
     draft.ownerHostId ??
     (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
-  const stamp: LandingSendStamp = {
+  return {
     epicId: input.epicId,
     hostId: input.hostId,
     draftHostId,
-    accountId: input.accountId,
+    accountId,
     sentAt: input.sentAt,
     fingerprint: landingDraftFingerprint(draft),
   };
-  const result = stampLandingSend(input.draftId, stamp);
-  if (result !== "stamped") return { kind: "refused", reason: result };
+}
+
+function startedLandingSend(
+  input: LandingSendStartInput,
+  stamp: LandingSendStamp,
+): LandingSendStart {
   const disarm = armLandingSendDeadline(input.draftId, stamp);
   // Under the draft's lock, the one the deadline settles under: an outcome
   // this window has is saved, retries and all, before the deadline can look.
@@ -1034,14 +1079,15 @@ function applySettled(
     return;
   }
   try {
-    useInitialChatHandoffStore.getState().markFailed(
-      {
-        hostId: stamp.hostId,
-        userId: stamp.accountId,
-        epicId: stamp.epicId,
-      },
-      CREATE_FAILED,
-    );
+    const state = useInitialChatHandoffStore.getState();
+    const scope = {
+      hostId: stamp.hostId,
+      userId: stamp.accountId,
+      epicId: stamp.epicId,
+    };
+    const handoff = selectInitialChatHandoff(state, scope);
+    if (handoff?.status !== "failed")
+      state.markFailed(scope, LANDING_SEND_CREATE_FAILED);
   } catch {
     // The handoff is the sending account's; another account has none here.
   }

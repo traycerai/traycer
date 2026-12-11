@@ -166,6 +166,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   },
 }));
 
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
+  useAcquireConfirmedLandingChat: () => () => undefined,
+}));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({
