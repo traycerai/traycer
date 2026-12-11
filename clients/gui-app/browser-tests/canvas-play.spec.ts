@@ -508,6 +508,7 @@ interface StageSample {
     height: number;
     right: number;
     top: number;
+    shown: boolean;
   } | null;
   readonly boardA: { x: number; y: number };
 }
@@ -530,6 +531,13 @@ async function installStageSampler(page: Page): Promise<void> {
         height: box.height,
         right: box.right,
         top: box.top,
+        // A pin cut off by a clip is not what the reader hit-tests as the pin.
+        shown: element.contains(
+          document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          ),
+        ),
       };
     };
     (window as SampleWindow).__sampleStage = () => {
@@ -641,7 +649,7 @@ function expectSeenZoomShown(mid: StageSample, settled: StageSample): void {
 }
 
 test.describe("what a zoom gesture keeps and moves while the boards are a stretched picture", () => {
-  test("a canvas-point pin keeps its size and its anchor through a zoom-out", async ({
+  test("a canvas-point pin at the stage edge keeps its size and its anchor through a zoom-out", async ({
     page,
   }) => {
     await open(page);
@@ -657,8 +665,8 @@ test.describe("what a zoom gesture keeps and moves while the boards are a stretc
       throw new Error("the canvas-point pin is not shown");
     // The point the fixture pins its thread to, in canvas units (`THREAD_POINT`).
     const anchorOf = (sample: StageSample) => ({
-      x: sample.boardA.x + 1070 * sample.seenZoom,
-      y: sample.boardA.y + 500 * sample.seenZoom,
+      x: sample.boardA.x + 2200 * sample.seenZoom,
+      y: sample.boardA.y + 1270 * sample.seenZoom,
     });
     // Its top-right corner is on the point, at rest and mid-gesture alike.
     expect(atRest.pin.right).toBeCloseTo(anchorOf(atRest).x, 0);
@@ -667,6 +675,8 @@ test.describe("what a zoom gesture keeps and moves while the boards are a stretc
     expect(mid.pin.top).toBeCloseTo(anchorOf(mid).y, 0);
     // The zoom took the pin's point a long way from where it was.
     expect(anchorOf(mid).x).toBeLessThan(anchorOf(atRest).x - 200);
+    // At the stage's edge, inside the shrinking layer: a clip there would cut it off.
+    expect(mid.pin.shown).toBe(true);
     expect(mid.pin.width).toBeCloseTo(atRest.pin.width, 1);
     expect(mid.pin.height).toBeCloseTo(atRest.pin.height, 1);
   });

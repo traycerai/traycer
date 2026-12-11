@@ -112,7 +112,8 @@ export function CanvasCursors({
   );
   return (
     <div
-      className="pointer-events-none absolute inset-0 overflow-hidden"
+      // Clips only where the stage cannot; see `CanvasCommentPointPins`.
+      className="pointer-events-none absolute inset-0 overflow-hidden supports-[overflow:clip]:overflow-visible"
       aria-hidden="true"
     >
       {cursors.map((cursor) => (

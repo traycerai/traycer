@@ -242,7 +242,10 @@ export function CanvasCommentPointPins(props: {
     ) ?? [];
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+      // The stage clips the pins. Clipping here too would cut off a pin by
+      // the edge while a zoom-out shrinks this box, so only a browser that
+      // cannot clip the stage (iOS 15 has no `overflow: clip`) clips here.
+      className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
       {pins.map((thread) => {
