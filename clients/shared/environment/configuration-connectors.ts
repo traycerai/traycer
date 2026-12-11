@@ -1,6 +1,10 @@
 import {
   connectorInstallListResponseSchema,
+  connectorInstallProvidersResponseSchema,
+  environmentConnectorsResponseSchema,
   type ConnectorInstallListResponse,
+  type ConnectorInstallProvidersResponse,
+  type EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -9,6 +13,32 @@ import {
   sendSettings,
   type EnvironmentCloud,
 } from "./environment-cloud";
+
+/** The unified connector status is scoped to the viewer's environment. */
+export async function listConfigurationConnectors(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentConnectorsResponse> {
+  const response = parseSettings(
+    await sendSettings(
+      cloud,
+      "GET",
+      `${environmentPath(environmentId)}/connector-services`,
+      null,
+    ),
+    environmentConnectorsResponseSchema,
+  );
+  if (
+    response.connectors.some((connector) =>
+      connector.events?.installs.some(
+        (install) => install.environmentId !== environmentId,
+      ),
+    )
+  ) {
+    throw new EnvironmentCloudError("invalid", "Could not read connectors.");
+  }
+  return response;
+}
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */
 export async function listConfigurationConnectorInstalls(
@@ -30,4 +60,19 @@ export async function listConfigurationConnectorInstalls(
     throw new EnvironmentCloudError("invalid", "Could not read connectors.");
   }
   return response;
+}
+
+export async function listConfigurationConnectorProviders(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<ConnectorInstallProvidersResponse> {
+  return parseSettings(
+    await sendSettings(
+      cloud,
+      "GET",
+      `${environmentPath(environmentId)}/connector-install-providers`,
+      null,
+    ),
+    connectorInstallProvidersResponseSchema,
+  );
 }

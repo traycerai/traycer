@@ -24,7 +24,6 @@ const binding = {
       },
     },
   ],
-  replyToVendor: true,
   createdByUserId: "user-1",
   createdAt: "2026-12-11T10:00:00.000Z",
   updatedAt: "2026-12-11T10:00:00.000Z",
@@ -120,7 +119,7 @@ describe("connector binding wire schemas", () => {
     ).toBe(false);
   });
 
-  it("describes typed trigger parameters and requires replyToVendor", () => {
+  it("describes typed trigger parameters and whether a conversation must already exist", () => {
     const definition = {
       scopeKinds: ["channel"],
       triggers: [
@@ -128,7 +127,8 @@ describe("connector binding wire schemas", () => {
           kind: "message",
           label: "New message",
           sender: "human",
-          defaultReplyToVendor: true,
+          requiresExistingConversation: true,
+          addressesBot: true,
           parameters: [
             { key: "text", type: "string", required: true },
             { key: "priority", type: "number", required: false },
@@ -147,24 +147,55 @@ describe("connector binding wire schemas", () => {
         triggers: [
           {
             ...definition.triggers[0],
+            requiresExistingConversation: false,
+            addressesBot: false,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    const {
+      requiresExistingConversation: _requiresExistingConversation,
+      ...missingConversationPolicy
+    } = definition.triggers[0];
+    expect(
+      connectorBindingDefinitionSchema.safeParse({
+        ...definition,
+        triggers: [missingConversationPolicy],
+      }).success,
+    ).toBe(false);
+    const { addressesBot: _addressesBot, ...missingBotAddressingPolicy } =
+      definition.triggers[0];
+    expect(
+      connectorBindingDefinitionSchema.safeParse({
+        ...definition,
+        triggers: [missingBotAddressingPolicy],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorBindingDefinitionSchema.safeParse({
+        ...definition,
+        triggers: [
+          {
+            ...definition.triggers[0],
+            defaultReplyToVendor: true,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorBindingDefinitionSchema.safeParse({
+        ...definition,
+        triggers: [
+          {
+            ...definition.triggers[0],
             parameters: [{ key: "unknown", type: "object", required: true }],
           },
         ],
       }).success,
     ).toBe(false);
-
     expect(
-      connectorBindingSchema.parse({ ...binding, replyToVendor: false }),
-    ).toMatchObject({ replyToVendor: false });
-    expect(
-      connectorBindingSchema.safeParse({
-        ...binding,
-        replyToVendor: "yes",
-      }).success,
+      connectorBindingSchema.safeParse({ ...binding, replyToVendor: true })
+        .success,
     ).toBe(false);
-    const { replyToVendor: _replyToVendor, ...withoutReplyPolicy } = binding;
-    expect(connectorBindingSchema.safeParse(withoutReplyPolicy).success).toBe(
-      false,
-    );
   });
 });

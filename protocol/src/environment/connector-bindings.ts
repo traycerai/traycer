@@ -48,7 +48,6 @@ export const connectorBindingSchema = z.strictObject({
   triggers: z
     .array(z.strictObject({ kind: identifier, parameters: triggerParameters }))
     .max(64),
-  replyToVendor: z.boolean(),
   createdByUserId: identifier,
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
@@ -62,7 +61,8 @@ export const connectorBindingDefinitionSchema = z.strictObject({
         kind: identifier,
         label: z.string().max(255),
         sender: z.enum(["human", "system", "either"]),
-        defaultReplyToVendor: z.boolean(),
+        requiresExistingConversation: z.boolean(),
+        addressesBot: z.boolean(),
         parameters: z
           .array(
             z.strictObject({

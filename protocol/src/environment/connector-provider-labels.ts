@@ -1,0 +1,20 @@
+/** Display names for direct providers, independent of the MCP catalogue. */
+export const CONNECTOR_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  slack: "Slack",
+  github: "GitHub",
+  linear: "Linear",
+  sentry: "Sentry",
+  pagerduty: "PagerDuty",
+  discord: "Discord",
+  telegram: "Telegram",
+  teams: "Teams",
+  gitlab: "GitLab",
+  jira: "Jira",
+  webhook: "Webhook",
+};
+
+export function connectorProviderLabel(id: string): string {
+  return Object.hasOwn(CONNECTOR_PROVIDER_LABELS, id)
+    ? CONNECTOR_PROVIDER_LABELS[id]
+    : id;
+}

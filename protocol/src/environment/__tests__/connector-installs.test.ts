@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   connectorInstallListResponseSchema,
   connectorInstallSummarySchema,
+  environmentConnectorsResponseSchema,
 } from "@traycer/protocol/environment/connector-installs";
 
 const install = {
@@ -60,6 +61,114 @@ describe("credential-free connector install list", () => {
       connectorInstallListResponseSchema.safeParse({
         installs: [install],
         credentials: {},
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("credential-free combined environment connector response", () => {
+  it("preserves catalogue ids and offered tools and event status", () => {
+    const response = {
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: "mcp-server-1" },
+          events: {
+            status: "awaiting_approval",
+            installs: [install],
+          },
+        },
+        {
+          catalogueId: "linear",
+          tools: { status: "disconnected", serverId: null },
+          events: null,
+        },
+      ],
+    } as const;
+
+    expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+      response,
+    );
+  });
+
+  it("requires a nonempty server id for connected tools", () => {
+    const connector = {
+      catalogueId: "github",
+      tools: { status: "connected", serverId: "mcp-server-1" },
+      events: null,
+    } as const;
+    expect(
+      environmentConnectorsResponseSchema.parse({ connectors: [connector] }),
+    ).toEqual({ connectors: [connector] });
+    expect(
+      environmentConnectorsResponseSchema.parse({
+        connectors: [
+          {
+            ...connector,
+            tools: { status: "disconnected", serverId: null },
+          },
+        ],
+      }),
+    ).toMatchObject({
+      connectors: [{ tools: { status: "disconnected", serverId: null } }],
+    });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...connector,
+            tools: { status: "connected", serverId: null },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          { ...connector, tools: { status: "connected", serverId: "" } },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires at least one offered tools or events part", () => {
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [{ catalogueId: "github", tools: null, events: null }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects credentials from combined connector and nested install summaries", () => {
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: {
+              status: "connected",
+              installs: [],
+            },
+            credentials: { token: "never public" },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: {
+              status: "connected",
+              installs: [
+                { ...install, credentials: { token: "never public" } },
+              ],
+            },
+          },
+        ],
       }).success,
     ).toBe(false);
   });
