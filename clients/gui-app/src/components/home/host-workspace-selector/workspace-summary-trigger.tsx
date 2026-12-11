@@ -2,10 +2,10 @@ import { useState, type ButtonHTMLAttributes, type Ref } from "react";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { Slot } from "radix-ui";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HoverCard } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
@@ -70,7 +70,7 @@ export function WorkspaceSummaryTrigger(
       data-testid="workspace-summary-trigger"
       aria-disabled={readOnly && items.length === 0 ? true : undefined}
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70 transition-[background-color,opacity] hover:bg-accent/50 hover:opacity-100 focus-visible:opacity-100",
+        "inline-flex min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70 transition-[background-color,opacity] hover:bg-accent/50 hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:opacity-60",
         readOnly &&
           items.length === 0 &&
           "cursor-default hover:bg-transparent hover:opacity-70",
@@ -131,18 +131,18 @@ export function WorkspaceSummaryTrigger(
     if (items.length === 0) return trigger;
     return (
       <>
-        <Popover
+        <PickerPopover
           open={readOnlyPopoverOpen}
           onOpenChange={setReadOnlyPopoverOpen}
         >
           <HoverCard
             trigger={
-              <PopoverTrigger asChild>
+              <PickerPopoverTrigger asChild>
                 {/* Innermost, so the press guard runs BEFORE the popover's own
                     open handler and can prevent it - `Slot` composes a child's
                     handler ahead of the slot's. */}
                 <Slot.Root {...preview.triggerProps}>{trigger}</Slot.Root>
-              </PopoverTrigger>
+              </PickerPopoverTrigger>
             }
             content={<WorkspaceFolderHoverList items={items} />}
             appearance="preview"
@@ -156,7 +156,8 @@ export function WorkspaceSummaryTrigger(
             testId={null}
             className={null}
           />
-          <PopoverContent
+          <PickerPopoverContent
+            sheetTitle="Folder and branch"
             side="bottom"
             align="start"
             collisionPadding={12}
@@ -182,8 +183,8 @@ export function WorkspaceSummaryTrigger(
               recentWorkspaces={null}
               moveToRecent={false}
             />
-          </PopoverContent>
-        </Popover>
+          </PickerPopoverContent>
+        </PickerPopover>
         <WorkspaceFolderPreviewSheet
           items={items}
           open={preview.open}

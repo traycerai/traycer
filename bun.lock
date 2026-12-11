@@ -250,6 +250,7 @@
         "@capacitor/push-notifications": "8.1.2",
         "@capacitor/share": "8.0.1",
         "@sentry/browser": "catalog:",
+        "@sentry/core": "catalog:",
         "capacitor-native-settings": "8.2.0",
         "capacitor-secure-storage-plugin": "0.13.0",
         "react": "catalog:",
@@ -340,6 +341,7 @@
       "version": "0.3.0",
       "dependencies": {
         "@noble/curves": "^2.4.0",
+        "@noble/post-quantum": "0.7.1",
         "async-mutex": "^0.5.0",
         "fflate": "^0.8.3",
         "tldts": "7.4.10",
@@ -375,6 +377,9 @@
     "@tiptap/markdown@3.30.1": "patches/@tiptap%2Fmarkdown@3.30.1.patch",
     "@tanstack/router-core@1.171.15": "patches/@tanstack%2Frouter-core@1.171.15.patch",
     "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
+    "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
+    "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
+    "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch",
   },
   "overrides": {
     "@codemirror/language": "^6.13.1",

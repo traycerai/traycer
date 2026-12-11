@@ -60,7 +60,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useOnTeamSandbox: (): boolean => false,
   useHostOwnerTeamId: (): string | null => null,
   useSandboxHostConfiguration: (): null => null,
 }));
@@ -311,10 +310,6 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
-import {
-  createComposerToolbarStore,
-  type ComposerToolbarStore,
-} from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   openActiveModelPickerForHarness,
@@ -394,128 +389,6 @@ function installHostWithTraycerOff(): void {
     entries.map((entry) => [entry.option.id, entry.models]),
   );
 }
-
-function renderPicker(): ComposerToolbarStore {
-  const store = createComposerToolbarStore({
-    purpose: "run",
-    reasoningFallback: "model-default",
-    seedKey: "sandbox-traycer-test",
-    values: {
-      ultracode: false,
-      permission: "supervised",
-      selection: {
-        harnessId: "codex",
-        modelSlug: "codex-main",
-        profileId: null,
-      },
-      reasoning: "",
-      serviceTier: "",
-    },
-    onSettingsChange: null,
-    chatLineCarriesAutoMode: null,
-    ultracodeCarried: false,
-    hostId: HOST_ID,
-  });
-  render(
-    <SurfaceActivityProvider active>
-      <TooltipProvider delayDuration={0}>
-        <HarnessModelPicker
-          withUltracode={false}
-          labelDisplay="responsive"
-          store={store}
-          maxModeContext={{ kind: "none" }}
-          withServiceTier={false}
-          withReasoning
-          disabled={false}
-          registerActivation
-          createProfileHostId={null}
-          runTargetHostId={null}
-          profileAdmission={null}
-          terminalLoginSurface={null}
-          embedding={null}
-        />
-      </TooltipProvider>
-    </SurfaceActivityProvider>,
-  );
-  return store;
-}
-
-/** What a sandbox refusal's "Choose a model" does. */
-async function openOnSandboxAgents(): Promise<void> {
-  act(() => {
-    expect(openActiveModelPickerForHarness("traycer", null, ["traycer"])).toBe(
-      true,
-    );
-  });
-  await screen.findByRole("textbox", { name: /^Search/ });
-}
-
-describe("a sandbox refusal's model picker on a host with Traycer off", () => {
-  beforeEach(() => {
-    installHostWithTraycerOff();
-    mocks.hostModelReads.clear();
-    mocks.cloud.data = CLOUD_MODELS;
-    mocks.cloud.isPending = false;
-    mocks.cloud.error = null;
-    mocks.cloud.enabled = [];
-    useComposerHarnessMemoryStore.getState().resetForTests();
-  });
-  afterEach(() => {
-    cleanup();
-    resetActiveModelPickerForTests();
-    resetPaneActivationFocusIntentsForTests();
-    useComposerHarnessMemoryStore.getState().resetForTests();
-  });
-
-  it("lists the cloud catalog's Traycer models, and choosing one picks Traycer and that model", async () => {
-    const store = renderPicker();
-    await openOnSandboxAgents();
-
-    expect(mocks.cloud.enabled.at(-1)).toBe(true);
-    expect(
-      screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual([
-      expect.stringContaining("Claude Sonnet 5.5"),
-      expect.stringContaining("GPT 6.1"),
-    ]);
-    expect(mocks.hostModelReads.has("traycer")).toBe(false);
-
-    fireEvent.click(screen.getByRole("option", { name: /GPT 6\.1/ }));
-
-    expect(store.getState().selection).toMatchObject({
-      harnessId: "traycer",
-      modelSlug: "traycer:gpt-6-1",
-    });
-  });
-
-  it("shows the picker's own loading line while the catalog is read", async () => {
-    mocks.cloud.data = undefined;
-    mocks.cloud.isPending = true;
-    renderPicker();
-    await openOnSandboxAgents();
-
-    expect(screen.getByText("Loading models")).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /Claude Sonnet/ })).toBeNull();
-  });
-
-  it("shows the picker's own failure line when the catalog read fails", async () => {
-    mocks.cloud.data = undefined;
-    mocks.cloud.error = new Error("Couldn't reach Traycer.");
-    renderPicker();
-    await openOnSandboxAgents();
-
-    expect(screen.getByText("Couldn't reach Traycer.")).toBeTruthy();
-    expect(screen.queryByRole("option", { name: /Claude Sonnet/ })).toBeNull();
-  });
-
-  it("reads no cloud catalog for a picker opened on this computer's own agents", async () => {
-    renderPicker();
-    fireEvent.click(screen.getByRole("button", { name: /^codex-main/ }));
-    await screen.findByRole("textbox", { name: /^Search/ });
-
-    expect(mocks.cloud.enabled).not.toContain(true);
-  });
-});
 
 const SANDBOX_HOST_ID = "sbx-t1-host";
 const STAGED_SURFACE = "landing:window-1";
@@ -637,24 +510,6 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     expect(mocks.hostModelReads.has("traycer")).toBe(false);
   });
 
-  it("offers only the agents a staged sandbox's catalogue names, never Traycer when it leaves Traycer out", async () => {
-    useStagedSandboxStore.getState().stage(STAGED_SURFACE, STAGED_TARGET);
-    renderSandboxComposerPicker(HOST_ID, "staged");
-
-    // What a refusal's "Choose a model" does for a catalogue of Codex alone:
-    // it opens on Traycer, narrowed to the catalogue's list.
-    act(() => {
-      expect(openActiveModelPickerForHarness("traycer", null, ["codex"])).toBe(
-        true,
-      );
-    });
-    await screen.findByRole("textbox", { name: /^Search/ });
-
-    expect(
-      screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual([expect.stringContaining("codex-main")]);
-  });
-
   it("names a resting chat's Traycer model, and lists the cloud's rows rather than calling the sandbox offline", async () => {
     mocks.unreachableHosts = new Set([SANDBOX_HOST_ID]);
 
@@ -681,7 +536,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
 
     renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting");
     act(() => {
-      expect(openActiveModelPickerForHarness("traycer", null, null)).toBe(true);
+      expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
     });
     await screen.findByRole("textbox", { name: /^Search/ });
 

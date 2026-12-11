@@ -8,8 +8,8 @@ import {
 } from "@traycer/protocol/framework/index";
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import {
-  chatHeadRecordV1160,
-  chatShardRecordV1160,
+  chatHeadRecordV1190,
+  chatShardRecordV1190,
   draftComposerHeadRecordV110,
   draftHeadRecordV100,
   epicRecordV200,
@@ -18,8 +18,8 @@ import {
   persistenceRecordRegistry,
 } from "@traycer/protocol/persistence/registry";
 import {
-  chatHeadRecordV1160 as chatSyncHeadContract,
-  chatShardRecordV1160 as chatSyncShardContract,
+  chatHeadRecordV1190 as chatSyncHeadContract,
+  chatShardRecordV1190 as chatSyncShardContract,
   chatSyncRecordRegistry,
 } from "@traycer/protocol/persistence/chat-sync-registry";
 import {
@@ -67,8 +67,8 @@ describe("seeded protocol registries", () => {
     expect(
       getRecordSchema(chatSyncRecordRegistry, "chat-shard", "latest"),
     ).toBe(getRecordSchema(persistenceRecordRegistry, "chat-shard", "latest"));
-    expect(chatHeadRecordV1160).toBe(chatSyncHeadContract);
-    expect(chatShardRecordV1160).toBe(chatSyncShardContract);
+    expect(chatHeadRecordV1190).toBe(chatSyncHeadContract);
+    expect(chatShardRecordV1190).toBe(chatSyncShardContract);
   });
 
   it("chat-sync record registry has only the two publication records", () => {

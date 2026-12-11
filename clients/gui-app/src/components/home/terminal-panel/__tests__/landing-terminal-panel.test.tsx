@@ -18,6 +18,12 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
@@ -150,9 +156,6 @@ const mocks = vi.hoisted(() => {
       cancelQueries: vi.fn(() => Promise.resolve()),
       fetchQuery: vi.fn(),
       getQueryData: vi.fn(() => mocks.plainCollection),
-      // `useIsMutatingOf` reads the cache through this mocked export, so it
-      // must see the real client's cache that the panel's `useMutation` writes.
-      getMutationCache: () => testQueryClient.getMutationCache(),
     },
     onChangeListeners: [] as Array<
       (event: {
@@ -207,7 +210,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-query")>();
   return {
     ...actual,
-    useQueryClient: () => mocks.queryClient,
+    useQueryClient: () => testQueryClient,
   };
 });
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -525,15 +528,7 @@ function panelUi() {
   return panelUiForDraft(TEST_LANDING_PAGE_ID);
 }
 
-/**
- * A REAL client, unlike the hand-rolled `mocks.queryClient` the panel's own
- * `useQueryClient()` reads. The panel opens browser tabs through `useMutation`,
- * which resolves the client through react-query's own internal reference
- * rather than through this suite's mocked export - so the fake never reaches
- * it and it needs a provider. `useIsMutatingOf` does read the mocked export,
- * which hands it this client's mutation cache. Re-made per test, because the
- * pending count spans the whole client.
- */
+/** A fresh real client per test, with the panel's query methods controlled below. */
 let testQueryClient = new QueryClient();
 
 function panelUiForDraft(draftId: string | null) {
@@ -740,6 +735,13 @@ function browserSessionsState(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -921,6 +923,7 @@ describe("<LandingTerminalPanel />", () => {
         queries: { retry: false },
       },
     });
+    Object.assign(testQueryClient, mocks.queryClient);
   });
 
   afterEach(() => {
@@ -7590,6 +7593,91 @@ describe("<LandingTerminalPanel />", () => {
 
       expect(coverageFor("draft-b")).toBeUndefined();
       expect(coverageFor("draft-a")).toBeUndefined();
+    });
+  });
+
+  describe("while the Start page awaits its host", () => {
+    function PanelHostLatches(props: {
+      readonly startPageAwaitingHost: boolean;
+      readonly children: ReactNode;
+    }): ReactNode {
+      const base = useHostReadinessController();
+      return (
+        <HostReadinessControllerContext.Provider
+          value={{
+            ...base,
+            startPageAwaitingHost: props.startPageAwaitingHost,
+            hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+          }}
+        >
+          {props.children}
+        </HostReadinessControllerContext.Provider>
+      );
+    }
+
+    function awaitingPanelUi(startPageAwaitingHost: boolean): ReactNode {
+      return (
+        <QueryClientProvider client={testQueryClient}>
+          <TooltipProvider delayDuration={0}>
+            <PanelHostLatches startPageAwaitingHost={startPageAwaitingHost}>
+              <LandingTerminalGestureProvider draftId={TEST_LANDING_PAGE_ID}>
+                <LandingTerminalPanel />
+              </LandingTerminalGestureProvider>
+            </PanelHostLatches>
+          </TooltipProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    it("disables Open panel with the starting tooltip, blocks toggle and create chords while awaiting, and enables once ready", async () => {
+      const user = userEvent.setup();
+      mocks.activeHostId = "host-a";
+      mocks.clientActiveHostId = "host-a";
+      mocks.primaryWorkspacePath = "/workspace/project";
+      mocks.probeData = emptyList("/Users/dev");
+      mocks.freshProbeData = mocks.probeData;
+      seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
+
+      const view = render(awaitingPanelUi(true));
+      const router = fakeKeybindingRouter();
+
+      const disabledToggle = screen.getByTestId<HTMLButtonElement>(
+        "landing-terminal-toggle",
+      );
+      expect(disabledToggle.getAttribute("aria-label")).toBe("Open panel");
+      expect(disabledToggle.disabled).toBe(true);
+      const triggerWrapper = disabledToggle.parentElement;
+      if (triggerWrapper === null) {
+        throw new Error("expected tooltip wrapper span");
+      }
+      await user.hover(triggerWrapper);
+      expect((await screen.findByRole("tooltip")).textContent).toContain(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+
+      for (const actionId of [
+        "app.terminal.toggle",
+        "app.terminal.new",
+        "app.browser.new",
+        "tab.new",
+      ] as const) {
+        act(() => {
+          dispatchAction(actionId, router);
+        });
+        expect(testLayout().panelOpen).toBe(false);
+      }
+
+      view.rerender(awaitingPanelUi(false));
+
+      const enabledToggle = screen.getByTestId<HTMLButtonElement>(
+        "landing-terminal-toggle",
+      );
+      expect(enabledToggle.disabled).toBe(false);
+
+      fireEvent.click(enabledToggle);
+      await waitFor(() => {
+        expect(testLayout().panelOpen).toBe(true);
+      });
     });
   });
 });

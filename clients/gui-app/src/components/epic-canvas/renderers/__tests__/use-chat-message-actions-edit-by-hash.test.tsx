@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -82,7 +83,7 @@ const clientMocks = vi.hoisted(() => ({
  *
  * `putDraftBlobs` calls `requestWithOptions("drafts.putBlob", …)` directly and
  * needs neither the real class' idempotency-key validation nor a scheduling
- * policy, so the two members it actually reaches are the two spelled here. The
+ * policy, so only the members it actually reaches are spelled here. The
  * cast is to the concrete requester member type, not through `unknown`: a
  * `Partial` behind a wider cast would hide a newly called member from the
  * compiler and fail only at runtime.
@@ -269,6 +270,7 @@ function inputFor(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "instance-1", name: "Chat" },
     chatTitle: null,
@@ -284,6 +286,8 @@ function inputFor(
     setForkTarget: vi.fn(),
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
     queuedCount: 0,
     getDraftBlobBridgeSupported: () => bridgeSupported,
   };
@@ -349,7 +353,7 @@ afterEach(() => {
 
 describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
   it("a bridge-capable host receives hash-only content, with the bytes uploaded once", async () => {
-    const hash = await startImageWrite().put(pngBytes(1));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(1));
     clientMocks.ackedHashes.add(hash);
 
     await submitEdit({
@@ -375,7 +379,7 @@ describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
   });
 
   it("a host whose stream cannot bridge draft blobs receives inline base64 and uploads nothing", async () => {
-    const hash = await startImageWrite().put(pngBytes(2));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(2));
     // Acked if it were ever asked - so a red here is the ARM opening with the
     // bridge down, not the host refusing the blob.
     clientMocks.ackedHashes.add(hash);
@@ -393,8 +397,8 @@ describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
   });
 
   it("one unconfirmed hash of two inlines exactly that node and leaves the other by hash", async () => {
-    const confirmedHash = await startImageWrite().put(pngBytes(3));
-    const refusedHash = await startImageWrite().put(pngBytes(4));
+    const confirmedHash = await putAndEnd(startImageWrite(), pngBytes(3));
+    const refusedHash = await putAndEnd(startImageWrite(), pngBytes(4));
     // The host takes the first and refuses the second. Both have local bytes,
     // so the refused one CAN be inlined - which is what makes this a test of
     // the per-hash split rather than of the best-effort fallback.
@@ -428,7 +432,7 @@ describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
     // upload here would be a `drafts.putBlob` round trip per Save on the
     // commonest edit there is, and it is the one this suite can most easily
     // lose by "simplifying" the inherited set away.
-    const hash = await startImageWrite().put(pngBytes(5));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(5));
     clientMocks.ackedHashes.add(hash);
     const seeded = imageDoc([hash]);
 

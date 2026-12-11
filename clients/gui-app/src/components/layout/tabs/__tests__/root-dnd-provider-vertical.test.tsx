@@ -61,10 +61,7 @@ import {
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
 import { tabRefKey } from "@/stores/tabs/layout";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -79,8 +76,6 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
     refetch: () => Promise.resolve(),
   }),
 }));
-
-const SHOW_TRACY_AT_START = useSettingsStore.getState().showTracy;
 
 const A: TabRef = { kind: "epic", id: "row-a" };
 const B: TabRef = { kind: "epic", id: "row-b" };
@@ -379,8 +374,6 @@ describe("RootDndProvider on a vertical strip", () => {
     vi.restoreAllMocks();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
-    useSettingsStore.setState({ showTracy: SHOW_TRACY_AT_START });
   });
 
   for (const edge of ["left", "right"] as const) {
@@ -667,6 +660,7 @@ describe("RootDndProvider on a vertical strip", () => {
         }),
         register: () => () => undefined,
         command,
+        editAppearance: () => Promise.resolve(),
         refresh: () => Promise.resolve(),
         openDialog: () => undefined,
       };
@@ -675,46 +669,6 @@ describe("RootDndProvider on a vertical strip", () => {
     /** A supported organization for a test that does not look at the command. */
     const quietOrganization = (): OrganizationContextValue =>
       organizationOf(vi.fn(() => Promise.resolve()));
-
-    it("never joins a group with a tab that is not a task, and goes past it whole", async () => {
-      seedOrganizationGroup([B, X, Y], [A, B, X, Y]);
-      // The dragged row is the Tracy surface's tab, ordinary with Show Tracy
-      // off (pinned, it cannot be dragged at all): groups hold tasks.
-      const botTab: TabRef = TRACY_TAB_REF;
-      act(() => {
-        useSettingsStore.setState({ showTracy: false });
-        useTracySurfaceStore.getState().openSurface("host-1");
-        const state = useTabsStore.getState();
-        useTabsStore.setState({
-          items: state.items.map((item) =>
-            item.id === itemIdOf(A) ? { ...item, ref: botTab } : item,
-          ),
-          stripOrder: state.stripOrder.map((ref) =>
-            tabRefKey(ref) === tabRefKey(A) ? botTab : ref,
-          ),
-        });
-      });
-      const view = await mountStrip("left", ROWS, organizationBlock, null);
-      const drag = pressAndActivate(view, ROW_A, inBand, 25);
-      // Over the group's block, short of its centre: next to it, not in it.
-      moveTo(drag, inBand, 170);
-      expect(useEpicDndStore.getState().headerStripDragState).toMatchObject({
-        groupId: null,
-        joinsGroup: false,
-      });
-      // Past the group's centre: both its rows are crossed at once.
-      moveTo(drag, inBand, 200);
-
-      releaseAt(drag, inBand, 200);
-
-      expect(groupOf(botTab)).toBeNull();
-      expect(stripItemIds()).toEqual([
-        ROW_B.stripItemId,
-        SPLIT_ID,
-        itemIdOf(botTab),
-        ROW_C.stripItemId,
-      ]);
-    });
 
     it("never joins a group the account does not have, though its tabs are tasks", async () => {
       // Residual machine-local data: no organization owner on the group.

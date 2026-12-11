@@ -26,6 +26,7 @@ import {
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
+  CALL_RESPONSE_PARSERS,
   isStreamProxyEvent,
   isWorkerToMainFrame,
   MAIN_CALL_KINDS,
@@ -197,7 +198,10 @@ describe("the bridge vocabulary and its version", () => {
     // no terminal-agent record commands. A v23 worker would project a row the
     // host is still converting as an openable chat.
     // 25 states and clears a candidate body's published-position demand.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(25);
+    // 26 allows the renderer to repeat an unanswered held-body prepare.
+    // 27 returns only captured bodies and their completeness in a carry
+    // manifest. 28 sends the chat migration's Try again.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(28);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -258,6 +262,55 @@ describe("the bridge vocabulary and its version", () => {
       "attachment/await",
       "attachment/cancel",
     ]);
+  });
+});
+
+describe("body carry admission bridge response", () => {
+  it("round-trips admitted cut identity and rejects malformed admissions", () => {
+    const parse = CALL_RESPONSE_PARSERS["body/read-carry"];
+    const response = {
+      complete: true,
+      bodyComplete: true,
+      bodies: [
+        {
+          artifactId: "artifact-a",
+          source: {
+            sourceDocGuid: "doc-a",
+            workerUpdate: Uint8Array.of(3),
+            baseUpdate: Uint8Array.of(1),
+            localUpdate: Uint8Array.of(2),
+            includedLocalSequence: 4,
+          },
+        },
+      ],
+      admittedCuts: [
+        { artifactId: "artifact-a", binding: "binding-a", sequences: [1, 3] },
+      ],
+    };
+    expect(parse(response)).toEqual(response);
+    const [body] = response.bodies;
+    expect(
+      parse({
+        ...response,
+        bodies: [{ ...body, source: { ...body.source, workerUpdate: [3] } }],
+      }),
+    ).toBeNull();
+    expect(
+      parse({
+        ...response,
+        admittedCuts: [
+          { artifactId: "artifact-a", binding: "binding-a", sequences: [1, 1] },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parse({
+        ...response,
+        admittedCuts: [
+          { artifactId: "artifact-a", binding: "", sequences: [1] },
+        ],
+      }),
+    ).toBeNull();
   });
 });
 
@@ -356,6 +409,52 @@ describe("the worker->main calls", () => {
     await expect(pending).rejects.toThrow("The main thread answered");
     worker.dispose();
     void pair;
+  });
+
+  it("takes a chat migration Try again answer in the contract's shape, and refuses one outside it", async () => {
+    function answering(value: unknown) {
+      const listeners = new Set<(message: unknown) => void>();
+      return {
+        post(message: unknown): void {
+          if (!isWorkerToMainFrame(message) || message.frame !== "main-call") {
+            return;
+          }
+          for (const listener of [...listeners]) {
+            listener({
+              frame: "main-result",
+              callId: message.callId,
+              result: { outcome: "ok", value },
+            });
+          }
+        },
+        subscribe(listener: (message: unknown) => void): () => void {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+    }
+    const refused = {
+      ok: true,
+      kind: "retry-chat-migration",
+      response: { refused: "no-access" },
+    };
+    const taken = createWorkerBridgeEndpoint(
+      answering(refused),
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    await expect(
+      taken.call("main/lane-unary", { kind: "retry-chat-migration" }),
+    ).resolves.toEqual(refused);
+    taken.dispose();
+
+    const foreign = createWorkerBridgeEndpoint(
+      answering({ ...refused, response: { refused: "busy" } }),
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    await expect(
+      foreign.call("main/lane-unary", { kind: "retry-chat-migration" }),
+    ).rejects.toThrow("The main thread answered");
+    foreign.dispose();
   });
 });
 

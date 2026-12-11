@@ -3,9 +3,10 @@ import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-envi
 import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
-import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentHostListResponseV12,
+  EnvironmentInvitation,
+} from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -416,13 +417,11 @@ function LeftConfigurationUpkeep(props: {
         event.query.state.dataUpdateCount <= asked
       )
         return;
-      const answer = cache.get<ConfigurationHostAnswer>(entryHash)?.state.data;
-      // The answer as this app may show it, with its computer as it is now.
+      const answer =
+        cache.get<EnvironmentHostListResponseV12>(entryHash)?.state.data;
       if (
         answer === undefined ||
-        answer
-          .shown(readLocalHostIdSnapshot())
-          .hosts.some((row) => row.hostId === hostId)
+        answer.hosts.some((row) => row.hostId === hostId)
       )
         return;
       // This answer judges this account's choice as it stands now.
@@ -591,10 +590,7 @@ export function EnvironmentPicker(props: {
  */
 function personalRowSubtitle(running: HostsRunningConfiguration): string {
   if (running.state !== "ready") return "your settings";
-  return personalSubtitle(
-    running.hosts.map((host) => host.name),
-    running.hiddenRunning,
-  );
+  return personalSubtitle(running.hosts.map((host) => host.name));
 }
 
 /**

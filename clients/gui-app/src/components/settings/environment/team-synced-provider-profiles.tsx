@@ -1,8 +1,15 @@
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useEffect, useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { toast } from "sonner";
+import {
+  onPressedSignIn,
+  pressedSignInEnded,
+  type PressedCloudSave,
+  useAuthSavePress,
+  useEnvironmentHandOver,
+} from "@/hooks/environment/use-environment-cloud";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useAuthService } from "@/lib/host";
+import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
@@ -15,6 +22,7 @@ import {
   profileSignInWithheld,
   resolvedProfileRow,
   resolveProfilePin,
+  type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 import { profileStatusText } from "@traycer-clients/shared/providers/profile-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -57,29 +65,45 @@ export function TeamSyncedProviderProfiles(props: {
   const canEdit = canManageTeamProviderAccounts(source);
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
   const auth = useAuthService();
-  const put = useMutation({
-    mutationKey: environmentMutationKeys.providersSetEnabled(),
-    retry: false,
-    mutationFn: async (request: {
+  const handOver = useEnvironmentHandOver();
+  const press = useAuthSavePress(auth);
+  const put = usePressCapturedMutation<
+    void,
+    Error,
+    {
       readonly environmentId: string;
       readonly profileId: string;
       readonly enabled: boolean;
-    }) => {
-      const result = await auth.setProfileRecordEnabled(
-        // A team page names its environment; no computer's placement chose it.
-        { environmentId: request.environmentId, expectedHost: null },
-        providerIdToGuiHarnessId(props.providerId),
-        { profileId: request.profileId, enabled: request.enabled },
-        null,
-      );
-      if (result.kind === "forbidden")
-        throw new Error("You don't have permission to do that.");
-      if (result.kind === "conflict")
-        throw new Error("This connection changed. Refresh and try again.");
-      if (result.kind === "failed")
-        throw new Error("Couldn't update profile availability.");
     },
-    onError: (error: Error) => toast.error(error.message),
+    PressedCloudSave
+  >(press, {
+    mutationKey: environmentMutationKeys.providersSetEnabled(),
+    retry: false,
+    mutationFn: (request, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "profile-records.set-enabled",
+        "Couldn't update profile availability.",
+        async () => {
+          const result = await auth.setProfileRecordEnabled(
+            // A team page names its environment; no computer's placement chose it.
+            { environmentId: request.environmentId, expectedHost: null },
+            providerIdToGuiHarnessId(props.providerId),
+            { profileId: request.profileId, enabled: request.enabled },
+            null,
+          );
+          if (result.kind === "forbidden")
+            throw new Error("You don't have permission to do that.");
+          if (result.kind === "conflict")
+            throw new Error("This connection changed. Refresh and try again.");
+          if (result.kind === "failed")
+            throw new Error("Couldn't update profile availability.");
+          // This page reads the cloud's list; a computer runs from its own copy.
+          if (!pressedSignInEnded(pressed))
+            await handOver(request.environmentId);
+        },
+      ),
+    onError: (error) => toastSaveFailure(error, error.message),
     onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -98,13 +122,13 @@ export function TeamSyncedProviderProfiles(props: {
       onSignInHandled();
     }
   }, [acceptedRequest, signInRequest, onSignInHandled]);
-  if (source.kind !== "pool") return null;
-  const { profiles, selected, edited } = teamProfileSelection(
+  const { profiles, selected, edited } = useTeamProfileSelection(
     records,
     props.providerId,
     pickedId,
     editingId,
   );
+  if (source.kind !== "pool") return null;
   const editedRow =
     edited?.target.kind === "row" ? edited.target.profile : null;
   const requestedLogin = resolveRequestedTeamLogin({
@@ -379,12 +403,49 @@ function TeamSelectedProviderProfile(props: {
   );
 }
 
+interface TeamProfileSelection {
+  readonly profiles: readonly ProviderProfile[];
+  readonly selected: ProviderProfile | null;
+  readonly edited: {
+    readonly openedId: string;
+    readonly target: ProfilePinResolution;
+  } | null;
+}
+
+/**
+ * With nothing picked, the account first shown stays shown until it is gone: a record that arrives
+ * ahead of it in the list never takes the Use switch, Manage or Sign in from under the person. An
+ * answered read with no account forgets it; a read not answered yet keeps it.
+ */
+function useTeamProfileSelection(
+  records: TeamProviderRecords | null,
+  providerId: ProviderId,
+  pickedId: string | null,
+  editingId: string | null,
+): TeamProfileSelection {
+  const [shownId, setShownId] = useState<string | null>(null);
+  const selection = teamProfileSelection(
+    records,
+    providerId,
+    pickedId ?? shownId,
+    editingId,
+  );
+  const answered =
+    records !== null && !records.readPending && !records.readFailed;
+  const nextShownId =
+    pickedId !== null || (selection.selected === null && !answered)
+      ? shownId
+      : (selection.selected?.profileId ?? null);
+  if (nextShownId !== shownId) setShownId(nextShownId);
+  return selection;
+}
+
 function teamProfileSelection(
   records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
   pickedId: string | null,
   editingId: string | null,
-) {
+): TeamProfileSelection {
   const profiles =
     records?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];

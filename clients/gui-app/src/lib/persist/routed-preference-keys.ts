@@ -50,13 +50,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     scope: "device",
     members: null,
   },
-  { key: "traycer-gui-app:bot-pane-widths", scope: "device", members: null },
-  { key: "traycer-gui-app:bot-column-layout", scope: "device", members: null },
-  {
-    key: "traycer-gui-app:bot-search-recents",
-    scope: "device",
-    members: null,
-  },
   { key: "traycer-gui-app:command-palette", scope: "device", members: null },
   { key: "traycer-gui-app:history-search", scope: "device", members: null },
   {
@@ -134,11 +127,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
   {
     key: "traycer-gui-app:session-import-unseen",
-    scope: "device",
-    members: null,
-  },
-  {
-    key: "traycer-gui-app:host-access-prompts",
     scope: "device",
     members: null,
   },

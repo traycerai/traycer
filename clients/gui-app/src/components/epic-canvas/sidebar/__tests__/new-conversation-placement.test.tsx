@@ -167,7 +167,9 @@ vi.mock("@/lib/composer/repointed-staging-toast", () => ({
 
 interface PlacementTargetShape {
   readonly resolvedHostId: string | null;
-  readonly client: { readonly getActiveHostId: () => string | null } | null;
+  readonly client: {
+    readonly getActiveHostId: () => string | null;
+  } | null;
   readonly hostLabel: string;
   readonly isPinned: boolean;
   readonly namedHostDead: boolean;
@@ -182,7 +184,9 @@ function placementHolder(): { current: PlacementTargetShape } {
   return {
     current: {
       resolvedHostId: "host-a",
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -328,6 +332,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
@@ -376,7 +381,9 @@ vi.mock("@/hooks/host/use-composer-placement", async (importOriginal) => {
           : {
               ...testState.placement.current,
               resolvedHostId: input.overrideHostId,
-              client: { getActiveHostId: () => input.overrideHostId },
+              client: {
+                getActiveHostId: () => input.overrideHostId,
+              },
               hostLabel: "Row computer",
             };
       return {
@@ -624,6 +631,15 @@ interface PoolTestHostBinding {
       readonly onOriginSignIn: () => boolean;
     };
     readonly createSandbox: typeof testState.poolCreateSandbox;
+    // A Send takes its sign-in at the press (`useWritePress`); no account
+    // changes in these tests, so the one taken stays current.
+    readonly chosenSignIn: () => {
+      readonly identityGeneration: number;
+      readonly accountGeneration: number;
+      readonly sessionFamily: null;
+      readonly userId: string;
+    };
+    readonly signInCurrent: () => boolean;
   };
   readonly directory: {
     readonly knownHostIds: () => ReadonlyArray<string>;
@@ -640,6 +656,13 @@ function createPoolHostBinding(): PoolTestHostBinding {
     sandboxControlUnavailableReason: () => null,
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     createSandbox: testState.poolCreateSandbox,
+    chosenSignIn: () => ({
+      identityGeneration: 0,
+      accountGeneration: 0,
+      sessionFamily: null,
+      userId: "fake-user",
+    }),
+    signInCurrent: () => true,
   };
   const directory = {
     knownHostIds: () => [],
@@ -815,7 +838,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => {
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
   useLatestConversationWorkspaceSeed: (_epicId: unknown, pin: unknown) => {
     testState.latestSeedPins.push(pin);
-    return null;
+    return { seed: null, pending: false };
   },
   latestCreatedConversationOwner: () => null,
 }));
@@ -928,7 +951,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
-  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -1156,7 +1178,9 @@ beforeEach(() => {
   useWorktreeIntentStagingStore.getState().clear(STAGING_KEY);
   testState.placement.current = {
     resolvedHostId: "host-a",
-    client: { getActiveHostId: () => "host-a" },
+    client: {
+      getActiveHostId: () => "host-a",
+    },
     hostLabel: "Studio Mac",
     isPinned: false,
     namedHostDead: false,
@@ -1260,7 +1284,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.recordPlacement.mockImplementation((hostId) => {
       testState.placement.current = {
         resolvedHostId: hostId,
-        client: { getActiveHostId: () => hostId },
+        client: {
+          getActiveHostId: () => hostId,
+        },
         hostLabel: "Acme sandbox",
         isPinned: true,
         namedHostDead: false,
@@ -2176,7 +2202,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.pinIsPinned.current = true;
     testState.placement.current = {
       resolvedHostId: "host-effective",
-      client: { getActiveHostId: () => "host-effective" },
+      client: {
+        getActiveHostId: () => "host-effective",
+      },
       hostLabel: "Home Mac",
       isPinned: true,
       namedHostDead: false,
@@ -2220,7 +2248,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.placement.current = {
       resolvedHostId: "host-b",
       // The chip renders host-b; this client would send to host-a.
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: false,
       namedHostDead: false,
@@ -2242,7 +2272,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.placement.current = {
       resolvedHostId: "host-b",
       // The chip renders host-b; this client would send to host-a - refused.
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: false,
       namedHostDead: false,
@@ -2259,7 +2291,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     // whether the new placement also refuses.
     testState.placement.current = {
       resolvedHostId: "host-c",
-      client: { getActiveHostId: () => "host-c" },
+      client: {
+        getActiveHostId: () => "host-c",
+      },
       hostLabel: "Home Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2279,7 +2313,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     const resolveTo = (hostId: string, hostLabel: string): void => {
       testState.placement.current = {
         resolvedHostId: hostId,
-        client: { getActiveHostId: () => hostId },
+        client: {
+          getActiveHostId: () => hostId,
+        },
         hostLabel,
         isPinned: true,
         namedHostDead: false,
@@ -2287,7 +2323,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     };
     testState.placement.current = {
       resolvedHostId: "host-b",
-      client: { getActiveHostId: () => "host-a" },
+      client: {
+        getActiveHostId: () => "host-a",
+      },
       hostLabel: "Build Box",
       isPinned: true,
       namedHostDead: false,
@@ -2378,7 +2416,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     testState.followsEffective.current = false;
     testState.placement.current = {
       resolvedHostId: "host-session",
-      client: { getActiveHostId: () => "host-session" },
+      client: {
+        getActiveHostId: () => "host-session",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2425,7 +2465,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     // the user can switch hosts before submitting.
     testState.placement.current = {
       resolvedHostId: "host-session",
-      client: { getActiveHostId: () => "host-session" },
+      client: {
+        getActiveHostId: () => "host-session",
+      },
       hostLabel: "Studio Mac",
       isPinned: false,
       namedHostDead: false,
@@ -2498,7 +2540,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   it("does NOT record a placement on a refused submit - nothing was created", () => {
     testState.placement.current = {
       ...testState.placement.current,
-      client: { getActiveHostId: () => "host-moved" },
+      client: {
+        getActiveHostId: () => "host-moved",
+      },
     };
     renderModal();
     act(() => {

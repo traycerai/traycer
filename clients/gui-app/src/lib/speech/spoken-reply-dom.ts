@@ -31,9 +31,10 @@ const SKIPPED_SELECTOR = [
 const CONTROL_SELECTOR =
   'button, input, select, textarea, [role="button"], [role="menuitem"]';
 
-/** Controls that show prose: agent and artifact chips, next-step options. */
+/** Controls that show prose: agent, task and artifact chips, next-step options. */
 const READ_CONTROL_SELECTOR = [
   "[data-agent-reference]",
+  "[data-task-reference]",
   "[data-traycer-ref]",
   `[${SPOKEN_CONTROL_ATTR}]`,
 ].join(",");

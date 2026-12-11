@@ -1,6 +1,5 @@
 import {
   SIDE_STRIP_VIEW_AT_TOP,
-  TAB_OVERFLOW_AT_SIDE,
   type SurfaceGroupId,
 } from "@/components/layout-editor/regions/region-grammar";
 import {
@@ -27,8 +26,7 @@ import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability
  * call the same shell predicates, so search never offers a row the form
  * withholds.
  *
- * Declaration order is the order on screen. Under Placement, Tab overflow
- * comes first because the tabs ship at the top, where it is the live one.
+ * Declaration order is the order on screen.
  */
 
 export type AreaRowId =
@@ -66,19 +64,15 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     depends: DESKTOP_LAYOUT_ROW,
   },
   {
-    // A side strip stacks its tabs and never scrolls or shrinks them sideways.
+    // No shell draws a strip of tabs across the top: the desktop draws a
+    // stored Top as the task list. The stored value is kept, so an older
+    // layout still loads.
     id: "taskTabLayout",
     surface: "topBar",
     place: "leading",
     depends: {
       under: "tabStripPlacement",
-      availability: (context) =>
-        strictest([
-          desktopLayoutRow(context),
-          context.arrangement.tabStripPlacement === "top"
-            ? LIVE
-            : disabledBy(TAB_OVERFLOW_AT_SIDE, null),
-        ]),
+      availability: () => ABSENT,
     },
   },
   {

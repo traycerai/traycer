@@ -122,7 +122,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   }),
 }));
 // The team rows read the account's configuration list; this suite has none.
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: reads.environments },
   }),
@@ -234,7 +234,6 @@ function runningOn(
     hosts: names.map((name) => runningHost(name, false)),
     state: "ready",
     thisComputerUnread: false,
-    hiddenRunning: false,
     readFailed: false,
     collisions: [],
     retry: () => undefined,
@@ -643,8 +642,7 @@ describe("<EnvironmentPicker />", () => {
   });
 
   it("gives this window's own computer its Local row while the account's host list leaves it out, and no other unlisted computer", () => {
-    // A new computer registers with remote access off, and the account's host
-    // list omits it until remote access is on.
+    // A new computer registers before the account's host list names it.
     const hosts = [
       hostScopeOptionFixture({
         hostId: "mac",
@@ -712,7 +710,6 @@ describe("<EnvironmentPicker />", () => {
       hosts: [runningHost("other", false), runningHost("mac", true)],
       state: "ready",
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [
         { hostName: "windows-test-machine", hostIds: ["other", "mac"] },
@@ -738,7 +735,6 @@ describe("<EnvironmentPicker />", () => {
       hosts: [runningHost("other", false), runningHost("third", false)],
       state: "ready",
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [
         { hostName: "windows-test-machine", hostIds: ["other", "third"] },
@@ -838,7 +834,6 @@ describe("<EnvironmentPicker />", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       openMenu();

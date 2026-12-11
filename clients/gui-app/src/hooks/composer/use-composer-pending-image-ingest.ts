@@ -316,6 +316,8 @@ async function runPendingImageIngestJob(args: {
     signal.removeEventListener("abort", releaseCallerReservation);
     postStoreReservation?.release();
     releaseCallerReservation();
+    // The node names the hash now, or never will from this job.
+    write.end();
   }
 }
 
@@ -573,7 +575,7 @@ function showImageNotAttachedToast(): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -588,7 +590,7 @@ function showPastedImageToast(corruptedCount: number): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

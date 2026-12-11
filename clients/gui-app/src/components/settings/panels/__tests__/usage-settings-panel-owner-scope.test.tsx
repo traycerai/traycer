@@ -41,7 +41,7 @@ const environmentList = vi.hoisted(() => ({
   isError: false,
   isFetching: false,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => environmentList,
 }));
 const hostLists = vi.hoisted(() => ({
@@ -49,7 +49,7 @@ const hostLists = vi.hoisted(() => ({
   failedEnvironmentIds: new Set<string>(),
   retryFailed: () => undefined,
 }));
-vi.mock("@/hooks/bots/use-environment-host-lists-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: () => hostLists,
 }));
 vi.mock("@/hooks/environment/use-environment-cloud", () => ({
@@ -57,6 +57,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", () => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-usage",
+  useCloudChatHasCloudAuthorization: () => true,
 }));
 
 const status = {
@@ -165,6 +166,25 @@ describe("<UsageSettingsPanel /> owner scope", () => {
         environmentId: TEAM_ID,
       });
     }
+  });
+
+  it("defaults to My usage on host.usage.summary@4 without reading the host's environment", async () => {
+    negotiate(4);
+    const { requests } = renderPanel();
+
+    await screen.findByTestId("usage-cost-figure");
+    expect(
+      screen.getByRole("combobox", { name: "Usage for" }).textContent,
+    ).toBe("My usage");
+    expect(
+      requests
+        .map(({ owner, windowDays }) => ({ owner, windowDays }))
+        .sort((a, b) => a.windowDays - b.windowDays),
+    ).toEqual([
+      { owner: { kind: "mine" }, windowDays: 30 },
+      { owner: { kind: "mine" }, windowDays: 365 },
+    ]);
+    expect(status.calls).toBe(0);
   });
 
   it("hides the picker and reads No environment on host.usage.summary@2", async () => {

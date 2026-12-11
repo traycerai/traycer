@@ -64,10 +64,14 @@
  * | `migrationProgress`   | `migration.progress`          |
  * | `migrationFailed`     | `migration.state === "failed"` |
  * | `migrationNotAllowed` | `migration.state === "notAllowed"` |
+ * | `chatMigrationResult` | restated: one `chatMigrationResult` right after every `snapshot`, matched by `chatMigrationGeneration` |
  * | `pong`                | none - transport heartbeat, carries no session state |
  *
  * `pong` is the only exempt kind, and it is exempt because it is not a fact
- * about the epic at all.
+ * about the epic at all. `chatMigrationResult` is projected by a frame rather
+ * than a snapshot field because its lists are per recipient and as long as
+ * the task's leftovers; the snapshot carries only the generation the frames
+ * are matched to.
  *
  * ## Aggregate dirty, and the two places UNKNOWN lives
  *
@@ -773,15 +777,233 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
 >;
 
 /**
- * The downgrade bridge for a peer below {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR}
- * or {@link EPIC_STATUS_DURABILITY_LEGS_MINOR}.
+ * The first `epic.status.subscribe` minor carrying the chat migration: the
+ * `chatMigrationResult` frame and the snapshot's `chatMigrationGeneration`.
+ * The floor the host must clear before sending either.
  *
- * The host composes `@1.2` frames unconditionally and projects here, per
+ * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
+ * place (an exempt entry's `kind`, `sortsChats`, `progress`). If `main` reaches its own 1.3 first, this
+ * line is renumbered above main's at the merge, and this floor moves with
+ * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
+ * below it and a `COMPATIBILITY.md` entry.
+ */
+export const EPIC_STATUS_CHAT_MIGRATION_MINOR = 3;
+
+/**
+ * A chat the chat migration names: its owner and its id, the key the task's
+ * record listing uses. Only chats whose origin host is the host this lane is
+ * bound to are ever named, and only those the recipient's own listing serves.
+ */
+export const epicChatMigrationChatSchema = lazySchema(() =>
+  z.object({
+    ownerUserId: z.string().min(1),
+    chatId: z.string().min(1),
+  }),
+);
+export type EpicChatMigrationChat = z.infer<typeof epicChatMigrationChatSchema>;
+
+/**
+ * An exempt chat, with the kind it was made as: a held file stores no kind,
+ * so the frame states it. `agent` is answered as an agent's chat is. Absent
+ * or `null` means not stated, as a host before this field sends it.
+ */
+export const epicChatMigrationExemptChatSchema = lazySchema(() =>
+  epicChatMigrationChatSchema.extend({
+    kind: z.enum(["bot", "agent"]).nullable().optional(),
+  }),
+);
+export type EpicChatMigrationExemptChat = z.infer<
+  typeof epicChatMigrationExemptChatSchema
+>;
+
+/**
+ * Where the task's chats stand:
+ * - `updating`: a run is labelling them now;
+ * - `done`: the last run finished; its leftovers are in the lists;
+ * - `waiting-for-next-open`: the task's chat file is still in its old format.
+ *   It is updated in the background and finishes at the task's next fresh
+ *   open, once nothing in it is running or open for a few minutes, or after a
+ *   restart;
+ * - `could-not-finish`: the last run stopped on `reason`.
+ */
+export const epicChatMigrationOutcomeSchema = lazySchema(() =>
+  z.enum(["updating", "done", "waiting-for-next-open", "could-not-finish"]),
+);
+export type EpicChatMigrationOutcome = z.infer<
+  typeof epicChatMigrationOutcomeSchema
+>;
+
+/** Why a run could not finish. A closed list: a new value is a new minor. */
+export const epicChatMigrationReasonSchema = lazySchema(() =>
+  z.enum([
+    "storage",
+    "newer-format",
+    "label-write-failed",
+    "label-mismatch",
+    "unexpected-error",
+  ]),
+);
+export type EpicChatMigrationReason = z.infer<
+  typeof epicChatMigrationReasonSchema
+>;
+
+const epicChatMigrationCountSchema = lazySchema(() =>
+  z.number().int().nonnegative(),
+);
+
+/**
+ * The chat migration's state for this task on this host: why its chats with
+ * no kind are read-only, and what Try again can do. Display only: the host
+ * refuses a write to a chat that carries a reason whatever this frame said.
+ *
+ * ## When it is sent
+ *
+ * - once when a run with labelling work starts (`outcome: "updating"`);
+ * - when a run ends, or, for a run that sent `updating` and ended with no
+ *   result, the state as it stands after it;
+ * - when a new chat is exempted on a task whose file is held in its old format;
+ * - restated right after every `snapshot`, from the current state. With no
+ *   state at all it is the empty payload: `runId: 0`, `quiet: false`,
+ *   `outcome: "done"`, `reason: null`, `kindlessAreUpdating: false`, empty
+ *   lists and zero counts.
+ *
+ * ## Order
+ *
+ * A client resets its migration state on every `snapshot`, then for each
+ * frame: a `generation` other than the snapshot's `chatMigrationGeneration`
+ * is dropped; an empty state takes the frame; otherwise the frame is taken
+ * only when its `seq` is higher than the one held. `seq` is one counter per
+ * task per host process and grows on every change of this state, so a run's
+ * result replaces its `updating`, and a stale frame never replaces a newer
+ * one. `runId` names a run, for reports and logs; it does not order frames.
+ *
+ * ## The lists
+ *
+ * Per recipient: each names only chats the recipient's own record listing
+ * serves, whose origin host is this lane's host. `counts` are task aggregates.
+ *
+ * - `kindlessAreUpdating`: every chat of this host with no kind is being
+ *   updated, except `exemptChatIds`. True while the file is held in its old
+ *   format, or while a run is labelling;
+ * - `exemptChatIds`: chats created while the file is held, which work at once,
+ *   each with the kind it was made as where the host states it;
+ * - `uncheckedChatIds`: chats a run could not label (Try again applies);
+ * - `setAsideChatIds`: chats whose stored data could not be converted.
+ *
+ * ## Whether this host sorts its chats
+ *
+ * `sortsChats: false` says this host never labels its chats (a team computer
+ * or a team sandbox): its chats with no kind keep the powers they had, as far
+ * as nothing above names them or says they are being updated. `true` says it
+ * does. Absent, from a host before this field, reads as `true`. Stated on
+ * every frame, and restated when the host's plane changes. The host still
+ * refuses whatever it refuses, whatever a frame a client holds says.
+ */
+const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
+  z.object({
+    kind: z.literal("chatMigrationResult"),
+    ...epicLaneEpochFrameFields,
+    /** Matched to the snapshot's `chatMigrationGeneration`, never ordered. */
+    generation: z.string().min(1),
+    seq: z.number().int().nonnegative(),
+    /** 0 only on the empty payload; a real run starts at 1. */
+    runId: z.number().int().nonnegative(),
+    /** The run only rechecks chats that already could not be checked. */
+    quiet: z.boolean(),
+    outcome: epicChatMigrationOutcomeSchema,
+    /** Set only on `could-not-finish`. */
+    reason: epicChatMigrationReasonSchema.nullable(),
+    kindlessAreUpdating: z.boolean(),
+    exemptChatIds: z.array(epicChatMigrationExemptChatSchema),
+    uncheckedChatIds: z.array(epicChatMigrationChatSchema),
+    setAsideChatIds: z.array(epicChatMigrationChatSchema),
+    counts: z.object({
+      labelled: epicChatMigrationCountSchema,
+      unchecked: epicChatMigrationCountSchema,
+      setAside: epicChatMigrationCountSchema,
+      /** This host's chats with no kind on a file still in its old format. */
+      waiting: epicChatMigrationCountSchema,
+    }),
+    sortsChats: z.boolean().optional(),
+    /**
+     * How many of the task's old chats on this host are updated, of how
+     * many, across this host process's runs: `total` the chats any run listed
+     * (set-aside ones included), `done` those given their kind. Sent while a
+     * run walks, about every tenth, and with every result. `null` before any
+     * run listed one; absent from a host before this field.
+     */
+    progress: z
+      .object({
+        done: epicChatMigrationCountSchema,
+        total: epicChatMigrationCountSchema,
+      })
+      .nullable()
+      .optional(),
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+/**
+ * `@1.3` snapshot: `@1.2`'s plus `chatMigrationGeneration`, the host process's
+ * generation for this task, which every `chatMigrationResult` frame under this
+ * snapshot carries as its `generation`.
+ *
+ * ABSENT MEANS NO MIGRATION STATE: a host that keeps none for this lane sends
+ * no `chatMigrationResult`, and a client accepts none under this snapshot.
+ */
+const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV12.extend({
+    chatMigrationGeneration: z.string().min(1).optional(),
+  }),
+);
+
+/** `@1.3` server frames: `@1.2` with the `@1.3` snapshot and `chatMigrationResult`. */
+export const epicStatusSubscribeServerFrameSchemaV13 = lazySchema(() => {
+  const [, ...epicStatusSubscribeSharedFrameSchemasV12] =
+    epicStatusSubscribeServerFrameSchemaV12.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV13,
+    ...epicStatusSubscribeSharedFrameSchemasV12,
+    epicStatusSubscribeChatMigrationResultFrameSchemaV13,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV13 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV13
+>;
+
+/**
+ * The downgrade bridge for a peer below {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
+ * {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR} or
+ * {@link EPIC_STATUS_DURABILITY_LEGS_MINOR}: the frame as that peer's minor
+ * carries it, or `null` when that minor has no such frame and nothing is sent.
+ *
+ * The host composes `@1.3` frames unconditionally and projects here, per
  * SUBSCRIBER, on the way out. Per subscriber rather than per frame because the
  * `cloudSyncStatus` frame is a BROADCAST: one session fans a single frame out
  * to subscribers that negotiated different minors, so a decision taken where
  * the frame is built would have to be right for all of them at once, and
  * cannot be.
+ *
+ * A peer below `@1.3` gets no `chatMigrationResult` and no
+ * `chatMigrationGeneration`: it keeps today's chat behaviour, and the host's
+ * own refusals still apply to it.
+ */
+export function epicStatusFrameForNegotiatedMinor(
+  frame: EpicStatusSubscribeServerFrameV13,
+  negotiatedMinor: number,
+): EpicStatusSubscribeServerFrameV13 | null {
+  if (negotiatedMinor >= EPIC_STATUS_CHAT_MIGRATION_MINOR) return frame;
+  if (frame.kind === "chatMigrationResult") return null;
+  if (frame.kind === "snapshot") {
+    const { chatMigrationGeneration: _chatMigrationGeneration, ...projected } =
+      frame;
+    return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
+  }
+  return epicStatusFrameBelowChatMigration(frame, negotiatedMinor);
+}
+
+/**
+ * The `@1.2` frame for a peer below `@1.3`.
  *
  * Dropping keys rather than refusing to send: the legs are decoration on
  * frames that carry epoch, role, sync status and dirtiness. An `@1.0` peer is
@@ -789,7 +1011,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * `durability` as UNKNOWN - which is exactly what it is, from a host that
  * cannot tell it.
  */
-export function epicStatusFrameForNegotiatedMinor(
+function epicStatusFrameBelowChatMigration(
   frame: EpicStatusSubscribeServerFrameV12,
   negotiatedMinor: number,
 ): EpicStatusSubscribeServerFrameV10 {
@@ -862,5 +1084,15 @@ export const epicStatusSubscribeV12 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 2 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV12,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: the `chatMigrationResult` frame, and the snapshot's
+ * `chatMigrationGeneration` it is matched to. */
+export const epicStatusSubscribeV13 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV13,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

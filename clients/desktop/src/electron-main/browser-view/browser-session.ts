@@ -1,15 +1,18 @@
 import {
   app,
   session,
+  webContents as electronWebContents,
   type Certificate,
+  type SelectWebauthnAccountDetails,
   type Session,
   type WebPreferences,
 } from "electron";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   BrowserCookieKey,
   BrowserPrimaryProfileDelta,
+  BrowserPrimaryProfileRemovedCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../app/logger";
 import { confirmDestructiveInMain } from "../app/confirm-destructive";
@@ -23,6 +26,7 @@ import {
   type BrowserDownloadWebContents,
   type BrowserSessionDownloadChange,
 } from "./browser-download";
+import type { BrowserViewPasskeyAccount } from "@traycer-clients/shared/platform/browser-view";
 import { nodeBrowserDownloadFiles } from "./browser-download-files";
 import { isBrowserSavedLoginsEnabled } from "./storage/browser-saved-logins";
 import { releaseHeadlessOriginCookieKeys } from "./storage/browser-forget-ledger";
@@ -30,15 +34,23 @@ import {
   BrowserCookieChangeObserver,
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
+import { SiteRemovalMarks } from "./storage/site-removal-marks";
 
-export const BROWSER_VIEW_PARTITION = "persist:traycer-browser";
+/**
+ * The one durable jar every account on this computer shared before each
+ * account got its own. Nothing browses on it any more; it is emptied once,
+ * on the first run that has per-account jars.
+ */
+export const LEGACY_BROWSER_VIEW_PARTITION = "persist:traycer-browser";
+const BROWSER_VIEW_ACCOUNT_PARTITION_PREFIX = "persist:traycer-browser-";
 export const BROWSER_VIEW_EPHEMERAL_PARTITION = "traycer-browser-ephemeral";
 const BROWSER_VIEW_ISOLATED_PARTITION_PREFIX = "traycer-isolated-";
 
 /**
- * Which jar a browser guest gets. `primary` is the one shared identity (user
- * tabs, agent Electron tabs, popups); `isolated` is a per-session throwaway
- * partition that shares cookies with nothing and dies with the session.
+ * Which jar a browser guest gets. `primary` is the signed-in account's
+ * identity (user tabs, agent Electron tabs, popups); `isolated` is a
+ * per-session throwaway partition that shares cookies with nothing and dies
+ * with the session.
  */
 export type BrowserSessionProfile = "primary" | "isolated";
 
@@ -65,6 +77,12 @@ type BrowserDownloadListener = (
   event: unknown,
   item: BrowserDownloadItem,
   webContents: BrowserDownloadWebContents,
+) => void;
+
+type BrowserPasskeyListener = (
+  event: unknown,
+  details: SelectWebauthnAccountDetails,
+  callback: (credentialId: string | null | undefined) => void,
 ) => void;
 
 type BrowserDisplayMediaRequestHandler = (
@@ -107,6 +125,7 @@ interface BrowserViewPolicySession {
     handler: BrowserDisplayMediaRequestHandler | null,
   ): void;
   on(event: "will-download", listener: BrowserDownloadListener): void;
+  on(event: "select-webauthn-account", listener: BrowserPasskeyListener): void;
   registerPreloadScript(script: {
     readonly type: "frame";
     readonly filePath: string;
@@ -119,6 +138,17 @@ interface BrowserViewPolicySession {
 interface BrowserViewTrackedWebContents {
   readonly id: number;
   once(event: "destroyed", listener: () => void): void;
+}
+
+/**
+ * A page's passkey sign-in with several accounts to choose from. `choose`
+ * answers Electron's request, once; `undefined` cancels it.
+ */
+export interface BrowserSessionPasskeyRequest {
+  readonly webContentsId: number;
+  readonly relyingPartyId: string;
+  readonly accounts: readonly BrowserViewPasskeyAccount[];
+  readonly choose: (credentialId: string | undefined) => void;
 }
 
 export type { BrowserSessionDownloadChange } from "./browser-download";
@@ -158,6 +188,10 @@ const gatedGuestWebContentsIds = new Set<number>();
 const BLANK_GUEST_REQUEST_URL = "about:blank";
 const browserDownloadListeners = new Set<
   (change: BrowserSessionDownloadChange) => void
+>();
+/** Each answers whether it took the request; none taking it cancels it. */
+const browserPasskeyListeners = new Set<
+  (request: BrowserSessionPasskeyRequest) => boolean
 >();
 const browserCertificateListeners = new Set<
   (change: BrowserSessionCertificateErrorChange) => void
@@ -210,10 +244,68 @@ const sessionsByPartition = new Map<string, Session>();
  */
 const pendingReleasesByPartition = new Map<string, Promise<void>>();
 const browserCookieDeltaListeners = new Set<
-  (delta: BrowserPrimaryProfileDelta) => void
+  (
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void
 >();
-/** One per process: the durable `primary` jar is the only observed partition. */
+/**
+ * The observer of the current account's durable jar, the only observed
+ * partition. An account switch retires it (see `setBrowserPrimaryAccount`).
+ */
 let primaryCookieObserver: BrowserCookieChangeObserver | null = null;
+/**
+ * The removals the observed durable jar performed this run. Kept across an
+ * account switch: a home's write is held only to removals made after it
+ * arrived.
+ */
+const primarySiteRemovals = new SiteRemovalMarks();
+/**
+ * The verified account whose durable jar `primary` names. Null while nobody
+ * is signed in, or the sign-in is not verified: `primary` is then the
+ * throwaway jar, so no account browses on another's sign-ins.
+ */
+let primaryAccountId: string | null = null;
+
+/** The account's own durable jar. Its name carries a hash, not the id. */
+export function browserViewPartitionForAccount(userId: string): string {
+  const digest = createHash("sha256").update(userId).digest("hex");
+  return `${BROWSER_VIEW_ACCOUNT_PARTITION_PREFIX}${digest}`;
+}
+
+/** The verified account's durable jar, or null when there is no such account. */
+export function durablePrimaryPartition(): string | null {
+  return primaryAccountId === null
+    ? null
+    : browserViewPartitionForAccount(primaryAccountId);
+}
+
+/**
+ * Names the verified account `primary` browses as, or null for none. True
+ * when that changed. The previous account's observer stops listening, and
+ * what it had not reported yet - a window still open, a read of its jar in
+ * flight - is reported as that account's, however late it lands. The
+ * jar-plane streams send it only on a connection of that account carrying its
+ * jar; otherwise they keep each removal in it for the account's homes, held
+ * and sent there once a connection carries the jar again.
+ * The new account's jar is observed at once if it is already open this run,
+ * and otherwise when it is.
+ */
+export function setBrowserPrimaryAccount(userId: string | null): boolean {
+  if (userId === primaryAccountId) return false;
+  primaryAccountId = userId;
+  const previous = primaryCookieObserver;
+  primaryCookieObserver = null;
+  void previous?.retire();
+  const partition = durablePrimaryPartition();
+  if (partition === null) return true;
+  const opened = sessionsByPartition.get(partition);
+  if (opened !== undefined) {
+    observePrimaryProfileCookieChanges(partition, opened);
+  }
+  return true;
+}
 
 export function ensureBrowserViewSession(
   request: BrowserSessionProfileRequest,
@@ -248,47 +340,112 @@ export function ensureBrowserViewSessionForPartition(
 }
 
 /**
- * Cookie deltas come from the durable `primary` jar and nowhere else: the
- * ephemeral jar's logins are gone at quit, and an isolated partition shares
- * nothing by construction (spec §6.1).
+ * Empties the jar every account shared before each got its own. It is no
+ * account's jar, so no cookie observer is ever on it, and none of the
+ * removals this fires is reported to a home as a sign-out.
+ */
+export async function clearLegacyBrowserViewJar(): Promise<void> {
+  await ensureBrowserViewSessionForPartition(
+    LEGACY_BROWSER_VIEW_PARTITION,
+  ).clearStorageData();
+}
+
+/**
+ * Cookie deltas come from the current account's durable jar and nowhere
+ * else: the ephemeral jar's logins are gone at quit, an isolated partition
+ * shares nothing by construction (spec §6.1), and another account's jar is
+ * not this account's to report.
  *
- * This runs on the FIRST materialization of that partition, not at app start:
- * the observer's startup grace window is therefore anchored to the user's
- * first browser tile of the run. See `attach()` for what that costs.
+ * After an account switch, the first-minute mark starts at the new
+ * account's attach.
  */
 function observePrimaryProfileCookieChanges(
   partition: string,
   browserSession: Session,
 ): void {
-  if (partition !== BROWSER_VIEW_PARTITION || primaryCookieObserver !== null) {
+  const userId = primaryAccountId;
+  if (
+    userId === null ||
+    partition !== durablePrimaryPartition() ||
+    primaryCookieObserver !== null
+  ) {
     return;
   }
   const observer = new BrowserCookieChangeObserver({
     cookies: browserSession.cookies,
-    emit: (delta) => {
-      browserCookieDeltaListeners.forEach((listener) => listener(delta));
+    emit: (delta, sessionCookieRemovals) => {
+      browserCookieDeltaListeners.forEach((listener) =>
+        listener(delta, userId, sessionCookieRemovals),
+      );
     },
     now: () => Date.now(),
-    monotonicNow: () => performance.now(),
+    removalGraceClock: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+    singleHome: false,
     // The handler is synchronous, so the promise cannot be awaited here. It
     // is not dropped work: the transfer is in memory the moment the call
     // returns, the file write behind it is queued on the ledger's own write
     // chain, and a failure to reach disk is warned about there rather than
     // rejecting into nothing.
     onLocalCookieWrite: (key) => void releaseHeadlessOriginCookieKeys([key]),
+    onSiteRemoval: (site) => {
+      primarySiteRemovals.mark(site);
+    },
   });
   observer.attach();
   primaryCookieObserver = observer;
 }
 
 /**
- * Every coalesced cookie delta from the durable `primary` jar. The IPC layer
- * fans these out to the renderer, which forwards them to the host as
- * `primaryProfileDelta`.
+ * The count of removals the durable `primary` jar has performed. Read as a
+ * home's write to that jar arrives, and carried with it.
+ */
+export function browserPrimaryRemovalGeneration(): number {
+  return primarySiteRemovals.generation();
+}
+
+/**
+ * Marks `site` removed from the durable `primary` jar by a write its observer
+ * is muted for: a seed taken before it is stale, as after a removal the
+ * observer saw.
+ */
+export function markBrowserPrimarySiteRemoved(site: string): void {
+  primarySiteRemovals.mark(site);
+}
+
+/** Calls `listener` after each removal the durable `primary` jar performs. */
+export function onBrowserPrimarySiteRemoved(listener: () => void): () => void {
+  return primarySiteRemovals.subscribe(listener);
+}
+
+/**
+ * The sites the durable `primary` jar removed a cookie of whose delta has not
+ * gone out to its homes yet. Read as a home's write to that jar arrives.
+ */
+export function browserPrimaryUnsentRemovalSites(): readonly string[] {
+  return primaryCookieObserver?.sitesWithUnsentRemovals() ?? [];
+}
+
+/** Whether the durable `primary` jar removed a cookie of `site` after `generation`. */
+export function browserPrimarySiteRemovedSince(
+  site: string,
+  generation: number,
+): boolean {
+  return primarySiteRemovals.removedSince(site, generation);
+}
+
+/**
+ * Every coalesced cookie delta from the durable `primary` jar, with the
+ * account whose jar it is and which of its removals ended a session cookie.
+ * The jar-plane streams send each one as `primaryProfileDelta` to that
+ * account's homes only.
  */
 export function onBrowserPrimaryProfileDelta(
-  listener: (delta: BrowserPrimaryProfileDelta) => void,
+  listener: (
+    delta: BrowserPrimaryProfileDelta,
+    userId: string,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+  ) => void,
 ): () => void {
   browserCookieDeltaListeners.add(listener);
   return () => {
@@ -354,7 +511,8 @@ export function createBrowserViewWebPreferences(
 
 /**
  * The single place that decides whether a guest gets a durable jar. `primary`
- * is durable unless the user turned saved logins off on this machine.
+ * is the verified account's own durable jar, unless the user turned saved
+ * logins off on this machine or no account is verified.
  */
 export function partitionForProfile(
   profile: BrowserSessionProfile,
@@ -368,8 +526,9 @@ export function partitionForProfile(
   if (profile === "isolated") {
     return `${BROWSER_VIEW_ISOLATED_PARTITION_PREFIX}${sessionId}`;
   }
-  return isBrowserSavedLoginsEnabled()
-    ? BROWSER_VIEW_PARTITION
+  const durable = durablePrimaryPartition();
+  return isBrowserSavedLoginsEnabled() && durable !== null
+    ? durable
     : BROWSER_VIEW_EPHEMERAL_PARTITION;
 }
 
@@ -479,6 +638,44 @@ function installBrowserViewSessionPolicy(
   target.on("will-download", (_event, item, webContents) => {
     browserViewDownloads.handle(item, webContents);
   });
+  // Without a listener Electron cancels, so this one also owns every way the
+  // request can end unanswered: it must be answered, and only once. A second
+  // call of Electron's callback crashes the process (42.11.12); a first call
+  // after the page gave up or went away is ignored.
+  target.on("select-webauthn-account", (event, details, callback) => {
+    let answered = false;
+    const choose = (credentialId: string | undefined): void => {
+      if (answered) return;
+      answered = true;
+      callback(credentialId);
+    };
+    const guest =
+      details.frame === null
+        ? undefined
+        : electronWebContents.fromFrame(details.frame);
+    let taken = false;
+    if (guest !== undefined) {
+      try {
+        for (const listener of browserPasskeyListeners) {
+          taken ||= listener({
+            webContentsId: guest.id,
+            relyingPartyId: details.relyingPartyId,
+            accounts: details.accounts.map((account) => ({
+              credentialId: account.credentialId,
+              name: account.name ?? null,
+              displayName: account.displayName ?? null,
+            })),
+            choose,
+          });
+        }
+      } catch (error) {
+        log.warn("[browser-view] passkey picker failed", {
+          error: describeLogError(error),
+        });
+      }
+    }
+    if (!taken) choose(undefined);
+  });
 }
 
 /**
@@ -524,6 +721,15 @@ export function onBrowserViewDownloadChange(
   browserDownloadListeners.add(listener);
   return () => {
     browserDownloadListeners.delete(listener);
+  };
+}
+
+export function onBrowserViewPasskeyRequest(
+  listener: (request: BrowserSessionPasskeyRequest) => boolean,
+): () => void {
+  browserPasskeyListeners.add(listener);
+  return () => {
+    browserPasskeyListeners.delete(listener);
   };
 }
 

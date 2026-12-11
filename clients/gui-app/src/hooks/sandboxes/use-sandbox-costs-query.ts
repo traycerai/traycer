@@ -30,10 +30,13 @@ function accruingMillicreditsPerHour(costs: UserSandboxCost): number {
 
 /**
  * The poll for the balance and the cost view: every minute while any sandbox
- * accrues credits, none otherwise. With the app focused on one screen and
- * nothing changing state, no event would ever refresh the two, and the
- * runway warning could cross both thresholds unseen. Paused while the app is
- * in the background (`refetchIntervalInBackground: false` at each use); focus
+ * accrues credits or any row is frozen, none otherwise. With the app focused
+ * on one screen and nothing changing state, no event would ever refresh the
+ * two: the runway warning could cross both thresholds unseen, and a frozen
+ * row, whose rate reads 0, would keep its kept-files amount from growing and,
+ * after a top-up, from going with the thaw. The row's own `frozen` decides,
+ * not its amount, which a server may not send. Paused while the app is in the
+ * background (`refetchIntervalInBackground: false` at each use); focus
  * refetches on return.
  *
  * `failed`: the cost read is in error while the control plane is available.
@@ -46,7 +49,9 @@ export function sandboxCostsRefetchInterval(
   failed: boolean,
 ): number | false {
   if (failed) return SANDBOX_COST_REFRESH_MS;
-  return costs !== null && accruingMillicreditsPerHour(costs) > 0
+  if (costs === null) return false;
+  return accruingMillicreditsPerHour(costs) > 0 ||
+    costs.sandboxes.some((row) => row.frozen)
     ? SANDBOX_COST_REFRESH_MS
     : false;
 }
@@ -79,7 +84,7 @@ async function readSandboxCosts(
   throw new SandboxCostsReadError(result.retryAtMs);
 }
 
-function sandboxCostsQueryOptions(
+export function sandboxCostsQueryOptions(
   auth: AuthService | null,
   userId: string | null,
   enabled: boolean,
@@ -99,8 +104,8 @@ function sandboxCostsQueryOptions(
     retry: false,
     retryOnMount: false,
     // On focus, on the events `useRefreshSandboxCosts` invalidates on, and
-    // every minute while its own answer says a sandbox accrues (the balance
-    // it is divided into polls on the same rule there).
+    // every minute while its own answer says a sandbox accrues or is frozen
+    // (the balance it is divided into polls on the same rule there).
     refetchOnWindowFocus: true,
     // A disabled query (no control plane) never polls, so an error here is
     // always one with the control plane available.
@@ -140,4 +145,16 @@ export function useSandboxCosts(): UseQueryResult<UserSandboxCost | null> {
   return useQuery(
     sandboxCostsQueryOptions(auth, userId, signedIn && !unavailable),
   );
+}
+
+/**
+ * The cost list's last answer, or `null` before one, read without asking for
+ * one: for a watcher mounted whatever the row set, which must not read the
+ * cost of a user with no sandboxes.
+ */
+export function useCachedSandboxCosts(): UserSandboxCost | null {
+  const binding = useHostBinding();
+  const auth = binding === null ? null : binding.auth;
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  return useQuery(sandboxCostsQueryOptions(auth, userId, false)).data ?? null;
 }

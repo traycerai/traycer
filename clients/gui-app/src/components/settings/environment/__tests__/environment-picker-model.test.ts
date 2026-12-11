@@ -170,16 +170,16 @@ describe("localPickerRow", () => {
 
 describe("personalSubtitle", () => {
   it("names up to two hosts and counts the rest", () => {
-    expect(personalSubtitle([], false)).toBe(
+    expect(personalSubtitle([])).toBe(
       "your settings · not on any computer or sandbox",
     );
-    expect(personalSubtitle(["MacBook Pro"], false)).toBe(
+    expect(personalSubtitle(["MacBook Pro"])).toBe(
       "your settings · on MacBook Pro",
     );
-    expect(personalSubtitle(["MacBook Pro", "dev-box"], false)).toBe(
+    expect(personalSubtitle(["MacBook Pro", "dev-box"])).toBe(
       "your settings · on MacBook Pro, dev-box",
     );
-    expect(personalSubtitle(["a", "b", "c", "d", "e"], false)).toBe(
+    expect(personalSubtitle(["a", "b", "c", "d", "e"])).toBe(
       "your settings · on a, b and 3 more",
     );
   });

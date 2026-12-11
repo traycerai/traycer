@@ -463,6 +463,29 @@ async function waitUntilHeld(
   });
 }
 
+function observeInboundProjectionCompletions(
+  window: OpenedWindow,
+  token: string,
+  completions: Promise<void>[],
+  onStarted: () => void,
+): () => void {
+  const ingest = window.service.ingestProjectedSessionSnapshot.bind(
+    window.service,
+  );
+  window.service.ingestProjectedSessionSnapshot = (snapshot) => {
+    const completion = ingest(snapshot);
+    if (snapshot.token === token) {
+      onStarted();
+      completions.push(completion);
+      void completion.catch(() => undefined);
+    }
+    return completion;
+  };
+  return () => {
+    window.service.ingestProjectedSessionSnapshot = ingest;
+  };
+}
+
 function stage(accountId: string, label: string): string {
   const key = worktreeIntentStagingKey(accountId);
   localStorage.setItem(key, label);
@@ -722,25 +745,85 @@ describe("named account retirement", () => {
     await expectAccount(overtaken.main, "user-2", true);
 
     const local = await bootPair(true, pairs);
-    heldAuthorization = "Bearer inbound-a-token";
-    await local.bus.api().set(signedInSnapshot("inbound-a-token", PROFILE_A));
-    await vi.waitFor(() => {
-      expect(releaseInbound.length).toBeGreaterThan(0);
-    });
-    await signInAs(local.first, local.host, "account-b-token");
-    expect(
-      local.bus.sets.some((snapshot) => snapshot.token === "account-b-token"),
-    ).toBe(true);
-    const release = releaseInbound.splice(0);
-    for (const resolve of release) resolve(profileResponse("user-1"));
-    heldAuthorization = null;
-    await vi.waitFor(() => {
-      expect(local.bus.inflight()).toBe(0);
-    });
-    await vi.waitFor(() => {
+    const inboundCompletions: Promise<void>[] = [];
+    let firstInboundStarted = 0;
+    let secondInboundStarted = 0;
+    const restoreFirstObserver = observeInboundProjectionCompletions(
+      local.first,
+      "inbound-a-token",
+      inboundCompletions,
+      () => {
+        firstInboundStarted += 1;
+      },
+    );
+    const restoreSecondObserver = observeInboundProjectionCompletions(
+      local.second,
+      "inbound-a-token",
+      inboundCompletions,
+      () => {
+        secondInboundStarted += 1;
+      },
+    );
+    const postBWindowUsers: Array<string | null> = [];
+    const firstProjection = local.first.service.onSessionSnapshotChange(
+      (snapshot) => {
+        if (local.session.get().token === "account-b-token")
+          postBWindowUsers.push(snapshot.profile?.userId ?? null);
+      },
+    );
+    const secondProjection = local.second.service.onSessionSnapshotChange(
+      (snapshot) => {
+        if (local.session.get().token === "account-b-token")
+          postBWindowUsers.push(snapshot.profile?.userId ?? null);
+      },
+    );
+    try {
+      heldAuthorization = "Bearer inbound-a-token";
+      await local.bus.api().set(signedInSnapshot("inbound-a-token", PROFILE_A));
+      await vi.waitFor(() => {
+        expect(firstInboundStarted).toBeGreaterThan(0);
+        expect(secondInboundStarted).toBeGreaterThan(0);
+        expect(releaseInbound).toHaveLength(inboundCompletions.length);
+      });
+      await signInAs(local.second, local.host, "account-b-token");
+      await vi.waitFor(() => {
+        expect(local.session.get().token).toBe("account-b-token");
+        expect(principal(local.session)).toBe("user-2");
+        expectWindows(local, "signed-in", "user-2");
+        expect(local.first.service.getCurrentSessionSnapshot()).toMatchObject({
+          status: "signed-in",
+          token: "account-b-token",
+        });
+        expect(local.second.service.getCurrentSessionSnapshot()).toMatchObject({
+          status: "signed-in",
+          token: "account-b-token",
+        });
+      });
+      const release = releaseInbound.splice(0);
+      heldAuthorization = null;
+      for (const resolve of release) resolve(profileResponse("user-1"));
+      await Promise.all(inboundCompletions);
+      expect(postBWindowUsers).not.toContain("user-1");
       expect(principal(local.session)).toBe("user-2");
+      expect(local.session.get().token).toBe("account-b-token");
       expectWindows(local, "signed-in", "user-2");
-    });
-    expect(local.session.get().token).toBe("account-b-token");
+      expect(local.first.service.getCurrentSessionSnapshot()).toMatchObject({
+        status: "signed-in",
+        token: "account-b-token",
+      });
+      expect(local.second.service.getCurrentSessionSnapshot()).toMatchObject({
+        status: "signed-in",
+        token: "account-b-token",
+      });
+    } finally {
+      heldAuthorization = null;
+      const pending = releaseInbound.splice(0);
+      for (const resolve of pending) resolve(profileResponse("user-1"));
+      await Promise.allSettled(inboundCompletions);
+      firstProjection.dispose();
+      secondProjection.dispose();
+      restoreFirstObserver();
+      restoreSecondObserver();
+    }
   });
 });

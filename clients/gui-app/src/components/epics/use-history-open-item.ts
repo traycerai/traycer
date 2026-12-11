@@ -60,6 +60,7 @@ export function useHistoryOpenItem(
             focus: {
               focusedAt: undefined,
               focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
               focusThreadId: undefined,
               migrationSource: "phase",
             },
@@ -71,7 +72,6 @@ export function useHistoryOpenItem(
       openEpicFromCommand(navigate, item.epicId, pathname, {
         title: item.title,
         source: "direct_ui",
-        tracyOrigin: null,
       });
     },
     [isEpicDeleteInFlight, navigate, onOpenItem, onSelectEpic, pathname],

@@ -1,10 +1,7 @@
 /**
  * The hash-only paste adapter (`useComposerHashPasteAdapter`/
- * `useComposerHashPaste`), the sibling of `useComposerPasteAdapter` that
- * stores a pasted/dropped/picked image content-addressed and inserts a
- * `{ hash }` node, instead of inline base64. `useComposerPasteAdapter` itself
- * is untouched and stays covered by `use-composer-paste.test.tsx`; this file
- * is its hash-only twin.
+ * `useComposerHashPaste`), which stores a pasted/dropped/picked image
+ * content-addressed and inserts a `{ hash }` node instead of inline base64.
  */
 import {
   act,
@@ -46,13 +43,20 @@ const landingImageStoreMocks = vi.hoisted(() => ({
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  const actualPut = (bytes: ImageBytes): Promise<string> =>
-    actual.startImageWrite().put(bytes);
+  const actualPut = (bytes: ImageBytes): Promise<string> => {
+    const write = actual.startImageWrite();
+    return write.put(bytes).finally(() => {
+      write.end();
+    });
+  };
   landingImageStoreMocks.actualPut = actualPut;
   landingImageStoreMocks.put.mockImplementation(actualPut);
   return {
     ...actual,
-    startImageWrite: () => ({ put: landingImageStoreMocks.put }),
+    startImageWrite: () => ({
+      put: landingImageStoreMocks.put,
+      end: () => undefined,
+    }),
   };
 });
 

@@ -165,17 +165,30 @@ const TAB = {
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
 
-function seedDocWithChat(doc: Y.Doc): void {
-  const epic = doc.getMap("epic");
-  const chats = new Y.Map<unknown>();
+// The tab's chat is a bot's agent: a bot's own tab draws its mascot, and
+// these tests read the status a chat's tab draws.
+const BOT_CHAT_ID = "bot-1";
+
+function seedChat(
+  chats: Y.Map<unknown>,
+  id: string,
+  parentId: string | null,
+): void {
   const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
+  chat.set("id", id);
   chat.set("title", "New chat");
-  chat.set("parentId", null);
+  chat.set("parentId", parentId);
   chat.set("createdAt", 0);
   chat.set("updatedAt", 0);
   chat.set("messages", new Y.Array<unknown>());
-  chats.set(CHAT_ID, chat);
+  chats.set(id, chat);
+}
+
+function seedDocWithChat(doc: Y.Doc): void {
+  const epic = doc.getMap("epic");
+  const chats = new Y.Map<unknown>();
+  seedChat(chats, BOT_CHAT_ID, null);
+  seedChat(chats, CHAT_ID, BOT_CHAT_ID);
   epic.set("title", "Epic");
   epic.set("artifacts", new Y.Map<unknown>());
   epic.set("chats", chats);

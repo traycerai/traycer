@@ -32,9 +32,8 @@ function firsthandHost(host: HostScopeOption): FirsthandHost {
 
 /**
  * THE hosts running a configuration: its host list, the app's own read of
- * authn (`environment.host.list`) on the viewer's session. Presence never decides membership: a
- * computer with remote access off reports only when its revision moves, so
- * the cloud calls it offline minutes later while it still runs the
+ * authn (`environment.host.list`) on the viewer's session. Presence never
+ * decides membership: a computer the cloud calls offline still runs the
  * configuration. For Personal, a host with a Local row is left out, by its
  * own status, by what it last reported, or because it never reported; this
  * computer is named only once its own status has answered; and a computer
@@ -130,7 +129,6 @@ export function useHostsRunningConfigurationRead(
   const data = environmentReadData(list);
   const model = hostsRunningConfiguration({
     rows: data?.hosts ?? [],
-    hidden: data?.hidden ?? [],
     personal: personalTarget,
     localHostIds,
     unreadHostIds,
@@ -161,7 +159,6 @@ export function useHostsRunningConfigurationRead(
     membership: {
       hosts: model.hosts,
       thisComputerUnread: unreadHostIds.size > 0,
-      hiddenRunning: model.hiddenRunning,
       collisions: model.collisions,
       state,
       readFailed: list.isError && !list.isFetching,

@@ -28,6 +28,7 @@ const EPIC_ID = "epic-links";
 const VIEW_TAB_ID = "view-tab-links";
 const HOST_ID = "host-links";
 const DOCS_URL = "https://example.test/docs";
+const LOOPBACK_URL = "http://localhost:8428/";
 
 interface ToastAction {
   readonly label: string;
@@ -59,6 +60,8 @@ const harness = vi.hoisted<{
   navigated: string[];
   /** The directory's rows by host id; the binding answers `findById` from it. */
   entries: Map<string, HostDirectoryEntry>;
+  /** This machine's own host; null where there is none (the phone, the web). */
+  localHostId: string | null;
 }>(() => ({
   sessions: null,
   openSessions: null,
@@ -67,6 +70,7 @@ const harness = vi.hoisted<{
   boundTabIds: [],
   navigated: [],
   entries: new Map(),
+  localHostId: null,
 }));
 
 vi.mock("sonner", () => ({
@@ -79,6 +83,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       findById: (hostId: string) => harness.entries.get(hostId) ?? null,
     },
   }),
+}));
+vi.mock("@/lib/host/local-host-id-snapshot", () => ({
+  readLocalHostIdSnapshot: () => harness.localHostId,
 }));
 vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
   useMaybeBrowserSessionsSnapshot: () => ({ current: harness.sessions }),
@@ -125,12 +132,14 @@ function tab(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     viewed: false,
     drivenBy: [],
     boundWindowId: null,
+    nativePlacement: null,
     ...overrides,
   };
 }
 
 function session(tabs: readonly BrowserTabInfo[]): BrowserSessionInfo {
   return {
+    openedBy: "agent",
     sessionId: "session-1",
     scope: epicScope(EPIC_ID),
     hostId: HOST_ID,
@@ -157,6 +166,13 @@ function liveSessions(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     viewports: {},
     setViewport: () => Promise.reject(new Error("not used")),
@@ -235,6 +251,7 @@ beforeEach(() => {
   harness.boundTabIds = [];
   harness.navigated = [];
   harness.entries = new Map();
+  harness.localHostId = null;
   openViewTab();
   useSettingsStore.setState({
     linkOpen: {
@@ -281,6 +298,31 @@ describe("useOpenLink in the installed mobile app", () => {
     expect(harness.bridged).toEqual([DOCS_URL]);
     expect(openTab).not.toHaveBeenCalled();
   });
+
+  // The phone's own browser can never reach the chat's computer, so not even
+  // an "external" value synced from a desktop sends it there.
+  it.each(["in-app", "external"] as const)(
+    "opens a loopback link on the chat's computer with the hidden setting at %s",
+    async (mode) => {
+      useSettingsStore.setState({
+        linkOpen: {
+          default: "per-kind",
+          markdown: mode,
+          terminal: "in-app",
+          github: "in-app",
+          image: "in-app",
+        },
+      });
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(LOOPBACK_URL, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+      expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+      expect(harness.bridged).toEqual([]);
+    },
+  );
 });
 
 describe("useOpenLink", () => {
@@ -603,39 +645,10 @@ function remoteEntry(kind: "personal" | "sandbox"): HostDirectoryEntry {
   );
 }
 
-describe("useOpenLink on a host that does not take sign-ins", () => {
+describe("useOpenLink on a remote host", () => {
   const CREDENTIALED = "https://alice:token@example.test/docs";
 
-  it("opens nothing for a credentialed URL on a sandbox host, and says why", () => {
-    harness.entries.set(HOST_ID, remoteEntry("sandbox"));
-    const { current: openLink } = renderOpenLink();
-
-    void openLink(CREDENTIALED, "markdown", null);
-
-    expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents).toEqual([]);
-    expect(harness.navigated).toEqual([]);
-    expect(toastWarning).toHaveBeenCalledTimes(1);
-    expect(toastWarning.mock.lastCall).toMatchObject([
-      "Sandboxes don't take sign-ins",
-      { description: "Remove the sign-in from this URL to open it here." },
-    ]);
-  });
-
-  it("offers the OS browser as the refusal's action, and only the user's click takes it", () => {
-    harness.entries.set(HOST_ID, remoteEntry("sandbox"));
-    const { current: openLink } = renderOpenLink();
-
-    void openLink(CREDENTIALED, "markdown", null);
-
-    expect(harness.bridged).toEqual([]);
-    const action = toastWarning.mock.lastCall?.[1]?.action;
-    expect(action?.label).toBe("Open in browser");
-    action?.onClick();
-    expect(harness.bridged).toEqual([CREDENTIALED]);
-  });
-
-  it("does not navigate a sandbox tab already showing that page on another fragment", () => {
+  it("navigates a sandbox tab already showing that page on another fragment", () => {
     harness.entries.set(HOST_ID, remoteEntry("sandbox"));
     harness.sessions = liveSessions([
       session([
@@ -654,21 +667,19 @@ describe("useOpenLink on a host that does not take sign-ins", () => {
       null,
     );
 
-    expect(harness.navigated).toEqual([]);
-    expect(harness.intents).toEqual([]);
+    expect(harness.navigated).toHaveLength(1);
+    expect(harness.intents).toHaveLength(1);
     expect(openTab).not.toHaveBeenCalled();
-    expect(toastWarning).toHaveBeenCalledTimes(1);
   });
 
-  it("opens a plain URL on a sandbox host as usual", async () => {
+  it("opens a URL carrying a sign-in on a sandbox host", async () => {
     harness.entries.set(HOST_ID, remoteEntry("sandbox"));
     const { current: openLink } = renderOpenLink();
 
-    void openLink(DOCS_URL, "markdown", null);
+    void openLink(CREDENTIALED, "markdown", null);
 
     await waitFor(() => expect(harness.intents).toHaveLength(1));
-    expect(openTab).toHaveBeenCalledWith(null, DOCS_URL);
-    expect(toastWarning).not.toHaveBeenCalled();
+    expect(openTab).toHaveBeenCalledWith(null, CREDENTIALED);
   });
 
   it("passes the same credentialed URL through on a personal host", async () => {
@@ -736,7 +747,7 @@ describe("useOpenLink on the open host", () => {
     });
   });
 
-  it("refuses a credentialed URL on a sandbox open host though the tile's host is personal", () => {
+  it("opens the sign-in URL on the sandbox selected for the browser", async () => {
     harness.entries.set(HOST_ID, remoteEntry("personal"));
     harness.entries.set(
       OPEN_HOST_ID,
@@ -750,10 +761,192 @@ describe("useOpenLink on the open host", () => {
 
     void openLink("https://alice:token@example.test/docs", "markdown", null);
 
-    expect(openTabOnOpenHost).not.toHaveBeenCalled();
+    expect(openTabOnOpenHost).toHaveBeenCalledWith(
+      null,
+      "https://alice:token@example.test/docs",
+    );
     expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents).toEqual([]);
-    expect(toastWarning).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+  });
+});
+
+describe("useOpenLink on a loopback address", () => {
+  // `harness.sessions` is the computer the chat runs on, the tile's host;
+  // `harness.openSessions` is where every other link opens: this machine's
+  // own host, or the Browsers panel's pin.
+  beforeEach(() => {
+    harness.openSessions = openHostSessions([]);
+    harness.localHostId = OPEN_HOST_ID;
+  });
+
+  /** The chat runs on this machine, with no pin elsewhere. */
+  function chatOnThisComputer(): void {
+    harness.localHostId = HOST_ID;
+    harness.openSessions = harness.sessions;
+  }
+
+  it.each([
+    LOOPBACK_URL,
+    "http://127.0.0.1:8428/preview?q=1",
+    "http://[::1]:8428/",
+    "https://app.localhost/",
+    "http://0.0.0.0:8000/",
+    "http://[::]:8000/",
+  ])(
+    "opens %s on the chat's computer, not where other links open",
+    async (url) => {
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(url, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTab).toHaveBeenCalledWith(null, url);
+      expect(openTabOnOpenHost).not.toHaveBeenCalled();
+      expect(harness.intents[0].node).toMatchObject({
+        type: "browser-session",
+        hostId: HOST_ID,
+      });
+    },
+  );
+
+  it("opens a real tab when the chat's computer draws its tabs on this desktop", async () => {
+    const openTabOnWindow = vi.fn<BrowserSessionsState["openTabOnWindow"]>(() =>
+      Promise.resolve({
+        ok: true,
+        placement: "placed",
+        sessionId: "session-native",
+        tabId: "tab-native",
+        handoffToken: null,
+      }),
+    );
+    harness.sessions = {
+      ...liveSessions([]),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "window-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      openTabOnWindow,
+    };
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      LOOPBACK_URL,
+      "window-1",
+    );
+    expect(openTab).not.toHaveBeenCalled();
+    expect(harness.intents[0].node).toMatchObject({
+      hostId: HOST_ID,
+      sessionId: "session-native",
+      tabId: "tab-native",
+    });
+  });
+
+  it("opens a loopback link from a chat on this computer in this computer's browser", async () => {
+    chatOnThisComputer();
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledTimes(1);
+    expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+    expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+    expect(harness.bridged).toEqual([]);
+  });
+
+  it.each(["http://localhost.example.test:8428/", "http://192.168.1.20:8428/"])(
+    "opens %s, which only looks like a dev server, where other links open",
+    async (url) => {
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(url, "markdown", null);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTabOnOpenHost).toHaveBeenCalledWith(null, url);
+      expect(openTab).not.toHaveBeenCalled();
+      expect(harness.intents[0].node).toMatchObject({ hostId: OPEN_HOST_ID });
+    },
+  );
+
+  // This machine's browser would load its own port, so no gesture or setting
+  // sends a loopback link from another computer there.
+  it.each([
+    ["Command-click", click({ metaKey: true }), "in-app"],
+    ["Control-click", click({ ctrlKey: true }), "in-app"],
+    ["Alt-click", click({ altKey: true }), "in-app"],
+    ["the external setting", null, "external"],
+  ] as const)(
+    "opens a loopback link from another computer there on %s",
+    async (_name, event, mode) => {
+      useSettingsStore.setState({
+        linkOpen: {
+          default: "per-kind",
+          markdown: mode,
+          terminal: "in-app",
+          github: "in-app",
+          image: "in-app",
+        },
+      });
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(LOOPBACK_URL, "markdown", event);
+
+      await waitFor(() => expect(harness.intents).toHaveLength(1));
+      expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+      expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+      expect(harness.bridged).toEqual([]);
+    },
+  );
+
+  it("opens a loopback link from another computer there when asked for the OS browser", async () => {
+    const { result } = renderHook(() => useOpenLinkIn(), { wrapper });
+
+    expect(result.current.opensOnlyInApp(LOOPBACK_URL)).toBe(true);
+    result.current.openLinkIn(LOOPBACK_URL, "external");
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(harness.intents[0].node).toMatchObject({ hostId: HOST_ID });
+    expect(harness.bridged).toEqual([]);
+  });
+
+  it("keeps Command-click on a loopback link from a chat on this computer in the OS browser", () => {
+    chatOnThisComputer();
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", click({ metaKey: true }));
+
+    expect(harness.bridged).toEqual([LOOPBACK_URL]);
+    expect(openTab).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing outside when the chat's computer has no browser stream", () => {
+    harness.sessions = { ...liveSessions([]), lifecycle: "connecting" };
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0][1]).toBeUndefined();
+    expect(harness.bridged).toEqual([]);
+  });
+
+  it("still offers this machine's browser when the chat runs here and has no stream", () => {
+    harness.sessions = { ...liveSessions([]), lifecycle: "connecting" };
+    chatOnThisComputer();
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    const options = toastError.mock.calls[0][1];
+    expect(options?.action?.label).toBe("Open in browser");
+    options?.action?.onClick();
+    expect(harness.bridged).toEqual([LOOPBACK_URL]);
   });
 });
 

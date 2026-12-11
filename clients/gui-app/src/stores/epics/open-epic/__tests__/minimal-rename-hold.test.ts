@@ -9,6 +9,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { epicStateSubscribeServerFrameSchemaV16 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -231,7 +232,11 @@ function poolWireWriteHarness(
     sendWriteCommand: async (commandId, intent) => {
       try {
         return await dispatchEpicWriteCommand(
-          { epicId: EPIC_ID, requester: () => requester },
+          {
+            epicId: EPIC_ID,
+            requester: () => requester,
+            owner: AUTHENTICATED_USER_FIXTURE_ID,
+          },
           commandId,
           intent,
         );
@@ -1285,7 +1290,11 @@ describe("minimal title echo hold through the real records lane and command queu
     const rig = makeRig(POOL_HOST, async (commandId, intent) => {
       try {
         return await dispatchEpicWriteCommand(
-          { epicId: EPIC_ID, requester: () => requester },
+          {
+            epicId: EPIC_ID,
+            requester: () => requester,
+            owner: AUTHENTICATED_USER_FIXTURE_ID,
+          },
           commandId,
           intent,
         );
@@ -1344,7 +1353,7 @@ describe("minimal title echo hold through the real records lane and command queu
       expect(rig.handle.store.getState().epic.title).toBe(TARGET_TITLE);
       expect(messenger.calls).toHaveLength(1);
       expect(reportableErrorToast).toHaveBeenCalledWith(
-        "Couldn't rename epic.",
+        "Couldn't rename task.",
         undefined,
         expect.objectContaining({
           message: "The authoritative write did not start.",
@@ -2089,7 +2098,11 @@ describe("minimal title echo hold through the real records lane and command queu
     const rig = makeRig(POOL_HOST, async (commandId, intent) => {
       try {
         return await dispatchEpicWriteCommand(
-          { epicId: EPIC_ID, requester: () => requester },
+          {
+            epicId: EPIC_ID,
+            requester: () => requester,
+            owner: AUTHENTICATED_USER_FIXTURE_ID,
+          },
           commandId,
           intent,
         );

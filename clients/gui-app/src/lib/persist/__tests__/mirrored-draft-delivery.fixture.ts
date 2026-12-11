@@ -26,7 +26,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -42,7 +45,6 @@ import {
   ManualSendsClock,
   UndeliveredSendsTestMain,
 } from "./undelivered-sends-test-main";
-import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -97,16 +99,23 @@ async function beginSuccessorUpsert(
     requestId: () => crypto.randomUUID(),
     handlers: {},
   });
-  const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-  messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-    drafts: [...(hostRows?.values() ?? [])],
-    tombstones: [],
-    snapshotSeq: 0,
-  }));
-  messenger.setHandlerAtVersion("drafts.upsert", callerVersion, ({ draft }) => {
-    sent.resolve(draft);
-    return acknowledged.promise;
-  });
+  messenger.setHandlerAtVersion(
+    "drafts.list",
+    DRAFT_LIST_OPTIONS.callerVersion,
+    () => ({
+      drafts: [...(hostRows?.values() ?? [])],
+      tombstones: [],
+      snapshotSeq: 0,
+    }),
+  );
+  messenger.setHandlerAtVersion(
+    "drafts.upsert",
+    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    ({ draft }) => {
+      sent.resolve(draft);
+      return acknowledged.promise;
+    },
+  );
   messenger.setHandlerAtVersion(
     "drafts.delete",
     { major: 1, minor: 0 },
@@ -795,6 +804,7 @@ function registerResumedOpenings(
         settings: PICKED_SETTINGS,
         worktreeIntent: null,
         placement: null,
+        opensNewTask: false,
         createdAt: sentAt,
       };
       const attachHandoffs = (
@@ -806,14 +816,13 @@ function registerResumedOpenings(
           folder: under.directory,
           clock,
           fs: new FaultyLandingSendsFs(),
-          staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
         });
       const sends = await attachHandoffs(main, ledger.clock);
       const undelivered = await import("@/lib/persist/undelivered-sends-port");
       undelivered.installDesktopUndeliveredSends(sends.bridgeFor("w1"));
-      const { registerFirstMessageHandoff } =
+      const { registerInitialChatHandoff } =
         await import("@/stores/epics/initial-chat-handoff-store");
-      expect(registerFirstMessageHandoff(handoff)).toBe(true);
+      expect(registerInitialChatHandoff(handoff)).toBe(true);
       const hostDraftId = "mirrored-modal-opening";
       const deliveries =
         surface === "modal"
@@ -1226,15 +1235,18 @@ function registerResumedOpenings(
                 },
               }),
             );
-            const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-            messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-              drafts: [],
-              tombstones: [],
-              snapshotSeq: 0,
-            }));
+            messenger.setHandlerAtVersion(
+              "drafts.list",
+              DRAFT_LIST_OPTIONS.callerVersion,
+              () => ({
+                drafts: [],
+                tombstones: [],
+                snapshotSeq: 0,
+              }),
+            );
             messenger.setHandlerAtVersion(
               "drafts.upsert",
-              callerVersion,
+              RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
               upsert,
             );
             next.mirror.bindLandingAdoptionHost(target.hostId);

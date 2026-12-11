@@ -15,6 +15,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { AccentDot } from "@/components/providers/accent-dot";
 import {
   eligibleProfilesForShortcut,
+  PROFILE_DISABLED_HINT,
   profileCommitId,
   profileDisplayLabel,
   profileEnablementTooltipText,
@@ -486,6 +487,8 @@ interface ProfileDropdownRowState {
   readonly selected: boolean;
   readonly admission: ProfileRowAdmission | null;
   readonly rowDisabled: boolean;
+  /** Why a pick of this row is refused: its admission's reason, or a disabled account's. */
+  readonly refusedPickReason: string | null;
   readonly accessibleLabel: string;
 }
 
@@ -495,6 +498,11 @@ function ProfileDropdownRow(props: {
   readonly shortcutIndex: number;
   readonly context: ProfileDropdownRowContext;
 }): ReactNode {
+  const commitId = profileCommitId(props.profile);
+  const enablementPending =
+    props.context.profileEnablementPending?.(commitId) ??
+    props.context.eligibilityControls?.pending(commitId) ??
+    false;
   const state = computeProfileRowState({
     profile: props.profile,
     index: props.shortcutIndex,
@@ -505,11 +513,14 @@ function ProfileDropdownRow(props: {
     showTerminalBadge: props.context.showTerminalBadge,
     terminalComputerName: props.context.terminalComputerName,
     offersSignIns: props.context.offersSignIns,
+    disabledPickRefused:
+      !enablementPending &&
+      profileSelectionBlocked(
+        props.profile,
+        props.context.eligibilityControls,
+        false,
+      ),
   });
-  const enablementPending =
-    props.context.profileEnablementPending?.(state.commitId) ??
-    props.context.eligibilityControls?.pending(state.commitId) ??
-    false;
   const enablementDisabledReason =
     props.context.eligibilityControls?.disabledReason(props.profile) ?? null;
   const selectionId = `${props.context.rowIdPrefix}-profile-${props.index}`;
@@ -831,8 +842,7 @@ function profileRowFaded(
 function visibleProfileDisabledReason(
   state: ProfileDropdownRowState,
 ): string | null {
-  if (!state.rowDisabled || state.admission === null) return null;
-  return state.admission.reason;
+  return state.refusedPickReason;
 }
 
 function profileSelectionBlocked(
@@ -871,6 +881,8 @@ function computeProfileRowState(input: {
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
   readonly offersSignIns: boolean;
+  /** A pick of the row is refused because its account is disabled and the list offers no switch. */
+  readonly disabledPickRefused: boolean;
 }): ProfileDropdownRowState {
   const statusSuffix = profileRowStatusSuffix(
     input.profile,
@@ -885,13 +897,17 @@ function computeProfileRowState(input: {
     commitId === profileCommitId(input.checkedProfile);
   const admission = input.admissionByProfileId?.get(commitId) ?? null;
   const rowDisabled = admission?.disabled === true;
+  const refusedPickReason = refusedPickReasonOf(
+    rowDisabled ? admission : null,
+    input.disabledPickRefused,
+  );
   const accessibleLabel = profileRowAccessibleLabel({
     label,
     profile: input.profile,
     selected,
     statusSuffix,
     usageEntry,
-    admissionReason: admission?.reason ?? null,
+    admissionReason: admission?.reason ?? refusedPickReason,
     enabled: input.profile.enabled,
     showTerminalBadge: input.showTerminalBadge,
     terminalLine: profileTerminalAccountLine(
@@ -908,8 +924,19 @@ function computeProfileRowState(input: {
     selected,
     admission,
     rowDisabled,
+    refusedPickReason,
     accessibleLabel,
   };
+}
+
+/** A disabled admission's reason wins; else a disabled account's, when its pick is refused. */
+function refusedPickReasonOf(
+  disabledAdmission: ProfileRowAdmission | null,
+  disabledPickRefused: boolean,
+): string | null {
+  const admissionReason = disabledAdmission?.reason ?? null;
+  if (admissionReason !== null) return admissionReason;
+  return disabledPickRefused ? PROFILE_DISABLED_HINT : null;
 }
 
 /** Wraps a disabled-with-reason row in a tooltip; passes an admitted (or

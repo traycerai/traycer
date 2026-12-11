@@ -60,7 +60,7 @@ const TAB_NAME = "Synthetic task";
 const TAB = { epicId: EPIC_ID, tabId: TAB_ID, tabName: TAB_NAME };
 const EPOCH = "own-delete-epoch-1";
 const DELETER = "Alice";
-const DELETED_TOAST = `Epic "${TAB_NAME}" was deleted`;
+const DELETED_TOAST = `Task "${TAB_NAME}" was deleted`;
 const ACCESS_TOAST_OPTIONS = { id: `epic-access:${EPIC_ID}`, cancel: null };
 
 type ToastFn = (
@@ -119,7 +119,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => null,
+  useWorktreeDeleteStreamTransportFactory: () => () => () => null,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -300,7 +300,9 @@ describe("a task this window is deleting, whose session hears epicDeleted", () =
     await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
     await waitFor(() => expect(tabIsOpen()).toBe(false));
 
-    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(DELETED_TOAST);
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(
+      `Task "${TAB_NAME}" was deleted`,
+    );
     expect(mocks.toastInfo).not.toHaveBeenCalled();
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(LANDING_ROUTE);
   });

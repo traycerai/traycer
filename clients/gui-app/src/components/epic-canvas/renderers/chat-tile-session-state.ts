@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatPendingInterviewState,
@@ -90,6 +91,12 @@ export interface ChatTileUiState {
   readonly confirmingDeleteMessageId: string | null;
   readonly inlineEdit: InlineEditState | null;
   readonly revertOnEditOpen: boolean;
+  /**
+   * The revert question's "Also revert artifacts" choice. Held here beside
+   * its open state, so the question keeps it while a bot's bubble view hides
+   * it; checked again each time the question opens.
+   */
+  readonly revertOnEditRevertArtifacts: boolean;
 }
 
 export type ChatTileUiAction =
@@ -131,6 +138,10 @@ export type ChatTileUiAction =
   | {
       readonly type: "setRevertOnEditOpen";
       readonly open: boolean;
+    }
+  | {
+      readonly type: "setRevertOnEditRevertArtifacts";
+      readonly revertArtifacts: boolean;
     };
 
 export function createInitialChatTileUiState(): ChatTileUiState {
@@ -140,6 +151,7 @@ export function createInitialChatTileUiState(): ChatTileUiState {
     confirmingDeleteMessageId: null,
     inlineEdit: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
   };
 }
 
@@ -235,6 +247,14 @@ export function chatTileUiReducer(
       return {
         ...state,
         revertOnEditOpen: action.open,
+        revertOnEditRevertArtifacts: action.open
+          ? true
+          : state.revertOnEditRevertArtifacts,
+      };
+    case "setRevertOnEditRevertArtifacts":
+      return {
+        ...state,
+        revertOnEditRevertArtifacts: action.revertArtifacts,
       };
   }
 }
@@ -327,8 +347,53 @@ export function normalizeInlineEditForSession(
   };
 }
 
+/**
+ * `actions` with every write a person makes to the chat (a send, an edit or
+ * deletion of messages, a queued edit or steer, restoring a checkpoint or
+ * reverting files) refused while `refused()` holds, read at the moment of
+ * each dispatch: what a chat that takes no person's write refuses. One place,
+ * so no armed dialog or button can get past it; each answers `null`, as any
+ * action the store refuses.
+ */
+export function refusingPersonWrites(
+  actions: ChatActions,
+  refused: () => boolean,
+): ChatActions {
+  return {
+    ...actions,
+    sendMessage: (input) => (refused() ? null : actions.sendMessage(input)),
+    editUserMessage: (input) =>
+      refused() ? null : actions.editUserMessage(input),
+    deleteMessageSuffix: (fromMessageId) =>
+      refused() ? null : actions.deleteMessageSuffix(fromMessageId),
+    queueEdit: (queueItemId, content) =>
+      refused() ? null : actions.queueEdit(queueItemId, content),
+    submitQueueEdit: (input) =>
+      refused() ? null : actions.submitQueueEdit(input),
+    queueSteerNow: (queueItemId, newSettings, restartConfirmed, origin) =>
+      refused()
+        ? null
+        : actions.queueSteerNow(
+            queueItemId,
+            newSettings,
+            restartConfirmed,
+            origin,
+          ),
+    restoreCheckpoint: (checkpointId, revertArtifacts) =>
+      refused()
+        ? null
+        : actions.restoreCheckpoint(checkpointId, revertArtifacts),
+    revertFileChanges: (fromMessageId, filePaths, revertArtifacts) =>
+      refused()
+        ? null
+        : actions.revertFileChanges(fromMessageId, filePaths, revertArtifacts),
+  };
+}
+
 export function canModifyChatMessages(input: {
   readonly canAct: boolean;
+  /** False in a chat that takes no person's message (an agent's). */
+  readonly messageInput: boolean;
   readonly state: Pick<
     ChatSessionState,
     | "runStatus"
@@ -344,7 +409,7 @@ export function canModifyChatMessages(input: {
     | "pendingActions"
   >;
 }): boolean {
-  if (!input.canAct) return false;
+  if (!input.canAct || !input.messageInput) return false;
   // A removed prompt has already left queue custody to start its turn. A
   // later prompt still parked behind it cannot make this a queue-only chat.
   if (hasDrainingQueueItems(input.state)) return false;
@@ -632,11 +697,13 @@ export function inlineEditIsPending(
 
 export function chatMessageEditingForInlineEdit(input: {
   readonly editing: InlineEditState | null;
+  readonly isActive: boolean;
   readonly canModifyMessages: boolean;
   readonly editSettings: ChatRunSettings | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
+  readonly currentChatId: string;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -648,6 +715,7 @@ export function chatMessageEditingForInlineEdit(input: {
   const editing = input.editing;
   const pending = inlineEditIsPending(editing);
   return {
+    isActive: input.isActive,
     initialContent: editing.initialContent,
     currentContent: editing.currentContent,
     pending,
@@ -660,6 +728,7 @@ export function chatMessageEditingForInlineEdit(input: {
     mentionRoots: input.mentionRoots,
     fallbackToGlobalMentionRoots: input.fallbackToGlobalMentionRoots,
     currentEpicId: input.currentEpicId,
+    currentChatId: input.currentChatId,
     onSnapshot: input.onSnapshot,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,

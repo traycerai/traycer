@@ -12,8 +12,14 @@ import {
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
+  stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostRpcError,
@@ -53,6 +59,7 @@ import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enab
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
   useHostMethodSchemaVersion,
+  useHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
@@ -91,12 +98,14 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
+import type { AntigravityAccountTabContext } from "./antigravity-account-selection";
 import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
 import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import { profileControlsHold } from "./provider-profile-controls-hold";
 import {
   ProvidersPageSignInHoldProvider,
   useProvidersPageSignInHolds,
@@ -145,7 +154,6 @@ import {
 } from "./provider-settings-tabs";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 
 type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -717,6 +725,8 @@ function ProvidersPanelBody({
   const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
+  const antigravityAccountTabsAllowed =
+    useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
   if (query.isPending) {
@@ -869,11 +879,16 @@ function ProvidersPanelBody({
       </div>
     );
   }
+  const hostProviders = antigravityAccountTabsAllowed
+    ? list.providers
+    : list.providers.map((state) =>
+        stripAntigravityNativeCapabilitiesForPreV1016(state),
+      );
   // On MCP servers and Skills, only the providers that have that tab: the
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? list.providers.map((state) =>
+      ? hostProviders.map((state) =>
           state.profiles.some(
             (profile) =>
               profile.kind === "managed" &&
@@ -887,7 +902,7 @@ function ProvidersPanelBody({
               }
             : state,
         )
-      : list.providers.filter(
+      : hostProviders.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );
   if (providers.length === 0) {
@@ -953,6 +968,35 @@ function listKeptForSignIn(
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
+
+function useAntigravityAccountTabsAllowed(hostId: string | null): boolean {
+  const listVersion = useHostMethodSchemaVersion(hostId, "providers.list");
+  const mutateVersion = useHostMethodSchemaVersion(
+    hostId,
+    "providers.nativeMutate",
+  );
+  const mutateSupport = useHostMethodSupport(hostId, "providers.nativeMutate");
+  if (mutateSupport === false) return false;
+  if (
+    listVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      listVersion,
+      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  if (
+    mutateVersion !== null &&
+    !negotiatedVersionMeetsRequirement(
+      mutateVersion,
+      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Which of the two settings-file resets the scoped host offers, and the status
@@ -1536,6 +1580,10 @@ function ProviderDetail({
     hostId,
     "providers.setProfileEnabled",
   );
+  // The provider's own switch waits on a profile only beside a managed
+  // sign-in: a provider that lists no profile can still be turned on. The
+  // profiles' switches, the terminal sign-in's included, show wherever the
+  // host takes them.
   const profileEnablementAvailable =
     hasManagedProfiles && supportsProfileEnablement;
   const anyProfileEnablementPending = state.profiles.some((profile) =>
@@ -1561,14 +1609,10 @@ function ProviderDetail({
   // choosing anything, which is why this gate used to read the sticky mode
   // instead of the effective flag.
   const detailPaneInert = !state.enabled;
-  // A sandbox takes no sign-in: every control that would start one (Add
-  // profile, Retry, Sign in, Switch account, the deep link's auto-reauth)
-  // reads `canAddProfile`, so folding the refusal in here holds all of them
-  // and says why.
-  const credentialRefusal = useHostCredentialRefusal(null);
-  const canAddProfile =
-    credentialRefusal === null &&
-    providerCanStartProfileOauth(state, isSelectedHostLocal);
+  const canAddProfile = providerCanStartProfileOauth(
+    state,
+    isSelectedHostLocal,
+  );
   // A focus intent names a profile by its wire `profileId`, while the selection
   // holds its commit id - `null` for the Terminal account, whose wire id is
   // the "ambient" sentinel. Comparing the two raw values made a sign-in link
@@ -1607,10 +1651,10 @@ function ProviderDetail({
   const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
+    removedProfiles,
     hostId,
     isSelectedHostLocal,
     canAddProfile,
-    credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
     onAddProfile: openAddProfile,
@@ -1618,7 +1662,7 @@ function ProviderDetail({
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
-    profileEnablementAvailable,
+    profileEnablementAvailable: supportsProfileEnablement,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -1839,12 +1883,11 @@ function ProviderDetail({
 // it.
 interface ProviderProfileTabProps {
   readonly profileRecordsEnvironmentId: string | undefined;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
   readonly onUsageSignIn: (() => void) | null;
-  /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
-  readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
@@ -1857,47 +1900,6 @@ interface ProviderProfileTabProps {
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}
-
-/**
- * A sandbox host says its credentials live in the account
- * (`providers.list@10.5`). Its key and sign-in controls could only ever be
- * refused, so the one line that says where they are managed stands in their
- * place; on every other host the controls (`children`) render as they did.
- * Reads the panel's own query key, so there is no second fetch.
- */
-function CredentialsManagedInAccountOr(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  const managedInAccount =
-    useProvidersList({ enabled: true, subscribed: true }).data
-      ?.credentialsManagedInAccount === true;
-  return managedInAccount ? <AccountManagedCredentialsLine /> : props.children;
-}
-
-function AccountManagedCredentialsLine(): ReactNode {
-  return (
-    <div
-      data-testid="credentials-managed-in-account"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground"
-    >
-      <p className="min-w-0">
-        Sign-ins and keys for sandboxes are stored in your account, where agents
-        can use them and never read them.
-      </p>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        data-testid="credentials-managed-in-account-link"
-        onClick={() => {
-          navigateToSettingsSection("secrets");
-        }}
-      >
-        Secrets
-      </Button>
-    </div>
-  );
 }
 
 function ProviderEnvTab(props: {
@@ -1929,16 +1931,28 @@ function ProviderOffHint(props: {
   );
 }
 
-/**
- * Where a sandbox says credentials live, on a provider that has no Account
- * tab to say it. A provider with a key says it on Account. Any other host
- * renders nothing.
- */
-function ProviderUsageCredentialsNote(props: {
-  readonly state: ProviderCliState;
-}): ReactNode {
-  if (props.state.apiKey.supported) return null;
-  return <CredentialsManagedInAccountOr>{null}</CredentialsManagedInAccountOr>;
+function buildAntigravityAccountContext(
+  state: ProviderCliState,
+  profileTab: ProviderProfileTabProps,
+): AntigravityAccountTabContext | null {
+  if (state.providerId !== "antigravity") {
+    return null;
+  }
+  return {
+    state,
+    removedProfiles: profileTab.removedProfiles,
+    selectedProfileId: profileTab.selectedProfileId,
+    onSelectedProfileIdChange: profileTab.onSelectedProfileIdChange,
+    onAddProfile: profileTab.onAddProfile,
+    canAddProfile: profileTab.canAddProfile,
+    addProfileDisabledReason: profileControlsHold(
+      state,
+      profileTab.isSelectedHostLocal,
+    ).signInUnavailableHint,
+    profileEnablementAvailable: profileTab.profileEnablementAvailable,
+    profileEnablementPending: profileTab.profileEnablementPending,
+    onSetProfileEnabled: profileTab.onSetProfileEnabled,
+  };
 }
 
 function ProviderTabBody({
@@ -1962,6 +1976,10 @@ function ProviderTabBody({
   readonly onApiKeyDraftChange: (draft: string) => void;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
 }): ReactNode {
+  const antigravityAccountContext = buildAntigravityAccountContext(
+    state,
+    profileTab,
+  );
   switch (tab) {
     case "general":
       return (
@@ -2002,20 +2020,17 @@ function ProviderTabBody({
     // body unmounts with the tab (Radix `TabsContent`).
     case "account":
       return (
-        <CredentialsManagedInAccountOr>
-          <ProviderApiKeySection
-            state={state}
-            draft={apiKeyDraft}
-            onDraftChange={onApiKeyDraftChange}
-            expectedEnvironmentId={null}
-            environmentName={null}
-          />
-        </CredentialsManagedInAccountOr>
+        <ProviderApiKeySection
+          state={state}
+          draft={apiKeyDraft}
+          onDraftChange={onApiKeyDraftChange}
+          expectedEnvironmentId={null}
+          environmentName={null}
+        />
       );
     case "usage":
       return (
         <div className="flex flex-col gap-3">
-          <ProviderUsageCredentialsNote state={state} />
           <ProviderProfileScopedSection
             state={state}
             {...profileTab}
@@ -2053,7 +2068,12 @@ function ProviderTabBody({
         </div>
       );
     case "mcp":
-      return <ProviderMcpTabBody state={state} />;
+      return (
+        <ProviderMcpTabBody
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
     case "modelProviders": {
       const modelProviders = state.nativeCapabilities.modelProviders;
       if (modelProviders === null) {
@@ -2084,9 +2104,19 @@ function ProviderTabBody({
       );
     }
     case "plugins":
-      return <ProviderPluginsTab state={state} />;
+      return (
+        <ProviderPluginsTab
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
     case "skills":
-      return <ProviderSkillsTabBody state={state} />;
+      return (
+        <ProviderSkillsTabBody
+          state={state}
+          accountContext={antigravityAccountContext}
+        />
+      );
   }
 }
 
@@ -2097,8 +2127,9 @@ function ProviderTabBody({
  */
 function ProviderMcpTabBody(props: {
   readonly state: ProviderCliState;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
-  const { state } = props;
+  const { state, accountContext } = props;
   const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
@@ -2120,6 +2151,7 @@ function ProviderMcpTabBody(props: {
       providerId={state.providerId}
       capabilities={mcp}
       providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
+      accountContext={accountContext}
       // An old host omits the key entirely; `?? true` matches the schema's
       // own `.catch(true)` - assume resolved, show no notice - so a host
       // that cannot report this never accuses a provider of a missing
@@ -2132,6 +2164,7 @@ function ProviderMcpTabBody(props: {
 /** The Skills tab: Personal's skills for this provider, or a Local row's own. */
 function ProviderSkillsTabBody(props: {
   readonly state: ProviderCliState;
+  readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const personal = useEnvironmentPick().kind === "personal";
   if (personal)
@@ -2140,7 +2173,12 @@ function ProviderSkillsTabBody(props: {
         <EnvironmentProviderSkillsTab providerId={props.state.providerId} />
       </ConfigurationSourceBoundary>
     );
-  return <ProviderSkillsTab state={props.state} />;
+  return (
+    <ProviderSkillsTab
+      state={props.state}
+      accountContext={props.accountContext}
+    />
+  );
 }
 
 function ProviderTabPlaceholder({

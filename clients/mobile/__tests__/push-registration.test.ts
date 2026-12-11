@@ -13,6 +13,8 @@ import type { AppInfo } from "@capacitor/app";
 import type { DeviceInfo } from "@capacitor/device";
 import type { Event } from "@sentry/browser";
 import {
+  captureEvent,
+  captureMessage,
   close,
   createTransport,
   flush,
@@ -50,6 +52,7 @@ import {
   type SystemResumeSource,
 } from "../src/push-registration";
 import { attachBuildAndPhoneDetails } from "../src/sentry";
+import { eventsFrom, fieldOf, wireOf } from "./sentry-test-support";
 
 const phoneMocks = vi.hoisted(() => ({
   deviceGetInfo: vi.fn(),
@@ -72,6 +75,25 @@ function clearSentryScopes(): void {
   getGlobalScope().clear();
   getIsolationScope().clear();
   getCurrentScope().clear();
+}
+
+/** Tags of each push-failure event on the serialized envelope. */
+function tagsOnWire(envelope: unknown): unknown[] {
+  const tags: unknown[] = [];
+  for (const line of wireOf(envelope).split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (fieldOf(parsed, "message") !== "Mobile push registration failed") {
+      continue;
+    }
+    tags.push(fieldOf(parsed, "tags"));
+  }
+  return tags;
 }
 
 const AUTHN_URL = "http://localhost:32350";
@@ -2314,6 +2336,126 @@ describe("MobilePushRegistration failure and refresh", () => {
       await close();
     }
   });
+
+  it("keeps push.failure only for a known classification, through the phone options", async () => {
+    vi.resetModules();
+    const sentry = await import("../src/sentry");
+    const pushModule = await import("../src/push-registration");
+    const sent: unknown[] = [];
+    const options = sentry.sentryInitOptions(
+      {
+        sentryDsn: "https://public@sentry.invalid/1",
+        sentryRelease: "",
+        environment: "production",
+      },
+      () => ({
+        send: (envelope) => {
+          sent.push(envelope);
+          return Promise.resolve({ statusCode: 200 });
+        },
+        flush: () => Promise.resolve(true),
+      }),
+      true,
+    );
+    if (options === null) throw new Error("expected the phone options");
+    init({
+      ...options,
+      defaultIntegrations: false,
+      integrations: [],
+    });
+    try {
+      const commit = "9e22d16369e50665faa2bc7fc3c3caf25513046a";
+      phoneMocks.deviceGetInfo.mockReturnValue(
+        Promise.resolve({
+          name: "ignored",
+          model: "iPhone17,2",
+          platform: "ios",
+          operatingSystem: "ios",
+          osVersion: "18.6.2",
+          manufacturer: "Apple",
+          isVirtual: false,
+          memUsed: 1,
+          webViewVersion: "18.6.2",
+        }),
+      );
+      phoneMocks.appGetInfo.mockReturnValue(
+        Promise.resolve({
+          name: "ignored",
+          id: "ai.traycer.app.ios",
+          build: "42",
+          version: "1.5.7",
+        }),
+      );
+      sentry.attachBuildAndPhoneDetails(commit);
+
+      const plugin = fakePlugin({
+        permission: "granted",
+        afterRequest: "granted",
+      });
+      const push = new pushModule.MobilePushRegistration({
+        plugin,
+        authnBaseUrl: AUTHN_URL,
+        platform: "ios",
+        environment: "sandbox",
+        registerToken: async () => {
+          throw new Error("upload-threw-bearer-SECRET");
+        },
+        removeToken: async () => OK,
+      });
+      const source = new FakeTokenSource();
+      await source.setSignedIn(credentials("user-1", "bearer-1"));
+      push.start(source, NO_RESUME);
+      await drain();
+      plugin.emitRegistrationError("plugin-says-SECRET-apns");
+      await drain();
+      plugin.emitRegistration("apns-token-1");
+      await drain();
+      const reported = await flush(2_000);
+      if (!reported) throw new Error("Sentry client did not flush");
+
+      const failures = eventsFrom(sent).filter(
+        (event) =>
+          fieldOf(event, "message") === "Mobile push registration failed",
+      );
+      const wireTags = sent.flatMap((envelope) => tagsOnWire(envelope));
+      expect(failures).toHaveLength(2);
+      expect(wireTags).toEqual([
+        { commit, "push.failure": "provider-error" },
+        { commit, "push.failure": "upload-error" },
+      ]);
+      const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
+      expect(wire).not.toContain("SECRET");
+      expect(wire).not.toContain("plugin-says");
+
+      const beforeHandBuilt = sent.length;
+      captureEvent({
+        message: "hand built",
+        level: "error",
+        tags: { "push.failure": "acct-42", planted: "nope" },
+      });
+      getClient()?.addEventProcessor((event) => {
+        event.tags = { ...event.tags, "push.failure": "acct-42" };
+        return event;
+      });
+      captureMessage("processed by a processor", "error");
+      const handBuiltFlushed = await flush(2_000);
+      if (!handBuiltFlushed) throw new Error("Sentry client did not flush");
+      const later = eventsFrom(sent.slice(beforeHandBuilt));
+      expect(later.length).toBeGreaterThan(0);
+      for (const event of later) {
+        expect(fieldOf(event, "tags")).toEqual({ commit });
+      }
+      const laterWire = sent
+        .slice(beforeHandBuilt)
+        .map((envelope) => wireOf(envelope))
+        .join("\n");
+      expect(laterWire).not.toContain("acct-42");
+      expect(laterWire).not.toContain("planted");
+    } finally {
+      clearSentryScopes();
+      await close();
+    }
+  });
 });
 
 describe("pushRegistrationTarget", () => {
@@ -2450,7 +2592,7 @@ describe("activationPayloadFromPushData", () => {
     });
   });
 
-  it("carries the bot, thread and row on a chat route when the push names a bot, and leaves a chat route without one unchanged", () => {
+  it("routes to the chat alone when an older push still names a bot, a thread and a row", () => {
     expect(
       activationPayloadFromPushData({
         entryId: "e",
@@ -2459,53 +2601,6 @@ describe("activationPayloadFromPushData", () => {
         botId: "bot-1",
         threadId: "th-1",
         messageId: "m-1",
-      }),
-    ).toEqual({
-      kind: "notificationActivation",
-      version: 1,
-      route: {
-        kind: "chat",
-        epicId: "ep",
-        chatId: "ch",
-        botId: "bot-1",
-        threadId: "th-1",
-        messageId: "m-1",
-      },
-      feed: { source: "cloud", id: "e" },
-      originHostId: null,
-    });
-    // A row of the channel itself has no thread.
-    expect(
-      activationPayloadFromPushData({
-        entryId: "e",
-        epicId: "ep",
-        chatId: "ch",
-        botId: "bot-1",
-      }),
-    ).toMatchObject({
-      route: {
-        kind: "chat",
-        botId: "bot-1",
-        threadId: null,
-        messageId: null,
-      },
-    });
-    // Bot fields without a bot are not carried.
-    expect(
-      activationPayloadFromPushData({
-        entryId: "e",
-        epicId: "ep",
-        chatId: "ch",
-        threadId: "th-1",
-        messageId: "m-1",
-      }),
-    ).toMatchObject({ route: { kind: "chat", epicId: "ep", chatId: "ch" } });
-    expect(
-      activationPayloadFromPushData({
-        entryId: "e",
-        epicId: "ep",
-        chatId: "ch",
-        threadId: "th-1",
       }),
     ).toHaveProperty("route", { kind: "chat", epicId: "ep", chatId: "ch" });
   });

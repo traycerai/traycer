@@ -3,7 +3,9 @@
 // at authn, whether or not a host is running: a host in an environment refuses
 // a change to it. A computer authn confirms is Local, one never enrolled, and
 // a command line with no person's sign-in keep today's way (the host, else the
-// shared file).
+// shared file). A machine whose sign-in is managed (a sandbox) asks its
+// running host alone, which sends the save on its own credential; the shared
+// file is never written there (`writeConfigViaRunningHost`).
 import { readdir, readFile } from "node:fs/promises";
 import {
   defaultShellArgs,
@@ -44,6 +46,9 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
+import { validateAuthTokenIdentityAccessOnceAbortable } from "../../../shared/auth/auth-validation";
 import {
   isProcessAlive,
   matchLiveProcessStartIdentity,
@@ -68,6 +73,7 @@ import {
 } from "./host-door-words";
 import { currentCliAuthMode } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
+import { printable } from "./profile-target";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -76,9 +82,20 @@ const ENVIRONMENT_STALE_MESSAGE =
   "This setting was changed somewhere else just now.";
 const ENVIRONMENT_HELD_MESSAGE =
   "This change waits for your approval in the dashboard.";
-/** A host in an environment, of a save sent to it: the change is made at authn, not on a computer. */
-const HOST_REFUSES_ENVIRONMENT_SAVE = "Change this in the dashboard.";
+/**
+ * A host in an environment, of a save sent to it: the change is made at
+ * authn, not on a computer. The host names the app's page ("Change this in
+ * Settings ▸ Personal."); a host from before named the dashboard.
+ */
+function hostRefusesEnvironmentSave(message: string): boolean {
+  return (
+    message === "Change this in the dashboard." ||
+    /^Change this in Settings( \u25B8 .+)?\.$/u.test(message)
+  );
+}
 
+// `remoteAccess` keeps a computer left Off listed by an authn from before
+// Remote access was always on; nothing reads the field.
 const HOSTS_PATH =
   "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
 
@@ -123,6 +140,60 @@ export interface EnvironmentTarget {
   readonly environmentId: string;
   readonly hostId: string;
   readonly session: CliEnvironmentCloud;
+  readonly userId: string;
+}
+
+/** How long a refusal already decided waits to name its environment's page. */
+const SETTINGS_PAGE_READ_MS = 3_000;
+
+/**
+ * Where in the app a setting of `target`'s environment is changed, as its
+ * host says it: "Settings ▸ Personal", "Settings ▸ " and a team's name as the
+ * app's picker shows it (its slug), "Settings ▸ your team" while the sign-in
+ * record names no slug for it, or "Settings" while the kind is unknown. It is
+ * one access-only read on the command's own bearer, bounded so it cannot hold
+ * up the refusal: nothing is refreshed, and nothing is left running.
+ */
+export async function settingsPageOf(
+  target: EnvironmentTarget,
+): Promise<string> {
+  let auth: HostAuth;
+  try {
+    auth = pinnedHostAuth(target);
+  } catch {
+    return "Settings";
+  }
+  const deadline = composeRequestAbort(null, SETTINGS_PAGE_READ_MS);
+  try {
+    const read = await validateAuthTokenIdentityAccessOnceAbortable({
+      authnBaseUrl: auth.authnBaseUrl,
+      token: auth.token,
+      signal: deadline.signal,
+    });
+    return read.kind === "valid" && read.user.user.id === auth.userId
+      ? settingsPageIn(read.user, target.environmentId)
+      : "Settings";
+  } finally {
+    deadline.clear();
+  }
+}
+
+function settingsPageIn(
+  user: AuthenticatedUser,
+  environmentId: string,
+): string {
+  if (user.environments.personal === environmentId)
+    return "Settings ▸ Personal";
+  const team = user.environments.teams.find(
+    (row) => row.environmentId === environmentId,
+  );
+  if (team === undefined) return "Settings";
+  const slug = user.teamSubscriptions.find(
+    (subscription) => subscription.team.id === team.teamId,
+  )?.team.slug;
+  return slug === undefined || slug.trim().length === 0
+    ? "Settings ▸ your team"
+    : `Settings ▸ ${printable(slug)}`;
 }
 
 /** `local`: today's way (a running host, else the shared file). */
@@ -281,7 +352,7 @@ function parseAnswer<T>(
  * reads as never enrolled; both only once the pid record is proven current
  * (`slotHost`). A host it does not prove leaves the placement unread.
  */
-async function enrolledHostId(): Promise<string | null> {
+export async function enrolledHostId(): Promise<string | null> {
   const own = hostEnrollmentRecordPath(config.environment);
   if (config.environment !== "dev") return enrollmentRecordHostId(own);
   const running = await slotHost();
@@ -463,7 +534,13 @@ async function environmentPlacement(
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
     ? LOCAL
-    : { kind: "environment", environmentId, hostId, session: signIn.session };
+    : {
+        kind: "environment",
+        environmentId,
+        hostId,
+        session: signIn.session,
+        userId: signIn.userId,
+      };
 }
 
 /**
@@ -573,10 +650,7 @@ async function placedByHost<T>(
   try {
     return await ask();
   } catch (error) {
-    if (
-      error instanceof CliError &&
-      error.message === HOST_REFUSES_ENVIRONMENT_SAVE
-    )
+    if (error instanceof CliError && hostRefusesEnvironmentSave(error.message))
       throw unreachable;
     throw error;
   }
@@ -591,15 +665,21 @@ async function placedByHost<T>(
  * a host no longer copies its environment's values into that file, so the
  * file alone answers only where no host does. A placement this command cannot
  * read and authn unreachable stay the command's error. With no sign-in held it
- * is the shared file (`fromFile`), as no host can be asked.
+ * is the shared file (`fromFile`), as no host can be asked; a machine whose
+ * sign-in is managed asks its running host through the managed door
+ * (`viaHost(null)`) first, and reads the file only when no host is running or
+ * an older host's door does not take the read.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
-  readonly viaHost: (signIn: HostAuth) => Promise<T | null>;
+  readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
   readonly fromFile: () => Promise<T>;
 }): Promise<T> {
   const signIn = await commandSignIn();
-  if (signIn === null) return read.fromFile();
+  if (signIn === null) {
+    if (currentCliAuthMode() !== "managed") return read.fromFile();
+    return (await read.viaHost(null)) ?? (await read.fromFile());
+  }
   const answered = await read.viaHost(pinnedHostAuth(signIn));
   if (answered !== null) return answered;
   const placement = await environmentPlacement(signIn);

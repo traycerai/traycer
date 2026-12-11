@@ -61,18 +61,6 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 3,
-    route: "current-tasks-row-evidence",
-    sites: [
-      {
-        name: "Home Current Tasks Pin",
-        source: "src/components/home/current-tasks-section.tsx",
-        evidence:
-          "historyRowPeerId(listPeerId, peerId, historyRowEvidence(item), false)",
-      },
-    ],
-  },
-  {
     firstId: 4,
     route: "accepted-history-rows",
     sites: [
@@ -254,7 +242,23 @@ const censusRows: ReadonlyArray<{
       {
         name: "Rich-document selection thread creation",
         source: "src/components/epic-canvas/renderers/collab-tile-body.tsx",
-        evidence: "<FloatingDraftPopover\n                epicId={epicId}",
+        evidence: "<FloatingDraftPopover\n          {...draft}",
+        relatedEvidence: [
+          "hostClient: sessionHostClient,\n            artifactId: node.id,\n            tileId,",
+          "canUseServer: canUseComments",
+          "canSubmit: mayUseComments",
+        ],
+        relatedSourceEvidence: [
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence: "!permitsSubmit(canUseServer, canSubmit)",
+          },
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence:
+              ".mutateAsync({\n          epicId,\n          artifactType,\n          artifactId,\n          content,",
+          },
+        ],
       },
       {
         name: "Canvas anchored thread creation",
@@ -292,9 +296,10 @@ const censusRows: ReadonlyArray<{
     route: "task-session-queue",
     sites: [
       {
+        // The tree's row and the task panel's Artifacts tab share one hook.
         name: "Tree artifact Rename",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
       },
       {
@@ -324,7 +329,7 @@ const censusRows: ReadonlyArray<{
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
         evidence:
-          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
+          'kind: "reparent-artifact",\n    artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -352,7 +357,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Tree artifact Delete",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "deleteArtifact.mutate(",
       },
       {
@@ -610,8 +615,31 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/components/layout/tabs/use-strip-tab-item.ts",
-    "Tab-requester exception",
-    { "epic.updateTitle": 1 },
+    "Tab-requester exception and press failure label",
+    { "epic.updateTitle": 2 },
+    ['onWritePress(write, "epic.updateTitle", null, () =>'],
+  ],
+  [
+    "src/components/artifacts/add-image-to-artifact-button.tsx",
+    "Mention: press failure labels for unmounted image operations",
+    { "epic.prepareArtifactImage": 4, "epic.finishArtifactImage": 2 },
+    [
+      "failedOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, ADD_FAILED, () =>",
+      "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
+      "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
+      "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
+      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n                operations.commit",
+      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
+    ],
+  ],
+  [
+    "src/hooks/epic/use-epic-send-queued-invites-mutation.ts",
+    "Mention: press failure labels for composed task session Sharing mutations",
+    { "epic.batchUpdateRoles": 1, "epic.grantAccess": 1 },
+    [
+      'write,\n            "epic.batchUpdateRoles",\n            null,',
+      'write,\n            "epic.grantAccess",\n            null,',
+    ],
   ],
   [
     "../shared/host-client/host-rpc-routing.ts",
@@ -967,8 +995,11 @@ describe("T7 task-write dispatch census", () => {
   });
 
   it("generates one source-checkable entry for each audited send marker", () => {
+    // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1),
+      Array.from({ length: 42 }, (_, index) => index + 1).filter(
+        (id) => id !== 3,
+      ),
     );
 
     for (const site of dispatchSites) {
@@ -1046,7 +1077,7 @@ describe("T7 task-write dispatch census", () => {
         }),
       ),
     ).toThrow(
-      /use-strip-tab-item\.ts: epic\.updateTitle \(expected 1, found 2\)/,
+      /use-strip-tab-item\.ts: epic\.updateTitle \(expected 2, found 3\)/,
     );
   });
 
@@ -1202,7 +1233,6 @@ describe("T7 task-write dispatch census", () => {
     expect(routes).toEqual(
       new Set([
         "history-row-peer",
-        "current-tasks-row-evidence",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
         "named-creation-host",

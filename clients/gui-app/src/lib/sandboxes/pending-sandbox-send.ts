@@ -2,6 +2,8 @@ import {
   appendPromptQualification,
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -68,15 +70,13 @@ import {
   prepareDesktopSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
-import {
-  desktopUndeliveredSends,
-  markMintedUndeliveredSend,
-  takeMintedUndeliveredSend,
-} from "@/lib/persist/undelivered-sends-port";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   isNewConversationDraftOccupied,
+  newChatDraftTakeSource,
+  readNewConversationAnnotations,
+  recordNewChatAuthoredEdit,
+  setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -84,13 +84,18 @@ import {
   flushLandingDraftProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
-import { draftTakeRecordKey } from "@traycer-clients/shared/draft-take-operations";
+import {
+  draftTakeRecordKey,
+  type DraftTakeSource,
+} from "@traycer-clients/shared/draft-take-operations";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { saveDurableDeviceEdit } from "@/lib/persist/preference-storage";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   landingDraftContentFingerprint,
+  parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
 } from "@traycer-clients/shared/landing-send-operations";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
@@ -119,9 +124,7 @@ export type RequestedAgentReadiness =
   /** Its availability is still being probed, or its install is in flight. */
   | { readonly kind: "waiting" }
   | { readonly kind: "ready"; readonly opencodeLine: OpencodeLine | null }
-  /** Sandbox hosts do not offer this agent. */
-  | { readonly kind: "not-offered" }
-  /** The sandbox's own Traycer Inference switch is off, so no agent runs there. */
+  /** The selected Traycer provider is switched off on this host. */
   | { readonly kind: "traycer-off" }
   /** Offered, but the sandbox cannot run it. */
   | { readonly kind: "unusable" }
@@ -151,8 +154,7 @@ function catalogRefusesWithoutSetup(
 
 /**
  * Whether a host's own providers list has Traycer Inference switched off.
- * The switch is that computer's own: a sandbox seeds it on, and turning it
- * off there leaves nothing a sandbox runs. `false` while the list is unread.
+ * `false` while the list is unread.
  */
 export function traycerInferenceOff(
   providers: ReadonlyArray<ProviderCliState> | undefined,
@@ -183,10 +185,10 @@ export function requestedAgentReadiness(
   if (harnesses === undefined || providers === undefined) {
     return { kind: "waiting" };
   }
-  if (traycerInferenceOff(providers)) return { kind: "traycer-off" };
+  if (harnessId === "traycer" && traycerInferenceOff(providers))
+    return { kind: "traycer-off" };
   const harness = harnesses.find((row) => row.id === harnessId);
-  if (harness === undefined) return { kind: "not-offered" };
-  if (!harness.enabled) return { kind: "unusable" };
+  if (harness === undefined || !harness.enabled) return { kind: "unusable" };
   const family = isOpencodeFamilyHarness(harnessId);
   const opencodeLine = family
     ? (boundOpencodeLine ?? newChatOpencodeLineFromProviders(providers))
@@ -232,11 +234,10 @@ export function stagedChatAgentReadiness(
   const traycerEnabled =
     providers?.find((row) => row.providerId === "traycer")?.enabled ??
     harnesses.find((row) => row.id === "traycer")?.enabled;
-  if (traycerEnabled === false) return { kind: "traycer-off" };
+  if (harnessId === "traycer" && traycerEnabled === false)
+    return { kind: "traycer-off" };
   const harness = harnesses.find((row) => row.id === harnessId);
-  const credentialOnly =
-    harness?.unavailableReason === "missing-credential" &&
-    harness.sandboxCredentialMode !== "unsupported";
+  const credentialOnly = harness?.unavailableReason === "missing-credential";
   const executable = credentialOnly
     ? [{ ...harness, available: true, availabilityPending: false }]
     : harnesses;
@@ -266,6 +267,8 @@ export interface PendingSandboxSendInput {
   readonly content: JsonContent;
   readonly draftDeliveries?: PendingSandboxSend["draftDeliveries"];
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
+  /** As {@link PendingSandboxSend.intro}. */
+  readonly intro?: PendingSandboxSend["intro"];
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
@@ -283,12 +286,14 @@ function sandboxDraftSource(
   PendingSandboxSend,
   | "draftDeliveries"
   | "sandboxSetupFixFile"
+  | "intro"
   | "sandboxSetupOrigin"
   | "sandboxSetupStage"
 > {
   const {
     draftDeliveries,
     sandboxSetupFixFile,
+    intro,
     sandboxSetupOrigin,
     sandboxSetupStage,
   } = input;
@@ -303,6 +308,7 @@ function sandboxDraftSource(
           ),
         }),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(intro === undefined ? {} : { intro }),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };
@@ -328,13 +334,6 @@ export function handPendingSandboxSend(
     return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
-  // Both records are keyed by the new id: a window that has not listed the
-  // stores lately may still create them.
-  const minted = [
-    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
-    recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
-  ];
-  for (const key of minted) markMintedUndeliveredSend(key);
   const ownership = reservePendingSandboxSendOwnership(id);
   markPendingSandboxSendHanded(id);
   const store = useStagedSandboxStore.getState();
@@ -356,7 +355,6 @@ export function handPendingSandboxSend(
     } catch {
       // Memory reloads from main after a failed write.
     }
-    for (const key of minted) takeMintedUndeliveredSend(key);
     forgetPendingSandboxSendHanded(id);
     ownership.release();
     return null;
@@ -745,29 +743,9 @@ function returnPendingMessage(
   if (plan.outcome === "denied-claim") return { kind: "dispatching" };
   if (!plan.effects.includes("remove")) return { kind: "none" };
   const { request } = send;
-  let returned: ReturnedPendingSandboxSend = { kind: "none" };
-  if (request.kind === "chat") {
-    const restored = restorePendingMessage(
-      send,
-      request,
-      saveInDrafts,
-      destination,
-    );
-    if (restored === null) return { kind: "none" };
-    returned = restored;
-    if (
-      returned.kind === "landing-draft" &&
-      send.draftDeliveries?.some(({ source }) => source !== undefined)
-    ) {
-      void flushLandingDraftProjection()
-        .then(() => {
-          if (finishDesktopSandboxDraftReturn(id, send.userId))
-            endPendingSandboxSend(id);
-        })
-        .catch(() => undefined);
-      return returned;
-    }
-  } else if (request.kind === "message") {
+  if (request.kind === "chat")
+    return returnPendingChat(send, request, saveInDrafts, destination);
+  if (request.kind === "message") {
     void returnBoundMessageOnce(
       id,
       saveInDrafts,
@@ -776,7 +754,65 @@ function returnPendingMessage(
     return { kind: "dispatching" };
   }
   endPendingSandboxSend(id);
+  return { kind: "none" };
+}
+
+function returnPendingChat(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+  saveInDrafts: boolean,
+  destination: ReturnedSandbox | null,
+): ReturnedPendingSandboxSend {
+  const desktopCapture =
+    (request.browserAnnotations?.length ?? 0) > 0 && desktopLandingSends();
+  // Main can restore its taken draft slot before the renderer fills in the crop.
+  // Put the send out of dispatch in durable storage before asking it to do that.
+  if (
+    desktopCapture &&
+    !usePendingSandboxSendStore
+      .getState()
+      .beginReturn(send.id, saveInDrafts, destination)
+  )
+    return { kind: "none" };
+  const returned = restorePendingMessage(
+    send,
+    request,
+    saveInDrafts,
+    destination,
+  );
+  if (returned === null) return { kind: "none" };
+  if (returned.kind === "task" && desktopCapture) {
+    queueCaptureReturn(send, false, destination);
+    return returned;
+  }
+  if (
+    returned.kind === "landing-draft" &&
+    send.draftDeliveries?.some(({ source }) => source !== undefined)
+  ) {
+    void flushLandingDraftProjection()
+      .then(() => {
+        if (finishDesktopSandboxDraftReturn(send.id, send.userId))
+          endPendingSandboxSend(send.id);
+      })
+      .catch(() => undefined);
+    return returned;
+  }
+  endPendingSandboxSend(send.id);
   return returned;
+}
+
+function queueCaptureReturn(
+  send: PendingSandboxSend,
+  saveInDrafts: boolean,
+  destination: ReturnedSandbox | null,
+): void {
+  if (
+    usePendingSandboxSendStore
+      .getState()
+      .beginReturn(send.id, saveInDrafts, destination) &&
+    send.returnRequested === undefined
+  )
+    void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
 }
 
 const messageReturnsInFlight = new Map<
@@ -846,15 +882,17 @@ function returnBoundMessageOnce(
   const existing = messageReturnsInFlight.get(id);
   if (existing !== undefined) return existing;
   const ownership = holdPendingSandboxSendOwnership(id);
+  const giveBack = () =>
+    usePendingSandboxSendStore.getState().sends[id]?.request.kind === "chat"
+      ? returnCapturedChat(id)
+      : returnBoundMessage(id, saveInDrafts, destination);
   const returning = ownsPendingSandboxSend(id)
-    ? returnBoundMessage(id, saveInDrafts, destination)
+    ? giveBack()
     : ownership.ready.then(
         (
           granted,
         ): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend =>
-          granted
-            ? returnBoundMessage(id, saveInDrafts, destination)
-            : { kind: "dispatching" },
+          granted ? giveBack() : { kind: "dispatching" },
       );
   messageReturnsInFlight.set(id, returning);
   void returning
@@ -1000,7 +1038,11 @@ async function returnBoundMessage(
   }
   let returned: ReturnedPendingSandboxSend;
   if (toDraft) {
-    const draftId = await stashBoundMessage(send, request, destination, reason);
+    const draftId = await stashPendingMessage(send, destination, {
+      content: send.content,
+      browserAnnotations: request.browserAnnotations ?? [],
+      reason,
+    });
     if (draftId === null) return { kind: "none" };
     returned = { kind: "landing-draft", draftId };
   } else {
@@ -1017,7 +1059,7 @@ async function returnBoundMessage(
     if (restored === undefined) return { kind: "none" };
     if (
       prepared === "displaced" &&
-      !(await saveBoundComposerReturn(send, address))
+      !(await saveRestoredComposerDraft(send, composerDraftTakeSource(address)))
     )
       return { kind: "none" };
     returned = {
@@ -1033,21 +1075,25 @@ async function returnBoundMessage(
   return returned;
 }
 
-async function stashBoundMessage(
+async function stashPendingMessage(
   send: PendingSandboxSend,
-  request: Extract<PendingSandboxSendRequest, { kind: "message" }>,
   destination: ReturnedSandbox | null,
-  reason: string,
+  prompt: {
+    readonly content: JsonContent;
+    readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+    readonly reason: string;
+  },
 ): Promise<string | null> {
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
-  const target = draftImageByteTargetForHost(boundMessageHostId(send));
-  // The draft is created on the sandbox: it is listed in Drafts before its
-  // image reads settle.
+  const requireComplete = send.request.kind === "chat";
+  const target = draftImageByteTargetForHost(
+    send.request.kind === "chat"
+      ? newChatBoundHostId(send.epicId)
+      : boundMessageHostId(send),
+  );
   const outcome = await buildUnrecordedPromptHandoff({
     recovery: { draftId: recoveryId, settings: send.settings },
-    content: send.content,
-    browserAnnotations: request.browserAnnotations ?? [],
-    reason,
+    ...prompt,
     // `boundMessageReturnReason` is the app's own sentence.
     reasonIsRemovedProfile: false,
     readHashImage: (hash) => resolveDraftImageBytes(hash, target),
@@ -1055,7 +1101,11 @@ async function stashBoundMessage(
     returnedSandbox: destination,
     // The pending copy stays until the draft is saved.
     durability: "saved",
+    requireComplete,
   });
+  // The importer releases a timed-out read's reservation when it settles.
+  // Let the pending return retry even if that read never answers.
+  if (requireComplete && !outcome.complete) return null;
   // The pending copy and its image roots stay until the reads settle.
   await outcome.readsSettled;
   if (outcome.draftId === null || !boundReturnCurrent(send)) return null;
@@ -1068,12 +1118,13 @@ async function stashBoundMessage(
   return outcome.draftId;
 }
 
-async function saveBoundComposerReturn(
+async function saveRestoredComposerDraft(
   send: PendingSandboxSend,
-  address: { readonly epicId: string; readonly chatId: string },
+  source: DraftTakeSource | undefined,
 ): Promise<boolean> {
-  const source = composerDraftTakeSource(address);
   if (source === undefined) return false;
+  const field =
+    source.address.kind === "new-chat" ? "draftPatchesByEpicId" : "drafts";
   const saved = await saveDurableDeviceEdit(
     draftTakeRecordKey(source.address),
     {
@@ -1081,7 +1132,7 @@ async function saveBoundComposerReturn(
       fields: [
         {
           kind: "set",
-          path: ["drafts", source.address.key],
+          path: [field, source.address.key],
           value: source.row,
         },
       ],
@@ -1090,20 +1141,165 @@ async function saveBoundComposerReturn(
   );
   const value = saved?.value;
   const state = isFieldRecord(value) ? value.state : null;
-  const drafts = isFieldRecord(state) ? state.drafts : null;
-  const expected = serializeUnstampedMirroredDraft(source.row);
+  const drafts = isFieldRecord(state) ? state[field] : null;
+  if (!isFieldRecord(drafts)) return false;
+  const stored = drafts[source.address.key];
   return (
-    expected !== null &&
-    isFieldRecord(drafts) &&
-    serializeUnstampedMirroredDraft(drafts[source.address.key]) === expected &&
+    restoredDraftWasSaved(source, stored) &&
     boundReturnCurrent(send) &&
     finishDesktopSandboxDraftReturn(send.id, send.userId)
+  );
+}
+
+function restoredDraftWasSaved(
+  source: DraftTakeSource,
+  stored: unknown,
+): boolean {
+  if (source.address.kind === "new-chat") {
+    // Main can move an authored edit onto the restored slot's new draft ID.
+    const row = parseMirroredDraftRow(stored);
+    return (
+      source.observedEditId !== null &&
+      row?.draftId === source.draftId &&
+      row.draftEditId === source.observedEditId
+    );
+  }
+  const expected = serializeUnstampedMirroredDraft(source.row);
+  return (
+    expected !== null && serializeUnstampedMirroredDraft(stored) === expected
   );
 }
 
 /** The saved recovery draft remains addressable after its pending record is removed. */
 export function pendingSandboxRecoveryDraftId(id: string): string {
   return uuidv5(`pending-sandbox-send:${id}:recovered`, uuidv5.URL);
+}
+
+async function returnCapturedChat(
+  id: string,
+): Promise<ReturnedPendingSandboxSend> {
+  const { sends } = usePendingSandboxSendStore.getState();
+  if (!Object.hasOwn(sends, id)) return { kind: "none" };
+  const send = sends[id];
+  if (send.request.kind !== "chat" || !boundReturnCurrent(send))
+    return { kind: "none" };
+  const { request } = send;
+  const records = request.browserAnnotations ?? [];
+  const recovery = send.returnRequested;
+  if (records.length === 0 || recovery === undefined) return { kind: "none" };
+  const destination = recordedReturnDestination(id);
+  if (recovery.saveInDrafts)
+    return saveCapturedLandingDraft(send, records, destination);
+
+  const current = readNewConversationAnnotations(send.epicId);
+  const alreadyRestored = records.every((record) =>
+    current.some((held) => held.annotationId === record.annotationId),
+  );
+  if (alreadyRestored) return saveCapturedTaskDraft(send, request);
+  const restored = restorePendingMessage(send, request, false, destination);
+  if (restored?.kind === "task") return saveCapturedTaskDraft(send, request);
+  if (restored?.kind === "none") endPendingSandboxSend(id);
+  if (
+    usePendingSandboxSendStore.getState().sends[id]?.returnRequested
+      ?.saveInDrafts === true
+  )
+    return saveCapturedLandingDraft(send, records, destination);
+  return { kind: "none" };
+}
+
+async function saveCapturedTaskDraft(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+): Promise<ReturnedPendingSandboxSend> {
+  if (!boundReturnCurrent(send)) return { kind: "none" };
+  recordNewChatAuthoredEdit(send.epicId);
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId];
+  if (patch === undefined) return { kind: "none" };
+  if (
+    !(await saveRestoredComposerDraft(
+      send,
+      newChatDraftTakeSource(send.epicId, patch),
+    ))
+  )
+    return { kind: "none" };
+  endPendingSandboxSend(send.id);
+  return {
+    kind: "task",
+    epicId: send.epicId,
+    parentId: request.parentId,
+    placement: request.placement,
+  };
+}
+
+async function saveCapturedLandingDraft(
+  send: PendingSandboxSend,
+  records: readonly BrowserAnnotationRecord[],
+  destination: ReturnedSandbox | null,
+): Promise<ReturnedPendingSandboxSend> {
+  const { id } = send;
+  const prepared = prepareDesktopSandboxDraftReturn(id, send.userId, null);
+  if (prepared === "cleared") endPendingSandboxSend(id);
+  if (prepared === "held" || prepared === "cleared") return { kind: "none" };
+  const admission = landingDraftAdmission(pendingSandboxRecoveryDraftId(id));
+  if (admission === "unavailable") return { kind: "none" };
+  if (admission === "retired") {
+    if (finishDesktopSandboxDraftReturn(id, send.userId))
+      endPendingSandboxSend(id);
+    return { kind: "none" };
+  }
+  let content = send.content;
+  let hasCrop = false;
+  for (const {
+    comment,
+    source,
+    annotationId,
+    imageHash,
+    imageFileName,
+  } of records) {
+    const [title, location] =
+      source.kind === "canvas"
+        ? [source.artifactTitle, source.boardPath]
+        : [source.pageTitle, source.pageUrl];
+    const caption = [comment, title === location ? null : title, location]
+      .filter(Boolean)
+      .join(" — ");
+    if (caption !== "") content = appendPromptQualification(content, caption);
+    if (imageHash !== null && imageFileName !== null) {
+      hasCrop = true;
+      content = appendImageAttachmentAtoms(content, [
+        {
+          id: annotationId,
+          hash: imageHash,
+          fileName: imageFileName,
+          mimeType: captureCropMimeType(imageFileName),
+          size: null,
+          b64content: null,
+        },
+      ]);
+    }
+  }
+  const draftId = await stashPendingMessage(send, destination, {
+    content,
+    browserAnnotations: [],
+    reason: hasCrop
+      ? "Your message wasn't sent. The capture is kept as an image."
+      : "Your message wasn't sent.",
+  });
+  if (draftId === null) return { kind: "none" };
+  endPendingSandboxSend(id);
+  const returned = { kind: "landing-draft", draftId } as const;
+  recordCancelledSandboxSend(send, returned);
+  return returned;
+}
+
+function captureCropMimeType(fileName: string): string {
+  // Canvas capture starts as PNG. Image preparation updates the suffix
+  // whenever it re-encodes, and the handoff verifies it against the bytes.
+  if (fileName.endsWith(".webp")) return "image/webp";
+  if (fileName.endsWith(".jpg")) return "image/jpeg";
+  if (fileName.endsWith(".gif")) return "image/gif";
+  return "image/png";
 }
 
 /** A stable closed draft makes background give-back repeatable across fallback windows. */
@@ -1119,12 +1315,16 @@ function restoreSavedPendingMessage(
   return { kind: "landing-draft", draftId };
 }
 
-/** A closed start-task draft holding the message, on its sandbox when it has one. */
+/**
+ * A closed start-task draft holding the message, on its sandbox when it has
+ * one, and the New task or New factory it was when it came from one.
+ */
 function installReturnedLandingDraft(
   draftId: string,
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
 ): void {
+  const intro = parseLandingDraftIntro(send.intro);
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: send.content,
@@ -1139,6 +1339,7 @@ function installReturnedLandingDraft(
     ...(send.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
+    ...(intro === null ? {} : { intro }),
     ...(send.sandboxSetupOrigin === undefined
       ? {}
       : { sandboxSetupOrigin: send.sandboxSetupOrigin }),
@@ -1156,15 +1357,11 @@ function restorePendingMessage(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend | null {
-  const modal = useNewConversationModalStore.getState();
-  const draft = modal.draftPatchesByEpicId[send.epicId];
-  const putAway =
+  const saveRecoveryDraft =
     send.ended === true ||
     saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined ||
-    !send.epicConfirmed ||
-    isNewConversationDraftOccupied(draft) ||
-    (desktopLandingSends() && newChatBoundHostId(send.epicId) === null);
+    send.sandboxSetupFixFile !== undefined;
+  const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,
@@ -1173,11 +1370,13 @@ function restorePendingMessage(
   if (prepared === "held") return null;
   if (prepared === "cleared") return { kind: "none" };
   if (
-    send.ended === true ||
-    saveInDrafts ||
-    send.sandboxSetupFixFile !== undefined ||
-    prepared === "displaced"
-  )
+    (putAway || prepared === "displaced") &&
+    request.browserAnnotations?.length
+  ) {
+    queueCaptureReturn(send, true, destination);
+    return null;
+  }
+  if (saveRecoveryDraft || prepared === "displaced")
     return restoreSavedPendingMessage(send, destination);
   if (putAway) {
     const draftId = allocateLandingDraftId();
@@ -1186,16 +1385,43 @@ function restorePendingMessage(
   }
   // Main already restored its taken slot. Browser-only sends still own
   // their prompt through the pending sandbox record.
-  if (prepared === "ordinary") modal.setContent(send.epicId, send.content);
-  modal.setSettings(send.epicId, send.settings);
-  modal.clearSelection(send.epicId);
-  modal.setReturnedSandbox(send.epicId, destination);
+  restorePendingModal(send, request, destination, prepared === "ordinary");
   return {
     kind: "task",
     epicId: send.epicId,
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+function canRestoreToNewChat(send: PendingSandboxSend): boolean {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId];
+  return (
+    send.epicConfirmed &&
+    !isNewConversationDraftOccupied(draft, send.userId) &&
+    (!desktopLandingSends() || newChatBoundHostId(send.epicId) !== null)
+  );
+}
+
+function restorePendingModal(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
+  destination: ReturnedSandbox | null,
+  restoreContent: boolean,
+): void {
+  const modal = useNewConversationModalStore.getState();
+  if (restoreContent || request.browserAnnotations?.length)
+    modal.setContent(send.epicId, send.content);
+  if (send.userId !== null && request.browserAnnotations?.length)
+    setNewConversationAnnotations(
+      send.epicId,
+      send.userId,
+      request.browserAnnotations,
+    );
+  modal.setSettings(send.epicId, send.settings);
+  modal.clearSelection(send.epicId);
+  modal.setReturnedSandbox(send.epicId, destination);
 }
 
 /**

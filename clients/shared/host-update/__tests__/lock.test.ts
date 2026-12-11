@@ -472,6 +472,86 @@ describe("acquireUpdateAttemptLock - in-process re-entrancy", () => {
   });
 });
 
+describe("acquireUpdateAttemptLock - awaiting an in-process holder", () => {
+  async function heldDir(): Promise<{
+    readonly dir: string;
+    readonly holder: UpdateAttemptLockHandle;
+  }> {
+    const dir = await freshDir();
+    const first = await acquireUpdateAttemptLock({
+      hostHomeDir: dir,
+      reason: "holder",
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+    if (first.kind !== "acquired") throw new Error("failed to seed a holder");
+    handles.push(first.handle);
+    return { dir, holder: first.handle };
+  }
+
+  function awaitLock(dir: string, waitMs: number) {
+    return acquireUpdateAttemptLock({
+      hostHomeDir: dir,
+      reason: "waiter",
+      waitMs,
+      pollIntervalMs: 10,
+      awaitInProcessHolder: true,
+    });
+  }
+
+  const nextTurn = (): Promise<void> =>
+    new Promise((resolve) => setImmediate(resolve));
+
+  it("acquires only once the holder has released", async () => {
+    const { dir, holder } = await heldDir();
+    let settled = false;
+    const waiter = awaitLock(dir, 0).finally(() => {
+      settled = true;
+    });
+    await nextTurn();
+
+    expect(settled).toBe(false);
+    await holder.release();
+    const outcome = await waiter;
+    if (outcome.kind === "acquired") handles.push(outcome.handle);
+    expect(outcome.kind).toBe("acquired");
+  });
+
+  it("lets two waiters acquire one after the other", async () => {
+    const { dir, holder } = await heldDir();
+    const events: string[] = [];
+    const take = async (name: string): Promise<void> => {
+      // Both leave the in-process wait together; the second then waits on the
+      // lock file, so it needs a file wait of its own.
+      const outcome = await awaitLock(dir, 5_000);
+      if (outcome.kind !== "acquired") {
+        events.push(`${name} ${outcome.kind}`);
+        return;
+      }
+      events.push("in");
+      await nextTurn();
+      events.push("out");
+      await outcome.handle.release();
+    };
+    const waiters = Promise.all([take("a"), take("b")]);
+
+    await holder.release();
+    await waiters;
+
+    expect(events).toEqual(["in", "out", "in", "out"]);
+  });
+
+  it("is released by the test reset, and then meets the lock file", async () => {
+    const { dir } = await heldDir();
+    const waiter = awaitLock(dir, 0);
+    await nextTurn();
+
+    __resetHeldInProcessForTest();
+
+    await expect(waiter).resolves.toMatchObject({ kind: "busy" });
+  });
+});
+
 describe("probeAttemptHolder", () => {
   it("reports no-holder when no lock file exists", async () => {
     const dir = await freshDir();

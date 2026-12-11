@@ -1,6 +1,8 @@
 import { type ReactNode } from "react";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
@@ -117,6 +119,12 @@ export interface WindowHostModalProps {
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const localHostId = useReactiveLocalHostId();
   const copy = modalCopy(props.variant, props.cause, localHostId);
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
+  // Re-derivation opens and closes this, never a trigger. A blip of the
+  // verdict at launch lies over a composer that already holds focus, and a
+  // modal Radix dialog gives focus back only to its trigger.
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
   const body = previousAccountCover(props, "end") ?? (
     <>
       <DialogPrimitive.Title
@@ -147,6 +155,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           <BackdropDimSource strength="40" />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content
+          ref={focusReturnRef}
           data-slot="dialog-content"
           data-testid="window-host-modal"
           data-variant={props.variant.kind}
@@ -164,6 +173,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           onInteractOutside={(event) => {
             event.preventDefault();
           }}
+          onCloseAutoFocus={returnFocusOnClose}
           // `top-safe-center-y` / `left-safe-center-x`, not the halfway
           // marks: a fixed surface escapes `#root`'s safe-area reservation,
           // and the raw centre lines run through the reserved strips (the

@@ -1,11 +1,6 @@
 const hoisted = vi.hoisted(() => ({
   recover: vi.fn<(recovery: { kind: string; hostId: string }) => void>(),
   saved: [] as { blob: Blob; name: string }[],
-  /** The computer this app runs on, as the host directory reports it. */
-  ownHostId: null as string | null,
-}));
-vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
-  useReactiveLocalHostId: () => hoisted.ownHostId,
 }));
 const cloudViewer = vi.hoisted(() => ({ current: "user-me" }));
 const signInReadSubscriptions: Array<() => void> = [];
@@ -47,10 +42,7 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHistoryResponse } from "@traycer/protocol/host/environment/configuration-contracts";
-import {
-  ConfigurationHostAnswer,
-  type ConfigurationHostRecord,
-} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretsListResponseV12,
@@ -101,7 +93,6 @@ afterEach(() => {
   useAuthStore.setState({ contextMetadata: null });
   cloudViewer.current = "user-me";
   hoisted.recover.mockReset();
-  hoisted.ownHostId = null;
 });
 
 function history(
@@ -360,7 +351,7 @@ function cachedHostRow(
   hostId: string,
   kind: "personal" | "sandbox",
   hostLabel: string,
-): ConfigurationHostRecord {
+): EnvironmentHostRecordV12 {
   return {
     hostId,
     hostLabel,
@@ -371,7 +362,6 @@ function cachedHostRow(
     reachable: true,
     lastReportedAt: null,
     hasLocalRow: null,
-    remoteAccess: null,
     applied: [],
   };
 }
@@ -479,10 +469,12 @@ describe("the all-secrets drawer", () => {
         }),
         "user-me",
       ],
-      new ConfigurationHostAnswer([
-        cachedHostRow("computer-1", "personal", "dev-box"),
-        cachedHostRow("sandbox-1", "sandbox", "worker"),
-      ]),
+      {
+        hosts: [
+          cachedHostRow("computer-1", "personal", "dev-box"),
+          cachedHostRow("sandbox-1", "sandbox", "worker"),
+        ],
+      },
     );
     openDrawer(harness, { kind: "secret", key: "" }, "Secrets");
 
@@ -1079,46 +1071,20 @@ describe("a history-reported unused setting", () => {
     });
   }
 
-  it("names a known harness key by its product, never by the raw key", async () => {
+  it("shows the historical host status without exposing raw settings keys", async () => {
     const harness = mountUnused("claude:ANTHROPIC_API_KEY");
     openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
 
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Claude Code key · not used on sandboxes");
+    const row = await screen.findByText("Not used", { exact: false });
+    expect(row.textContent).toContain("Not used");
     expect(document.body.textContent).not.toMatch(/ANTHROPIC_API_KEY|claude:/);
   });
 
-  it("keeps an already-friendly label as it is", async () => {
-    const harness = mountUnused("Claude Code key");
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Claude Code key · not used on sandboxes");
-  });
-
-  it("uses a generic label for an unknown harness instead of exposing its key", async () => {
-    const harness = mountUnused("future_harness:PRIVATE_KEY");
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Agent key · not used on sandboxes");
-    expect(document.body.textContent).not.toMatch(/future_harness|PRIVATE_KEY/);
-  });
-
-  it("falls back to a generic key label when the host names no setting, never printing null", async () => {
-    const harness = mountUnused(null);
-    openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-
-    const row = await screen.findByText(/not used on sandboxes/);
-    expect(row.textContent).toBe("Agent key · not used on sandboxes");
-    expect(document.body.textContent).not.toMatch(/\bnull\b/);
-  });
-
-  it("keeps the raw key in the diagnostics export for support", async () => {
+  it("keeps the historical reason without adding a provider label to diagnostics", async () => {
     const harness = mountUnused("claude:ANTHROPIC_API_KEY");
     const user = userEvent.setup();
     openDrawer(harness, { kind: "host_settings", key: "" }, "Settings");
-    await screen.findByText(/not used on sandboxes/);
+    await screen.findByText("Not used", { exact: false });
 
     await user.click(
       await screen.findByRole("tab", { name: "Export diagnostics" }),
@@ -1130,7 +1096,7 @@ describe("a history-reported unused setting", () => {
       status: {
         hosts: [
           {
-            item: "Claude Code key",
+            item: null,
             reason: "claude:ANTHROPIC_API_KEY",
           },
         ],
@@ -1353,72 +1319,40 @@ describe("a destroyed host in History", () => {
   });
 });
 
-interface RemoteAccessHostState {
-  readonly hostId: string;
-  readonly hostName: string;
-  readonly state: string;
-  readonly reason: string | null;
-  readonly at: number;
-  readonly lastReportedAt: number;
-  readonly remoteAccess?: { readonly enabled: boolean } | null;
-}
-
 describe("the drawer and a computer with Remote access off", () => {
   const hostState = (
     hostId: string,
     hostName: string,
     state: "applied" | "not_applied",
-    remoteAccess: { enabled: boolean } | null | undefined,
-  ): RemoteAccessHostState => ({
+    remoteAccess: { enabled: boolean },
+  ) => ({
     hostId,
     hostName,
     state,
     reason: state === "applied" ? null : "permission_denied",
     at: AT,
     lastReportedAt: AT,
-    ...(remoteAccess === undefined ? {} : { remoteAccess }),
+    remoteAccess,
   });
-  // `garage-pc` has not applied it: it is what the summary would name.
-  const REMOTE_OFF_HOSTS = [
-    hostState("host-a", "dev-box", "applied", { enabled: true }),
-    hostState("host-c", "garage-pc", "not_applied", { enabled: false }),
-  ];
 
-  function openHistoryOf(
-    hostStates: readonly RemoteAccessHostState[],
-  ): TeamPageHarness {
+  it("names and counts it like any other computer, and reads no hosts route for it", async () => {
     const harness = mountTeamPage(poolSource("admin"), {
-      "environment.history": () => history({ hostStates: [...hostStates] }),
+      "environment.history": () =>
+        history({
+          hostStates: [
+            hostState("host-a", "dev-box", "applied", { enabled: true }),
+            hostState("host-c", "garage-pc", "not_applied", { enabled: false }),
+          ],
+        }),
     });
     openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
-    return harness;
-  }
 
-  it("names and counts it on no other device, and reads no hosts route for it", async () => {
-    hoisted.ownHostId = "host-b";
-    const harness = openHistoryOf(REMOTE_OFF_HOSTS);
-
-    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
-    expect(document.body.textContent).not.toContain("garage-pc");
+    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
     expect(
       harness.cloudRequests.filter((request) =>
         new URL(request.url).pathname.endsWith("/hosts"),
       ),
     ).toEqual([]);
-  });
-
-  it("names it on that computer itself", async () => {
-    hoisted.ownHostId = "host-c";
-    openHistoryOf(REMOTE_OFF_HOSTS);
-
-    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
-  });
-
-  it("names a host whose answer says nothing of its Remote access, as an older sign-in service sends", async () => {
-    hoisted.ownHostId = "host-b";
-    openHistoryOf([hostState("host-d", "old-box", "not_applied", undefined)]);
-
-    expect(await screen.findByText("1 not applied on old-box")).toBeTruthy();
   });
 });

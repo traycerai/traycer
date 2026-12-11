@@ -4,7 +4,11 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
-import { useDialogOverlayBoundaryEl } from "@/providers/dialog-overlay-boundary-context";
+import {
+  DialogOverlayBoundaryContext,
+  nestedOverlayBoundary,
+  useDialogOverlayBoundaryEl,
+} from "@/providers/dialog-overlay-boundary-context";
 import { useSurfaceOverlayContainerEl } from "@/providers/surface-overlay-container-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -71,10 +75,9 @@ function DropdownMenuContent({
   const safeAreaInsets = useSafeAreaCollisionPadding();
   const contentRef = useOverlayDragSuppressionRef(ref);
   if (!paneFocused || concealed) return null;
+  const portalContainer = container ?? surfaceContainer ?? null;
   return (
-    <DropdownMenuPrimitive.Portal
-      container={container ?? surfaceContainer ?? undefined}
-    >
+    <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
       <DropdownMenuPrimitive.Content
         ref={contentRef}
         data-slot="dropdown-menu-content"
@@ -95,7 +98,11 @@ function DropdownMenuContent({
       >
         {/* Mounted with the open menu: no hover card opens meanwhile. */}
         <MenuOpenMarker />
-        {children}
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
       </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
   );
@@ -159,29 +166,50 @@ function DropdownMenuCheckboxItem({
   children,
   checked,
   inset,
+  indicator,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem> & {
   inset?: boolean;
+  /**
+   * `box` leads the row with a checkbox and leaves a ticked row unshaded, for
+   * a list where any number can be ticked; the default trails a check.
+   */
+  indicator?: "check" | "box";
 }) {
+  const box = indicator === "box";
   return (
     <DropdownMenuPrimitive.CheckboxItem
       data-slot="dropdown-menu-checkbox-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-[state=checked]:bg-foreground/5 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:**:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 aria-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        box ? "gap-2 pr-1.5" : "pr-8 data-[state=checked]:bg-foreground/5",
         className,
       )}
       checked={checked}
       {...props}
     >
-      <span
-        className="pointer-events-none absolute right-2 flex items-center justify-center"
-        data-slot="dropdown-menu-checkbox-item-indicator"
-      >
-        <DropdownMenuPrimitive.ItemIndicator>
-          <CheckIcon />
-        </DropdownMenuPrimitive.ItemIndicator>
-      </span>
+      {box ? (
+        <span
+          className="pointer-events-none flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted-foreground in-data-[state=checked]:border-primary in-data-[state=checked]:bg-primary"
+          data-slot="dropdown-menu-checkbox-item-indicator"
+        >
+          <DropdownMenuPrimitive.ItemIndicator>
+            {/* Important: a focused row recolours every descendant's text,
+                and the check sits on the box's fill, not on the row. */}
+            <CheckIcon className="size-3.5 text-primary-foreground!" />
+          </DropdownMenuPrimitive.ItemIndicator>
+        </span>
+      ) : (
+        <span
+          className="pointer-events-none absolute right-2 flex items-center justify-center"
+          data-slot="dropdown-menu-checkbox-item-indicator"
+        >
+          <DropdownMenuPrimitive.ItemIndicator>
+            <CheckIcon />
+          </DropdownMenuPrimitive.ItemIndicator>
+        </span>
+      )}
       {children}
     </DropdownMenuPrimitive.CheckboxItem>
   );
@@ -343,17 +371,20 @@ function DropdownMenuSubContent({
   collisionPadding,
   container,
   layout = "menu",
+  children,
   ...props
 }: DropdownMenuSubContentProps) {
+  // The parent menu publishes where it portalled, so the submenu lands beside
+  // it (see `DialogOverlayBoundaryContext`).
   const dialogBoundary = useDialogOverlayBoundaryEl();
   const surfaceContainer = useSurfaceOverlayContainerEl();
   // A submenu opens sideways from a row that is itself already near an edge, so
   // it is the surface most likely to need the clamp its parent content has.
   const safeAreaInsets = useSafeAreaCollisionPadding();
+  const portalContainer =
+    container ?? dialogBoundary ?? surfaceContainer ?? null;
   return (
-    <DropdownMenuPrimitive.Portal
-      container={container ?? dialogBoundary ?? surfaceContainer ?? undefined}
-    >
+    <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
       <DropdownMenuPrimitive.SubContent
         ref={ref}
         data-slot="dropdown-menu-sub-content"
@@ -368,7 +399,13 @@ function DropdownMenuSubContent({
           className,
         )}
         {...props}
-      />
+      >
+        <DialogOverlayBoundaryContext.Provider
+          value={nestedOverlayBoundary(portalContainer)}
+        >
+          {children}
+        </DialogOverlayBoundaryContext.Provider>
+      </DropdownMenuPrimitive.SubContent>
     </DropdownMenuPrimitive.Portal>
   );
 }

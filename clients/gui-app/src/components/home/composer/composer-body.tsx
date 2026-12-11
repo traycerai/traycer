@@ -41,6 +41,8 @@ export interface ComposerBodyProps {
   readonly editorReadOnly: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
+  /** The editor's prompt in place of the composer's own; `null` for its own. */
+  readonly placeholder: string | null;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -73,7 +75,7 @@ export interface ComposerBodyProps {
     | null;
   /**
    * Forwarded to the chat `ComposerPromptEditor`'s `onEditorReady` (fired once
-   * when its async editor is created). Landing passes a callback that re-ingests
+   * per editor, after the commit that first shows it). Landing passes a callback that re-ingests
    * a restored draft's still-pending b64 image nodes; `null` where the editor
    * has nothing to resume (chat / new-conversation).
    */
@@ -114,6 +116,7 @@ export function ComposerBody({
   editorReadOnly,
   attachmentPending,
   workspaceDisabledHint,
+  placeholder,
   header,
   topBanner,
   toolbarLayout,
@@ -188,7 +191,7 @@ export function ComposerBody({
             ingestPastedComposerImages={ingestPastedComposerImages}
             isActive={chatEditorIsActive}
             disabled={isSubmitting || editorReadOnly}
-            placeholder={COMPOSER_PLACEHOLDER}
+            placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
             editorClassName={editorClassName}
             stabilizeImageAttachmentCaret
             onDocumentChange={onDocumentChange}
@@ -199,7 +202,6 @@ export function ComposerBody({
             onDragOver={paste.onDragOver}
             onDrop={paste.onDrop}
             onKeyDown={undefined}
-            interceptKeyDown={null}
             onFocus={NOOP}
             onBlur={NOOP}
             onEditorReady={onEditorReady}

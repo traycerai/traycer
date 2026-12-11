@@ -1,3 +1,5 @@
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -30,7 +32,10 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
+import type {
+  ProfileRecordColorClient,
+  ProfileRecordEnablementResult,
+} from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -294,7 +299,6 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 // `providers.list@10.5` key a sandbox host sets; every other host omits it.
 interface ProvidersListEnvelope {
   providers: ProviderCliState[];
-  credentialsManagedInAccount?: boolean;
   removedProfiles?: ReadonlyArray<{
     readonly providerId: string;
     readonly profileId: string;
@@ -331,6 +335,9 @@ const providerMocks = vi.hoisted(() => {
     setProfileRecordEnabled: vi.fn<SetProfileRecordEnabled>(() =>
       Promise.resolve({ kind: "ok" }),
     ),
+    setProfileRecordColor: vi.fn<
+      ProfileRecordColorClient["setProfileRecordColor"]
+    >(() => Promise.resolve({ kind: "ok" })),
     refreshProfileStatusMutate: vi.fn(() => Promise.resolve()),
     setApiKeyMutate: vi.fn(),
     clearApiKeyMutate: vi.fn(),
@@ -366,15 +373,19 @@ const providerMocks = vi.hoisted(() => {
     /** The app-wide binding. Null unless a test opts into a distinct ambient. */
     accountBinding: null as {
       hostClient: HostClient<HostRpcRegistry>;
-      auth: { setProfileRecordEnabled: SetProfileRecordEnabled };
+      auth: {
+        setProfileRecordEnabled: SetProfileRecordEnabled;
+        chosenSignIn: () => ChosenSignIn;
+        signInCurrent: (chosen: ChosenSignIn) => boolean;
+        isIdentityCurrent: (generation: number) => boolean;
+        environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
+      };
     } | null,
     ambientBinding: null as {
       hostClient: { getActiveHostId: () => string };
     } | null,
     refreshUsageLimits: vi.fn(() => Promise.resolve()),
     openLink: vi.fn(),
-    /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
-    credentialRefusal: null as string | null,
     probeUsageGate: false,
   };
 });
@@ -1061,6 +1072,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useAuthService: () => ({
       ...providerMocks.signInRecordingService,
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      setProfileRecordColor: providerMocks.setProfileRecordColor,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
     }),
   };
 });
@@ -1082,12 +1095,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
-}));
-
-// The real hook reads the host binding's directory, which this suite's bare
-// ambient binding does not carry; the hook has its own test.
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => providerMocks.credentialRefusal,
 }));
 
 // The Traycer provider mounts the subscription card; stub its credits query so
@@ -1225,6 +1232,7 @@ vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    warning: vi.fn(),
     info: vi.fn(),
     message: vi.fn(),
   },
@@ -1446,10 +1454,10 @@ vi.mock(
   },
 );
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/hooks/bots/use-host-environment-bindings-query")
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
     >()),
     useHostEnvironmentBindings: () => ({
       byHostId: new Map(),
@@ -1852,6 +1860,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
       },
       "environment.status": options.status,
       "environment.host.read": options.binding,
+      "environment.readNow": () => ({ applied: true }),
       "providers.setProfileEnabled": (request) => ({
         profileId: request.profileId,
         enabled: request.enabled,
@@ -1862,7 +1871,18 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
   providerMocks.liveClient = client;
   providerMocks.accountBinding = {
     hostClient: client,
-    auth: { setProfileRecordEnabled: providerMocks.setProfileRecordEnabled },
+    auth: {
+      setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-1",
+      }),
+      signInCurrent: () => true,
+      isIdentityCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+    },
   };
   hostScopeMocks.hostId = options.hostId;
   hostScopeMocks.client = { getActiveHostId: () => options.hostId };
@@ -2512,6 +2532,53 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
   });
 
+  it("has the computer read a record's new colour before listing it again", async () => {
+    const fixture = renderAccountEnablementPage({
+      hostId: "record-colour-host",
+      providerEnabled: true,
+      profile: accountProfile("record-profile", "Work", true, []),
+      additionalProfiles: [],
+      offersSignIns: true,
+      providersListMinor: 14,
+      statusVersion: { major: 1, minor: 1 },
+      status: () =>
+        Promise.resolve(
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+        ),
+      binding: () =>
+        Promise.resolve(
+          accountEnablementBinding("record-colour-host", "record-environment"),
+        ),
+    });
+    await screen.findByRole("button", { name: "Manage profile" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
+    const accentColor = PROVIDER_PROFILE_ACCENT_COLORS[4];
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: `Use color ${accentColor}` }),
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => expect(fixture.listCalls()).toBe(2));
+    expect(
+      fixture.messenger.calls
+        .filter(
+          (call) =>
+            call.method === "providers.list" ||
+            call.method === "environment.readNow",
+        )
+        .map((call) => call.method),
+    ).toEqual(["providers.list", "environment.readNow", "providers.list"]);
+    expect(providerMocks.setProfileRecordColor).toHaveBeenCalledWith(
+      expect.objectContaining({ environmentId: "record-environment" }),
+      "claude",
+      { profileId: "record-profile", color: accentColor },
+      expect.any(AbortSignal),
+    );
+  });
+
   it("keeps a no-alias profile on the existing host profile write", async () => {
     providerMocks.useRealProfileEnablementMutation = true;
     const fixture = renderAccountEnablementPage({
@@ -2569,6 +2636,60 @@ describe("<ProvidersSettingsPanel />", () => {
           call.method === "environment.host.read",
       ),
     ).toHaveLength(0);
+  });
+
+  it("shows the terminal sign-in's switch when it is the only profile the provider lists, and turns it on at the host", async () => {
+    providerMocks.useRealProfileEnablementMutation = true;
+    const ambientOnly: ProviderProfile = {
+      ...profile({
+        profileId: "ambient",
+        kind: "ambient",
+        label: "Terminal account",
+        email: "ambient@example.test",
+        tier: null,
+        authStatus: "authenticated",
+        duplicateOfProfileId: null,
+        ambientDriftNotice: null,
+      }),
+      enabled: false,
+    };
+    const fixture = renderAccountEnablementPage({
+      hostId: "ambient-only-host",
+      providerEnabled: true,
+      profile: ambientOnly,
+      additionalProfiles: [],
+      offersSignIns: true,
+      providersListMinor: 14,
+      statusVersion: null,
+      status: () =>
+        Promise.reject(new Error("Unexpected environment status request")),
+      binding: () =>
+        Promise.reject(new Error("Unexpected environment binding request")),
+    });
+
+    // The Profiles dropdown's trigger and the profile's own row each carry it.
+    const profileSwitches = await screen.findAllByRole("switch", {
+      name: "Allow agents to use Claude Code's own login on dev-box",
+    });
+    expect(profileSwitches).toHaveLength(2);
+    fireEvent.click(profileSwitches[0]);
+
+    await waitFor(() =>
+      expect(
+        fixture.messenger.calls.filter(
+          (call) => call.method === "providers.setProfileEnabled",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      fixture.messenger.calls.find(
+        (call) => call.method === "providers.setProfileEnabled",
+      )?.params,
+    ).toEqual({
+      providerId: "claude-code",
+      profileId: "ambient",
+      enabled: true,
+    });
   });
 
   it("requires a host update when a record list lacks a witness", async () => {
@@ -2718,6 +2839,9 @@ describe("<ProvidersSettingsPanel />", () => {
       await waitFor(() => expect(fixture.listCalls()).toBe(2));
       await waitFor(() => expectProfileEnablementToast(message));
       expect(providerMocks.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
+      expect(fixture.messenger.calls.map((call) => call.method)).not.toContain(
+        "environment.readNow",
+      );
       expect(providerMocks.setProfileEnabledMutate).not.toHaveBeenCalled();
     },
   );
@@ -2973,6 +3097,7 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.setProfileEnabledMutate.mockReset();
     providerMocks.setProfileRecordEnabled.mockReset();
     providerMocks.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    providerMocks.setProfileRecordColor.mockClear();
     providerMocks.setEnvOverrideMutate.mockClear();
     providerMocks.setEnvOverrideVariables.mockClear();
     providerMocks.deleteEnvOverrideMutate.mockClear();
@@ -3026,7 +3151,6 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.refreshedHostIds.length = 0;
     providerMocks.ambientBinding = null;
     providerMocks.accountBinding = null;
-    providerMocks.credentialRefusal = null;
     providerMocks.probeUsageGate = false;
     hostScopeMocks.client = null;
     providersChangedMock.onChanged = null;
@@ -5596,6 +5720,42 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
+  it("turns on a provider that lists no profile, on a host that supports profile enablement", () => {
+    recordNegotiatedHostManifest(hostScopeMocks.hostId, {
+      "providers.setProfileEnabled": { major: 1, minor: 0 },
+    });
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "opencode",
+            selected: { kind: "bundled" },
+            candidates: OPENCODE_CANDIDATES,
+            envOverrides: [],
+            nativeCapabilities: FULL_TABS,
+            profiles: [],
+          }),
+          enabled: false,
+        },
+      ],
+    };
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    const providerSwitch = screen.getByRole("switch");
+    expect(providerSwitch).toHaveProperty("disabled", false);
+    fireEvent.click(providerSwitch);
+
+    expect(firstSetEnabledCall()).toMatchObject({
+      providerId: "opencode",
+      enabled: true,
+    });
+  });
+
   // The detail pane's inert gate used to be keyed on the sticky MODE rather
   // than the effective `enabled` boolean, specifically so an auto-undetected
   // provider (`enabled: false` with no explicit off) stayed reachable for its
@@ -6296,9 +6456,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 hostName: "dev-box",
                 hostId: null,
                 client: null,
-                localOverrides: [],
                 notices: [],
-                review: [],
               }}
             >
               <ProvidersSettingsPanel />
@@ -6408,36 +6566,27 @@ describe("<ProvidersSettingsPanel />", () => {
       });
     }
 
-    it("masks the saved key of a provider with no Account tab and leaves it saved", () => {
+    it("shows the saved key of a provider with no Account tab in its field and leaves it saved", () => {
       renderOnPersonalPage([
         savedOn("claude-code", "ANTHROPIC_API_KEY", false),
       ]);
       selectTab("Env");
 
-      const row = screen.getByTestId("env-masked-row");
-      expect(row.textContent).toContain("ANTHROPIC_API_KEY");
-      expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-        "••••••••",
-      );
-      expect(screen.queryByLabelText("Value for ANTHROPIC_API_KEY")).toBeNull();
-      expect(screen.queryByDisplayValue(SAVED_KEY)).toBeNull();
-      expect(document.body.textContent).not.toContain(SAVED_KEY);
-      expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
+      expect(
+        screen.getByLabelText("Value for ANTHROPIC_API_KEY"),
+      ).toHaveProperty("value", SAVED_KEY);
       expect(providerMocks.setEnvOverrideMutate).not.toHaveBeenCalled();
       expect(providerMocks.deleteEnvOverrideMutate).not.toHaveBeenCalled();
     });
 
-    it("masks the saved own key of a provider with an Account tab and leaves it saved", () => {
+    it("shows the saved own key of a provider with an Account tab in its field and leaves it saved", () => {
       renderOnPersonalPage([savedOn("cursor", "CURSOR_API_KEY", true)]);
       selectTab("Env");
 
-      const row = screen.getByTestId("env-masked-row");
-      expect(within(row).getByTestId("env-masked-value").textContent).toBe(
-        "••••••••",
+      expect(screen.getByLabelText("Value for CURSOR_API_KEY")).toHaveProperty(
+        "value",
+        SAVED_KEY,
       );
-      expect(screen.queryByDisplayValue(SAVED_KEY)).toBeNull();
-      expect(document.body.textContent).not.toContain(SAVED_KEY);
-      expect(within(row).queryByTestId("env-key-refusal")).toBeNull();
       expect(providerMocks.setEnvOverrideMutate).not.toHaveBeenCalled();
       expect(providerMocks.deleteEnvOverrideMutate).not.toHaveBeenCalled();
     });
@@ -6469,7 +6618,7 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
-  describe("account-managed credentials (providers.list credentialsManagedInAccount)", () => {
+  describe("Account tab credentials", () => {
     function apiKeyProvider(): ProviderCliState {
       return providerState({
         providerId: "cursor",
@@ -6489,39 +6638,7 @@ describe("<ProvidersSettingsPanel />", () => {
       );
     }
 
-    it("shows the account-managed line instead of the API key controls on the Account tab", () => {
-      providerMocks.listResult.data = {
-        providers: [apiKeyProvider()],
-        credentialsManagedInAccount: true,
-      };
-      renderPanel();
-
-      selectTab("Account");
-
-      const panel = within(screen.getByRole("tabpanel"));
-      expect(panel.getByTestId("credentials-managed-in-account")).toBeDefined();
-      expect(panel.queryByLabelText("API key")).toBeNull();
-
-      fireEvent.click(panel.getByTestId("credentials-managed-in-account-link"));
-      expect(navigateToSettingsSectionMock).toHaveBeenCalledTimes(1);
-      expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("secrets");
-    });
-
-    it("renders the API key controls and no line when the flag is false", () => {
-      providerMocks.listResult.data = {
-        providers: [apiKeyProvider()],
-        credentialsManagedInAccount: false,
-      };
-      renderPanel();
-
-      selectTab("Account");
-
-      const panel = within(screen.getByRole("tabpanel"));
-      expect(panel.getByLabelText("API key")).toBeDefined();
-      expect(panel.queryByTestId("credentials-managed-in-account")).toBeNull();
-    });
-
-    it("renders the API key controls and no line when the flag is absent", () => {
+    it("shows the API key field in Account", () => {
       providerMocks.listResult.data = { providers: [apiKeyProvider()] };
       renderPanel();
 
@@ -6529,64 +6646,6 @@ describe("<ProvidersSettingsPanel />", () => {
 
       const panel = within(screen.getByRole("tabpanel"));
       expect(panel.getByLabelText("API key")).toBeDefined();
-      expect(panel.queryByTestId("credentials-managed-in-account")).toBeNull();
-    });
-
-    it("shows the line above the profile section on the Usage tab", () => {
-      providerMocks.listResult.data = {
-        providers: [
-          providerState({
-            providerId: "codex",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            nativeCapabilities: FULL_TABS,
-          }),
-        ],
-        credentialsManagedInAccount: true,
-      };
-      renderPanel();
-
-      openProfilesTab();
-
-      expect(
-        within(screen.getByRole("tabpanel")).getByTestId(
-          "credentials-managed-in-account",
-        ),
-      ).toBeDefined();
-    });
-
-    it("replaces the key controls on Account when the account manages credentials, and Usage draws no key", () => {
-      providerMocks.listResult.data = {
-        providers: [
-          providerState({
-            providerId: "cursor",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            nativeCapabilities: FULL_TABS,
-            apiKey: { supported: true, configured: false, source: null },
-          }),
-        ],
-        credentialsManagedInAccount: true,
-      };
-      renderPanel();
-
-      selectTab("Account");
-      const account = within(screen.getByRole("tabpanel"));
-      expect(account.queryByRole("region", { name: "Key" })).toBeNull();
-      expect(
-        account.getByTestId("credentials-managed-in-account"),
-      ).toBeDefined();
-      expect(account.queryByRole("button", { name: "Save" })).toBeNull();
-      expect(account.queryByRole("button", { name: "Clear" })).toBeNull();
-      expect(account.queryByLabelText("API key")).toBeNull();
-
-      selectTab("Profiles & Limits");
-      const usage = within(screen.getByRole("tabpanel"));
-      expect(usage.queryByRole("region", { name: "Key" })).toBeNull();
-      expect(usage.queryByLabelText("API key")).toBeNull();
-      expect(usage.queryByTestId("credentials-managed-in-account")).toBeNull();
     });
   });
 
@@ -6912,56 +6971,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.getByRole("progressbar", { name: "Installing · 100%" }),
     ).toBeDefined();
-  });
-
-  it("holds Add profile and says why when the scoped host takes no credentials, whatever the CLI state", () => {
-    providerMocks.credentialRefusal = "Sandboxes don't take sign-ins";
-    providerMocks.listResult.data = {
-      providers: [
-        {
-          ...providerState({
-            providerId: "codex",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            profiles: [
-              profile({
-                profileId: "ambient",
-                kind: "ambient",
-                label: "Terminal account",
-                email: "ambient@example.test",
-                tier: null,
-                authStatus: "authenticated",
-                duplicateOfProfileId: null,
-                ambientDriftNotice: null,
-              }),
-            ],
-          }),
-          loginCapability: {
-            oauthArgs: ["auth", "login"],
-            token: null,
-            codePaste: null,
-            terminalLogin: null,
-            remoteSafe: null,
-            selfOpensBrowser: null,
-          },
-        },
-      ],
-    };
-
-    render(
-      <TooltipProvider>
-        <ProvidersSettingsPanel />
-      </TooltipProvider>,
-    );
-
-    openProfilesTab();
-
-    const addProfile = screen.getByRole("button", { name: "Add a profile" });
-    expect(addProfile.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText("Sandboxes don't take sign-ins")).toBeDefined();
-    // The reason is the refusal, not a CLI-setup problem to go and fix.
-    expect(screen.queryByRole("button", { name: "CLI & Args" })).toBeNull();
   });
 
   it("draws the terminal login as a read-only own-login row whose one verb starts a new sign-in", () => {
@@ -7529,7 +7538,6 @@ describe("<ProvidersSettingsPanel />", () => {
           hostId={hostId}
           isSelectedHostLocal
           canAddProfile
-          credentialRefusal={null}
           onOpenCliSettings={() => undefined}
           startInReauth={false}
           failedAttempt={null}
@@ -7989,61 +7997,20 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(typeof awaitOptions.onSuccess).toBe("function");
   });
 
-  it.each([
-    [true, null],
-    [false, "Sandboxes don't take sign-ins"],
-  ] as const)(
-    "zero-profile usage sign-in follows credential permission (%s)",
-    (allowed, refusal) => {
-      providerMocks.probeUsageGate = true;
-      providerMocks.credentialRefusal = refusal;
-      providerMocks.listResult.data = {
-        providers: [
-          {
-            ...providerState({
-              providerId: "antigravity",
-              selected: { kind: "bundled" },
-              candidates: [
-                {
-                  kind: "bundled",
-                  path: "/agy",
-                  version: "1",
-                  available: true,
-                  versionPending: false,
-                },
-              ],
-              envOverrides: [],
-              profiles: [],
-            }),
-            loginCapability: {
-              oauthArgs: [],
-              token: null,
-              codePaste: {},
-              terminalLogin: null,
-              remoteSafe: null,
-              selfOpensBrowser: null,
-            },
-          },
-        ],
-      };
-      render(
-        <TooltipProvider>
-          <ProvidersSettingsPanel />
-        </TooltipProvider>,
-      );
-      selectTab("Profiles");
-      const button = screen.getByRole("button", {
-        name: "Sign in to see usage",
-      });
-      expect(button.hasAttribute("disabled")).toBe(!allowed);
-      if (allowed) {
-        fireEvent.click(button);
-        expect(screen.getByRole("dialog")).toBeTruthy();
-      }
-    },
-  );
-
-  it("disables Sign in and shows the refusal in the Add profile dialog when the host takes no credentials, and starts no login", () => {
+  it("starts profile sign-in from the Add profile dialog on a sandbox", () => {
+    hostScopeMocks.hostId = "host-1";
+    hostScopeMocks.host = hostScopeOptionFixture({
+      hostId: "host-1",
+      isLocalMachine: false,
+      kind: "sandbox",
+      sandbox: {
+        state: "awake",
+        frozen: false,
+        summary: null,
+        ownerKind: "user",
+        teamOwned: false,
+      },
+    });
     providerMocks.listResult.data = {
       providers: [
         {
@@ -8078,7 +8045,7 @@ describe("<ProvidersSettingsPanel />", () => {
             token: null,
             codePaste: null,
             terminalLogin: null,
-            remoteSafe: null,
+            remoteSafe: {},
             selfOpensBrowser: null,
           },
         },
@@ -8092,28 +8059,20 @@ describe("<ProvidersSettingsPanel />", () => {
     );
     openProfilesTab();
 
-    // The panel's own gate keeps the Add profile button shut on a sandbox, so
-    // the dialog is opened while the host still takes credentials; the dialog
-    // is the floor under every entry point, and re-reads the answer.
     fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Sign in" }).hasAttribute("disabled"),
     ).toBe(false);
 
-    providerMocks.credentialRefusal = "Sandboxes don't take sign-ins";
     fireEvent.change(screen.getByLabelText("Profile name"), {
       target: { value: "Work" },
     });
 
     const link = screen.getByRole("button", { name: "Sign in" });
-    expect(link.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(
-      "Sandboxes don't take sign-ins",
-    );
+    expect(link.hasAttribute("disabled")).toBe(false);
 
     fireEvent.click(link);
-    expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
+    expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
   });
 
   it("resets the submit mutation state on every fresh attempt so a restart never renders the previous attempt's error (statefulness fixup)", async () => {

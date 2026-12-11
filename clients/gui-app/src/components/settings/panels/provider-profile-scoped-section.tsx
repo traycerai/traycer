@@ -15,11 +15,8 @@ import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
 } from "@/components/providers/profile-dropdown";
-import {
-  providerHostBlockLabel,
-  providerSignInUnavailableReason,
-} from "@/components/providers/provider-signin-availability";
 import { cn } from "@/lib/utils";
+import { profileControlsHold } from "./provider-profile-controls-hold";
 import { ProviderOnHostOnlyLine } from "./provider-on-host-only-line";
 import { EmbeddedProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProfileSummaryActions } from "./profile-summary-actions";
@@ -79,12 +76,6 @@ interface ProviderProfileScopedSectionProps {
    *  only when it is not, or when the child printed a device code. */
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
-  /**
-   * Why no credential may go to this host (a sandbox), or `null`. Already
-   * folded into `canAddProfile`; here it is the reason the sign-in controls
-   * show, ahead of any CLI reason.
-   */
-  readonly credentialRefusal: string | null;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
@@ -178,59 +169,6 @@ function settingsTriggerFallback(
   profiles: readonly ProviderProfile[],
 ): ProviderProfile | null {
   return pin.kind === "row" ? null : (profiles.at(0) ?? null);
-}
-
-/**
- * What holds this section's controls, read once for all of them.
- *
- * `signInUnavailableHint` is why a sign-in (Add profile, Sign in, Switch
- * account, Retry) cannot start, or null. `cliSetupNeeded` says the reason is
- * a CLI that is missing, not the selected one, still being looked for, or
- * still downloading, which the CLI & Args tab is where to fix; a provider
- * that is off is turned on by the switch in the header instead, so that
- * reason does not link.
- *
- * `managementHeldReason` holds every profile control while the provider is
- * off, whether or not the host could run its CLI: the sign-in controls fold
- * it into `canAddProfile`, and the ones that need no CLI (Manage profile,
- * usage) hold on this alone.
- */
-function profileControlsHold(
-  state: ProviderCliState,
-  isSelectedHostLocal: boolean,
-  credentialRefusal: string | null,
-): {
-  readonly signInUnavailableHint: string | null;
-  readonly cliSetupNeeded: boolean;
-  readonly managementHeldReason: string | null;
-} {
-  const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
-  const reason = providerSignInUnavailableReason(
-    state,
-    isSelectedHostLocal,
-    "sign-in",
-  );
-  let signInUnavailableHint: string | null = null;
-  if (credentialRefusal !== null) {
-    signInUnavailableHint = credentialRefusal;
-  } else if (reason?.kind === "host") {
-    signInUnavailableHint =
-      reason.block.kind === "pack"
-        ? "Sign-in is unavailable until CLI setup is complete."
-        : providerHostBlockLabel(reason.block, providerLabel);
-  } else if (reason !== null) {
-    signInUnavailableHint = reason.hint;
-  }
-  return {
-    signInUnavailableHint,
-    cliSetupNeeded:
-      credentialRefusal === null &&
-      reason?.kind === "host" &&
-      reason.block.kind !== "disabled",
-    managementHeldReason: state.enabled
-      ? null
-      : providerHostBlockLabel({ kind: "disabled" }, providerLabel),
-  };
 }
 
 function ProfileScopedSectionMessages(props: {
@@ -340,7 +278,6 @@ export function ProviderProfileScopedSection(
     hostId,
     isSelectedHostLocal,
     canAddProfile,
-    credentialRefusal,
     onOpenCliSettings,
     startInReauth,
     failedAttempt,
@@ -393,7 +330,7 @@ export function ProviderProfileScopedSection(
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
-    profileControlsHold(state, isSelectedHostLocal, credentialRefusal);
+    profileControlsHold(state, isSelectedHostLocal);
   // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
   // `undefined` labels; `null` here is just the plainer of the two spellings.
   const addProfileDisabledReason = addProfileDisabled

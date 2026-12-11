@@ -54,6 +54,11 @@ const CLAUDE_LABEL = params.get("label") === "long" ? LONG_LABEL : "Opus 5.5";
 // The phone toolbar's chip by default; `display=responsive` is the desktop
 // chip inside the composer shell's `@container`, which collapses when narrow.
 const RESPONSIVE = params.get("display") === "responsive";
+/**
+ * `?composer=<px>`: the composer's own width, for a narrow composer in a
+ * desktop window; the window's width otherwise.
+ */
+const COMPOSER_WIDTH_PX = Number.parseInt(params.get("composer") ?? "", 10);
 // Layout ▸ Model ▸ Ultracode, set the way the editor sets it.
 const ULTRACODE_STYLE = params.get("ultracode");
 if (ULTRACODE_STYLE === "icon" || ULTRACODE_STYLE === "icon-text") {
@@ -224,6 +229,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "agent.gui.listHarnesses": () => ({ harnesses: HARNESS_OPTIONS }),
       "agent.gui.listModels": ({ harnessId }) => ({
@@ -242,7 +248,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 function FixturePicker({ store }: { readonly store: ComposerToolbarStore }) {
   const openForHarnessRef = useRef<OpenForHarness | null>(null);
   useEffect(() => {
-    openForHarnessRef.current?.("claude", null);
+    openForHarnessRef.current?.("claude");
   }, []);
   return (
     <HarnessModelPicker
@@ -318,7 +324,14 @@ export function UltracodePickerRowFixture() {
               {/* Every composer ends its right-hand cluster with the model
                   chip, so the chip grows leftward and the end-aligned panel
                   stays put as its text changes. */}
-              <div className={cn("flex min-w-0", RESPONSIVE && "@container")}>
+              <div
+                className={cn("flex min-w-0", RESPONSIVE && "@container")}
+                style={
+                  Number.isNaN(COMPOSER_WIDTH_PX)
+                    ? undefined
+                    : { width: `${String(COMPOSER_WIDTH_PX)}px` }
+                }
+              >
                 <div className="ml-auto flex min-w-0 shrink items-center gap-1">
                   <FixturePicker store={store} />
                 </div>

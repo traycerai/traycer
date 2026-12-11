@@ -78,11 +78,6 @@ vi.mock("sonner", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => ({
-  useTeamSandboxHarnessBlocked: (): boolean => false,
-  useTeamSandboxHarnessGate: () => (): boolean => false,
-}));
-
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: (client: unknown) => ({
     mutate: (input: unknown) => {

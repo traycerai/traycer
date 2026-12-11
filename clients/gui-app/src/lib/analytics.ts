@@ -417,9 +417,6 @@ export type AnalyticsSetting =
   | "pointerCursors"
   | "preventSleepWhileRunning"
   | "quoteReplyEnabled"
-  | "showGreeting"
-  | "showRecentHistory"
-  | "showTracy"
   | "startPageWallpaper"
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
@@ -1430,6 +1427,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     runningAgents: true,
     changedFiles: true,
     background: true,
+    sandboxes: true,
     todo: true,
     attachImage: true,
     access: true,
@@ -1564,9 +1562,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     pointerCursors: true,
     preventSleepWhileRunning: true,
     quoteReplyEnabled: true,
-    showGreeting: true,
-    showRecentHistory: true,
-    showTracy: true,
     startPageWallpaper: true,
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,

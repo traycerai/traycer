@@ -112,6 +112,8 @@ export class MobileDeviceDictation implements IDeviceDictationHost {
     // reach a caller that has moved on to another session.
     let over = false;
     let started = false;
+    let flushing = false;
+    const pendingAudio = new Set<Promise<void>>();
     const live = { sessionId, onTranscript: callbacks.onTranscript };
     this.live = live;
     const end = (): void => {
@@ -145,13 +147,18 @@ export class MobileDeviceDictation implements IDeviceDictationHost {
       }, fail);
     return {
       sendAudio: (pcm) => {
-        if (over) return;
-        void plugin
+        if (over || flushing) return;
+        const write = plugin
           .appendAudio({ sessionId, audio: encodeBase64(pcm) })
-          .catch(fail);
+          .catch(fail)
+          .finally(() => {
+            pendingAudio.delete(write);
+          });
+        pendingAudio.add(write);
       },
       flush: () => {
-        if (over) return;
+        if (over || flushing) return;
+        flushing = true;
         if (!started) {
           // Nothing was sent, so there is nothing to transcribe.
           end();
@@ -159,12 +166,19 @@ export class MobileDeviceDictation implements IDeviceDictationHost {
           queueMicrotask(callbacks.onFlushed);
           return;
         }
-        void plugin.finish({ sessionId }).then(({ text }) => {
+        const finish = (): void => {
           if (over) return;
-          end();
-          callbacks.onTranscript(text);
-          callbacks.onFlushed();
-        }, fail);
+          void plugin.finish({ sessionId }).then(({ text }) => {
+            if (over) return;
+            end();
+            callbacks.onTranscript(text);
+            callbacks.onFlushed();
+          }, fail);
+        };
+        // Native finalization ends the audio input. Wait for the bridge to
+        // acknowledge every submitted chunk before asking it to finish.
+        if (pendingAudio.size === 0) finish();
+        else void Promise.all(pendingAudio).then(finish);
       },
       close: () => {
         if (over) return;

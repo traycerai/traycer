@@ -273,6 +273,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+    admitIntroDraft: () => null,
     submit: host.submit,
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
@@ -422,7 +423,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useOptionalHostClient: () => host.recordClient,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data:
       host.environments === null
@@ -485,7 +486,7 @@ import {
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
-import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
+import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import { chipModelName } from "@/stores/composer/composer-toolbar-store";
 import {
   pendingSendSurfaceKey,
@@ -630,6 +631,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: host.clearEditor,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
@@ -1140,7 +1142,7 @@ describe("a landing composer with a sandbox staged", () => {
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {
       await stageAndPressSend(undefined, true);
 
-      expect(screen.getByText(CHECKING_SANDBOX_AGENTS)).toBeDefined();
+      expect(screen.getByText(CHECKING_SANDBOX_MODELS)).toBeDefined();
       expect(
         screen.getByRole("button", { name: "Submit landing" }),
       ).toHaveProperty("disabled", true);

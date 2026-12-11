@@ -230,7 +230,7 @@ function fallbackPanelDescription(scope: HostScope): string {
   // REASON; the user's word is what the provider did to their turn.
   const base = "When a provider blocks a turn, try these in order.";
   if (scope.host === null) return base;
-  return `${base} Applies to your chat agents on ${scope.hostLabel}.`;
+  return `${base} Applies to your agents using the message interface on ${scope.hostLabel}.`;
 }
 
 /** A host that does not read patterns has no pattern conflicts to draw. */
@@ -701,7 +701,11 @@ function FallbackPolicyEditor(props: {
           });
         })
         .catch((error: unknown) => {
-          if (reportedSaveFailure(error) === null) {
+          const reported = reportedSaveFailure(
+            error,
+            refusedWithoutReason("draft"),
+          );
+          if (reported === null) {
             setOverrideOrigins((origins) => {
               const nextOrigins = new Map(origins);
               nextOrigins.delete(requestId);
@@ -710,7 +714,7 @@ function FallbackPolicyEditor(props: {
             dispatch({ type: "save-abandoned", requestId });
             return;
           }
-          const failure = classifyFallbackSaveFailure(error, "draft");
+          const failure = classifyFallbackSaveFailure(reported, "draft");
           dispatch({
             type: "save-failed",
             requestId,
@@ -1961,8 +1965,8 @@ function TierStepHint({
           entire job is to say WHICH model this is. Dropping the clause stays
           accurate either way: the user did start a chat with it. */}
       {hostOwnsLastRun
-        ? "— the model you last started a chat with on this host."
-        : "— the model you last started a chat with."}
+        ? "— the model you last started a conversation with on this host."
+        : "— the model you last started a conversation with."}
     </p>
   );
 }

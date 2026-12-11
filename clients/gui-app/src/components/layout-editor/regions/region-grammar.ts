@@ -45,7 +45,7 @@ export const SURFACE_GROUPS: ReadonlyArray<{
 }> = [
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
-  { id: "chat", label: "Chat" },
+  { id: "chat", label: "Agent" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];
@@ -282,9 +282,6 @@ export const SIDE_STRIP_VIEW_OPTIONS: ReadonlyArray<{
 /** Why Side tab view does nothing at the top: its row and the canvas both say it. */
 export const SIDE_STRIP_VIEW_AT_TOP =
   "Set Placement to Left or Right to use this.";
-
-/** Why Tab overflow does nothing while the tabs are a side strip. */
-export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";
 
 /** Why it shows nothing on the collapsed rail, which the canvas says. */
 export const SIDE_STRIP_VIEW_COLLAPSED =

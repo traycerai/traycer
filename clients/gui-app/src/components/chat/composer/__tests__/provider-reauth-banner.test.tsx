@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
   act,
   cleanup,
@@ -242,8 +243,6 @@ const mocks = vi.hoisted(() => ({
   realAwaitClient: null as HostClient<HostRpcRegistry> | null,
   useRealAwaitLogin: false,
   realAwaitLoginSuccess: false,
-  /** What `useHostCredentialRefusal` answers for the tab's host; `null` takes sign-ins. */
-  credentialRefusal: null as string | null,
 }));
 
 let authServiceForTest: AuthService | null = null;
@@ -344,9 +343,6 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => mocks.credentialRefusal,
-}));
 
 beforeEach(() => {
   environmentSaveFixture.enabled = false;
@@ -378,7 +374,6 @@ beforeEach(() => {
 afterEach(() => {
   environmentSaveFixture.enabled = false;
   useAuthStore.setState({ status: "signed-out" });
-  mocks.credentialRefusal = null;
   mocks.tabClient = { id: "tab-client" };
   mocks.realAwaitClient = null;
   mocks.useRealAwaitLogin = false;
@@ -1069,6 +1064,68 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeDefined();
     expect(container.textContent).not.toMatch(/reconnect/i);
   });
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["agent", "agent"],
+    ["chat", "agent"],
+  ] as const)(
+    "names a %s tile's chat as %s when the tab's host cannot be reached",
+    (kind, noun) => {
+      mocks.tabClient = null;
+      render(
+        <ChatTitleKindContext value={kind}>
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId="claude-code"
+            state={claudeState(CLAUDE_CAP)}
+            reason="provider_unauthenticated"
+            profileId={null}
+            profileLabel={null}
+            onContinueOnAmbient={null}
+          />
+        </ChatTitleKindContext>,
+      );
+
+      expect(
+        screen.getByText(
+          `This ${noun}'s host is unavailable. Sign in once it's back online.`,
+        ),
+      ).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["chat", "agent"],
+  ] as const)(
+    "names a %s tile's chat as %s when its profile is gone",
+    (kind, noun) => {
+      render(
+        <ChatTitleKindContext value={kind}>
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId="claude-code"
+            state={claudeState(CLAUDE_CAP)}
+            reason="profile_missing"
+            profileId="removed-profile"
+            profileLabel={null}
+            onContinueOnAmbient={vi.fn()}
+          />
+        </ChatTitleKindContext>,
+      );
+
+      expect(
+        screen.getByText(
+          `This ${noun}'s Claude Code profile is no longer available.`,
+        ),
+      ).toBeDefined();
+    },
+  );
 
   // The host-gating redesign: a control that spawns a CLI is refused for a
   // provider that is off, whatever its login capability says. The banner
@@ -3506,137 +3563,6 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     });
 
     expect(screen.queryByText(HEADLINE)).toBeNull();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
-  });
-});
-
-// The tab's host is a sandbox: it takes no credential, so no reconnect form
-// that would send one is offered; the Terminal-account fallback is not a
-// credential and stays.
-describe("<ProviderReauthBanner /> on a host that takes no credentials", () => {
-  const REFUSAL = "Sandboxes don't take sign-ins";
-
-  beforeEach(() => {
-    mocks.startLoginMutate.mockReset();
-    mocks.setApiKeyMutate.mockClear();
-    mocks.setEnvOverrideMutate.mockClear();
-    mocks.openSettings.mockClear();
-    mocks.hostKind = "local";
-    mocks.credentialRefusal = REFUSAL;
-  });
-
-  it("renders the provider's message plus the refusal, and no OAuth, terminal or token form, for provider_unauthenticated", () => {
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.getByText("Claude Code is signed out.")).toBeDefined();
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /terminal/i })).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByLabelText(/token|key/i)).toBeNull();
-    expect(mocks.startLoginMutate).not.toHaveBeenCalled();
-    expect(mocks.setApiKeyMutate).not.toHaveBeenCalled();
-    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
-  });
-
-  it("offers no terminal sign-in either for a terminal-login provider", () => {
-    render(
-      <ProviderReauthBanner
-        epicId="epic-1"
-        viewTabId="tab-1"
-        providerId="copilot"
-        state={copilotState(COPILOT_TERMINAL_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    expect(screen.queryByRole("button", { name: /terminal/i })).toBeNull();
-  });
-
-  it("disables Sign in for profile_unauthenticated, shows the refusal, and keeps Continue on Terminal account enabled", () => {
-    const onContinueOnAmbient = vi.fn();
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="profile_unauthenticated"
-        profileId="work-profile"
-        profileLabel="Work"
-        onContinueOnAmbient={onContinueOnAmbient}
-      />,
-    );
-
-    const signIn = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Sign in",
-    });
-    expect(signIn.disabled).toBe(true);
-    expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
-    const fallback = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Continue on Terminal account",
-    });
-    expect(fallback.disabled).toBe(false);
-
-    fireEvent.click(signIn);
-    expect(mocks.openSettings).not.toHaveBeenCalled();
-    fireEvent.click(fallback);
-    expect(onContinueOnAmbient).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps Manage in Settings enabled for profile_missing: nothing is signed in from there", () => {
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="profile_missing"
-        profileId="removed-profile"
-        profileLabel={null}
-        onContinueOnAmbient={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Manage in Settings",
-      }).disabled,
-    ).toBe(false);
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
-  });
-
-  it("control: on a host that takes sign-ins the same banner offers Authenticate and no refusal", () => {
-    mocks.credentialRefusal = null;
-    render(
-      <ProviderReauthBanner
-        epicId={null}
-        viewTabId={null}
-        providerId="claude-code"
-        state={claudeState(CLAUDE_CAP)}
-        reason="provider_unauthenticated"
-        profileId={null}
-        profileLabel={null}
-        onContinueOnAmbient={null}
-      />,
-    );
-
-    expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
   });
 });

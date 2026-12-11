@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   watch,
@@ -83,7 +84,6 @@ import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-accoun
 import {
   UndeliveredSendsStore,
   UNDELIVERED_SENDS_FILE_NAME,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
 } from "../../desktop-state/undelivered-sends-store";
@@ -296,6 +296,19 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     typeof FileTokenStore
   > {
     return trackStore((directory) => watch(directory, () => undefined));
+  }
+
+  /**
+   * A store that does not deliver its own watch events, once its start-up
+   * recovery has finished: a later credential write no longer waits behind it
+   * for the lock.
+   */
+  async function recoveredStore(): Promise<
+    InstanceType<typeof FileTokenStore>
+  > {
+    const store = makeStoreWithoutWatchDelivery();
+    await store.get();
+    return store;
   }
 
   function trackStore(
@@ -526,7 +539,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     };
     const undelivered = new UndeliveredSendsStore({
       ...options,
-      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     state.registerLegacyFamily("sends", sendsLegacyApplier(undelivered));
     const landing = new LandingSendStore(options);
@@ -704,7 +716,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   beforeEach(async () => {
-    homeDir = mkdtempSync(join(tmpdir(), "traycer-file-token-store-"));
+    // Long form: a Windows temp directory can be an 8.3 short path, and libuv
+    // aborts the process on a watch event under one.
+    homeDir = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
+    );
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
@@ -887,7 +903,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const archivedPick = JSON.stringify({
       target: { kind: "existing", hostId: "pick whose parent is archived" },
     });
-    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const writer = { windowId: "w1" };
     if (app.shared === null) throw new Error("missing shared stores");
     const { undelivered } = app.shared;
     try {
@@ -897,7 +913,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             kind: "write",
             clearRevision: 0,
             writes: [
-              { kind: "create", key: foreignParent, value: savedParent },
+              {
+                kind: "put",
+                key: foreignParent,
+                value: savedParent,
+                expected: null,
+              },
             ],
           },
           writer,
@@ -1046,7 +1067,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         JSON.stringify({ userId, status: "pending", content });
       const keep = send("other-account", "healthy legacy text");
       const now = send(IDENTITY.id, "new after sign-in");
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       expect(
         await second.state.importLegacy({
           family: "sends",
@@ -1066,7 +1087,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           {
             kind: "write",
             clearRevision: 0,
-            writes: [{ kind: "create", key: fresh, value: now }],
+            writes: [{ kind: "put", key: fresh, value: now, expected: null }],
           },
           writer,
         ).response.kind,
@@ -1244,7 +1265,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(staged).toContain("sibling-pick-awaiting-replay");
       apply.mockRestore();
       await app.state.recoverLegacy();
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       expect(
         undelivered.call({ kind: "list", name: initial }, writer).response,
       ).toMatchObject({ kind: "list", entries: { [healthy]: keep } });
@@ -1358,7 +1379,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(await restarted.state.importLegacy(batch)).toEqual({
         kind: "done",
       });
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       const listed = restarted.shared?.undelivered.call(
         { kind: "list", name: initial },
         writer,
@@ -1393,7 +1414,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       userId: "other-account",
       content: "recoverable sibling text",
     });
-    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const writer = { windowId: "w1" };
     const app = await registerAccountRetirement(auth, token, options);
     try {
       expect(
@@ -1403,14 +1424,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             clearRevision: 0,
             writes: [
               {
-                kind: "create",
+                kind: "put",
                 key: outgoing,
                 value: JSON.stringify({
                   userId: IDENTITY.id,
                   content: "outgoing private text",
                 }),
+                expected: null,
               },
-              { kind: "create", key: healthy, value: keep },
+              { kind: "put", key: healthy, value: keep, expected: null },
             ],
           },
           writer,
@@ -1449,7 +1471,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("removes the outgoing account's routed record quarantine before completing sign-out", async () => {
-    const auth = makeStore();
+    const auth = await recoveredStore();
     const opts = { sharedRecords: true } as const;
     await auth.signIn(
       { token: "prefs-owner", refreshToken: "refresh" },
@@ -1492,7 +1514,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["temp", "quarantine"] as const)(
     "scrubs retired org layout fields in a window file %s",
     async (kind) => {
-      const auth = makeStore();
+      const auth = await recoveredStore();
       const opts = { seedPicks: false, sharedRecords: true } as const;
       await auth.signIn(
         { token: "layout-owner", refreshToken: "refresh" },
@@ -1500,8 +1522,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       const app = await registerAccountRetirement(auth, "layout-owner", opts);
       const path = join(homeDir, "desktop-windows.json");
+      // The window file saves after its batch timer: run that timer on a fake
+      // clock so the save does not wait on the wall clock.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        await app.shared?.liveWindows.update("w1", {
+        const saved = app.shared?.liveWindows.update("w1", {
           tabStripLayout: {
             version: 2,
             items: [],
@@ -1517,7 +1542,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             },
           },
         });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await saved;
       } finally {
+        vi.useRealTimers();
         await app.dispose();
       }
       const saved = readFileSync(path, "utf8");
@@ -1527,7 +1555,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "deleted",
       );
       const restarted = await registerAccountRetirement(
-        makeStore(),
+        await recoveredStore(),
         null,
         opts,
       );
@@ -1629,7 +1657,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(
         restarted.shared?.undelivered.call(
           { kind: "get", key: keep },
-          { windowId: "w1", liveWindowIds: ["w1"] },
+          { windowId: "w1" },
         ).response,
       ).toMatchObject({ kind: "value", value: null });
     } finally {
@@ -1863,7 +1891,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "retry-request:pending-send:owned-send",
       );
       const keep = undeliveredSendRecordKey(initial, `${other}\u001fepic-keep`);
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       const token = "outgoing-token";
       const auth = makeStore();
       expect(await auth.get()).toBeNull();
@@ -2020,7 +2048,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
                 kind: "write",
                 clearRevision: 0,
                 writes: [
-                  { kind: "create", key: active, value: sendText("pending") },
+                  {
+                    kind: "put",
+                    key: active,
+                    value: sendText("pending"),
+                    expected: null,
+                  },
                 ],
               },
               writer,
@@ -2119,7 +2152,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["sign-out", "restart"] as const)(
     "ends a real credential removal independently of the preference cutoff (%s)",
     async (check) => {
-      const store = makeStore();
+      const store = await recoveredStore();
       const token = "before-sign-out";
       await store.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
 
@@ -2167,7 +2200,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       // Even a quit flush fails. A later sign-in must preserve the owed receipt.
       await fixture.dispose();
       store.dispose();
-      const restartedStore = makeStore();
+      const restartedStore = await recoveredStore();
       await restartedStore.signIn(
         { token: "after-sign-out", refreshToken: "new-refresh" },
         IDENTITY,
@@ -2312,7 +2345,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           IDENTITY.id + "\u001fprivate",
         );
         const legacy = undeliveredSendRecordKey(initial, "ownerless-legacy");
-        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        const writer = { windowId: "w1" };
         const verifyImport = async (
           state: DesktopStateService,
           sends: UndeliveredSendsStore | undefined,
@@ -2346,13 +2379,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
                 clearRevision: 0,
                 writes: [
                   {
-                    kind: "create",
+                    kind: "put",
                     key: outgoing,
                     value: JSON.stringify({
                       userId: IDENTITY.id,
                       content: "outgoing",
                       status: "pending",
                     }),
+                    expected: null,
                   },
                 ],
               },
@@ -2565,7 +2599,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             },
           }),
         ).toEqual({ kind: "done" });
-        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        const writer = { windowId: "w1" };
         expect(
           restarted.shared?.undelivered.call(
             { kind: "get", key: legacy },
@@ -3058,7 +3092,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["cancel", "undo"] as const)(
     "does not restore a discarded attempt after a stale %s",
     async (discard) => {
-      const store = makeStore();
+      const store = await recoveredStore();
       const replacementUser = {
         id: "u2",
         email: "bob@traycer.ai",
@@ -3126,7 +3160,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("does not return an unavailable replacement from a pending cancellation", async () => {
-    const store = makeStore();
+    const store = await recoveredStore();
     const replacementUser = { id: "u2", email: "bob@traycer.ai", name: "Bob" };
     await store.signIn(
       { token: "pending-b", refreshToken: "b-refresh" },
@@ -4773,8 +4807,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           watchImpl: (directory, listener) => {
             initialNotice.resolve(() => listener("change", basename(path)));
             return watch(directory, (event, filename) => {
-              if (captured || filename !== basename(path) || existsSync(path))
-                return;
+              // A host may report the change without naming the file.
+              const otherFile =
+                filename !== null && filename !== basename(path);
+              if (captured || otherFile || existsSync(path)) return;
               captured = true;
               notice.resolve(() => listener(event, filename));
             });

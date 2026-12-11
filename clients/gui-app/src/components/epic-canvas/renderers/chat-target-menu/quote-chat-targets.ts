@@ -1,5 +1,7 @@
 import { displayTitle } from "@/lib/display-title";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 
 export interface QuoteChatTarget {
   readonly chatId: string;
@@ -59,6 +61,12 @@ export interface QuoteChatTargetsInput {
 export function resolveQuoteChatTargets(
   input: QuoteChatTargetsInput,
 ): ReadonlyArray<QuoteChatTarget> {
+  // The task's artifacts are not known here; the panel's own reading of a
+  // chat under an unknown parent (an artifact's) applies.
+  const census = censusOf({
+    chatIds: input.chats.allIds,
+    artifactIds: null,
+  });
   const rows = input.orderedChatIds.flatMap((chatId) => {
     if (!Object.hasOwn(input.chats.byId, chatId)) return [];
     const chat = input.chats.byId[chatId];
@@ -66,8 +74,8 @@ export function resolveQuoteChatTargets(
     return [
       {
         chatId: chat.id,
-        // Addressed as the durable Agent, matching every other chat surface.
-        title: displayTitle(chat.title, "agent"),
+        // Named by its kind, matching every other chat surface.
+        title: displayTitle(chat.title, chatTitleKind(chat, census)),
         isOpen: input.openChatIds.has(chat.id),
         isLastFocused: chat.id === input.lastFocusedChatId,
         isOnOtherHost:

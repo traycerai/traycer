@@ -72,6 +72,7 @@ function createEntry(webContents: BrowserViewWebContents): BrowserViewEntry {
       lifecycle,
     },
     profile: "primary",
+    partition: "persist:traycer-browser",
     webContents,
     listeners: {},
     desiredVisible: true,

@@ -3,11 +3,13 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement, ReactNode } from "react";
+import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   BackgroundItem,
@@ -68,6 +70,50 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
 
+// The sandbox list's auth boundary; `null`, as with no provider, everywhere
+// but the Sandboxes cases. The wired row also calls these, which throw
+// without a host runtime this suite does not mount.
+const sandboxHost = vi.hoisted(() => ({
+  binding: null as FakeSandboxBinding | null,
+  navigate: () => undefined,
+  closeModal: () => undefined,
+  runnerHost: { signInUrl: "https://example.test" },
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => sandboxHost.binding,
+  useAuthService: () => sandboxHost.binding?.auth ?? null,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => sandboxHost.navigate,
+}));
+
+vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/tabs/use-system-tab-modal")
+  >()),
+  useSystemTabModalActions: () => ({ close: sandboxHost.closeModal }),
+}));
+
+vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
+  useRunnerHost: () => sandboxHost.runnerHost,
+}));
+
+// A host binding wakes the tab's draft mirror, which needs a whole host
+// runtime and is not what this suite reads.
+vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
+  TabDraftMirrorMount: () => null,
+}));
+
 // Controlled per test via `setAgentStopControls` - see below. Declared here
 // (rather than read fresh inside the factory) so a test can change it and
 // have the very next render see the new value without re-mocking.
@@ -76,8 +122,23 @@ let agentStopControlsMock: AgentStopControls = {
   descendants: [],
 };
 
+const agentStopControlsListeners = new Set<() => void>();
+
+function subscribeAgentStopControls(listener: () => void): () => void {
+  agentStopControlsListeners.add(listener);
+  return () => {
+    agentStopControlsListeners.delete(listener);
+  };
+}
+
+// Subscribed to as the real hook's store is, so a change re-renders the
+// surfaces with no new props.
 vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
-  useAgentStopControls: () => agentStopControlsMock,
+  useAgentStopControls: () =>
+    useSyncExternalStore(
+      subscribeAgentStopControls,
+      () => agentStopControlsMock,
+    ),
 }));
 
 // The queue panel renders its rows through `@dnd-kit`'s sortable context.
@@ -118,8 +179,13 @@ vi.mock("@dnd-kit/sortable", () => ({
 // L-97) - `ChatLowerDock` draws the strip above the composer, which is outside
 // this stub and is what the chip assertions below reach.
 vi.mock("@/components/chat/composer/chat-composer", () => ({
-  ChatComposer: (props: { readonly workspaceControls: ReactNode }) => (
-    <div data-testid="composer-stub">{props.workspaceControls}</div>
+  ChatComposer: (props: {
+    readonly workspaceControls: ReactNode;
+    readonly topSpacing: string;
+  }) => (
+    <div data-testid="composer-stub" data-top-spacing={props.topSpacing}>
+      {props.workspaceControls}
+    </div>
   ),
 }));
 
@@ -155,6 +221,15 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import { useChatDockChrome } from "@/components/epic-canvas/renderers/use-chat-dock-chrome";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -205,6 +280,9 @@ let managedCommandSession: ManagedCommandChatSessionStub;
 
 function setAgentStopControls(controls: AgentStopControls): void {
   agentStopControlsMock = controls;
+  act(() => {
+    for (const listener of [...agentStopControlsListeners]) listener();
+  });
 }
 
 function agentRow(
@@ -254,6 +332,19 @@ function backgroundWakeupItem(taskId: string, title: string): BackgroundItem {
     blockId: `${taskId}-block`,
     parentTaskId: null,
     scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+  };
+}
+
+function backgroundFallbackWaitItem(taskId: string): BackgroundItem {
+  return {
+    taskId,
+    kind: "fallback-wait",
+    title: "Waiting for the rate limit",
+    blockId: `${taskId}-block`,
+    parentTaskId: null,
+    scheduledFor: new Date(2026, 0, 2, 9, 30).getTime(),
+    providerId: "claude-code",
+    profileLabel: null,
   };
 }
 
@@ -368,9 +459,11 @@ function surfacesProps(patch: {
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
@@ -448,7 +541,6 @@ function surfacesProps(patch: {
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: patch.restoreContext,
@@ -477,7 +569,7 @@ function tile(props: ChatLowerInteractionSurfacesProps): ReactElement {
 }
 
 function renderSurfaces(props: ChatLowerInteractionSurfacesProps) {
-  return render(tile(props));
+  return render(tile(props), { wrapper: WithTestQueryClient });
 }
 
 /** The chip's printed short form - which is the whole of what it prints. */
@@ -521,9 +613,11 @@ beforeEach(() => {
   useLayoutEditorStore.getState().endSession();
   useLayoutEditorStore.setState({ instances: new Map() });
   setAgentStopControls({ self: null, descendants: [] });
+  sandboxHost.binding = null;
 });
 
 afterEach(() => {
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   cleanup();
   disposeManagedCommandChatSessions();
   epicHandle.dispose();
@@ -692,7 +786,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       backgroundItems: [],
     });
 
-    const { rerender } = renderSurfaces(props);
+    renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
     // The icon stays `Bot` throughout - only the live treatment comes and
@@ -707,7 +801,6 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       self: agentRow("chat-1", "This chat", "background"),
       descendants: [agentRow("child-1", "Child one", "background")],
     });
-    rerender(tile(props));
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
@@ -814,6 +907,41 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     ).not.toBeNull();
     expect(chip.querySelector("svg.lucide-layers")).toBeNull();
   });
+
+  // A chat parked on a provider rate-limit reset is counted as running but does
+  // nothing until the reset, so neither the chip nor the header draws activity.
+  it.each([
+    {
+      name: "parked on a rate-limit wait",
+      item: backgroundFallbackWaitItem("wait-1"),
+      working: false,
+    },
+    {
+      name: "running a command",
+      item: backgroundCommandItem("task-1", "bun test"),
+      working: true,
+    },
+  ])(
+    "draws the background chip and header as active only while work runs ($name)",
+    ({ item, working }) => {
+      const props = surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [item],
+      });
+
+      useLayoutStore.getState().setRegionValues("background", { size: "chip" });
+      renderSurfaces(props);
+      expect(chipText("background")).toBe("1");
+      expect(chipWorking("background")).toBe(working);
+      cleanup();
+
+      useLayoutStore.getState().setRegionValues("background", { size: "full" });
+      const { container } = renderSurfaces(props);
+      expect(screen.getByLabelText("Background activity")).not.toBeNull();
+      expect(container.querySelector(".status-ping") !== null).toBe(working);
+    },
+  );
 
   // The report that started this: a Traycer shell following a PR drew `⏸ 1` -
   // a pause glyph over a live process. The count was right all along (the host
@@ -1433,5 +1561,210 @@ describe("each pill's tooltip", () => {
     expect((await tooltipFor("filesChanged")).textContent).toBe(
       "Files changed1 file, +5Click to close",
     );
+  });
+});
+
+describe("useChatDockChrome's Sandboxes pill", () => {
+  function chromeFor(sandboxes: ReadonlyArray<SandboxSummary>) {
+    return renderHook(() =>
+      useChatDockChrome({
+        snapshotLoaded: true,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        restore: EMPTY_RESTORE,
+        selfAgent: null,
+        activeAgents: [],
+        activeAgentsVisible: false,
+        backgroundVisible: false,
+        backgroundItems: [],
+        runningManagedCommands: [],
+        heldManagedCommands: [],
+        backgroundFailureToken: null,
+        portForwardCount: 0,
+        sandboxes,
+        queue: { status: "idle", items: [] },
+        todo: null,
+      }),
+    ).result.current;
+  }
+
+  function foldToChip(): void {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "chip" });
+  }
+
+  it("counts the sandboxes and marks one awake without calling it work in flight", () => {
+    foldToChip();
+
+    const chrome = chromeFor([
+      sandboxSummaryFixture({ id: "sbx_1", state: "awake" }),
+      sandboxSummaryFixture({ id: "sbx_2", state: "suspended" }),
+    ]);
+
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        section: "sandboxes",
+        text: "2",
+        awake: true,
+        working: false,
+        label: "Sandboxes. 2 sandboxes, 1 awake.",
+      }),
+    ]);
+  });
+
+  it("is working, not awake, while a sandbox is being created", () => {
+    foldToChip();
+
+    const chrome = chromeFor([sandboxSummaryFixture({ state: "creating" })]);
+
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({ working: true, awake: false }),
+    ]);
+  });
+
+  it("makes no pill and folds nothing for a chat with no sandboxes", () => {
+    foldToChip();
+
+    const chrome = chromeFor([]);
+
+    expect(chrome.strip.chips).toEqual([]);
+    expect(chrome.folded.has("sandboxes")).toBe(false);
+  });
+
+  it("leaves a full-size member unfolded, with content", () => {
+    const chrome = chromeFor([sandboxSummaryFixture({})]);
+
+    expect(chrome.folded.has("sandboxes")).toBe(false);
+    expect(chrome.hotspots.sandboxes.hasContent).toBe(true);
+  });
+});
+
+describe("the dock's Sandboxes member over the sandbox list", () => {
+  it("counts only the sandboxes this chat's agent created", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_own",
+            createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
+          }),
+          sandboxSummaryFixture({
+            id: "sbx_other",
+            createdByAgentId: "chat-2",
+          }),
+        ],
+      },
+    });
+    sandboxHost.binding = binding;
+    // At pill size: a full row's own row reads need a whole host runtime.
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "chip" });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+
+    renderSurfaces(
+      surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+    );
+
+    expect(
+      (await screen.findByTestId("chat-dock-chip-sandboxes")).textContent,
+    ).toBe("1");
+  });
+
+  it("prints the sandbox's own idle period on the row", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_idle",
+            createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
+            idleMinutes: 45,
+            burst: true,
+          }),
+        ],
+      },
+    });
+    Object.assign(binding.auth, {
+      fetchAuthenticatedUser: () => Promise.resolve(null),
+    });
+    sandboxHost.binding = binding;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+
+    renderSurfaces(
+      surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
+        expanded: false,
+      }),
+    );
+
+    expect(
+      (await screen.findByTestId("sandbox-status-row-details")).textContent,
+    ).toBe("Linux · 2 vCPU · 4 GB · Destroys itself after 45 idle min");
+  });
+
+  it("gives the composer its own top padding while the member is Hidden", async () => {
+    const binding = createFakeSandboxBinding();
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_hidden",
+            createdByAgentId: CHAT_ID,
+            createdByTaskId: EPIC_ID,
+          }),
+        ],
+      },
+    });
+    Object.assign(binding.auth, {
+      fetchAuthenticatedUser: () => Promise.resolve(null),
+    });
+    sandboxHost.binding = binding;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u-me", username: "me" },
+    });
+    const composerSpacing = (): string | null =>
+      screen.getByTestId("composer-stub").getAttribute("data-top-spacing");
+
+    renderSurfaces(
+      surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+    );
+    await screen.findByTestId("sandboxes-panel");
+    expect(composerSpacing()).toBe("connected");
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("sandboxes", { shown: "hidden" });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("sandboxes-panel")).toBeNull(),
+    );
+    expect(composerSpacing()).toBe("normal");
   });
 });

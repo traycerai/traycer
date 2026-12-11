@@ -118,6 +118,8 @@ describe("the host context a depiction is drawn in", () => {
 });
 
 describe("what a depiction draws", () => {
+  afterEach(cleanup);
+
   // The Message queue no longer has a picture here at all (G1-G2): it is not
   // a `RegionId`, so it is not one of the layout editor's depictable regions
   // and carries no preset-card specimen.
@@ -214,6 +216,25 @@ describe("what a depiction draws", () => {
     expect(ringOnly.container.textContent).toBe("");
     expect(ringReading).not.toBe("");
   });
+
+  it.each([
+    { region: "runningAgents" as const, dot: "Agents running" },
+    { region: "background" as const, dot: "Background activity" },
+    { region: "todo" as const, dot: "Todo in progress" },
+  ])(
+    "draws the full-size $region picture's dot at rest, as its chip form is",
+    ({ region, dot }) => {
+      const { container } = render(
+        depictRegion(
+          region,
+          { shown: "shown", size: "full" },
+          DEFAULT_ARRANGEMENT,
+        ),
+      );
+      expect(screen.getByLabelText(dot)).not.toBeNull();
+      expect(container.querySelector(".status-ping")).toBeNull();
+    },
+  );
 
   it("collapses the access pill to its icon as a chip", () => {
     const full = render(

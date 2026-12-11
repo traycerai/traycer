@@ -3,6 +3,7 @@
  * opened while the chat loaded keeps focus when the composer, a pending
  * interview card and its free-text field mount and autofocus.
  */
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -50,7 +51,7 @@ vi.mock(
     ActiveHostWorkspaceControls: () => null,
   }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, error: null }),
 }));
 vi.mock("@/lib/host", () => ({
@@ -66,7 +67,10 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => MOCK_HOST_CLIENT,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: (hostId: string | null) =>
     hostId === HOST_ID ? MOCK_HOST_CLIENT : null,
 }));
@@ -164,6 +168,13 @@ const EMPTY_BROWSER_SESSIONS_STATE: BrowserSessionsState = {
   lifecycle: "live",
   inventoryReady: true,
   canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+  remoteDesktopPlacementPending: false,
+  reopenTabHere: null,
+  openTabOnWindow: () => Promise.reject(new Error("not used")),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
   connectionGeneration: 0,
   items: [],
   viewports: {},
@@ -490,6 +501,9 @@ function composerEditor(): HTMLElement {
 
 describe("<ChatTile /> first-snapshot focus hold", () => {
   beforeEach(() => {
+    // The person made the fixture chat in this window, so it is open before
+    // its host states a kind.
+    noteChatCreatedHere("chat-1");
     installLegendListViewportMetrics();
     installLegendListTestClock();
     window.localStorage.clear();

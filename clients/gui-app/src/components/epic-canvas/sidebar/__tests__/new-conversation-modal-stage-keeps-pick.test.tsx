@@ -255,10 +255,6 @@ vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
   useStagedSandboxHandoff: () => undefined,
 }));
-vi.mock("@/hooks/sandboxes/use-team-sandbox-harness-blocked", () => ({
-  useTeamSandboxHarnessGate: () => () => false,
-  useTeamSandboxHarnessBlocked: () => false,
-}));
 vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({
   useComposerMirrorLine: () => ({ notice: null, markSeen: () => undefined }),
 }));
@@ -306,7 +302,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
@@ -401,7 +397,6 @@ vi.mock("@/stores/epics/canvas/store", () => ({
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
-  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -522,6 +517,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

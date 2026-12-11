@@ -490,6 +490,9 @@ function createProtocolChainHarness(
         wsStreamClient: mockWs,
         epicId,
         chatId,
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: nextCallbacks,
       });
       created.client = client;
@@ -13198,6 +13201,45 @@ describe("in-flight block finalization on stop / steer", () => {
       },
     });
     expect(liveToolStatus(harness)).toBe("interrupted");
+  });
+});
+
+describe("approval decisions", () => {
+  function decidedApprovalIds(harness: Harness): string[] {
+    return harness.sent.flatMap((frame) =>
+      frame.kind === "approvalDecision" ? [frame.approvalId] : [],
+    );
+  }
+
+  it("sends one decision per approval until the host refuses it", () => {
+    const harness = createHarness();
+    emitSnapshot(harness.callbacks(), "owner");
+    const store = harness.handle.store;
+
+    const allowed = store
+      .getState()
+      .approvalDecision("approval-1", { approved: true });
+    expect(allowed).not.toBeNull();
+    // A second click, or Deny while Allow once is on its way, sends nothing.
+    expect(
+      store.getState().approvalDecision("approval-1", { approved: false }),
+    ).toBe(allowed);
+    // Accepted, the approval still takes no second decision.
+    acceptLastAction(harness);
+    expect(
+      store.getState().approvalDecision("approval-1", { approved: true }),
+    ).toBe(allowed);
+
+    // Another approval is decided on its own, and once refused, again.
+    store.getState().approvalDecision("approval-2", { approved: true });
+    rejectLastAction(harness, "The approval request is no longer pending.");
+    store.getState().approvalDecision("approval-2", { approved: false });
+
+    expect(decidedApprovalIds(harness)).toEqual([
+      "approval-1",
+      "approval-2",
+      "approval-2",
+    ]);
   });
 });
 

@@ -3,7 +3,10 @@ import {
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
+import {
+  claimFailureText,
+  useTeamComputerClaim,
+} from "@/hooks/auth/use-team-computers";
 import {
   TeamGiveDialog,
   type GiveAnswer,
@@ -17,7 +20,7 @@ import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-chang
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -73,8 +76,8 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
-import { readsHostBindingsFromPool } from "@/hooks/bots/use-host-environment-bindings-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -507,11 +510,11 @@ function ClaimLocalTeamComputer(props: {
             hostId={props.hostId}
             environmentId={props.environmentId}
           />
-          {mutation.isError ? (
+          {claimFailureText(mutation.error) === null ? null : (
             <p role="alert" className="text-ui-sm text-destructive">
-              {mutation.error.message}
+              {claimFailureText(mutation.error)}
             </p>
-          ) : null}
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button
               type="button"

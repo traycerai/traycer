@@ -1,14 +1,7 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  HostNotificationCloudEntryV28,
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -33,8 +26,6 @@ import { buildNotificationActivationEnvelope } from "@/lib/notifications/notific
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { EMPTY_DIRECTORY_STATE } from "@/lib/home-bots/__tests__/standalone-bots-fixtures";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
@@ -996,111 +987,6 @@ describe("host channel emission focus gate", () => {
       expect(target.showNotification).not.toHaveBeenCalled();
       expect(target.playChime).not.toHaveBeenCalled();
       expect(toastCalls).toHaveLength(0);
-    });
-
-    describe("while the bot directory has not answered", () => {
-      afterEach(() => {
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-      });
-
-      function botEntry(id: string): HostNotificationCloudEntryV28 {
-        return {
-          id,
-          updatedAt: 10,
-          readAt: null,
-          kind: "host.operation.finished",
-          sourceRef: id,
-          severity: "done",
-          outcome: "completed",
-          epicId: "bot-1",
-          chatId: "thread-1",
-          payload: {
-            kind: "bot_conversation",
-            event: "bot.reply",
-            operation: "bot.reply",
-            title: "Tracy",
-            message: "Something in the thread",
-            botId: "bot-1",
-            conversationId: "conversation-1",
-            threadId: "thread-1",
-            messageId: id,
-            authorUserId: null,
-            mention: false,
-          },
-        };
-      }
-
-      /** A target whose `notifies` for Done reads a flag the test flips. */
-      function doneFlagTarget(initial: boolean) {
-        const flag = { done: initial };
-        return {
-          flag,
-          target: {
-            ...displayTarget(),
-            notifies: (kind: string) => (kind === "done" ? flag.done : true),
-          },
-        };
-      }
-
-      function settleDirectory(): void {
-        act(() => {
-          useStandaloneBotsStore.setState({ settled: true });
-        });
-      }
-
-      it("never shows a host arrival refused on arrival, though its kind is turned on during the wait", async () => {
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-        const { flag, target } = doneFlagTarget(false);
-
-        const pending = displayHostChannelEmission(
-          [botEntry("bot-n-1"), hostEntry("n-2", "chat-2", null)],
-          target,
-          "stream-host-1",
-        );
-        flag.done = true;
-        settleDirectory();
-        await pending;
-
-        expect(target.showNotification).not.toHaveBeenCalled();
-        expect(target.playChime).not.toHaveBeenCalled();
-        expect(toastCalls).toHaveLength(0);
-      });
-
-      it("never shows a cloud arrival refused on arrival, though its kind is turned on during the wait", async () => {
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-        const { flag, target } = doneFlagTarget(false);
-        const botRow = {
-          ...cloudRow("cloud-bot-row", "thread-1", "stream-host-2", null),
-          entry: botEntry("cloud-bot-row"),
-        };
-
-        const pending = displayCloudSnapshotArrivals([botRow], target);
-        flag.done = true;
-        settleDirectory();
-        await pending;
-
-        expect(target.showNotification).not.toHaveBeenCalled();
-        expect(target.playChime).not.toHaveBeenCalled();
-        expect(toastCalls).toHaveLength(0);
-      });
-
-      it("shows the arrival once after the directory settles while its kind stays on", async () => {
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-        const { target } = doneFlagTarget(true);
-
-        const pending = displayHostChannelEmission(
-          [botEntry("bot-n-1")],
-          target,
-          "stream-host-1",
-        );
-        await Promise.resolve();
-        expect(target.showNotification).not.toHaveBeenCalled();
-        settleDirectory();
-        await pending;
-
-        expect(target.showNotification).toHaveBeenCalledOnce();
-        expect(toastCalls).toHaveLength(1);
-      });
     });
 
     it("does not replay a refused occurrence once its kind is turned on", async () => {

@@ -31,7 +31,6 @@ function localHost(
     hostId: HOST_ID,
     owner: { kind: "user", id: "user-a" },
     kind: "personal",
-    remoteAccess: false,
     sharingGeneration: 1,
     sandboxState: null,
     ...overrides,
@@ -68,7 +67,6 @@ describe("readHostOwnershipViaHttp", () => {
         hostId: HOST_ID,
         owner: { kind: "user", id: "user-a" },
         kind: "personal",
-        remoteAccess: false,
         sharingGeneration: 1,
         environmentId: null,
       },
@@ -87,14 +85,13 @@ describe("readHostOwnershipViaHttp", () => {
     expect(init?.body).toBeUndefined();
   });
 
-  it("keeps a transferred host personal with remote access off and narrows extra fields", async () => {
+  it("keeps a transferred host personal and narrows extra fields", async () => {
     const fetchMock = stubFetch(() =>
       Promise.resolve(
         jsonResponse(200, {
           hosts: [
             localHost({
               owner: { kind: "team", id: "team-a", name: "Acme" },
-              remoteAccess: false,
               sandboxState: "awake",
               futureHostField: "ignored",
             }),
@@ -111,7 +108,6 @@ describe("readHostOwnershipViaHttp", () => {
         hostId: HOST_ID,
         owner: { kind: "team", id: "team-a", name: "Acme" },
         kind: "personal",
-        remoteAccess: false,
         sharingGeneration: 1,
         environmentId: null,
       },
@@ -137,7 +133,6 @@ describe("readHostOwnershipViaHttp", () => {
         hostId: HOST_ID,
         owner: { kind: "user", id: "user-a" },
         kind: "personal",
-        remoteAccess: false,
         sharingGeneration: null,
         environmentId: null,
       },
@@ -150,10 +145,6 @@ describe("readHostOwnershipViaHttp", () => {
   it.each([
     ["missing owner", localHost({ owner: undefined })],
     ["invalid owner", localHost({ owner: { kind: "team", id: "team-a" } })],
-    [
-      "malformed remote access",
-      localHost({ remoteAccess: { enabled: "off", epoch: 0 } }),
-    ],
     ["unknown host kind", localHost({ kind: "other" })],
   ] as const)("fails closed for %s", async (_case, host) => {
     stubFetch(() => Promise.resolve(jsonResponse(200, { hosts: [host] })));

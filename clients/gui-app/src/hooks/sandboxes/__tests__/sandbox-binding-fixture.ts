@@ -1,5 +1,7 @@
 import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import { vi, type Mock } from "vitest";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type {
@@ -7,6 +9,7 @@ import type {
   SandboxAutomationOpenFetchResult,
   SandboxControlFailure,
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -20,6 +23,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 
 type ListSandboxes = () => Promise<SandboxListFetchResult>;
+type GetSandbox = (sandboxId: string) => Promise<SandboxFetchResult>;
 type CreateSandbox = (
   request: SandboxCreateRequest,
 ) => Promise<SandboxCreateFetchResult>;
@@ -49,12 +53,15 @@ type StagedSandboxAuth = StagedSandboxRunDeps["auth"];
 
 /** The AuthService methods used by staged runs, sandbox mutations and tab-open wake. */
 export interface FakeSandboxAuth extends StagedSandboxAuth {
+  readonly chosenSignIn: () => ChosenSignIn;
+  readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
   /** `null` is a build that can reach the control plane; a string is why not. */
   readonly sandboxControlUnavailableReason: Mock<() => string | null>;
   readonly getTeamEnvironment: Mock<
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
   >;
   readonly listSandboxes: Mock<ListSandboxes>;
+  readonly getSandbox: Mock<GetSandbox>;
   readonly createSandbox: Mock<CreateSandbox>;
   readonly runSandboxVerb: Mock<RunSandboxVerb>;
   readonly destroySandbox: Mock<DestroySandbox>;
@@ -65,6 +72,12 @@ export interface FakeSandboxAuth extends StagedSandboxAuth {
 }
 
 export interface FakeSandboxBinding {
+  /**
+   * The fake's sign-in, which follows the auth store's account. A test that
+   * ends a sign-in without changing the account (A to B to A) advances
+   * `accountGeneration`, as the auth service does.
+   */
+  readonly signIn: { accountGeneration: number };
   readonly auth: FakeSandboxAuth;
   readonly directory: {
     readonly refresh: Mock<() => void>;
@@ -74,9 +87,22 @@ export interface FakeSandboxBinding {
 }
 
 export function createFakeSandboxBinding(): FakeSandboxBinding {
+  const signIn = { accountGeneration: 0 };
+  const userId = (): string | null =>
+    useAuthStore.getState().contextMetadata?.userId ?? null;
   return {
+    signIn,
     auth: {
-      getSandboxSessionGeneration: () => 0,
+      chosenSignIn: () => ({
+        identityGeneration: 0,
+        accountGeneration: signIn.accountGeneration,
+        sessionFamily: null,
+        userId: userId(),
+      }),
+      signInCurrent: (chosen) =>
+        chosen.accountGeneration === signIn.accountGeneration &&
+        chosen.userId === userId(),
+      getAccountGeneration: () => 0,
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
       sandboxControlUnavailableReason: vi.fn<() => string | null>(() => null),
@@ -85,6 +111,11 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       >(() => Promise.resolve({ kind: "not-a-member" })),
       listSandboxes: vi.fn<ListSandboxes>(() =>
         Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
+      ),
+      // A fake that holds no such row: the server's answer for one the
+      // viewer cannot read, which is also its answer for one that never existed.
+      getSandbox: vi.fn<GetSandbox>(() =>
+        Promise.resolve(refusal(404, "sandbox_not_found")),
       ),
       createSandbox: vi.fn<CreateSandbox>(() =>
         Promise.resolve({

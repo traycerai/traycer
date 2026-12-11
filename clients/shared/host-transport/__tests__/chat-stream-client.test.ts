@@ -503,6 +503,7 @@ function makeNoopCallbacks(
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,
@@ -690,6 +691,7 @@ describe("ChatStreamClient", () => {
         );
       },
       onThinkingTokens: () => undefined,
+      onPersonWriteChanged: () => undefined,
       onConnectionStatus: () => undefined,
       readSkeletonResume: () => null,
     };
@@ -1408,6 +1410,7 @@ function recordingCallbacks(): {
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: (frame) => {
       recorded.portForwardSets.push(
         frame.portForwards.map((forward) => forward.forwardId),
@@ -2324,6 +2327,7 @@ describe("ChatStreamClient open expectation", () => {
     expect(reported).toBe(0);
 
     session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
+    expect(reported).toBe(1);
     session.deliver({ kind: "frame-for-test", hasBinaryPayload: false });
 
     expect(reported).toBe(1);
@@ -2576,7 +2580,11 @@ describe("ChatStreamClient open expectation", () => {
         method: "chat.subscribe",
         schemaVersion: { major: 1, minor: LINE - 1 },
       });
-      expect(isRecord(frame.params) && "expected" in frame.params).toBe(false);
+      expect(frame.params).toEqual({
+        epicId: "epic-1",
+        chatId: "chat-1",
+        resume: null,
+      });
       expect(socket.closed).toBeNull();
       expect(closes).toEqual([]);
       client.close();

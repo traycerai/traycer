@@ -229,7 +229,6 @@ vi.mock(
       })),
       state: harness.membershipState,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
@@ -239,7 +238,6 @@ vi.mock(
         hosts: [],
         state: "ready" as const,
         thisComputerUnread: false,
-        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry: () => undefined,
@@ -254,11 +252,11 @@ vi.mock(
 );
 
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@/hooks/bots/use-host-environment-bindings-query")
+        typeof import("@/hooks/environment/use-host-environment-bindings-query")
       >();
     return {
       ...actual,
@@ -294,6 +292,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: null,
+        userId: "test-user",
+      }),
+      signInCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
       deregisterHostFromAccount: (hostId: string) => {
         harness.accountRemovals.push(hostId);
         return new Promise<{ readonly kind: "ok" }>((resolve) => {
@@ -363,7 +369,7 @@ vi.mock("@/hooks/host/use-fleet-update-views", async () => {
   };
 });
 
-vi.mock("@/hooks/bots/use-host-environment-labels", async () => {
+vi.mock("@/hooks/environment/use-host-environment-labels", async () => {
   const { useQueries } = await import("@tanstack/react-query");
   const { queryKeys: keys } = await import("@/lib/query-keys");
   return {
@@ -1923,8 +1929,7 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
   }
 
   it("says there are no hosts to show, not No hosts yet, and offers no removal while the account lists a computer Personal does not name", async () => {
-    // Another computer with Remote access off is not named here, and the
-    // listed computer A is not in Personal: the account is not empty.
+    // The listed computer A is not in Personal: the account is not empty.
     harness.hostIds = ["host-a"];
     harness.personalMembershipHostIds = [];
     const management = makeInstalledManagement();

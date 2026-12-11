@@ -1,10 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useRef } from "react";
 
-import type {
-  HistoryItem,
-  HistorySortOption,
-} from "@/components/home/data/home-page.data";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
+import type { HistorySearchState } from "@/lib/history-search";
 import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
@@ -40,8 +38,8 @@ const testState: {
   backfillTasks: ReadonlyMap<string, ListTaskLight>;
   /** The id lists the activity projection asked that batch about. */
   backfillIdCalls: ReadonlyArray<string>[];
-  /** The sort `useHistoryQuery` reports as in effect; undefined echoes the search's. */
-  effectiveSort: HistorySortOption | undefined;
+  /** The search objects `DrawerTaskList` passed to `useHistoryQuery`. */
+  historyQuerySearches: HistorySearchState[];
   /** What the header's bell shows, which the Notifications row mirrors. */
   bellState: NotificationBellState;
 } = {
@@ -58,7 +56,7 @@ const testState: {
   workingEpicIds: new Set<string>(),
   backfillTasks: new Map<string, ListTaskLight>(),
   backfillIdCalls: [],
-  effectiveSort: undefined,
+  historyQuerySearches: [],
   bellState: { kind: "clear" },
 };
 
@@ -100,6 +98,7 @@ const refetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: (params: UseHistoryQueryParams) => {
     const hasMountedQuery = useRef(false);
+    testState.historyQuerySearches.push(params.search);
     if (!hasMountedQuery.current) {
       hasMountedQuery.current = true;
       testState.historyQueryMounts += 1;
@@ -110,7 +109,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
         totalCount: testState.items.length,
         hostRequiresCloudToList: testState.hostRequiresCloudToList,
       },
-      sort: testState.effectiveSort ?? params.search.sort,
+      sort: params.search.sort,
       createdSortAvailable: true,
       isPending: testState.isPending,
       cloudPagePending: testState.cloudPagePending,
@@ -164,12 +163,6 @@ vi.mock("@/lib/host", () => ({
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
 }));
 
-// The fixed Tracy row asks for this window's host and the hosts this client
-// can dial; the directory behind them needs a host runtime this suite does
-// not mount. It draws no row here: no bot tab is the entry.
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => null,
-}));
 // The Notifications row's mark and open path read the notification center's
 // host state, which needs a host runtime this suite does not mount.
 vi.mock(
@@ -199,25 +192,20 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
 }));
 
-// The Tracy row's bold, count and timer come from the bot's host streams; the
-// order of the rows is what these cases read.
-vi.mock("@/components/layout/tabs/use-tracy-entry-signals", () => ({
-  useTracyEntrySignals: () => ({
-    unread: false,
-    unreadCount: null,
-    working: false,
-    workingSince: null,
-    step: null,
-    idle: true,
-    muted: false,
-  }),
-}));
-
 const rowSpies = vi.hoisted(() => ({
   openHistory: vi.fn(),
   openNotifications: vi.fn(),
   activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
+  startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    startNewTask: rowSpies.startNewTask,
+  }),
+);
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({
@@ -268,13 +256,10 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -423,7 +408,7 @@ describe("MobileNavDrawer", () => {
     testState.workingEpicIds = new Set<string>();
     testState.backfillTasks = new Map<string, ListTaskLight>();
     testState.backfillIdCalls = [];
-    testState.effectiveSort = undefined;
+    testState.historyQuerySearches = [];
     testState.bellState = { kind: "clear" };
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
     testState.signOut = () => Promise.resolve(true);
@@ -449,11 +434,11 @@ describe("MobileNavDrawer", () => {
     rowSpies.openHistory.mockClear();
     rowSpies.openNotifications.mockClear();
     rowSpies.activateTabIntent.mockClear();
+    rowSpies.startNewTask.mockClear();
     queryClient.clear();
   });
   afterEach(() => {
     cleanup();
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     vi.useRealTimers();
@@ -469,17 +454,6 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
       useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const ref = TRACY_TAB_REF;
-      useTracySurfaceStore.setState({
-        open: true,
-        hostId: "host-a",
-        botId: "bot-tracy",
-        visitedBotIds: [],
-      });
-      useTabsStore.setState({
-        items: [{ kind: "tab", id: tabItemId(ref), ref }],
-        activeItemId: null,
-      });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -488,14 +462,13 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("lists Notifications, All tasks, Home, Tracy, New task, then the task list", async () => {
+    it("lists Notifications, All tasks, Home, New task, then the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-notifications"),
         screen.getByTestId("mobile-nav-all-tasks"),
         screen.getByTestId("mobile-nav-home"),
-        screen.getByTestId("mobile-nav-tracy"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -569,6 +542,18 @@ describe("MobileNavDrawer", () => {
       });
       expect(row.textContent).toBe("Notifications");
       expect(row.querySelectorAll("[aria-hidden]:not(svg)")).toHaveLength(0);
+    });
+
+    it("starts a new task from the New task row, as every New task control does, and closes the drawer", async () => {
+      renderDrawer();
+
+      fireEvent.click(await screen.findByTestId("mobile-nav-new-task"));
+
+      expect(rowSpies.startNewTask).toHaveBeenCalledTimes(1);
+      expect(rowSpies.startNewTask).toHaveBeenCalledWith({ replace: false });
+      // It does not open a plain draft of its own.
+      expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
+      expect(useMobileNavStore.getState().open).toBe(false);
     });
 
     it("opens History from the All tasks row and closes the drawer", async () => {
@@ -1364,8 +1349,8 @@ describe("MobileNavDrawer", () => {
     });
   });
 
-  describe("Oldest timestamp", () => {
-    it("shows updated time for Oldest while the recent time is newer", async () => {
+  describe("independent of All tasks search and filters", () => {
+    it("always queries all tasks sorted by activity regardless of All tasks search, filters, or sort", async () => {
       testState.items = [
         historyItem({
           id: "older",
@@ -1374,15 +1359,53 @@ describe("MobileNavDrawer", () => {
           recentAtMs: NOW_MS - HOUR_MS,
         }),
       ];
+      testState.workingEpicIds = new Set(["z"]);
+      testState.backfillTasks = new Map([
+        [
+          "z",
+          backfillTask({
+            id: "z",
+            title: "running",
+            updatedAtMs: NOW_MS - 90 * DAY_MS,
+          }),
+        ],
+      ]);
+      testState.activity = { z: "turn" };
       useHistorySearchStore.setState({
-        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, { sort: "oldest" }),
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+          query: "match",
+          repos: ["acme/web"],
+          chatHosts: ["host-a"],
+          ownershipScopes: ["mine"],
+          labelNames: ["bug"],
+          sort: "oldest",
+          sortExplicit: true,
+        }),
       });
 
       renderDrawer();
-      const row = await screen.findByTestId("mobile-nav-task-row");
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      expect(row.textContent).toContain("Yesterday");
-      expect(row.textContent).not.toContain("1h ago");
+      expect(testState.historyQuerySearches.length).toBeGreaterThan(0);
+      for (const search of testState.historyQuerySearches) {
+        expect(search).toEqual(DEFAULT_HISTORY_SEARCH);
+      }
+      expect(rows.length).toBe(2);
+      expect(rows[0]?.textContent).toContain("running");
+      expect(rows[1]?.textContent).toContain("1h ago");
+      expect(rows[1]?.textContent).not.toContain("Yesterday");
+      expect(testState.backfillIdCalls.at(-1)).toContain("z");
+
+      const callsBefore = testState.historyQuerySearches.length;
+      act(() => {
+        useHistorySearchStore.getState().update({
+          query: "another filter",
+          sort: "created-desc",
+          sortExplicit: true,
+        });
+      });
+      // The drawer does not subscribe to the All tasks search store.
+      expect(testState.historyQuerySearches.length).toBe(callsBefore);
     });
   });
 
@@ -1451,87 +1474,6 @@ describe("MobileNavDrawer", () => {
       // fetches the already-listed task a second time.
       expect(testState.backfillIdCalls.at(-1)).not.toContain("c");
     });
-
-    describe("a saved created-desc sort", () => {
-      const runningMissingFromPage = () => {
-        testState.items = [
-          historyItem({
-            id: "a",
-            title: "stale",
-            updatedAtMs: NOW_MS - DAY_MS,
-          }),
-        ];
-        testState.workingEpicIds = new Set(["z"]);
-        testState.backfillTasks = new Map([
-          [
-            "z",
-            backfillTask({
-              id: "z",
-              title: "running",
-              updatedAtMs: NOW_MS - 90 * DAY_MS,
-            }),
-          ],
-        ]);
-        testState.activity = { z: "turn" };
-        useHistorySearchStore.setState({
-          search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
-            sort: "created-desc",
-            sortExplicit: true,
-          }),
-        });
-      };
-
-      it("backfills a running task like Most recent when an older host reads it as recent", async () => {
-        runningMissingFromPage();
-        testState.effectiveSort = "recent";
-        renderDrawer();
-        const rows = await screen.findAllByTestId("mobile-nav-task-row");
-
-        expect(rows.length).toBe(2);
-        expect(rows[0]?.textContent).toContain("running");
-        expect(testState.backfillIdCalls.at(-1)).toContain("z");
-      });
-
-      it("does not backfill a running task while the host orders by creation", async () => {
-        runningMissingFromPage();
-        testState.effectiveSort = "created-desc";
-        renderDrawer();
-        const rows = await screen.findAllByTestId("mobile-nav-task-row");
-
-        expect(rows.length).toBe(1);
-        expect(testState.backfillIdCalls.at(-1)).not.toContain("z");
-      });
-    });
-
-    it("leaves the order alone while a search is active", async () => {
-      // A query's ranking IS the answer the user asked for; re-sorting it
-      // around what happens to be running would discard that answer.
-      testState.items = [
-        historyItem({
-          id: "a",
-          title: "best match",
-          updatedAtMs: NOW_MS - HOUR_MS,
-        }),
-        historyItem({
-          id: "c",
-          title: "running",
-          updatedAtMs: NOW_MS - 30 * DAY_MS,
-        }),
-      ];
-      testState.workingEpicIds = new Set(["c"]);
-      testState.activity = { c: "turn" };
-      useHistorySearchStore.setState({
-        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, { query: "match" }),
-      });
-      renderDrawer();
-      const rows = await screen.findAllByTestId("mobile-nav-task-row");
-
-      expect(rows.length).toBe(2);
-      expect(rows[0]?.textContent).toContain("best match");
-      expect(rows[1]?.textContent).toContain("running");
-      // Inert under a narrowing: no id list is built, so no batch is issued.
-      expect(testState.backfillIdCalls.at(-1)).toEqual([]);
-    });
   });
 
   describe("task rows", () => {
@@ -1558,7 +1500,7 @@ describe("MobileNavDrawer", () => {
       expect(rows[1]?.textContent).not.toContain("about 1 month ago");
     });
 
-    it("opens a row's task as a manual list open, with no way back to Tracy", async () => {
+    it("opens a row's task as a manual list open", async () => {
       testState.items = [
         historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS - DAY_MS }),
       ];
@@ -1570,7 +1512,6 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
         kind: "open-epic",
         epicId: "a",
-        tracyOrigin: null,
       });
     });
 

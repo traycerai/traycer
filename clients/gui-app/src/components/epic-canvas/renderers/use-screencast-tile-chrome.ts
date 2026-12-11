@@ -122,6 +122,7 @@ export function useScreencastTileChrome(
     viewport: null,
     capabilities: SCREENCAST_TILE_CHROME_CAPABILITIES,
     profile: args.profile,
+    computerName: null,
     url: liveUrl,
     addressValue,
     selectAddressOnFocus: true,

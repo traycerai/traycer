@@ -125,7 +125,7 @@ const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
   {
     id: "startPage",
     icon: Image,
-    description: "The wallpaper and what the start page shows.",
+    description: "The wallpaper behind a new task.",
   },
   {
     id: "interface",
@@ -145,7 +145,7 @@ const APPEARANCE_AREAS: ReadonlyArray<AppearanceArea> = [
   {
     id: "diffViewer",
     icon: FileDiff,
-    description: "How diffs and file edits in chat are drawn.",
+    description: "How diffs and file edits in messages are drawn.",
   },
   {
     id: "tasks",

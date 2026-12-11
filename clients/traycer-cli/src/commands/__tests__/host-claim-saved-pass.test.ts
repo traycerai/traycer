@@ -625,7 +625,6 @@ function installFetch(): void {
                   ? { kind: "user", id: harness.state.userId }
                   : { kind: "team", id: TEAM_ID, name: "Acme" },
                 kind: "personal",
-                remoteAccess: true,
                 ...(harness.state.rowGeneration === null
                   ? {}
                   : { sharingGeneration: harness.state.rowGeneration }),

@@ -68,7 +68,6 @@ function landingTab(
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
     closed: false,
     returnedSandbox: null,
     accountFollowsDefault: false,
@@ -332,7 +331,7 @@ describe("chat rows", () => {
       },
     });
     expect(row.kind).toBe("chat");
-    expect(row).toMatchObject({ chatTitle: "Chat", epicTitle: "Task" });
+    expect(row).toMatchObject({ chatTitle: "Agent", epicTitle: "Task" });
   });
 });
 
@@ -503,13 +502,13 @@ describe("row text", () => {
     expect(row.preview).toHaveLength(400);
   });
 
-  it("falls back to the start-page title for an untyped landing draft", () => {
+  it("falls back to the new-task title for an untyped landing draft", () => {
     const [row] = list({
       scope: LANDING_SCOPE,
       filter: "current",
       landing: [landingTab({ id: "image-only", content: IMAGE_ONLY_DOC })],
     });
-    expect(row.preview).toBe("Start Page");
+    expect(row.preview).toBe("New task");
   });
 
   it("falls back to the chat's own name for an untyped chat draft", () => {
@@ -525,7 +524,7 @@ describe("row text", () => {
       },
     });
     expect(named.preview).toBe("Refactor the parser");
-    // Unnamed rows land on the chip fallback, not on "Start Page".
+    // Unnamed rows land on the chip fallback, not on "New task".
     const [unnamed] = list({
       scope: LANDING_SCOPE,
       filter: "all",
@@ -537,7 +536,7 @@ describe("row text", () => {
         }),
       },
     });
-    expect(unnamed.preview).toBe("Chat");
+    expect(unnamed.preview).toBe("Agent");
   });
 
   it("falls back to New agent for an untyped modal draft", () => {

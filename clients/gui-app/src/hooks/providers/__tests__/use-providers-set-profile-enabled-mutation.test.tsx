@@ -2,9 +2,11 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -24,6 +26,7 @@ import {
 } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 
 const auth = vi.hoisted(() => ({
+  environmentCloud: () => ({ onOriginSignIn: () => true }),
   setProfileRecordEnabled:
     vi.fn<
       (
@@ -31,15 +34,32 @@ const auth = vi.hoisted(() => ({
         harnessId: string,
         request: { readonly profileId: string; readonly enabled: boolean },
         callerSignal: AbortSignal | null,
-      ) => Promise<{ readonly kind: "ok" }>
+      ) => Promise<ProfileRecordEnablementResult>
     >(),
+}));
+
+/** The window around the surface: its bound computer and the app's active one. */
+const surroundings = vi.hoisted(() => ({
+  binding: null as {
+    readonly hostClient: HostClient<HostRpcRegistry>;
+    readonly hostId: string;
+  } | null,
+  activeHostId: null as string | null,
 }));
 
 // The gate's Enable profile writes a shared account's record through the
 // person's session.
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => ({ auth }),
+  useHostBinding: () => ({ auth, ...surroundings.binding }),
+}));
+
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => surroundings.activeHostId,
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) => findTestHost(hostId),
 }));
 
 const HOST_A: HostDirectoryEntry = {
@@ -57,9 +77,16 @@ const HOST_B: HostDirectoryEntry = {
   label: "Host B",
 };
 
+const HOST_C: HostDirectoryEntry = {
+  ...HOST_A,
+  hostId: "host-C",
+  label: "Host C",
+};
+
 function findTestHost(hostId: string): HostDirectoryEntry | null {
   if (hostId === HOST_A.hostId) return HOST_A;
   if (hostId === HOST_B.hostId) return HOST_B;
+  if (hostId === HOST_C.hostId) return HOST_C;
   return null;
 }
 
@@ -224,7 +251,11 @@ function wrapperFor(queryClient: QueryClient) {
 }
 
 describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    surroundings.binding = null;
+    surroundings.activeHostId = null;
+  });
 
   it("optimistically updates and rolls back only the captured host's exact list key while pending is shared", async () => {
     const queryClient = createAppQueryClient();
@@ -567,8 +598,9 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
 
   it("keeps an enabled shared profile unavailable through its real gate until its record write settles", async () => {
     const queryClient = createAppQueryClient();
-    let resolveRecord: (value: { readonly kind: "ok" }) => void = () =>
+    let resolveRecord: (value: ProfileRecordEnablementResult) => void = () =>
       undefined;
+    const warning = vi.spyOn(toast, "warning");
     auth.setProfileRecordEnabled.mockReset();
     auth.setProfileRecordEnabled.mockImplementation(
       () =>
@@ -576,18 +608,23 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
           resolveRecord = resolve;
         }),
     );
-    let serverEnabled = false;
+    let computerEnabled = false;
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-record-enable-gate",
+      handlers: {
+        "providers.list": () => recordProvidersList(computerEnabled),
+        "environment.readNow": () => {
+          computerEnabled = true;
+          return { applied: true };
+        },
+      },
+    });
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(queryClient),
       findHostById: findTestHost,
-      messenger: new MockHostMessenger<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        requestId: () => "req-record-enable-gate",
-        handlers: {
-          "providers.list": () => recordProvidersList(serverEnabled),
-        },
-      }),
+      messenger,
     });
     spine.setRequestContext(
       createRequestContextFixture({
@@ -618,12 +655,136 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     });
     expect(auth.setProfileRecordEnabled).toHaveBeenCalledTimes(1);
 
-    serverEnabled = true;
     act(() => resolveRecord({ kind: "ok" }));
     await waitFor(() => {
       expect(gate.result.current.enablePending).toBe(false);
       expect(gate.result.current.disabled).toBe(false);
     });
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "environment.readNow")
+        .map((call) => [call.authority.endpoint.hostId, call.params]),
+    ).toEqual([[HOST_A.hostId, { environmentId: "record-environment" }]]);
+    expect(warning).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
+
+  it("names the computer that has not picked up the saved record", async () => {
+    const queryClient = createAppQueryClient();
+    const warning = vi.spyOn(toast, "warning");
+    auth.setProfileRecordEnabled.mockReset();
+    auth.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-record-enable-behind",
+        handlers: {
+          "providers.list": () => recordProvidersList(false),
+          "environment.readNow": () => ({ applied: false }),
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-record-enable-behind",
+      }),
+    );
+    const clientA = spine.createRequester(HOST_A);
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        HOST_A.hostId,
+        "providers.list",
+        { native: null },
+      ),
+      recordProvidersList(false),
+    );
+    const gate = renderHook(
+      () => useProfileEligibilityGate(clientA, "claude", "work", true),
+      { wrapper: wrapperFor(queryClient) },
+    );
+
+    act(() => gate.result.current.enableProfile());
+
+    await waitFor(() =>
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "Saved. Host A hasn't picked up the change yet.",
+      ),
+    );
+    warning.mockRestore();
+  });
+
+  it("hands a composer's record Enable to its computer and the active one, and reports on the composer's", async () => {
+    const queryClient = createAppQueryClient();
+    const warning = vi.spyOn(toast, "warning");
+    auth.setProfileRecordEnabled.mockReset();
+    auth.setProfileRecordEnabled.mockResolvedValue({ kind: "ok" });
+    const messenger: MockHostMessenger<HostRpcRegistry> =
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-record-enable-composer",
+        handlers: {
+          "providers.list": () => recordProvidersList(false),
+          // Only the composer's computer is behind. The messenger records a
+          // call just before it runs the handler.
+          "environment.readNow": () => ({
+            applied:
+              messenger.calls[messenger.calls.length - 1].authority.endpoint
+                .hostId !== HOST_B.hostId,
+          }),
+        },
+      });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-record-enable-composer",
+      }),
+    );
+    const clientB = spine.createRequester(HOST_B);
+    surroundings.binding = {
+      hostClient: spine.createRequester(HOST_C),
+      hostId: HOST_C.hostId,
+    };
+    surroundings.activeHostId = HOST_A.hostId;
+    queryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        HOST_B.hostId,
+        "providers.list",
+        { native: null },
+      ),
+      recordProvidersList(false),
+    );
+    const gate = renderHook(
+      () => useProfileEligibilityGate(clientB, "claude", "work", true),
+      { wrapper: wrapperFor(queryClient) },
+    );
+
+    act(() => gate.result.current.enableProfile());
+
+    await waitFor(() =>
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "Saved. Host B hasn't picked up the change yet.",
+      ),
+    );
+    expect(
+      messenger.calls
+        .filter((call) => call.method === "environment.readNow")
+        .map((call) => [call.authority.endpoint.hostId, call.params])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      [HOST_A.hostId, { environmentId: "record-environment" }],
+      [HOST_B.hostId, { environmentId: "record-environment" }],
+    ]);
+    warning.mockRestore();
   });
 
   it("keeps reused variables pending under each host key across a requester change", async () => {

@@ -49,6 +49,7 @@ function needsYouMember(count: number): StripTabMember {
       section: "needs-you",
       reason: "approval",
       agentTitle: "Deploy agent",
+      agentTitleKind: "agent",
       count,
       createdAt: 1_000,
     },

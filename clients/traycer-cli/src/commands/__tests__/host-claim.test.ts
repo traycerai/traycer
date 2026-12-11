@@ -117,7 +117,6 @@ let ownership: HostOwnership = {
   hostId: HOST_ID,
   owner: { kind: "team", id: TEAM_ID, name: "acme" },
   kind: "personal",
-  remoteAccess: true,
   sharingGeneration: 4,
   environmentId: null,
 };
@@ -173,7 +172,6 @@ function claimedRow(): HostOwnership {
     hostId: HOST_ID,
     owner: { kind: "user", id: claimUserId },
     kind: "personal",
-    remoteAccess: false,
     sharingGeneration: 5,
     environmentId: null,
   };
@@ -518,7 +516,6 @@ beforeEach(() => {
     hostId: HOST_ID,
     owner: { kind: "team", id: TEAM_ID, name: "acme" },
     kind: "personal",
-    remoteAccess: true,
     sharingGeneration: 4,
     environmentId: null,
   };
@@ -864,7 +861,6 @@ describe("buildHostClaimCommand", () => {
         hostId: HOST_ID,
         owner: { kind: "team", id: "team-other", name: "Other" },
         kind: "personal",
-        remoteAccess: false,
         sharingGeneration: 5,
         environmentId: null,
       };
@@ -893,7 +889,6 @@ describe("buildHostClaimCommand", () => {
             hostId: HOST_ID,
             owner: { kind: "user", id: "member-1" },
             kind: "personal",
-            remoteAccess: false,
             sharingGeneration,
             environmentId: null,
           };
@@ -929,7 +924,6 @@ describe("buildHostClaimCommand", () => {
             hostId: HOST_ID,
             owner,
             kind: "personal",
-            remoteAccess: false,
             sharingGeneration,
             environmentId: null,
           },
@@ -1201,12 +1195,12 @@ describe("buildHostClaimCommand", () => {
     {
       label: "chats running",
       facts: () => Promise.resolve({ activeTurns: 3, terminals: 1 }),
-      confirm: `${CONFIRM}\n3 chats are running and will stop.`,
+      confirm: `${CONFIRM}\n3 agents are running and will stop.`,
     },
     {
       label: "one chat running",
       facts: () => Promise.resolve({ activeTurns: 1, terminals: 0 }),
-      confirm: `${CONFIRM}\n1 chat is running and will stop.`,
+      confirm: `${CONFIRM}\n1 agent is running and will stop.`,
     },
     {
       label: "nothing running",
@@ -1216,12 +1210,12 @@ describe("buildHostClaimCommand", () => {
     {
       label: "a null count",
       facts: () => Promise.resolve({ activeTurns: null, terminals: null }),
-      confirm: `${CONFIRM}\nRunning chats will stop.`,
+      confirm: `${CONFIRM}\nRunning agents will stop.`,
     },
     {
       label: "a failed read",
       facts: () => Promise.reject(new Error("socket closed")),
-      confirm: `${CONFIRM}\nRunning chats will stop.`,
+      confirm: `${CONFIRM}\nRunning agents will stop.`,
     },
     {
       label: "a host that answers unsupported",
@@ -1236,7 +1230,7 @@ describe("buildHostClaimCommand", () => {
             fatalDetails: null,
           }),
         ),
-      confirm: `${CONFIRM}\nRunning chats will stop.`,
+      confirm: `${CONFIRM}\nRunning agents will stop.`,
     },
   ];
 
@@ -1337,7 +1331,6 @@ describe("buildHostClaimCommand", () => {
         hostId: HOST_ID,
         owner: scenario.owner,
         kind: scenario.kind,
-        remoteAccess: true,
         sharingGeneration: 4,
         environmentId: null,
       };

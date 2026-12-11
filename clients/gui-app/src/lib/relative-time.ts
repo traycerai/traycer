@@ -301,6 +301,17 @@ export function useSampledNow(): number {
   return useSyncExternalStore(subscribe, sampledNowOf, sampledNowOf);
 }
 
+const noClockSubscription = (): (() => void) => () => {};
+
+/** Reuse the minute clock only while a caller has a reading to expire. */
+export function useSampledNowWhen(enabled: boolean): number {
+  return useSyncExternalStore(
+    enabled ? subscribe : noClockSubscription,
+    sampledNowOf,
+    sampledNowOf,
+  );
+}
+
 /**
  * Pure future-facing countdown formatter, the mirror of
  * `formatRelativeTimestamp` for a reset time instead of a creation time.

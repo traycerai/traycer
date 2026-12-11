@@ -13,7 +13,6 @@ import {
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -93,6 +92,7 @@ interface HostState {
 interface StreamState {
   client: WsStreamClient<HostStreamRpcRegistry> | null;
   cloudFeedSupport: StreamMethodSupport | null;
+  notificationsRoomSupport: StreamMethodSupport | null;
   useClientSupport: boolean;
 }
 
@@ -118,6 +118,7 @@ const hostState = vi.hoisted<HostState>(() => ({
 const streamState = vi.hoisted<StreamState>(() => ({
   client: null,
   cloudFeedSupport: null,
+  notificationsRoomSupport: "supported",
   useClientSupport: false,
 }));
 const servingHostFallbackState = vi.hoisted<ServingHostFallbackState>(() => ({
@@ -176,19 +177,20 @@ vi.mock("@/lib/host", () => ({
   useAuthService: () => mockAuth,
 }));
 
-vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
-  useBotListChangedSubscriptionForHost: () => undefined,
-}));
-
 // Feed-mode capability now reads the EXPLICIT client the provider opened its
 // streams on, so the `For` variants take that client as an argument instead of
 // reaching for the app-wide binding. The app-wide pair is still exported for
 // the surfaces that legitimately use it, so both stay mocked here.
 vi.mock("@/lib/host/stream-runtime-context", () => ({
-  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) =>
-    streamState.useClientSupport
-      ? (streamState.client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) => {
+    if (streamState.useClientSupport) {
+      return streamState.client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersion: (
     method: keyof HostStreamRpcRegistry & string,
   ) => {
@@ -202,10 +204,15 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupportFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
-  ) =>
-    streamState.useClientSupport
-      ? (client?.getMethodSupport(method) ?? null)
-      : streamState.cloudFeedSupport,
+  ) => {
+    if (streamState.useClientSupport) {
+      return client?.getMethodSupport(method) ?? null;
+    }
+    if (method === "notifications.subscribe") {
+      return streamState.notificationsRoomSupport;
+    }
+    return streamState.cloudFeedSupport;
+  },
   useStreamMethodSchemaVersionFor: (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
@@ -1648,15 +1655,6 @@ describe("<NotificationsSessionProvider />", () => {
     expect(first.subscribedVersions).toHaveLength(1);
   });
 
-  it("runs the directory that names a bot's arrivals alongside the feeds", async () => {
-    const before = useStandaloneBotsStore.getState().directory;
-
-    await renderHostNotificationsProvider();
-
-    expect(useStandaloneBotsStore.getState().directory).not.toBe(before);
-    useStandaloneBotsStore.setState({ directory: before, settled: false });
-  });
-
   beforeEach(() => {
     window.localStorage.clear();
     hostState.id = "host-a";
@@ -1671,6 +1669,7 @@ describe("<NotificationsSessionProvider />", () => {
     hostState.clientsById.clear();
     streamState.client = null;
     streamState.cloudFeedSupport = "unsupported";
+    streamState.notificationsRoomSupport = "supported";
     streamState.useClientSupport = false;
     servingHostFallbackState.hasLocalHost = null;
     servingHostFallbackState.boundHostId = null;
@@ -2705,6 +2704,82 @@ describe("<NotificationsSessionProvider />", () => {
       expect(
         useHostNotificationsStore.getState().byId["retained-local-row"],
       ).toBeDefined();
+    });
+  });
+
+  it("retains cloud overlays when the serving host switches within the same account", async () => {
+    const queryClient = new QueryClient();
+    const firstClient = new MockWsStreamClient();
+    const secondClient = new MockWsStreamClient();
+    hostState.id = "host-a";
+    streamState.client = firstClient;
+    streamState.cloudFeedSupport = "supported";
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsSessionProvider>
+          <div />
+        </NotificationsSessionProvider>
+      </QueryClientProvider>,
+    );
+    act(() => {
+      resetAuth("signed-in", "alice@example.com", "alice@example.com");
+    });
+    await waitFor(() => {
+      expect(firstClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host A serves v10 and confirms a clear at v12.
+    act(() => {
+      const store = useCloudNotificationsStore.getState();
+      store.applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 10,
+      });
+      store.confirmEntryClearOverlay({
+        entryId: "entry-cleared",
+        version: 12,
+        accountId: store.accountId,
+        overlayEpoch: store.overlayEpoch,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+
+    // Serving host switches from host-a to host-b for the same account.
+    act(() => {
+      hostState.id = "host-b";
+      streamState.client = secondClient;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitFor(() => {
+      expect(secondClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    // Host B's first snapshot is still at v11 (before the v12 clear floor);
+    // the retained overlay must keep entry-cleared hidden.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [cloudRow("entry-cleared", 10)],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+        version: 11,
+      });
+    });
+    expect(useCloudNotificationsStore.getState().rows).toEqual({});
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 0,
+      unreadCount: 0,
+      attentionCount: 0,
     });
   });
 
@@ -5220,6 +5295,7 @@ describe("<NotificationsSessionProvider />", () => {
       cloudSyncStatus: null,
       byEpic: new Map(),
       stateFrameSeenThisEpoch: false,
+      settled: false,
     });
     const reopenedLocalActivitySession = streamClient.sessionFor(
       "agent.activity.subscribe",
@@ -6592,6 +6668,158 @@ describe("<NotificationsSessionProvider />", () => {
       expect(streamClient.sessionFor("host.notifications.feed.subscribe")).toBe(
         hostFeedSession,
       );
+    });
+  });
+
+  describe("legacy notifications.subscribe capability gate", () => {
+    it("skips opening notifications.subscribe in cloud mode when the serving host declares it unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unsupported";
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect([...streamClient.subscribedMethods].sort()).toEqual([
+          "agent.activity.subscribe",
+          "host.notifications.cloudFeed.subscribe",
+          "host.notifications.feed.subscribe",
+        ]);
+      });
+      expect(streamClient.subscribedMethods).not.toContain(
+        "notifications.subscribe",
+      );
+    });
+
+    it("disposes an already-open notifications.subscribe lane when support settles to unsupported", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const legacySession = streamClient.sessionFor("notifications.subscribe");
+      expect(legacySession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(legacySession.closeCount).toBe(1);
+      });
+    });
+
+    it("reopens notifications.subscribe if host support returns while sibling lanes stay open", async () => {
+      const queryClient = new QueryClient();
+      const streamClient = new MockWsStreamClient();
+      hostState.id = mockLocalHostEntry.hostId;
+      streamState.client = streamClient;
+      streamState.cloudFeedSupport = "supported";
+      streamState.notificationsRoomSupport = "unknown";
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <div />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        resetAuth("signed-in", "alice@example.com", "alice@example.com");
+      });
+
+      await waitFor(() => {
+        expect(streamClient.subscribedMethods).toContain(
+          "notifications.subscribe",
+        );
+      });
+      const firstLegacySession = streamClient.sessionFor(
+        "notifications.subscribe",
+      );
+      const hostFeedSession = streamClient.sessionFor(
+        "host.notifications.feed.subscribe",
+      );
+      const cloudFeedSession = streamClient.sessionFor(
+        "host.notifications.cloudFeed.subscribe",
+      );
+
+      act(() => {
+        streamState.notificationsRoomSupport = "unsupported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(firstLegacySession.closeCount).toBe(1);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
+
+      act(() => {
+        streamState.notificationsRoomSupport = "supported";
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <NotificationsSessionProvider>
+              <div />
+            </NotificationsSessionProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(
+          streamClient.subscribedMethods.filter(
+            (method) => method === "notifications.subscribe",
+          ),
+        ).toHaveLength(2);
+      });
+      expect(hostFeedSession.closeCount).toBe(0);
+      expect(cloudFeedSession.closeCount).toBe(0);
     });
   });
 });

@@ -1,9 +1,9 @@
 import {
   encodeManagedCliOpen,
+  MANAGED_CLI_NOT_AVAILABLE,
   MANAGED_CLI_REFUSAL,
   MANAGED_CLI_WAITING,
   MANAGED_CLI_RPC_PATH,
-  MANAGED_CLI_UNARY_METHODS,
 } from "@traycer/protocol/host/managed-cli-auth";
 import {
   isManagedCliAuth,
@@ -495,7 +495,6 @@ export async function requireHostRpcCapabilityAtEndpoint(
   endpoint: HostTransportEndpoint,
   capability: string,
 ): Promise<void> {
-  if (isManagedCliAuth()) throw managedSignInRefusal();
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -524,7 +523,8 @@ export async function requireHostRpcCapabilityAtEndpoint(
   }
 }
 
-async function callHostRpcAtExplicitEndpoint<
+/** Apply caller-specified dispatch controls to the captured local endpoint. */
+export async function callHostRpcAtExplicitEndpoint<
   Method extends keyof HostRpcRegistry & string,
 >(
   method: Method,
@@ -570,12 +570,11 @@ async function callHostRpcAtExplicitEndpoint<
     );
     throw hostNotRunningCliError();
   }
-  return requestAtEndpoint(
+  return callHostRpcAtResolvedEndpoint(
     method,
     params,
     endpoint,
     auth,
-    DEFAULT_TRANSPORT_RETRY_POLICY,
     dispatch,
   );
 }
@@ -919,7 +918,19 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
   };
 }
 
-const managedMethods = new Set<string>(MANAGED_CLI_UNARY_METHODS);
+/**
+ * The refusal an older host's managed door gives a method it does not take:
+ * shown as this machine's managed sign-in line, and marked so a read can go
+ * on to the shared file as it did before the door took it.
+ */
+const olderDoorRefusals = new WeakSet<object>();
+
+/** Whether `error` is an older managed door's refusal of the method asked. */
+export function isOlderManagedDoorRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && olderDoorRefusals.has(error)
+  );
+}
 
 async function requestWithManagedHostAuth<
   Method extends keyof HostRpcRegistry & string,
@@ -929,7 +940,6 @@ async function requestWithManagedHostAuth<
   endpoint: HostTransportEndpoint,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  if (!managedMethods.has(method)) throw managedSignInRefusal();
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -980,6 +990,27 @@ async function requestWithManagedHostAuth<
       throw managedUnavailable(true);
     if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
       throw managedUnavailable(false);
+    // The managed door's own refusal of a method this machine's command line
+    // may not call here.
+    if (
+      refusal instanceof HostRpcError &&
+      refusal.code === "MANAGED_NOT_AVAILABLE"
+    )
+      throw cliError({
+        code: CLI_ERROR_CODES.AUTH_REJECTED,
+        message: MANAGED_CLI_NOT_AVAILABLE,
+        details: null,
+        exitCode: 1,
+      });
+    // Only a door from before that code answers a bare VERB_NOT_ALLOWED.
+    if (
+      refusal instanceof HostRpcError &&
+      refusal.code === "VERB_NOT_ALLOWED"
+    ) {
+      const older = managedSignInRefusal();
+      olderDoorRefusals.add(older);
+      throw older;
+    }
     throw error;
   }
 }
@@ -1624,7 +1655,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
     return cliError({
       code: CLI_ERROR_CODES.FORBIDDEN,
       message:
-        "traycer: access denied for this epic - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it.",
+        "traycer: access denied for this task - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it.",
       details: null,
       exitCode: 1,
     });
@@ -1664,6 +1695,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (err.code === "E_AGENT_NOT_LOCAL") {
     return cliError({
       code: CLI_ERROR_CODES.AGENT_NOT_LOCAL,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  // A person's message refused by the chat it was sent to: an agent's chat,
+  // or one its host is still updating or could not check. The host's
+  // sentence says which; it is the person's answer, not a CLI defect.
+  if (
+    err.code === "AGENT_CHAT_READ_ONLY" ||
+    err.code === "CHAT_BEING_UPDATED" ||
+    err.code === "CHAT_NOT_CHECKED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.CHAT_READ_ONLY,
       message: `traycer: ${err.message}`,
       details: null,
       exitCode: 1,

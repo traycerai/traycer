@@ -1,0 +1,83 @@
+import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+
+// Whether the host directory says a computer runs an older Traycer than this
+// app: the version it last reported against this app's own, `false` while the
+// directory says nothing of it.
+
+const HOST = "host-elsewhere";
+
+/** What the host directory holds and this app's own version; a case sets them. */
+const world = vi.hoisted(() => ({
+  entry: null as HostDirectoryEntry | null,
+  appVersion: "2.0.0" as string | null,
+}));
+
+vi.mock("@/lib/app-version", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/app-version")>()),
+  getClientAppVersion: (): string | null => world.appVersion,
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null): HostDirectoryEntry | null =>
+    hostId === HOST ? world.entry : null,
+}));
+
+afterEach(() => {
+  world.entry = null;
+  world.appVersion = "2.0.0";
+});
+
+function entryReporting(version: string | null): HostDirectoryEntry {
+  return {
+    hostId: HOST,
+    label: "Ada's Mac",
+    kind: "local",
+    websocketUrl: "ws://127.0.0.1:1/rpc",
+    version,
+    transportDialability: "dialable",
+  };
+}
+
+function reports(hostId: string | null): boolean {
+  return renderHook(() => useHostReportsOlderTraycer(hostId)).result.current;
+}
+
+describe("useHostReportsOlderTraycer", () => {
+  it("is true when the directory's last reported version is behind this app", () => {
+    world.entry = entryReporting("1.9.0");
+
+    expect(reports(HOST)).toBe(true);
+  });
+
+  it.each([
+    ["the same version as this app", "2.0.0"],
+    ["a newer version than this app", "2.1.0"],
+    ["no version", null],
+  ] as const)("is false when the directory holds %s", (_what, version) => {
+    world.entry = entryReporting(version);
+
+    expect(reports(HOST)).toBe(false);
+  });
+
+  it("is false when the directory holds no row for the computer, as for a teammate's", () => {
+    world.entry = null;
+
+    expect(reports(HOST)).toBe(false);
+  });
+
+  it("is false for no host", () => {
+    world.entry = entryReporting("1.9.0");
+
+    expect(reports(null)).toBe(false);
+  });
+
+  it("is false while this app knows no version of its own", () => {
+    world.entry = entryReporting("1.9.0");
+    world.appVersion = null;
+
+    expect(reports(HOST)).toBe(false);
+  });
+});

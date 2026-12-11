@@ -13,7 +13,7 @@ import {
 describe("agent.activity.subscribe@1.2", () => {
   it("is registered alongside the frozen 1.0 and 1.1 contracts", () => {
     const registry = hostStreamRpcRegistry["agent.activity.subscribe"];
-    expect(registry[1].latestMinor).toBe(3);
+    expect(registry[1].latestMinor).toBe(4);
     expect(registry[1].versions[0].contract.schemaVersion).toEqual({
       major: 1,
       minor: 0,

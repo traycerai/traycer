@@ -9,7 +9,6 @@ import {
   giveReadbackKey,
   rotateOwnershipBearer,
 } from "@/components/settings/panels/__tests__/host-environment-section-harness";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   environmentCloudQuery,
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
@@ -94,15 +93,14 @@ describe("HostEnvironmentSection", () => {
       queryClient.setQueryData(catalogKey, {
         environments: [listedEnvironment(PERSONAL)],
       });
-      queryClient.setQueryData(listKey, new ConfigurationHostAnswer([]));
+      queryClient.setQueryData(listKey, { hosts: [] });
       await vi.advanceTimersByTimeAsync(1);
     });
     const dialog = screen.getByRole("dialog");
     hold = true;
     await act(async () => {
-      queryClient.setQueryData(
-        listKey,
-        new ConfigurationHostAnswer([
+      queryClient.setQueryData(listKey, {
+        hosts: [
           {
             hostId: "host-a",
             hostLabel: "Fixture computer",
@@ -114,10 +112,9 @@ describe("HostEnvironmentSection", () => {
             lastReportedAt: null,
             applied: [],
             hasLocalRow: null,
-            remoteAccess: null,
           },
-        ]),
-      );
+        ],
+      });
       await vi.advanceTimersByTimeAsync(1);
     });
     const statusKey = hostQueryKeys.method<
@@ -230,6 +227,7 @@ describe("HostEnvironmentSection", () => {
         },
         keyChoices: [],
         personal: null,
+        savesExecutables: false,
       },
     ]);
     expect(calls.starts).toEqual([
@@ -745,7 +743,7 @@ describe("HostEnvironmentSection", () => {
       ),
     ).toBeTruthy();
     expect(
-      await within(dialog).findByText("2 chats are running and will stop."),
+      await within(dialog).findByText("2 agents are running and will stop."),
     ).toBeTruthy();
     expect(countRequests).toEqual([
       { environmentId: TEAM.environmentId, subject: { kind: "computer" } },

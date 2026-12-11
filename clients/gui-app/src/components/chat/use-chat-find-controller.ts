@@ -1,3 +1,4 @@
+import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
   buildChatFindRows,
   buildSubagentChatFindRows,
@@ -12,8 +13,6 @@ import {
   type ChatFindRevealTarget,
 } from "@/components/chat/chat-find";
 import { subagentCardPath } from "@/components/chat/segments/subagent-display";
-import { BotSessionContext } from "@/components/bots/bot-session-context";
-import { askedConversationIds } from "@/lib/bots/bot-send-tool";
 import {
   CHAT_FIND_INDEX_ABSENT,
   ChatFindIndexDemandSource,
@@ -47,8 +46,6 @@ import {
   use,
   useCallback,
   useLayoutEffect,
-  useMemo,
-  useReducer,
   useRef,
   useState,
   type RefObject,
@@ -107,6 +104,21 @@ interface ChatFindControllerArgs {
    */
   readonly requestIndexRead: (read: ChatFindIndexRead | null) => void;
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
+  /**
+   * Brings a chat row the list does not hold into it (the list holds a slice
+   * of the chat) and calls `then` once it does.
+   *
+   * - `"revealing"`: slice re-seated; `then` runs after commit, or `onCancel`
+   *   runs if a reader gesture or newer re-seat supersedes it first.
+   * - `"blocked"`: a pinned row in this list prevents moving the slice.
+   * - `"unchanged"`: nothing to re-seat for (already in slice, uncapped list,
+   *   or chat has no such row yet).
+   */
+  readonly revealRowInSlice: (
+    rowKey: string,
+    then: () => void,
+    onCancel: () => void,
+  ) => "revealing" | "blocked" | "unchanged";
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -175,6 +187,7 @@ export function useChatFindController(
     requestIndexJump,
     requestIndexRead,
     rowIndexByKeyRef,
+    revealRowInSlice,
     getScroller,
     scrollToLocation,
     cancelManualNavigation,
@@ -231,13 +244,6 @@ export function useChatFindController(
   useLayoutEffect(() => {
     queuePauseReasonSupportRef.current = queuePauseReasonSupport;
   }, [queuePauseReasonSupport]);
-  // A bot's session's send cards read their posts' state (Tracy Bots T94);
-  // read through a ref for the same reason.
-  const botSession = use(BotSessionContext);
-  const botSessionRef = useRef(botSession);
-  useLayoutEffect(() => {
-    botSessionRef.current = botSession;
-  }, [botSession]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -324,17 +330,10 @@ export function useChatFindController(
       // By ROW KEY, not by message id: a long turn is drawn as several list
       // items and the match's unit lives in exactly one of them. For every
       // other row - and for part 0 - the two are the same string.
-      const location = chatTimelineLocationForMessage(
-        rowKey,
-        rowIndexByKeyRef.current,
-        false,
-      );
-      if (location === null) {
-        afterSettle();
-        return;
-      }
+      const locate = (): ChatTimelineNavigationLocation | null =>
+        chatTimelineLocationForMessage(rowKey, rowIndexByKeyRef.current, false);
       const generation = findRevealGenerationRef.current;
-      scrollToLocation(location, afterSettle, () => {
+      const onLandingCancelled = (): void => {
         if (findRevealGenerationRef.current !== generation) return;
         // The reader owns the viewport now. Retire the scrolling reveal, but
         // retain the active match so future mounts can paint it passively.
@@ -346,13 +345,43 @@ export function useChatFindController(
         findRevealedUnitRef.current = null;
         cancelFindRevealFrame();
         chatFindAdapterRef.current?.syncMountedHighlight();
-      });
+      };
+      const land = (location: ChatTimelineNavigationLocation): void => {
+        scrollToLocation(location, afterSettle, onLandingCancelled);
+      };
+      const location = locate();
+      if (location !== null) {
+        land(location);
+        return;
+      }
+      // A row of the chat outside the list's slice: land once the slice
+      // around it is in place.
+      const revealOutcome = revealRowInSlice(
+        rowKey,
+        () => {
+          if (findRevealGenerationRef.current !== generation) return;
+          const revealed = locate();
+          if (revealed === null) afterSettle();
+          else land(revealed);
+        },
+        onLandingCancelled,
+      );
+      if (revealOutcome === "blocked") {
+        // A pinned row holds the current slice. Retire the scrolling reveal so
+        // a later data change after the pin closes cannot jump over wherever
+        // the reader moved, while retaining the active match for passive
+        // highlight on future mount.
+        onLandingCancelled();
+        return;
+      }
+      if (revealOutcome === "unchanged") afterSettle();
     },
     [
       cancelFindRevealFrame,
       cancelManualNavigation,
       rowIndexByKeyRef,
       messagesRef,
+      revealRowInSlice,
       scrollToLocation,
       setScrolledActiveUserMessageIdIfChanged,
     ],
@@ -549,6 +578,7 @@ export function useChatFindController(
         // unit re-center and let the active-match paint scroll only the inner
         // scroll container to the next occurrence.
         if (!skipUnitScroll) {
+          announceChatTimelineReveal(unitRoot);
           unitRoot.scrollIntoView({
             block: "center",
             inline: "nearest",
@@ -633,35 +663,14 @@ export function useChatFindController(
     [applyFindOpenedTarget],
   );
 
-  // A question settled, or its post read, while Find is open changes what
-  // the card says: the rows are read again once the card has drawn it. Only
-  // a bot's session has questions to watch, so no other chat scans for them.
-  const askedInKey = useMemo(
-    () =>
-      botSession === null ? "" : askedConversationIds(messages).join("\n"),
-    [botSession, messages],
-  );
-  const [questionStatesRevision, noteQuestionStates] = useReducer(
-    (revision: number) => revision + 1,
-    0,
-  );
-  useLayoutEffect(() => {
-    if (botSession === null || askedInKey.length === 0) return undefined;
-    return botSession.watchQuestionStates(
-      askedInKey.split("\n"),
-      noteQuestionStates,
-    );
-  }, [askedInKey, botSession]);
   // Thinking's Shown regroups runs as surely as promotion does.
   const thinkingShown = useRegionShown("thinking");
   useLayoutEffect(() => {
     chatFindAdapterRef.current?.notifyRowsChanged();
   }, [
     backgroundToolBlockIds,
-    botSession,
     messages,
     queuePauseReasonSupport,
-    questionStatesRevision,
     thinkingShown,
   ]);
 
@@ -700,8 +709,6 @@ export function useChatFindController(
             queuePauseReasonProtocolSupported:
               queuePauseReasonSupportRef.current,
             splitLongTurns,
-            botSendQuestionStates:
-              botSessionRef.current?.questionStatesOf ?? null,
           },
         );
       },

@@ -1,6 +1,6 @@
 import { Trash2, UserPlus, Users } from "lucide-react";
 import type { ReactNode } from "react";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -55,16 +55,16 @@ export interface TeamsAccessProps {
 
 const COLLABORATORS_LOAD_ERROR_CONTEXT = createReportIssueContext({
   title: "Couldn't load collaborators",
-  message: "Epic collaborators could not be loaded.",
+  message: "Task collaborators could not be loaded.",
   code: null,
-  source: "Epic sharing",
+  source: "Task sharing",
 });
 
 const TEAMS_LOAD_ERROR_CONTEXT = createReportIssueContext({
   title: "Couldn't load teams",
-  message: "Epic teams could not be loaded.",
+  message: "Task teams could not be loaded.",
   code: null,
-  source: "Epic sharing",
+  source: "Task sharing",
 });
 
 export function PeopleWithAccess(props: PeopleWithAccessProps) {

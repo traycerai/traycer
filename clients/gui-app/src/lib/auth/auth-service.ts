@@ -98,6 +98,7 @@ import type {
   SandboxControlFailure,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -105,32 +106,11 @@ import type {
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import {
-  SLACK_SETTINGS_UNAVAILABLE_IN_STAGING,
-  type SlackAppFailure,
-  type SlackAppInstallUrlResult,
-  type SlackAppManifestResult,
-  type SlackAppReadResult,
-  type SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
 import type {
   TeamChatAutoArchiveReadResult,
   TeamChatAutoArchiveSetRequest,
   TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type {
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
@@ -176,7 +156,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
-import type { IdentityFence } from "@traycer-clients/shared/auth/account-caches";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -223,13 +202,12 @@ import {
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
-  type VerifiedProfile,
 } from "@/stores/auth/verified-profile-cache-store";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
 import {
   browserChatPartCacheStorage,
   clearChatPartCache,
-  startChatPartLeases,
+  clearStagingChatPartCaches,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
@@ -248,12 +226,12 @@ import {
   recordRotatedBearer,
 } from "@/lib/clock/app-server-clock";
 import { AuthTokenStore } from "./auth-token-store";
+import { pressSignIn } from "./press-sign-in";
 import {
   clearProvisionalSessionSnapshot,
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
-import { DesktopIdentityCache } from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -318,6 +296,9 @@ const LINK_LOGIN_APPROVAL_TIMEOUT_MS = 120_000;
 /** So a write sent later can tell an ended sign-in from a refreshed token. */
 export interface ChosenSignIn {
   readonly identityGeneration: number;
+  readonly accountGeneration: number;
+  /** The live token's session family; null for a token that names none. */
+  readonly sessionFamily: string | null;
   readonly userId: string | null;
 }
 
@@ -799,17 +780,6 @@ export class AuthService
     ProfileRecordColorClient
 {
   private readonly runnerHost: IRunnerHost;
-  /** The desktop's sealed identity record; `null` where secure storage keeps it. */
-  private readonly desktopIdentity: DesktopIdentityCache | null;
-  private readonly stopChatPartLeases: (() => void) | null;
-  /**
-   * On the desktop, the bearer each validated identity was validated with and
-   * the fence main gave its validation before it started.
-   */
-  private readonly validations = new WeakMap<
-    AuthenticatedUser,
-    { readonly token: string; readonly fence: IdentityFence }
-  >();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
   private readonly listeners = new Set<AuthListener>();
@@ -994,7 +964,9 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
-  private sandboxSessionGeneration = 0;
+  // Advances at the one commit site whenever the live account changes, local,
+  // projected or reconciled, signed out included; a token rotation leaves it.
+  private accountGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -1145,19 +1117,6 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
-    const accountCaches = options.runnerHost.accountCaches;
-    this.desktopIdentity =
-      accountCaches === null ? null : new DesktopIdentityCache(accountCaches);
-    this.stopChatPartLeases =
-      accountCaches === null
-        ? null
-        : startChatPartLeases(accountCaches, browserChatPartCacheStorage());
-    if (accountCaches !== null) {
-      // Main keeps the identity now. What this window kept before cannot
-      // prove which sign-in it came from, so it is dropped, never read.
-      void clearProvisionalSessionSnapshot(options.runnerHost.secureStorage);
-      useVerifiedProfileCacheStore.persist.clearStorage();
-    }
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -1617,6 +1576,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    void clearStagingChatPartCaches(browserChatPartCacheStorage());
     // Rehydration defers to any identity transition that starts while it is
     // in flight: an interactive `signIn()` (its outcome supersedes the stored
     // token either way) or a `signOut()` both bump the generation and stop
@@ -1783,13 +1743,6 @@ export class AuthService
     stored: StoredCredentials,
     startGeneration: number,
   ): Promise<AuthenticatedUser | null> {
-    // The identity main saved for this credential, read once: the
-    // provisional apply paints with it, and an unverified projection takes
-    // its name and picture.
-    const saved =
-      this.desktopIdentity === null
-        ? null
-        : await this.desktopIdentity.read(stored.user.id, stored.token);
     // An access token this client can already see is expired cannot open
     // anything: painting with it would move the wait from one round trip to a
     // cascade of host 401s. Fall through to the rotate path instead. The read
@@ -1799,13 +1752,10 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
-    const snapshot =
-      this.desktopIdentity === null
-        ? await readProvisionalSessionSnapshot(
-            this.runnerHost.secureStorage,
-            stored.user.id,
-          )
-        : saved;
+    const snapshot = await readProvisionalSessionSnapshot(
+      this.runnerHost.secureStorage,
+      stored.user.id,
+    );
     if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
       return null;
     }
@@ -2589,7 +2539,7 @@ export class AuthService
    * before their first await and re-check through this after each one, so a
    * newer `signIn()` / `signOut()` / `dispose()` always wins over an
    * already-started save/rotate/provision. A direct bot write's caller fences
-   * its own later steps the same way (`hooks/bots/bot-write-sign-in.ts`).
+   * its own later steps the same way (`lib/auth/press-sign-in.ts`).
    */
   isIdentityCurrent(generation: number): boolean {
     return !this.disposed && generation === this.identityGeneration;
@@ -4058,6 +4008,17 @@ export class AuthService
     return result;
   }
 
+  async getSandbox(sandboxId: string): Promise<SandboxFetchResult> {
+    const refusal = this.sandboxControlRefusal();
+    if (refusal !== null) return refusal;
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await this.runnerHost.getSandbox(bearer, sandboxId);
+    this.assertLiveAuthEra(era);
+    return result;
+  }
+
   async getSandboxCatalogue(
     context: SandboxCatalogueReadinessRequest | null,
   ): Promise<SandboxCatalogueFetchResult> {
@@ -4088,14 +4049,43 @@ export class AuthService
   chosenSignIn(): ChosenSignIn {
     return {
       identityGeneration: this.identityGeneration,
+      accountGeneration: this.accountGeneration,
+      sessionFamily: this.liveSessionFamily(),
       userId: this.currentProfile?.userId ?? null,
     };
   }
 
   /**
+   * Whether `chosen` is still the sign-in this window sends on. A local sign-in
+   * or sign-out ends it when it starts; an account change from anywhere,
+   * another window's included, ends it when it lands; the same account signed
+   * in again elsewhere ends it once the tokens name different session
+   * families. A token rotation within the session keeps it.
+   */
+  signInCurrent(chosen: ChosenSignIn): boolean {
+    if (
+      this.disposed ||
+      chosen.identityGeneration !== this.identityGeneration ||
+      chosen.accountGeneration !== this.accountGeneration
+    )
+      return false;
+    const live = this.liveSessionFamily();
+    return (
+      chosen.sessionFamily === null ||
+      live === null ||
+      live === chosen.sessionFamily
+    );
+  }
+
+  private liveSessionFamily(): string | null {
+    return this.currentBearer === null
+      ? null
+      : readAccessTokenFamilyId(this.currentBearer);
+  }
+
+  /**
    * A sign-in that has ended throws instead of sending as someone else; a same-user
-   * refresh has not. The user check covers a switch projected from another window,
-   * which leaves the identity generation unchanged.
+   * refresh has not.
    */
   async setTeamChatAutoArchive(
     teamId: string,
@@ -4104,11 +4094,7 @@ export class AuthService
   ): Promise<TeamChatAutoArchiveWriteResult> {
     if (this.sandboxControlUnavailableReason() !== null)
       return { kind: "failed" };
-    if (
-      !this.isIdentityCurrent(chosenBy.identityGeneration) ||
-      (this.currentProfile?.userId ?? null) !== chosenBy.userId
-    )
-      throw new SupersededAuthEraError();
+    if (!this.signInCurrent(chosenBy)) throw new SupersededAuthEraError();
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.setTeamChatAutoArchive(bearer, teamId, request);
@@ -4299,8 +4285,8 @@ export class AuthService
   }
 
   /** Advances when the live account leaves, independently of sign-out attempts. */
-  getSandboxSessionGeneration(): number {
-    return this.sandboxSessionGeneration;
+  getAccountGeneration(): number {
+    return this.accountGeneration;
   }
 
   async createSandbox(
@@ -4427,77 +4413,6 @@ export class AuthService
     return this.runnerHost.openSandboxAutomation(bearer, target);
   }
 
-  /**
-   * The floor under every Slack app call: a build that cannot reach
-   * traycer-server at all (the signal the sandbox floor reads,
-   * `IRunnerHost.sandboxControlUnavailableReason`: staging mobile, whose
-   * server is behind IAP) sends none of them.
-   */
-  private slackAppRefusal(): SlackAppFailure | null {
-    return this.runnerHost.sandboxControlUnavailableReason === null
-      ? null
-      : { kind: "unavailable", reason: SLACK_SETTINGS_UNAVAILABLE_IN_STAGING };
-  }
-
-  /**
-   * A bot's Slack app, on traycer-server with the person's bearer (its
-   * members only; the server refuses anyone else). Signed out, each answers
-   * `unauthorized` without a request.
-   */
-  async readSlackApp(botId: string): Promise<SlackAppReadResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.readSlackApp(bearer, botId);
-  }
-
-  async getSlackAppManifest(botId: string): Promise<SlackAppManifestResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.getSlackAppManifest(bearer, botId);
-  }
-
-  async registerSlackApp(
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.registerSlackApp(bearer, request);
-  }
-
-  async mintSlackAppInstallUrl(
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.mintSlackAppInstallUrl(bearer, botId);
-  }
-
-  async disconnectSlackApp(botId: string): Promise<SlackAppWriteResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.disconnectSlackApp(bearer, botId);
-  }
-
-  async setSlackAppDms(
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult> {
-    const refusal = this.slackAppRefusal();
-    if (refusal !== null) return refusal;
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.setSlackAppDms(bearer, request);
-  }
-
   /** The team computers a member claimed away from this team, kept 30 days. */
   async listClaimedComputers(
     environmentId: string,
@@ -4511,29 +4426,6 @@ export class AuthService
       environmentId,
       signal,
     );
-  }
-
-  /** Signed out, it answers `no_response` without a request. */
-  async updateBotRunSettings(
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.updateBotRunSettings(bearer, request);
-  }
-
-  async updateBotReplyMode(
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.updateBotReplyMode(bearer, request);
-  }
-
-  async deleteBot(request: BotDeleteRequest): Promise<BotDeleteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.deleteBot(bearer, request);
   }
 
   /** Explicit invitation access when the serving tier predates the host methods. */
@@ -4633,6 +4525,7 @@ export class AuthService
     return changeProviderKeyRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       providerId,
       change,
@@ -4667,6 +4560,7 @@ export class AuthService
     return signOutProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       providerId,
       profileId,
@@ -4687,6 +4581,7 @@ export class AuthService
     return removeProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       providerId,
       profileId,
@@ -4707,6 +4602,7 @@ export class AuthService
     return nameProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       providerId,
       change.profileId,
@@ -4727,6 +4623,7 @@ export class AuthService
     return setProfileRecordColorViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       harnessId,
       change,
@@ -4746,6 +4643,7 @@ export class AuthService
     const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
+      pressSignIn(this).isCurrent,
       target.environmentId,
       harnessId,
       change.profileId,
@@ -6235,8 +6133,6 @@ export class AuthService
     this.disposed = true;
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
-    this.desktopIdentity?.dispose();
-    this.stopChatPartLeases?.();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -6376,16 +6272,10 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
-    // Fenced before the request goes out: what it validates is saved only in
-    // the cache generation its account had then.
-    const fence =
-      this.desktopIdentity === null ? null : await this.desktopIdentity.fence();
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
-    if (outcome.kind === "valid" && fence !== null)
-      this.validations.set(outcome.user, { token, fence });
     return outcome;
   }
 
@@ -6427,18 +6317,9 @@ export class AuthService
   /**
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
-   * session the file cannot name falls back on. On the desktop main keeps it,
-   * under the fence its validation took; an identity no validation here
-   * produced is not saved.
+   * session the file cannot name falls back on.
    */
   private cacheValidatedIdentity(user: AuthenticatedUser): void {
-    if (this.desktopIdentity !== null) {
-      const validation = this.validations.get(user);
-      this.validations.delete(user);
-      if (validation !== undefined)
-        this.desktopIdentity.remember(user, validation.token, validation.fence);
-      return;
-    }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
     const profile = this.profileFromUser(user);
     useVerifiedProfileCacheStore.getState().remember(profile.userId, {
@@ -6691,14 +6572,8 @@ export class AuthService
     // `signOut()`, so the UI-only signed-out projection a dead credential
     // produces cannot leave a snapshot the next launch would paint with. A
     // recovery that gets the same user back re-writes it through
-    // `applySignedIn`, so the cost of clearing eagerly is one slow boot. On
-    // the desktop the saved identity is the ledger's to retire, by a sign-out
-    // receipt or a Clear: this window only lets go of what it read.
-    if (this.desktopIdentity === null) {
-      void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
-    } else {
-      this.desktopIdentity.drop();
-    }
+    // `applySignedIn`, so the cost of clearing eagerly is one slow boot.
+    void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
   }
 
   /**
@@ -6787,7 +6662,7 @@ export class AuthService
       ) {
         retireStagedCreatesBeforeSignOut();
       }
-      this.sandboxSessionGeneration += 1;
+      this.accountGeneration += 1;
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
@@ -6816,7 +6691,7 @@ export class AuthService
     const previousUserId = this.localCacheOwnerId;
     if (previousUserId === currentUserId) return;
     this.localCacheOwnerId = currentUserId;
-    if (typeof previousUserId === "string" && this.desktopIdentity === null)
+    if (typeof previousUserId === "string")
       useVerifiedProfileCacheStore.getState().forget(previousUserId);
     // Published parts are content-addressed in shared storage. Retiring their
     // account drops the storage and the renderer's handle together.
@@ -7303,25 +7178,13 @@ export class AuthService
       };
     }
     // The credentials file carries no avatar and can omit the display name.
-    const verified = this.cachedProfile(user.id);
+    const verified = readVerifiedProfile(user.id);
     return {
       userId: user.id,
       userName:
         user.name.length > 0 ? user.name : (verified?.displayName ?? user.name),
       email: user.email,
       avatarUrl: verified?.avatarUrl ?? null,
-    };
-  }
-
-  /** The name and picture a validation left for `userId`, where this shell keeps one. */
-  private cachedProfile(userId: string): VerifiedProfile | null {
-    if (this.desktopIdentity === null) return readVerifiedProfile(userId);
-    const saved = this.desktopIdentity.savedUser(userId);
-    if (saved === null) return null;
-    const profile = this.profileFromUser(saved);
-    return {
-      displayName: profile.userName,
-      avatarUrl: profile.avatarUrl ?? null,
     };
   }
 
@@ -7595,16 +7458,13 @@ export class AuthService
    * operation sends nothing more. A same-user refresh keeps it.
    */
   environmentCloud(): EnvironmentCloud {
-    const userId = this.currentProfile?.userId ?? null;
-    const generation = this.identityGeneration;
+    const chosen = this.chosenSignIn();
     return {
       authnBaseUrl: this.runnerHost.authnBaseUrl,
       bearer: { kind: "cloud", getBearerToken: () => this.cloudBearer() },
       transport: this.runnerHost.environmentTransport,
       onOriginSignIn: () =>
-        userId !== null &&
-        this.currentProfile?.userId === userId &&
-        this.identityGeneration === generation,
+        chosen.userId !== null && this.signInCurrent(chosen),
     };
   }
 }

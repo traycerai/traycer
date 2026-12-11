@@ -1,8 +1,15 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  isTransientHostRpcFailure,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useUsageImageExport } from "@/hooks/usage-analytics/use-usage-image-export";
 import { UsageExportImageActions } from "@/components/usage-analytics/usage-export-image-actions";
@@ -379,6 +386,14 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
           />
         </div>
       </div>
+      <AccountSandboxUsage
+        client={props.client}
+        owner={resolvedOwner}
+        windowDays={windowDays}
+        hostId={hostId}
+        plane={plane}
+        model={query.isError ? null : (query.data ?? null)}
+      />
       <UsageSummaryPanelBody
         ownerReady={ownerReady}
         query={query}
@@ -397,6 +412,91 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         }
       />
     </div>
+  );
+}
+
+function AccountSandboxUsage(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope | null;
+  readonly windowDays: number;
+  readonly hostId: string | null;
+  readonly plane: "local-only" | null;
+  readonly model: UsageSummaryResponse | null;
+}): ReactNode {
+  const enabled =
+    props.owner !== null && props.hostId === null && props.plane === null;
+  const query = useSandboxUsageSummary({
+    client: props.client,
+    epicId: null,
+    owner: props.owner,
+    windowDays: props.windowDays,
+    enabled,
+    membershipKey: null,
+  });
+  const viewerId = useCloudChatViewerId();
+  const targetHostId = props.client?.getActiveHostId() ?? null;
+  const ownerScope = JSON.stringify(props.owner);
+  const scope = useMemo(
+    () => ({
+      client: props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      windowDays: props.windowDays,
+      timezone: query.timezone,
+    }),
+    [
+      props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      props.windowDays,
+      query.timezone,
+    ],
+  );
+  const [pending, setPending] = useState<typeof scope | null>(null);
+  const retrying = query.isFetching && pending === scope;
+  const error = query.error;
+  const transportError = error !== null && isTransientHostRpcFailure(error);
+  const retryable =
+    transportError ||
+    (error?.code === "RPC_ERROR" &&
+      error.message === "Sandbox usage is unavailable");
+  return (
+    <>
+      <SandboxUsageSummary
+        summary={!query.isError ? (query.data ?? null) : null}
+        model={props.model}
+        onSelect={null}
+      />
+      {query.isEnabled && (retryable || retrying) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Retry sandbox usage"
+          disabled={query.isFetching}
+          aria-busy={query.isFetching}
+          onClick={() => {
+            if (transportError && targetHostId !== null)
+              redialHostForRetry(targetHostId);
+            setPending(scope);
+            void query.refetch({ cancelRefetch: false }).finally(() => {
+              setPending((current) => (current === scope ? null : current));
+            });
+          }}
+        >
+          {query.isFetching ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Retry
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -582,6 +682,7 @@ function UsageSummaryPanelBody(props: {
         data-testid="usage-export-region"
       >
         <div className="flex flex-col gap-3">
+          <span className="text-ui-xs text-muted-foreground">Models</span>
           <UsageCostFigure
             totals={summary.totals}
             coverage={coverage}

@@ -378,8 +378,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: BrainCircuit,
     group: "personal",
   },
-  // Two tabs over room files: the selection guide agents read to pick a
-  // harness, model and effort, and the agent definitions a harness can start.
+  // The selection guide agents read to pick a harness, model and effort.
   // The section `id` (and its `/settings/agents` route) is an internal
   // identifier on the compatibility boundary and stays put.
   {
@@ -447,18 +446,17 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Users,
     group: "personal",
   },
-  // The agent definition files every host gets. Not offered in navigation
-  // (`RETIRED_SETTINGS_SECTION_IDS`): they are the Agents page's Definitions
-  // tab, and the route redirects there.
+  // Agent definitions are no longer carried. Not offered in navigation
+  // (`RETIRED_SETTINGS_SECTION_IDS`); the route redirects to the Agents page.
   {
     id: "agent-definitions",
     label: "Agent definitions",
     icon: FileText,
     group: "personal",
   },
-  // The script each computer runs once to set itself up, one per OS. Not
-  // offered in navigation (`RETIRED_SETTINGS_SECTION_IDS`); its route still
-  // resolves.
+  // The old per-OS setup script. Not offered in navigation
+  // (`RETIRED_SETTINGS_SECTION_IDS`): a sandbox's setup is on Sandboxes, and
+  // the route redirects there.
   {
     id: "machine-setup",
     label: "Machine setup",
@@ -570,9 +568,10 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * Sections no build offers in navigation any more, the way dev-only ones are
  * withheld from production: they stay in `SETTINGS_SECTIONS` so a remembered
  * path or a deep link still resolves, and they have no search collection.
- * Machine setup left the Environment group with the redesign; Agent
- * definitions became the Agents page's Definitions tab and Browser agent
- * access the Browser tab of Permissions. Notifications went with notification
+ * Machine setup's script runs only where a sandbox has no newer setup, and a
+ * sandbox's setup is on Sandboxes; agent definitions are no longer carried,
+ * and Browser agent access became the Browser tab of Permissions.
+ * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
@@ -594,6 +593,7 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
 > = {
   "agent-definitions": "agents",
   "browser-agent-access": "permissions",
+  "machine-setup": "sandboxes",
   "app-notifications": "alerts",
   notifications: "alerts",
 };
@@ -659,6 +659,18 @@ export function isSettingsSectionVisible(
   sectionId: SettingsSectionId,
 ): boolean {
   return visibleSettingsSections().some((section) => section.id === sectionId);
+}
+
+/**
+ * The section a page shows for `requested`: itself while this build offers
+ * it, else the page that replaced it (`RETIRED_SECTION_REPLACEMENTS`). One
+ * with no replacement, such as a dev-only proof page, stays itself.
+ */
+export function shownSettingsSection(
+  requested: SettingsSectionId,
+): SettingsSectionId {
+  if (isSettingsSectionVisible(requested)) return requested;
+  return RETIRED_SECTION_REPLACEMENTS[requested] ?? requested;
 }
 
 // No `HOST_SCOPED_SECTION_IDS` / `isHostScopedSection` helper here. Whether a

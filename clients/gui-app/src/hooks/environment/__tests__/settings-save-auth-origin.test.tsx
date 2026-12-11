@@ -20,7 +20,6 @@ import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ProvidersSetPackPolicyRequestV11 } from "@traycer/protocol/host/provider-schemas";
-import type { SlackAppView } from "@traycer/protocol/host/slack-app";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -31,17 +30,13 @@ import { HostRuntimeContext } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
-import { useBotSlackDisconnectMutation } from "@/hooks/bots/use-bot-slack-mutations";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
-import { useBotSlackPendingInstallStore } from "@/stores/bots/bot-slack-pending-install-store";
-import { settingsSaveMemoryKey } from "@/lib/persist";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  useSettingsSaveMemoryStore,
-  type SettingsSaveMemoryRecord,
-} from "@/stores/settings/settings-save-memory-store";
+  SettingsSaveSignInEndedError,
+  reportedSaveFailure,
+} from "@/lib/environment/settings-save-follow";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -94,18 +89,6 @@ const PACK_POLICY_ROW = {
   writtenBy: { source: "user", hostId: null, hostName: null },
 };
 
-const SLACK_APP: SlackAppView = {
-  botId: "bot-1",
-  appId: "A123",
-  clientId: "123.456",
-  installState: "registered",
-  teamId: null,
-  teamName: null,
-  botUserId: null,
-  installedAt: null,
-  dmsEnabled: true,
-};
-
 interface AuthSaveHarness {
   readonly auth: AuthService;
   readonly runnerHost: MockRunnerHost;
@@ -113,7 +96,6 @@ interface AuthSaveHarness {
   readonly queryClient: QueryClient;
   readonly authnRequests: EnvironmentTransportRequest[];
   readonly hostWrites: ProvidersSetPackPolicyRequestV11[];
-  readonly recordsAtSend: (SettingsSaveMemoryRecord | null)[];
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
 }
@@ -122,17 +104,10 @@ const activeHarnesses: AuthSaveHarness[] = [];
 
 function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
   window.localStorage.clear();
-  useSettingsSaveMemoryStore.persist.setOptions({
-    name: settingsSaveMemoryKey(null),
-  });
-  useSettingsSaveMemoryStore.persist.clearStorage();
-  useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
-  useBotSlackPendingInstallStore.setState({ entries: {} });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   const restoreFetch = installAuthValidationFetch();
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostWrites: ProvidersSetPackPolicyRequestV11[] = [];
-  const recordsAtSend: (SettingsSaveMemoryRecord | null)[] = [];
   const mutationCache = new MutationCache(
     mutationGate === null ? {} : { onMutate: () => mutationGate },
   );
@@ -206,10 +181,6 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
       "environment.host.read": () => TEAM_HOST_BINDING,
       "providers.setPackPolicy": (request) => {
         hostWrites.push(request);
-        recordsAtSend.push(
-          Object.values(useSettingsSaveMemoryStore.getState().records)[0] ??
-            null,
-        );
         return { autoDownload: request.autoDownload };
       },
     },
@@ -249,9 +220,7 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <HostRuntimeContext.Provider value={binding}>
-        <SettingsSaveCoordinatorProvider>
-          {props.children}
-        </SettingsSaveCoordinatorProvider>
+        {props.children}
       </HostRuntimeContext.Provider>
     </QueryClientProvider>
   );
@@ -262,7 +231,6 @@ function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
     queryClient,
     authnRequests,
     hostWrites,
-    recordsAtSend,
     wrapper,
     dispose: () => {
       runtime.dispose();
@@ -314,9 +282,6 @@ afterEach(() => {
   cleanup();
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
-  useSettingsSaveMemoryStore.persist.clearStorage();
-  useSettingsSaveMemoryStore.setState({ records: {}, inFlight: {} });
-  useBotSlackPendingInstallStore.setState({ entries: {} });
   window.localStorage.clear();
   resetNegotiatedManifests();
 });
@@ -356,6 +321,7 @@ describe("settings save origin through the real AuthService", () => {
           os: null,
           value: { pinnedVersion: "1.2.0", autoDownload: false },
           revision: 3,
+          from: null,
         }),
       ).rejects.toBeDefined();
     });
@@ -364,47 +330,18 @@ describe("settings save origin through the real AuthService", () => {
     expect(harness.hostWrites).toEqual([]);
   });
 
-  it("runs a void Slack disconnect and ends its real install wait", async () => {
-    const harness = makeHarness(null);
-    await startAuth(harness);
-    await signIn(harness, "account-token-a");
-    const disconnect = vi
-      .spyOn(harness.runnerHost, "disconnectSlackApp")
-      .mockResolvedValue({ kind: "ok", app: SLACK_APP });
-    useBotSlackPendingInstallStore.setState({
-      entries: {
-        [SLACK_APP.botId]: {
-          botId: SLACK_APP.botId,
-          expiresAt: 1,
-          baselineInstalledAt: null,
-        },
-      },
-    });
-    const mutation = renderHook(
-      () => useBotSlackDisconnectMutation(SLACK_APP.botId),
-      { wrapper: harness.wrapper },
-    );
-
-    await act(async () => {
-      await mutation.result.current.mutateAsync();
-    });
-
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(
-      useBotSlackPendingInstallStore.getState().entries[SLACK_APP.botId],
-    ).toBeUndefined();
-  });
-
-  it("keeps each same-input press on the sign-in state it captured before send", async () => {
+  it("never sends a press made signed out once an account signs in, and says so to that account", async () => {
     const gate = deferred<void>();
     const harness = makeHarness(gate.promise);
     await startAuth(harness);
     const mutation = renderHook(() => useProvidersSetPackPolicy(), {
       wrapper: harness.wrapper,
     });
-    let signedOutPress: Promise<{ autoDownload: boolean }> | undefined;
+    let signedOutPress: Promise<unknown> | undefined;
     act(() => {
-      signedOutPress = mutation.result.current.mutateAsync(PACK_POLICY);
+      signedOutPress = mutation.result.current
+        .mutateAsync(PACK_POLICY)
+        .catch((error: unknown) => error);
     });
 
     await signIn(harness, "account-token-a");
@@ -418,23 +355,23 @@ describe("settings save origin through the real AuthService", () => {
     if (signedOutPress === undefined || signedInPress === undefined) {
       throw new Error("The saves did not start");
     }
+    let refused: unknown;
     await act(async () => {
-      await expect(
-        Promise.all([signedOutPress, signedInPress]),
-      ).resolves.toEqual([{ autoDownload: false }, { autoDownload: false }]);
+      refused = await signedOutPress;
+      await expect(signedInPress).resolves.toEqual({ autoDownload: false });
     });
 
-    expect(harness.hostWrites).toEqual([PACK_POLICY, PACK_POLICY]);
-    expect(harness.recordsAtSend[0]).toBeNull();
-    expect(harness.recordsAtSend[1]).toMatchObject({
-      kind: "pack_policy",
-      key: "pack-a",
-      operation: "put",
-    });
+    expect(refused).toBeInstanceOf(SettingsSaveSignInEndedError);
+    if (!(refused instanceof SettingsSaveSignInEndedError)) return;
+    expect(refused.notice.shows()).toBe(true);
+    expect(
+      reportedSaveFailure(refused, "Couldn't save the pack policy."),
+    ).toMatchObject({ message: "Couldn't save the pack policy." });
+    expect(harness.hostWrites).toEqual([PACK_POLICY]);
     expect(harness.authnRequests).toHaveLength(readsBeforeSend);
   });
 
-  it("abandons an active press after the same account signs in again", async () => {
+  it("refuses an active press, sending nothing, after the same account signs in again", async () => {
     const gate = deferred<void>();
     const harness = makeHarness(gate.promise);
     await startAuth(harness);
@@ -462,9 +399,11 @@ describe("settings save origin through the real AuthService", () => {
     gate.resolve(undefined);
     if (pendingSave === undefined) throw new Error("The save did not start");
     await act(async () => {
+      await expect(pendingSave).rejects.toBeInstanceOf(
+        SettingsSaveSignInEndedError,
+      );
       await expect(pendingSave).rejects.toMatchObject({
         method: "providers.setPackPolicy",
-        mayHaveDispatched: false,
       });
     });
 
@@ -472,8 +411,5 @@ describe("settings save origin through the real AuthService", () => {
     expect(
       harness.authnRequests.some((request) => request.url.includes("/review")),
     ).toBe(false);
-    expect(
-      Object.values(useSettingsSaveMemoryStore.getState().records),
-    ).toEqual([]);
   });
 });

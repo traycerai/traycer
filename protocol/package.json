@@ -15,6 +15,7 @@
     "./comments/*": "./src/comments/*.ts",
     "./common/*": "./src/common/*.ts",
     "./crypto/noise": "./src/crypto/noise/index.ts",
+    "./crypto/pq": "./src/crypto/pq/index.ts",
     "./config": "./src/config/index.ts",
     "./config/*": "./src/config/*.ts",
     "./host": "./src/host/index.ts",
@@ -77,6 +78,10 @@
       "./crypto/noise": {
         "types": "./dist/src/crypto/noise/index.d.ts",
         "import": "./dist/src/crypto/noise/index.js"
+      },
+      "./crypto/pq": {
+        "types": "./dist/src/crypto/pq/index.d.ts",
+        "import": "./dist/src/crypto/pq/index.js"
       },
       "./config": {
         "types": "./dist/src/config/index.d.ts",
@@ -213,6 +218,7 @@
   },
   "dependencies": {
     "@noble/curves": "^2.4.0",
+    "@noble/post-quantum": "0.7.1",
     "async-mutex": "^0.5.0",
     "fflate": "^0.8.3",
     "tldts": "7.4.10",

@@ -122,7 +122,7 @@ vi.mock(
 const environments = vi.hoisted(
   (): { list: EnvironmentListResponse | undefined } => ({ list: undefined }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: environments.list }),
 }));
 
@@ -308,7 +308,7 @@ describe("EpicSidebarCloudChatRow", () => {
     [
       "a sandbox the task names",
       taskHosts("e2e-sbx-p1"),
-      "e2e-sbx-p1 isn't available — this chat stays readable.",
+      "e2e-sbx-p1 isn't available — this conversation stays readable.",
     ],
     [
       "a host nothing names as a sandbox, as an ordinary offline host",
@@ -753,6 +753,7 @@ describe("EpicSidebarCloudChatRow for an owner sandbox at rest", () => {
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
+    endedUnservedFor: () => false,
   };
 
   function renderAndClick(witness: RetainingChatServingWitness | null): void {
@@ -1101,7 +1102,7 @@ describe("EpicSidebarCloudChatRow for a collaborator's chat", () => {
     });
     expect(
       screen.getByRole("button", {
-        name: "Walkthrough — e2e-sbx-p1 isn't available — this chat stays readable. — not reachable from this host",
+        name: "Walkthrough — e2e-sbx-p1 isn't available — this conversation stays readable. — not reachable from this host",
       }),
     ).toBeTruthy();
   });

@@ -7,7 +7,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -39,15 +38,6 @@ import {
   describeFallbackOutcome,
   describeManualRungRefusal,
 } from "@/components/chat/fallback/fallback-copy";
-import { BotIdentityContext } from "@/components/bots/bot-identity-context";
-import { BotSettingsOpenerContext } from "@/components/bots/bot-settings-opener-context";
-import type { BotRecord } from "@traycer/protocol/host/bot/schemas";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { AuthService } from "@/lib/auth/auth-service";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { createAppQueryClient } from "@/lib/query-client";
-import { botQueryKeys } from "@/lib/query-keys/bot-query-keys";
-import type { BotSubscriptionSnapshot } from "@/hooks/bots/use-bot-subscription";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -129,12 +119,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
-vi.mock("@/hooks/host/use-host-credential-refusal", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/hooks/host/use-host-credential-refusal")
-  >("@/hooks/host/use-host-credential-refusal");
-  return { ...actual, useHostCredentialRefusal: () => null };
-});
 // The picker's cloud read of Traycer's models, made only when a sandbox
 // refusal opens it; nothing here opens one.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
@@ -174,7 +158,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", async () =>
   (await import("./routing-picker-kit")).hostDirectoryListModule(),
 );
 // These picker fixtures do not connect to a host to read its environment.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: [],
     byHostId: new Map(),
@@ -208,16 +192,6 @@ vi.mock(
       >(),
     ),
 );
-vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) =>
-  (await import("./routing-picker-kit")).botMutationsModule(
-    await importOriginal<typeof import("@/hooks/bots/use-bot-mutations")>(),
-  ),
-);
-vi.mock("@/lib/host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host")>();
-  const { kit } = await import("./routing-picker-kit");
-  return { ...actual, useHostBinding: () => kit.botWriteBinding };
-});
 vi.mock("@/stores/tabs/use-system-tab-modal", async () =>
   (await import("./routing-picker-kit")).systemTabModalModule(),
 );
@@ -391,12 +365,6 @@ async function withActEnvironmentDisabled(
   } finally {
     globalWithActFlag.IS_REACT_ACT_ENVIRONMENT = previous;
   }
-}
-
-function requestUrl(input: RequestInfo | URL): string {
-  if (typeof input === "string") return input;
-  if (input instanceof URL) return input.href;
-  return input.url;
 }
 
 describe("RoutingDestinationPicker", () => {
@@ -1560,7 +1528,7 @@ describe("RoutingDestinationPicker", () => {
           hostId: "host-session",
           epicId: "epic-routing",
           chatId: "chat-routing",
-          text: "This chat already resumed.",
+          text: "This agent already resumed.",
         },
       ]);
       expect(kit.toast).not.toHaveBeenCalled();
@@ -1618,7 +1586,7 @@ describe("RoutingDestinationPicker", () => {
 
       expect(statusLines()).not.toContain("Couldn't switch just now.");
       expect(statusLines()).toContain(
-        "This chat has moved on since that message. Send a new message to continue.",
+        "This agent has moved on since that message. Send a new message to continue.",
       );
     });
 
@@ -1664,9 +1632,10 @@ describe("RoutingDestinationPicker", () => {
         detail,
         rung: "switch",
         hostLabel: "Session host",
+        chatKind: "agent",
       })?.text;
       expect(expected).toBe(
-        "This chat's worktree no longer exists on Session host. Start a new chat from this task.",
+        "This agent's worktree no longer exists on Session host. Start a new agent from this task.",
       );
       expect(statusLines()).toContain(expected);
       expect(kit.toast).not.toHaveBeenCalled();
@@ -1688,6 +1657,7 @@ describe("RoutingDestinationPicker", () => {
           detail,
           rung: "switch",
           hostLabel: "Session host",
+          chatKind: "agent",
         })?.text,
       ).toBeNull();
       expect(statusLines()).toEqual([]);
@@ -1704,7 +1674,7 @@ describe("RoutingDestinationPicker", () => {
       fireEvent.click(footerConfirm());
 
       expect(statusLines()).toContain(
-        describeFallbackOutcome("traversal_advanced"),
+        describeFallbackOutcome("traversal_advanced", "agent"),
       );
     });
 
@@ -1785,6 +1755,7 @@ describe("RoutingDestinationPicker", () => {
               detail: null,
               rung: "switch",
               hostLabel: null,
+              chatKind: "agent",
             })?.text,
           },
         ]);
@@ -1919,634 +1890,6 @@ describe("RoutingDestinationPicker", () => {
           },
         },
       });
-    });
-  });
-
-  describe("a bot's failed turn: Switch writes the bot's row, then retries", () => {
-    const BOT_TITLE = "Tracy";
-
-    /** The error row's chooser inside a bot tab whose bot is `botId`. */
-    function mountInBotTab(input: {
-      readonly botId: string;
-      readonly epicId: string;
-      readonly opener: (() => void) | null;
-    }) {
-      const content = (
-        <BotIdentityContext
-          value={{ botId: input.botId, title: BOT_TITLE, owner: null }}
-        >
-          <BotSettingsOpenerContext value={input.opener}>
-            <TooltipProvider>
-              <TabHostProvider hostId={TAB_HOST_ID}>
-                <RoutingDestinationPicker
-                  entry={failedTurn(["retry", "switch"])}
-                  triggerLabel="Choose differently…"
-                  triggerVariant="outline"
-                  triggerAriaLabel={null}
-                  triggerDisabled={false}
-                  canAct
-                  epicId={input.epicId}
-                  chatId={CHAT_ID}
-                  hostId={SESSION_HOST_ID}
-                />
-              </TabHostProvider>
-            </TooltipProvider>
-          </BotSettingsOpenerContext>
-        </BotIdentityContext>
-      );
-      return kit.realBotWrite && kit.queryClient !== null
-        ? render(
-            <QueryClientProvider client={kit.queryClient}>
-              {content}
-            </QueryClientProvider>,
-          )
-        : render(content);
-    }
-
-    function switchAndRetry(): HTMLElement {
-      const dialog = screen.getByRole("dialog", { name: "Select model" });
-      return within(dialog).getByRole("button", { name: "Switch and retry" });
-    }
-
-    const RETRY = {
-      clientId: TAB_CLIENT_ID,
-      method: "chat.fallback.runManualRung",
-      variables: {
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        rung: "retry",
-        target: null,
-        userMessageId: ATTEMPT_MESSAGE_ID,
-        turnId: ATTEMPT_TURN_ID,
-      },
-    };
-
-    function deferred<T>() {
-      let resolve: (value: T) => void = () => undefined;
-      const promise = new Promise<T>((accept) => {
-        resolve = accept;
-      });
-      return { promise, resolve };
-    }
-
-    function observeWriteAndPickerContinuation(
-      queryClient: QueryClient,
-    ): Promise<void> {
-      return new Promise<void>((resolve) => {
-        let unsubscribe = (): void => undefined;
-        unsubscribe = queryClient.getMutationCache().subscribe((event) => {
-          if (
-            event.type !== "updated" ||
-            event.mutation.state.status !== "success" ||
-            event.mutation.options.mutationKey?.[0] !== "bot.updateRunSettings"
-          ) {
-            return;
-          }
-          unsubscribe();
-          // MutationCache reports success before mutateAsync's continuation runs; two
-          // microtasks put the test after the picker's `.then` handler.
-          queueMicrotask(() => queueMicrotask(() => resolve()));
-        });
-      });
-    }
-
-    function identityResponse(userId: string): Response {
-      return new Response(
-        JSON.stringify({
-          user: {
-            id: userId,
-            name: `${userId} display`,
-            providerId: `gh-${userId}`,
-            providerHandle: userId,
-            providerType: "GITHUB",
-            email: `${userId}@example.com`,
-            avatarUrl: null,
-            activatedAt: null,
-            createdAt: "2024-01-01T00:00:00.000Z",
-            updatedAt: "2024-01-01T00:00:00.000Z",
-            lastSeenAt: null,
-            privacyMode: false,
-            isLearningEnabled: true,
-          },
-          userSubscription: {
-            id: `sub-${userId}`,
-            userID: userId,
-            orgID: null,
-            teamID: null,
-            customerId: `cus-${userId}`,
-            createdAt: "2024-01-01T00:00:00.000Z",
-            updatedAt: "2024-01-01T00:00:00.000Z",
-            subscriptionExpiry: null,
-            trialEndsAt: null,
-            subscriptionStatus: "FREE",
-            hasPaymentMethod: false,
-            isInTrial: false,
-            rechargeRateSeconds: 0,
-          },
-          teamSubscriptions: [],
-          payAsYouGoUsage: { allowPayAsYouGo: false },
-        }),
-        {
-          status: 200,
-          headers: {
-            "content-type": "application/json",
-            "x-traycer-user-record-version": "2.0",
-          },
-        },
-      );
-    }
-
-    function jsonResponse(status: number, body: unknown): Response {
-      return new Response(JSON.stringify(body), {
-        status,
-        headers: { "content-type": "application/json" },
-      });
-    }
-
-    async function prepareHeldRealWrite() {
-      const pendingWrite = deferred<Response>();
-      const writeStarted = deferred<void>();
-      const requests: Array<{
-        readonly url: string;
-        readonly method: string;
-        readonly authorization: string | null;
-        readonly body: string | null;
-      }> = [];
-      const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
-        const url = requestUrl(input);
-        if (url.endsWith("/api/v3/user/negotiated")) {
-          const authorization = new Headers(init?.headers).get("Authorization");
-          return identityResponse(
-            authorization === "Bearer token-user-b" ? "user-b" : "user-a",
-          );
-        }
-        if (url.endsWith("/api/v3/auth/refresh")) {
-          return jsonResponse(200, {
-            token: "rotated-user-a-token",
-            refreshToken: "rotated-user-a-refresh",
-          });
-        }
-        if (url.endsWith("/api/bots/update-run-settings")) {
-          requests.push({
-            url,
-            method: init?.method ?? "GET",
-            authorization: new Headers(init?.headers).get("Authorization"),
-            body: typeof init?.body === "string" ? init.body : null,
-          });
-          writeStarted.resolve(undefined);
-          return pendingWrite.promise;
-        }
-        return jsonResponse(404, { error: "Unexpected test route" });
-      });
-      vi.stubGlobal("fetch", fetchMock);
-
-      const host = new MockRunnerHost({
-        signInUrl: "https://auth.traycer.invalid/sign-in",
-        authnBaseUrl: "https://authn.traycer.invalid",
-        localHost: null,
-        hosts: [],
-        workspaceFolderPickerPaths: undefined,
-        hasLocalHost: undefined,
-        traycerCli: undefined,
-      });
-      await host.tokenStore.signIn(
-        { token: "token-user-a", refreshToken: "refresh-user-a" },
-        { id: "user-a", email: "user-a@example.com", name: "User A" },
-      );
-      const auth = new AuthService({ runnerHost: host });
-      await auth.start();
-      expect(useAuthStore.getState().status).toBe("signed-in");
-
-      const queryClient = createAppQueryClient();
-      const botId = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-      const bot: BotRecord = {
-        botId,
-        environmentId: "env-team",
-        createdByUserId: "user-a",
-        title: BOT_TITLE,
-        harness: "claude",
-        model: FAILED.model,
-        effort: FAILED.reasoningEffort,
-        profile: FAILED_PROFILE,
-        trunkChatId: "trunk-bot",
-        boundHostId: TAB_HOST_ID,
-        hostEpoch: 1,
-        createdAt: 1_000,
-        archivedAt: null,
-        directive: null,
-        replyMode: "thread",
-        appConversationChatId: null,
-      };
-      const botSnapshot: BotSubscriptionSnapshot = {
-        bot,
-        tasks: [],
-        openRequestCount: 1,
-        conversationsRevision: 2,
-        boundHost: { hostId: TAB_HOST_ID, epoch: 1, isThisHost: true },
-        activity: null,
-        notificationSubscriptions: null,
-        surfaceActions: null,
-        stoppedNotificationWatches: null,
-      };
-      const snapshotKey = botQueryKeys.subscription({
-        hostId: TAB_HOST_ID,
-        botId,
-      });
-      queryClient.setQueryData(snapshotKey, botSnapshot);
-      kit.realBotWrite = true;
-      kit.queryClient = queryClient;
-      kit.botWriteBinding = { auth };
-
-      mountInBotTab({ botId, epicId: botId, opener: null });
-      await open();
-      fireEvent.click(option(/Claude Opus 4/));
-      fireEvent.click(switchAndRetry());
-      await writeStarted.promise;
-
-      return {
-        auth,
-        bot,
-        botId,
-        botSnapshot,
-        host,
-        pendingWrite,
-        queryClient,
-        requests,
-        snapshotKey,
-      };
-    }
-
-    async function completeDeviceSignIn(
-      auth: AuthService,
-      host: MockRunnerHost,
-      token: string,
-      userId: string,
-    ): Promise<void> {
-      await auth.signIn();
-      host.deviceFlow.emitResult({
-        kind: "authorized",
-        token,
-        refreshToken: `${token}-refresh`,
-      });
-      await vi.waitFor(() => {
-        expect(auth.getCurrentSessionSnapshot().token).toBe(token);
-        expect(useAuthStore.getState().profile?.userId).toBe(userId);
-      });
-    }
-
-    function acceptedBotSettingsResponse(botId: string): Response {
-      return jsonResponse(200, {
-        bot: {
-          botId,
-          harness: "claude",
-          model: "claude-opus-4",
-          effort: null,
-          profile: FAILED_PROFILE,
-          replyMode: "thread",
-        },
-      });
-    }
-
-    it("writes the picked tuple to the bot's row, and sends retry only once the server took it - never switch", async () => {
-      kit.deferResponses = true;
-      mountInBotTab({ botId: EPIC_ID, epicId: EPIC_ID, opener: null });
-      await open();
-
-      fireEvent.click(option(/Claude Opus 4/));
-      fireEvent.click(switchAndRetry());
-
-      const write = {
-        clientId: null,
-        method: "bot.updateRunSettings",
-        variables: {
-          botId: EPIC_ID,
-          harness: FAILED.harnessId,
-          model: "claude-opus-4",
-          effort: null,
-          profile: FAILED_PROFILE,
-        },
-      };
-      expect(kit.mutations).toEqual([write]);
-
-      act(() => {
-        kit.pendingResponses[0]();
-      });
-      await waitFor(() => {
-        expect(kit.mutations).toEqual([write, RETRY]);
-      });
-
-      act(() => {
-        kit.pendingResponses[1]();
-      });
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "Select model" }),
-        ).toBeNull();
-      });
-    });
-
-    it("a refused write states the server's sentence under the footer and sends no retry", async () => {
-      const sentence = "Not found";
-      kit.botWriteRefusal = sentence;
-      mountInBotTab({ botId: EPIC_ID, epicId: EPIC_ID, opener: null });
-      await open();
-
-      fireEvent.click(option(/Claude Opus 4/));
-      fireEvent.click(switchAndRetry());
-
-      await waitFor(() => {
-        expect(statusLines()).toContain(sentence);
-      });
-      expect(kit.mutations.map((call) => call.method)).toEqual([
-        "bot.updateRunSettings",
-      ]);
-      expect(screen.getByRole("dialog", { name: "Select model" })).toBeTruthy();
-    });
-
-    it("finishes a confirmed Switch and retry after the surface unmounts mid-write", async () => {
-      kit.deferResponses = true;
-      const view = mountInBotTab({
-        botId: EPIC_ID,
-        epicId: EPIC_ID,
-        opener: null,
-      });
-      await open();
-      fireEvent.click(option(/Claude Opus 4/));
-      fireEvent.click(switchAndRetry());
-      expect(kit.pendingResponses).toHaveLength(1);
-
-      // The thread panel or the tab closes with the write in flight.
-      view.unmount();
-      act(() => {
-        kit.pendingResponses[0]();
-      });
-
-      await waitFor(() => {
-        expect(kit.mutations.map((call) => call.method)).toEqual([
-          "bot.updateRunSettings",
-          "chat.fallback.runManualRung",
-        ]);
-      });
-      expect(kit.mutations[1]).toEqual(RETRY);
-    });
-
-    it("drops the held write after switching from A to B without publishing or retrying", async () => {
-      const held = await prepareHeldRealWrite();
-      try {
-        expect(held.requests).toHaveLength(1);
-        expect(held.requests[0]).toMatchObject({
-          method: "POST",
-          authorization: "Bearer token-user-a",
-          body: JSON.stringify({
-            botId: held.botId,
-            harness: "claude",
-            model: "claude-opus-4",
-            effort: null,
-            profile: FAILED_PROFILE,
-          }),
-        });
-        expect(
-          held.queryClient
-            .getMutationCache()
-            .getAll()
-            .some(
-              (mutation) =>
-                mutation.options.mutationKey?.[0] === "bot.updateRunSettings" &&
-                mutation.state.status === "pending",
-            ),
-        ).toBe(true);
-        expect(kit.mutations).toEqual([]);
-        expect(held.queryClient.getQueryData(held.snapshotKey)).toEqual(
-          held.botSnapshot,
-        );
-
-        await completeDeviceSignIn(
-          held.auth,
-          held.host,
-          "token-user-b",
-          "user-b",
-        );
-        const writeAndPickerContinuation = observeWriteAndPickerContinuation(
-          held.queryClient,
-        );
-        held.pendingWrite.resolve(acceptedBotSettingsResponse(held.botId));
-        await writeAndPickerContinuation;
-
-        expect(kit.mutations).toEqual([]);
-        expect(held.queryClient.getQueryData(held.snapshotKey)).toEqual(
-          held.botSnapshot,
-        );
-      } finally {
-        held.auth.dispose();
-        held.queryClient.clear();
-        vi.unstubAllGlobals();
-        useAuthStore.getState().setSignedOut();
-      }
-    });
-
-    it("drops the held write after signing out and back in as A without publishing or retrying", async () => {
-      const held = await prepareHeldRealWrite();
-      try {
-        expect(held.requests).toHaveLength(1);
-        expect(
-          held.queryClient
-            .getMutationCache()
-            .getAll()
-            .some(
-              (mutation) =>
-                mutation.options.mutationKey?.[0] === "bot.updateRunSettings" &&
-                mutation.state.status === "pending",
-            ),
-        ).toBe(true);
-        expect(kit.mutations).toEqual([]);
-        expect(held.queryClient.getQueryData(held.snapshotKey)).toEqual(
-          held.botSnapshot,
-        );
-        await held.auth.signOut();
-        await completeDeviceSignIn(
-          held.auth,
-          held.host,
-          "token-user-a-again",
-          "user-a",
-        );
-        const writeAndPickerContinuation = observeWriteAndPickerContinuation(
-          held.queryClient,
-        );
-        held.pendingWrite.resolve(acceptedBotSettingsResponse(held.botId));
-        await writeAndPickerContinuation;
-
-        expect(kit.mutations).toEqual([]);
-        expect(held.queryClient.getQueryData(held.snapshotKey)).toEqual(
-          held.botSnapshot,
-        );
-      } finally {
-        held.auth.dispose();
-        held.queryClient.clear();
-        vi.unstubAllGlobals();
-        useAuthStore.getState().setSignedOut();
-      }
-    });
-
-    it("keeps a held write through A's token rotation, publishing it and retrying", async () => {
-      const held = await prepareHeldRealWrite();
-      try {
-        const identityGeneration = held.auth.getIdentityGeneration();
-        const credentialGeneration = held.auth.getCredentialGeneration();
-        const rotation = await held.host.tokenStore.rotate({
-          userId: "user-a",
-          token: "token-user-a",
-        });
-        expect(rotation.outcome).toBe("applied");
-        await vi.waitFor(() => {
-          expect(held.auth.getCredentialGeneration()).toBeGreaterThan(
-            credentialGeneration,
-          );
-        });
-        expect(held.auth.getIdentityGeneration()).toBe(identityGeneration);
-        expect(
-          held.queryClient
-            .getMutationCache()
-            .getAll()
-            .some(
-              (mutation) =>
-                mutation.options.mutationKey?.[0] === "bot.updateRunSettings" &&
-                mutation.state.status === "pending",
-            ),
-        ).toBe(true);
-        expect(kit.mutations).toEqual([]);
-        expect(held.queryClient.getQueryData(held.snapshotKey)).toEqual(
-          held.botSnapshot,
-        );
-
-        const writeAndPickerContinuation = observeWriteAndPickerContinuation(
-          held.queryClient,
-        );
-        held.pendingWrite.resolve(acceptedBotSettingsResponse(held.botId));
-        await writeAndPickerContinuation;
-
-        expect(kit.mutations).toHaveLength(1);
-        expect(kit.mutations[0]).toMatchObject({
-          method: "chat.fallback.runManualRung",
-          variables: { epicId: held.botId, rung: "retry" },
-        });
-        expect(
-          held.queryClient.getQueryData<BotSubscriptionSnapshot>(
-            held.snapshotKey,
-          )?.bot,
-        ).toMatchObject({
-          botId: held.botId,
-          model: "claude-opus-4",
-          harness: "claude",
-          effort: null,
-          profile: FAILED_PROFILE,
-        });
-      } finally {
-        held.auth.dispose();
-        held.queryClient.clear();
-        vi.unstubAllGlobals();
-        useAuthStore.getState().setSignedOut();
-      }
-    });
-
-    it("writes the effort picked, where a listed destination names it as the model's default", async () => {
-      useLayoutStore
-        .getState()
-        .setRegionValues("model", { reasoningControl: "list" });
-      // Haiku's catalog default is "high"; the host lists it with a null
-      // effort, which the pick at "high" matches.
-      kit.listData = listingOf({
-        failedTuple: FAILED,
-        profileTargets: [],
-        modelTargets: [
-          modelTargetOf({
-            groupId: "grp-h",
-            target: {
-              ...FAILED,
-              model: "claude-haiku-4",
-              reasoningEffort: null,
-            },
-          }),
-        ],
-      });
-      mountInBotTab({ botId: EPIC_ID, epicId: EPIC_ID, opener: null });
-      await open();
-
-      fireEvent.click(option(/Claude Haiku 4/));
-      await chooseEffort("High");
-      fireEvent.click(switchAndRetry());
-
-      expect(kit.mutations[0]).toEqual({
-        clientId: null,
-        method: "bot.updateRunSettings",
-        variables: {
-          botId: EPIC_ID,
-          harness: "claude",
-          model: "claude-haiku-4",
-          effort: "high",
-          profile: FAILED_PROFILE,
-        },
-      });
-    });
-
-    it("the footer says the bot's model moves for all its chats, and Bot settings opens the tab's settings", async () => {
-      const opener = vi.fn<() => void>();
-      mountInBotTab({ botId: EPIC_ID, epicId: EPIC_ID, opener });
-      const dialog = await open();
-
-      expect(
-        within(dialog).getByText(
-          "Changes Tracy's model for all its chats, then retries this answer.",
-        ),
-      ).toBeTruthy();
-      expect(within(dialog).queryByText(/^Replays on /)).toBeNull();
-
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Bot settings" }),
-      );
-
-      expect(opener).toHaveBeenCalledTimes(1);
-      expect(kit.mutations).toEqual([]);
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "Select model" }),
-        ).toBeNull();
-      });
-    });
-
-    it("draws no Bot settings link where the surface has no settings to open", async () => {
-      mountInBotTab({ botId: EPIC_ID, epicId: EPIC_ID, opener: null });
-      const dialog = await open();
-
-      expect(
-        within(dialog).queryByRole("button", { name: "Bot settings" }),
-      ).toBeNull();
-    });
-
-    it("an agent chat inside a bot tab keeps Switch and the switch rung", async () => {
-      const opener = vi.fn<() => void>();
-      mountInBotTab({ botId: "bot-other", epicId: EPIC_ID, opener });
-      const dialog = await open();
-
-      expect(
-        within(dialog).queryByRole("button", { name: "Bot settings" }),
-      ).toBeNull();
-      fireEvent.click(option(/Claude Opus 4/));
-      fireEvent.click(footerConfirm());
-
-      expect(kit.mutations).toEqual([
-        {
-          clientId: TAB_CLIENT_ID,
-          method: "chat.fallback.runManualRung",
-          variables: {
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-            rung: "switch",
-            target: { ...FAILED, model: "claude-opus-4" },
-            userMessageId: ATTEMPT_MESSAGE_ID,
-            turnId: ATTEMPT_TURN_ID,
-          },
-        },
-      ]);
     });
   });
 

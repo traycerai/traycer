@@ -57,6 +57,7 @@ import type {
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { DocSeedMode } from "@traycer-clients/shared/replica-runtime";
+import type { ChatMigrationChange } from "./chat-migration-slice";
 import type { EpicArtifactRoomAvailability } from "../types";
 
 // ─── Root plane ───────────────────────────────────────────────────────────
@@ -228,15 +229,15 @@ export type EpicRoomEvent =
       readonly retryingNamedBody?: true;
     }
   /**
-   * Where a READY body stands against the host's cloud (`artifact.subscribe@1.1`
+   * Where a body stands against the host's cloud (`artifact.subscribe@1.1`
    * only - `@1` never emits it).
    *
    * Beside availability rather than inside it: a `"syncing"` body is served
    * and editable, and the tile keeps its editor mounted under a non-blocking
    * affordance. Folding it into `"retrying"` would unmount the editor over a
-   * document the host already holds, which is the state this event exists to
-   * end. Forgotten with the body: the replica drops it on every snapshot and
-   * every non-ready transition, and the host re-states it after the next seed.
+   * document the host already holds. A pool replica can receive `"syncing"`
+   * before the seed and keeps that state until the host restates it after the
+   * seed or the replica invalidates the body. Other replicas clear it on reseed.
    */
   | {
       readonly kind: "room-body-sync";
@@ -247,6 +248,7 @@ export type EpicRoomEvent =
       readonly kind: "room-body-attachment";
       readonly artifactRoomId: string;
       readonly state: "pending" | "reset" | "live" | "released";
+      readonly heldRetry?: string;
     }
   | {
       readonly kind: "room-reconnected";
@@ -339,6 +341,7 @@ export type EpicControlEvent =
       readonly attribution: EpicDeletedAttribution;
     }
   | { readonly kind: "migration"; readonly migration: EpicMigrationEvent }
+  | { readonly kind: "chat-migration"; readonly change: ChatMigrationChange }
   /**
    * The transport moved. Reported by the adapter through
    * `AdapterHost.reportStatus` and routed here by the runtime, because what

@@ -75,6 +75,10 @@ import type {
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { makeMessageAt } from "./chat-message-fixtures";
 
+// The list holds every row here, so nothing is ever outside it. One stable
+// identity, as ChatMessages passes: a new one would re-create the adapter.
+const NOTHING_OUTSIDE_THE_LIST = (): "unchanged" => "unchanged";
+
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => true,
 }));
@@ -497,6 +501,7 @@ function renderFind(input: {
       requestIndexJump: input.requestIndexJump,
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
+      revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       getScroller,
       scrollToLocation: callbacks.scrollToLocation,
       cancelManualNavigation: callbacks.cancelManualNavigation,
@@ -579,7 +584,6 @@ function mountRow(
     hideReasoning: false,
     queuePauseReasonProtocolSupported: support,
     splitLongTurns: true,
-    botSendQuestionStates: null,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2238,6 +2242,7 @@ const SUBAGENT_NESTED_TOOL_MODEL: ChatMessageModel = assistantSegmentsRow({
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
+          status: "completed",
           isStreaming: false,
           endState: null,
           stopped: false,
@@ -2514,7 +2519,6 @@ describe("chat find: census of index text the transcript does not paint", () => 
         hideReasoning: false,
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
-        botSendQuestionStates: null,
       },
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
@@ -2540,7 +2544,6 @@ describe("chat find: census of index text the transcript does not paint", () => 
           hideReasoning: false,
           queuePauseReasonProtocolSupported: null,
           splitLongTurns: true,
-          botSendQuestionStates: null,
         },
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some((unit) =>

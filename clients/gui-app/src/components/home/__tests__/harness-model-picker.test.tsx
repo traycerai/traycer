@@ -43,7 +43,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 // broad legacy picker suite on its existing identity-row contract so its host
 // sentinels do not need to impersonate a full HostClient.
 // These picker fixtures do not connect to a host to read its environment.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: [],
     byHostId: new Map(),
@@ -201,7 +201,6 @@ function providersListEnvelope(providers: readonly ProviderCliState[]) {
 
 const queryMock = vi.hoisted(() => ({
   /** The cloud catalog's Traycer models, read for a sandbox refusal only. */
-  cloudTraycerModels: undefined as ReadonlyArray<ModelOption> | undefined,
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
   selectedModelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
@@ -592,11 +591,9 @@ function catalogHarnessesForRender(): CatalogHarness[] {
   }));
 }
 
-// The picker's cloud read of Traycer's models, made only when a sandbox
-// refusal opens it.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
-    data: queryMock.cloudTraycerModels,
+    data: undefined,
     error: null,
     isPending: false,
   }),
@@ -838,10 +835,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { resetActiveModelPickerForTests } from "@/lib/commands/active-model-picker-registry";
-import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
-import { sandboxAgentNotOfferedNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
+import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 const CODEX_HARNESS: HarnessOption = {
   id: "codex",
@@ -1184,7 +1186,6 @@ interface RenderPickerInput {
   readonly withServiceTier?: boolean;
   readonly withReasoning?: boolean;
   readonly disabled?: boolean;
-  readonly registerActivation?: boolean;
   readonly activityEnabled?: boolean;
   readonly createProfileHostId?: string | null;
   readonly profileAdmission?: ReadonlyMap<
@@ -1296,7 +1297,7 @@ function pickerHarnessWith(
           withServiceTier={resolvedInput.withServiceTier ?? false}
           withReasoning={resolvedInput.withReasoning ?? true}
           disabled={disabled}
-          registerActivation={resolvedInput.registerActivation ?? false}
+          registerActivation={false}
           createProfileHostId={resolvedInput.createProfileHostId ?? null}
           runTargetHostId={
             resolvedInput.runTargetHostId === undefined
@@ -1429,7 +1430,6 @@ function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
 describe("<HarnessModelPicker />", () => {
   beforeEach(() => {
     installCatalog();
-    queryMock.cloudTraycerModels = undefined;
     queryMock.harnessesLoading = false;
     queryMock.harnessesError = null;
     queryMock.catalogHarnessesLoading = false;
@@ -1508,7 +1508,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("traycer", null));
+    act(() => openRef.current?.("traycer"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Traycer models" }),
@@ -1554,7 +1554,7 @@ describe("<HarnessModelPicker />", () => {
     const openRef: RefObject<OpenForHarness | null> = { current: null };
     const harness = renderPicker({ selection, openForHarnessRef: openRef });
 
-    act(() => openRef.current?.("claude", null));
+    act(() => openRef.current?.("claude"));
 
     expect(
       await screen.findByRole("textbox", { name: "Search Claude models" }),
@@ -1577,57 +1577,6 @@ describe("<HarnessModelPicker />", () => {
       modelSlug: "claude-work-only",
       profileId: "work-profile",
     });
-  });
-
-  it("opens a sandbox refusal's Choose a model on what sandboxes offer: Traycer's cloud models, never this host's Claude or Codex", async () => {
-    const traycer: HarnessOption = {
-      ...CLAUDE_HARNESS,
-      id: "traycer",
-      label: "Traycer",
-      modes: ["gui"],
-    };
-    const models = [
-      model({
-        harnessId: "traycer",
-        slug: "traycer-model",
-        label: "Traycer test model",
-      }),
-    ];
-    queryMock.harnesses.push(traycer);
-    // This host lists Traycer with nothing to run; the rows are the cloud's.
-    queryMock.catalogHarnesses.push(catalogHarness(traycer, []));
-    queryMock.cloudTraycerModels = models;
-    const selection: HarnessModelSelection = {
-      harnessId: "codex",
-      modelSlug: "gpt-5.5",
-      profileId: null,
-    };
-    const harness = pickerHarness({ selection, registerActivation: true });
-    render(
-      <>
-        {harness.element(false, undefined)}
-        <ComposerHostNotice
-          notice={sandboxAgentNotOfferedNotice("codex", ["traycer"], {})}
-          onDismiss={() => undefined}
-        />
-      </>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose a model" }));
-
-    expect(
-      await screen.findByRole("textbox", { name: "Search Traycer models" }),
-    ).not.toBeNull();
-    const rail = screen.getByRole("tablist", { name: "Model providers" });
-    expect(within(rail).getAllByRole("tab")).toEqual([
-      within(rail).getByRole("tab", { name: /^Traycer\b/ }),
-    ]);
-    expect(
-      screen.getByRole("option", { name: /Traycer test model/ }),
-    ).not.toBeNull();
-    expect(screen.queryByRole("option", { name: /GPT-5\.5/ })).toBeNull();
-    expect(screen.queryByRole("option", { name: /Claude Opus/ })).toBeNull();
-    expect(harness.store.getState().values.selection).toEqual(selection);
   });
 
   it("shows the selected harness, effort, fast mode, profile, and shortcut in the trigger tooltip", async () => {
@@ -4315,7 +4264,7 @@ describe("<HarnessModelPicker />", () => {
     expect(screen.getByText("Connect OpenRouter")).not.toBeNull();
     expect(
       screen.getByText(
-        "OpenRouter needs an API key to list models and start chats. Add yours in Provider settings to get started.",
+        "OpenRouter needs an API key to list models and start agents. Add yours in Provider settings to get started.",
       ),
     ).not.toBeNull();
 
@@ -5621,6 +5570,103 @@ describe("<HarnessModelPicker />", () => {
       }
     });
 
+    it("does not fall back to an inactive split partner in the focused surface on Esc when no composer is active", async () => {
+      const partnerFocus = vi.fn();
+      const partner = document.createElement("textarea");
+      document.body.append(partner);
+      const unregister = registerComposerFocus(
+        "inactive-split-partner",
+        {
+          focus: (isCurrent) => {
+            partnerFocus();
+            if (isCurrent()) partner.focus();
+          },
+          containsActiveElement: (activeElement) => activeElement === partner,
+          isEligible: () => partner.isConnected,
+        },
+        false,
+        () => true,
+      );
+
+      try {
+        renderPicker(undefined);
+        const composerInput = await openPicker();
+        fireEvent.keyDown(composerInput, { key: "Escape" });
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Select model" }),
+          ).toBeNull();
+        });
+        expect(partnerFocus).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(partner);
+      } finally {
+        unregister();
+        partner.remove();
+        resetPrimaryFocusCoordinatorForTests();
+      }
+    });
+
+    it("returns focus to its owning composer surface on Esc even when another active composer is registered ahead of it", async () => {
+      const inlineEditFocus = vi.fn();
+      const owningFocus = vi.fn();
+      const inlineEdit = document.createElement("textarea");
+      const owningComposer = document.createElement("textarea");
+      document.body.append(inlineEdit, owningComposer);
+      const unregisterInlineEdit = registerComposerFocus(
+        "inline-edit-surface",
+        {
+          focus: (isCurrent) => {
+            inlineEditFocus();
+            if (isCurrent()) inlineEdit.focus();
+          },
+          containsActiveElement: (activeElement) =>
+            activeElement === inlineEdit,
+          isEligible: () => inlineEdit.isConnected,
+        },
+        true,
+        () => true,
+      );
+      const unregisterOwning = registerComposerFocus(
+        "owning-composer-surface",
+        {
+          focus: (isCurrent) => {
+            owningFocus();
+            if (isCurrent()) owningComposer.focus();
+          },
+          containsActiveElement: (activeElement) =>
+            activeElement === owningComposer,
+          isEligible: () => owningComposer.isConnected,
+        },
+        true,
+        () => true,
+      );
+
+      try {
+        const harness = pickerHarness(undefined);
+        render(
+          <ComposerFocusSurfaceContext value="owning-composer-surface">
+            {harness.element(false, undefined)}
+          </ComposerFocusSurfaceContext>,
+        );
+        const composerInput = await openPicker();
+        fireEvent.keyDown(composerInput, { key: "Escape" });
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Select model" }),
+          ).toBeNull();
+        });
+        expect(owningFocus).toHaveBeenCalledTimes(1);
+        expect(inlineEditFocus).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(owningComposer);
+      } finally {
+        unregisterInlineEdit();
+        unregisterOwning();
+        inlineEdit.remove();
+        owningComposer.remove();
+        resetPrimaryFocusCoordinatorForTests();
+      }
+    });
+
     it("marks no model row when selectionMarked is false, and marks the selection when true", async () => {
       const unmarked = judgeEmbedding({
         selectionMarked: false,
@@ -6777,6 +6823,172 @@ describe("<HarnessModelPicker />", () => {
       expect(screen.queryByRole("textbox", { name: /^Search/ })).toBeNull();
     });
   });
+
+  function PickerHostLatches(props: {
+    readonly startPageAwaitingHost: boolean;
+    readonly children: ReactNode;
+  }): ReactNode {
+    const base = useHostReadinessController();
+    return (
+      <HostReadinessControllerContext.Provider
+        value={{
+          ...base,
+          startPageAwaitingHost: props.startPageAwaitingHost,
+          hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+        }}
+      >
+        <ComposerTileIdProvider tileId="landing">
+          {props.children}
+        </ComposerTileIdProvider>
+      </HostReadinessControllerContext.Provider>
+    );
+  }
+
+  it("on landing while startPageAwaitingHost is true, commits cached model picks while gating Refresh and Add a profile with Starting Traycer…, then enables them", async () => {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    const harness = pickerHarness({ embedding: null });
+    const rendered = render(
+      <PickerHostLatches startPageAwaitingHost>
+        {harness.element(false, undefined)}
+      </PickerHostLatches>,
+    );
+
+    await openPicker();
+    const disabledRefresh = screen.getByRole<HTMLButtonElement>("button", {
+      name: `Refresh providers & models — ${HOST_PROGRESS_IDLE_HEADING}`,
+    });
+    expect(disabledRefresh.disabled).toBe(true);
+    fireEvent.click(disabledRefresh);
+    expect(queryMock.calls.refresh).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("option", { name: /GPT-4\.1/ }));
+    expect(harness.store.getState().selection).toEqual({
+      harnessId: "codex",
+      modelSlug: "gpt-4.1",
+      profileId: null,
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+    const disabledAddProfile = screen.getByRole<HTMLButtonElement>("menuitem", {
+      name: "Add a profile",
+    });
+    expect(disabledAddProfile.disabled).toBe(true);
+    expect(tooltipTextNear(disabledAddProfile)).toBe(
+      HOST_PROGRESS_IDLE_HEADING,
+    );
+    fireEvent.click(disabledAddProfile);
+    expect(useProviderProfileAddFlowStore.getState().harnessId).toBeNull();
+
+    rendered.rerender(
+      <PickerHostLatches startPageAwaitingHost={false}>
+        {harness.element(false, undefined)}
+      </PickerHostLatches>,
+    );
+
+    const enabledRefresh = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Refresh providers & models",
+    });
+    expect(enabledRefresh.disabled).toBe(false);
+    fireEvent.click(enabledRefresh);
+    await waitFor(() => expect(queryMock.calls.refresh).toHaveLength(1));
+
+    const enabledAddProfile = screen.getByRole<HTMLButtonElement>("menuitem", {
+      name: "Add a profile",
+    });
+    expect(enabledAddProfile.disabled).toBe(false);
+    fireEvent.click(enabledAddProfile);
+    expect(useProviderProfileAddFlowStore.getState().harnessId).toBe("claude");
+  });
+
+  it.each([
+    {
+      scenario: "runTargetHostId is null",
+      runTargetHostId: null as string | null,
+      hostIdToDisable: "default",
+      reachabilityStatus: null as "checking" | null,
+      suppressedLabel: "No device available",
+    },
+    {
+      scenario: "host reachability is checking",
+      runTargetHostId: "checking-host",
+      hostIdToDisable: "checking-host",
+      reachabilityStatus: "checking" as const,
+      suppressedLabel: "Checking device",
+    },
+  ])(
+    "on landing 0-row empty state ($scenario), shows Starting Traycer… instead of $suppressedLabel while awaiting host",
+    async ({
+      runTargetHostId,
+      hostIdToDisable,
+      reachabilityStatus,
+      suppressedLabel,
+    }) => {
+      queryMock.harnesses = [];
+      queryMock.catalogHarnesses = [];
+      queryMock.selectedModelsByHarness = new Map();
+      queryMock.endpointAbsentHostIds.add(hostIdToDisable);
+      if (reachabilityStatus !== null && runTargetHostId !== null) {
+        queryMock.reachabilityByHost.set(runTargetHostId, {
+          status: reachabilityStatus,
+          hostLabel: "Local Mac",
+          unavailability: null,
+        });
+      }
+
+      const harness = pickerHarness({ embedding: null, runTargetHostId });
+      const rendered = render(
+        <PickerHostLatches startPageAwaitingHost>
+          {harness.element(false, undefined)}
+        </PickerHostLatches>,
+      );
+
+      await openPickerByTriggerName(/^Select model/);
+      expect(
+        screen.getByRole("option", { name: HOST_PROGRESS_IDLE_HEADING }),
+      ).not.toBeNull();
+      expect(
+        screen.queryByRole("option", { name: "No device available" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("option", { name: "Checking device" }),
+      ).toBeNull();
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: `Refresh providers & models — ${HOST_PROGRESS_IDLE_HEADING}`,
+        }).disabled,
+      ).toBe(true);
+
+      rendered.rerender(
+        <PickerHostLatches startPageAwaitingHost={false}>
+          {harness.element(false, undefined)}
+        </PickerHostLatches>,
+      );
+      expect(
+        screen.getByRole("option", { name: suppressedLabel }),
+      ).not.toBeNull();
+
+      queryMock.endpointAbsentHostIds.clear();
+      if (runTargetHostId !== null) {
+        queryMock.reachabilityByHost.delete(runTargetHostId);
+      }
+      installCatalog();
+      rendered.rerender(
+        <PickerHostLatches startPageAwaitingHost={false}>
+          {harness.element(false, undefined)}
+        </PickerHostLatches>,
+      );
+
+      const enabledRefresh = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Refresh providers & models",
+      });
+      expect(enabledRefresh.disabled).toBe(false);
+    },
+  );
 });
 
 describe("a profile created from the picker on the desktop", () => {

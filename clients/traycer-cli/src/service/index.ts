@@ -114,6 +114,8 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
+  /** Full host uninstall can explicitly force the Windows teardown. */
+  readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
    * (`findForegroundHostRun`). The uninstall removes the registration beside
@@ -278,6 +280,8 @@ export interface UpdateShutdownOptions {
 export interface StopServiceOptions extends UpdateShutdownOptions {
   /** Whether the stop precedes a swap from the staged host. */
   readonly stagedUpdate: boolean;
+  /** The forced update can start the agent without recycling a confirmed successor. */
+  readonly restartForUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;

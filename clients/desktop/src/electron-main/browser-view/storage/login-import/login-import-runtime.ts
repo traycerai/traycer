@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { LOGIN_IMPORT_BROWSER_LABELS } from "@traycer-clients/shared/platform/browser-view";
 import { confirmDestructiveInMain } from "../../../app/confirm-destructive";
 import {
-  BROWSER_VIEW_PARTITION,
+  durablePrimaryPartition,
   ensureBrowserViewSessionForPartition,
   forgetBrowserPrimaryProfileAppliedKeys,
   suppressAllBrowserPrimaryProfileDeltas,
@@ -81,11 +81,20 @@ export function createLoginImportService(
     homeDir: homedir(),
     env: process.env,
     snapshotRoot: join(app.getPath("userData"), SNAPSHOT_DIRECTORY_NAME),
-    readSaveLogins: isBrowserSavedLoginsEnabled,
-    // The durable jar by name, bypassing the pref: the import refuses when
-    // saving is off, and writing the ephemeral jar would never be right.
-    getDurableSession: () =>
-      ensureBrowserViewSessionForPartition(BROWSER_VIEW_PARTITION),
+    // With nobody verified the tiles are on the throwaway jar, exactly as
+    // with saving off, and the import refuses the same way.
+    readSaveLogins: () =>
+      isBrowserSavedLoginsEnabled() && durablePrimaryPartition() !== null,
+    // The verified account's durable jar by name, bypassing the pref: the
+    // import refuses when saving is off or nobody is verified, and writing
+    // the ephemeral jar would never be right.
+    getDurableSession: () => {
+      const durable = durablePrimaryPartition();
+      if (durable === null) {
+        throw new Error("No verified account to import logins for.");
+      }
+      return ensureBrowserViewSessionForPartition(durable);
+    },
     serializeJarWrite: jar.serializeJarWrite,
     clearSiteLocalStorage: jar.clearSiteLocalStorage,
     // The site clear's own ledger entry, per site as the import reaches its

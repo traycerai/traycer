@@ -1,6 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, type MouseEvent } from "react";
-import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
@@ -9,7 +8,6 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -83,8 +81,8 @@ type OpenTarget =
  *   artifact id and only focuses the epic.
  *
  * These components live in the global `DEFAULT_COMPONENTS` map and may render
- * where no `<EpicSessionProvider>` exists, such as a bot's channel: with no
- * open epic every reference is a cross-epic one and navigates.
+ * where no `<EpicSessionProvider>` exists: with no open epic every reference
+ * is a cross-epic one and navigates.
  */
 export function useTraycerReferenceOpenHandler(input: {
   readonly epicId: string | undefined;
@@ -100,7 +98,6 @@ export function useTraycerReferenceOpenHandler(input: {
   const activeHostId = useCanvasHostId();
   const navigate = useNavigate();
   const { openTile } = useEpicTileNavigation();
-  const tracyOrigin = useTracyTranscriptOrigin();
 
   const target = resolveOpenTarget({
     epicId: input.epicId,
@@ -141,24 +138,22 @@ export function useTraycerReferenceOpenHandler(input: {
           // re-click.
           navigateToTabIntent(
             navigate,
-            fromTracyTranscript(
-              openOrFocusEpicIntent({
-                epicId: target.epicId,
-                focus: {
-                  focusedAt: Date.now(),
-                  focusArtifactId: target.focusArtifactId,
-                  focusThreadId: undefined,
-                  migrationSource: undefined,
-                },
-              }),
-              tracyOrigin,
-            ),
+            openOrFocusEpicIntent({
+              epicId: target.epicId,
+              focus: {
+                focusedAt: Date.now(),
+                focusArtifactId: target.focusArtifactId,
+                focusAgentPublicId: undefined,
+                focusThreadId: undefined,
+                migrationSource: undefined,
+              },
+            }),
             undefined,
           );
           return;
       }
     },
-    [target, navigate, openTile, tracyOrigin],
+    [target, navigate, openTile],
   );
 
   // Only a resolved `same-epic-node` surfaces a ref; `navigate` and `none`

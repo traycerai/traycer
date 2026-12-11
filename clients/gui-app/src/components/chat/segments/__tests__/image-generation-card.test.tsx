@@ -361,7 +361,6 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           id="tool-img-route"
           toolName="image_generation"
           inputSummary={deriveToolInputSummary("image_generation", {
@@ -382,6 +381,7 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
         />
       </ChatExpansionTestProviders>,
@@ -401,7 +401,6 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           id="tool-other"
           toolName="read_file"
           inputSummary={deriveToolInputSummary("read_file", {
@@ -424,6 +423,7 @@ describe("<ToolSegment /> image_generation promotion routing", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
         />
       </ChatExpansionTestProviders>,

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -20,7 +21,19 @@ import {
   viewportAnchorRowKey,
 } from "@/components/chat/chat-messages-scroll-helpers";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { contentFingerprint } from "@/lib/text-hash";
+import {
+  placeChatReaderAnchor,
+  readingViewOffset,
+  resolveReaderAnchorNode,
+  savedReaderAnchorFields,
+} from "@/components/chat/chat-reader-anchor";
+import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { makeMessageAt } from "./chat-message-fixtures";
+import {
+  makeFakeListState,
+  makeUnimplementedListRef,
+} from "./legend-list-ref-fixture";
 
 function user(id: string, createdAt: number): ChatMessageModel {
   return {
@@ -83,6 +96,7 @@ function rowsOf(messages: ReadonlyArray<ChatMessageModel>) {
     window: null,
     rendered: messages,
     splitLongTurns: true,
+    oldHistory: null,
   });
 }
 
@@ -498,5 +512,276 @@ describe("constants", () => {
 
   it("exposes the navigation reveal offset", () => {
     expect(CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX).toBe(48);
+  });
+});
+
+describe("placeChatReaderAnchor over a long turn's parts", () => {
+  const turn: ChatMessageModel = {
+    ...assistant("assistant:t", 2),
+    segments: [
+      textSegment("text-first"),
+      textSegment("text-later"),
+      subagentSegment("subagent-later", [textSegment("nested-block")]),
+    ],
+  };
+
+  /** A capture of a reader 30px into a part, as it stood before a re-cut. */
+  function captureIn(
+    segmentId: string,
+    blockId: string | null,
+  ): ChatTimelineReaderAnchorCapture {
+    const row = { rowId: turn.id, segmentId, screenTop: -12 };
+    return {
+      generation: 1,
+      reading: {
+        row,
+        element: null,
+        blockId,
+        head: "",
+        offsetInRow: 30,
+        screenOffset: 18,
+        rowWidth: 400,
+      },
+      rows: [row],
+    };
+  }
+
+  function placed(capture: ChatTimelineReaderAnchorCapture) {
+    return placeChatReaderAnchor(capture, rowsOf([turn]), [turn], true).map(
+      ({ key, offsetInRow, screenOffset }) => ({
+        key,
+        offsetInRow,
+        screenOffset,
+      }),
+    );
+  }
+
+  it("keeps the offset in the row while the part still has its key", () => {
+    expect(placed(captureIn("text-later", "nested-block"))).toEqual([
+      { key: "assistant:t#text-later", offsetInRow: 30, screenOffset: 18 },
+    ]);
+  });
+
+  it("follows the reading block into the part that draws it now, from that part's top", () => {
+    expect(placed(captureIn("old-cut", "nested-block"))).toEqual([
+      { key: "assistant:t#text-later", offsetInRow: 0, screenOffset: 18 },
+      // The row fallback: the part is gone, so the turn's own row.
+      { key: "assistant:t", offsetInRow: 0, screenOffset: -12 },
+    ]);
+  });
+
+  it("resolves the captured copy of a repeated paragraph after replacement", () => {
+    const row = document.createElement("div");
+    row.innerHTML =
+      '<div data-block-id="paragraphs"><p>Same</p><p>Same</p></div>';
+    const captured = row.querySelector("p");
+    if (!captured) throw new Error("missing captured paragraph");
+    const block = captured.parentElement;
+    if (!block) throw new Error("missing reading block");
+    const replacement = block.cloneNode(true);
+    block.replaceWith(replacement);
+    const list = {
+      getState: () => ({ indexByKey: () => 0, elementAtIndex: () => row }),
+    };
+    expect(
+      resolveReaderAnchorNode(list, "row", {
+        row: { rowId: "row", segmentId: null, screenTop: 0 },
+        element: captured,
+        blockId: "paragraphs",
+        head: "Same",
+        ...{ occurrence: 0 },
+        offsetInRow: 0,
+        screenOffset: 0,
+        rowWidth: 400,
+      }),
+    ).toBe(row.querySelector("p"));
+  });
+
+  it("keeps the captured part when no painted block names the reading point", () => {
+    // The messages in hand cut no part, so the segment maps to the whole turn.
+    const uncut = { ...turn, segments: [textSegment("text-first")] };
+
+    const keys = placeChatReaderAnchor(
+      captureIn("text-later", null),
+      rowsOf([turn]),
+      [uncut],
+      true,
+    ).map(({ key, offsetInRow }) => ({ key, offsetInRow }));
+
+    expect(keys).toEqual([{ key: "assistant:t#text-later", offsetInRow: 30 }]);
+  });
+
+  it("places a row captured cold on the hydrated turn's own row", () => {
+    // A placeholder is named by its row id alone.
+    const row = { rowId: turn.id, segmentId: null, screenTop: 40 };
+
+    expect(placed({ generation: 1, reading: null, rows: [row] })).toEqual([
+      { key: "assistant:t", offsetInRow: 0, screenOffset: 40 },
+    ]);
+  });
+
+  it("offers no candidate for a row the transcript no longer has", () => {
+    const row = { rowId: "gone", segmentId: null, screenTop: 0 };
+
+    expect(placed({ generation: 1, reading: null, rows: [row] })).toEqual([]);
+  });
+});
+
+describe("a saved reading's paragraph", () => {
+  const reading = {
+    key: "row",
+    blockId: "paragraphs",
+    tagName: "P",
+    headFingerprint: contentFingerprint("Same"),
+    occurrence: 1,
+    offsetInRow: 20,
+    rowWidth: 400,
+  };
+
+  function placeAt(element: Element, top: number, width: number): void {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, top, width, 300),
+    );
+  }
+
+  interface LaidOut {
+    readonly node: HTMLDivElement;
+    readonly list: LegendListRef;
+    readonly paragraph: Element;
+  }
+
+  /** A viewport at 50px over one `width` row at `rowTop`, whose second copy of a
+   *  repeated paragraph stands 60px down it. The list also knows a row "other"
+   *  at the same place. */
+  function laidOut(rowTop: number, width: number): LaidOut {
+    const node = document.createElement("div");
+    const row = document.createElement("div");
+    row.innerHTML =
+      '<div data-block-id="paragraphs"><p>Same</p><p>Same</p></div>';
+    const [first, second] = row.querySelectorAll("p");
+    placeAt(node, 50, width);
+    placeAt(row, rowTop, width);
+    placeAt(first, rowTop + 20, width);
+    placeAt(second, rowTop + 60, width);
+    const rowElements = new Map([
+      ["row", row],
+      ["other", row],
+    ]);
+    const list = makeUnimplementedListRef(node, () =>
+      makeFakeListState({
+        rowTops: new Map([
+          ["row", 0],
+          ["other", 0],
+        ]),
+        contentLength: 0,
+        rowElements,
+        renderedEnd: null,
+        rowSizes: new Map(),
+      }),
+    );
+    return { node, list, paragraph: second };
+  }
+
+  it("offsets a row at another width by how far the saved paragraph moved down it", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-160);
+  });
+
+  it("keeps the view offset at the width the row was read at, wherever the paragraph is", () => {
+    const { list } = laidOut(38, 400);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-120);
+  });
+
+  it("keeps the view offset while the saved row is not rendered", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(
+      readingViewOffset(list, "unrendered", -120, {
+        ...reading,
+        key: "unrendered",
+      }),
+    ).toBe(-120);
+  });
+
+  it("keeps the view offset of a row other than the reading's", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(readingViewOffset(list, "other", -120, reading)).toBe(-120);
+  });
+
+  it("finds the saved paragraph by its text once the block draws another before it", () => {
+    const { list, paragraph } = laidOut(38, 300);
+    const added = document.createElement("p");
+    added.textContent = "Added above";
+    placeAt(added, 38, 300);
+    paragraph.parentElement?.prepend(added);
+
+    expect(readingViewOffset(list, "row", -120, reading)).toBe(-160);
+  });
+
+  it("keeps the view offset when no element in the block has the saved text", () => {
+    const { list } = laidOut(38, 300);
+
+    expect(
+      readingViewOffset(list, "row", -120, {
+        ...reading,
+        headFingerprint: contentFingerprint("Gone"),
+      }),
+    ).toBe(-120);
+  });
+
+  /** The fields saved at anchor `key`, for a reading captured in "row" while
+   *  it stood 12px above the viewport's top, its paragraph 48px below it. */
+  function savedAt(layout: LaidOut, key: string) {
+    const { node, list, paragraph } = layout;
+    const row = { rowId: "row", segmentId: null, screenTop: -12 };
+    return savedReaderAnchorFields({
+      mode: "free-scrolling",
+      row: null,
+      list,
+      node,
+      key,
+      capture: {
+        generation: 1,
+        reading: {
+          row,
+          element: paragraph,
+          blockId: "paragraphs",
+          head: "Same",
+          occurrence: 1,
+          offsetInRow: 60,
+          screenOffset: 48,
+          rowWidth: 400,
+        },
+        rows: [row],
+      },
+    });
+  }
+
+  it("saves the reading while the paragraph stands where it was captured", () => {
+    expect(savedAt(laidOut(38, 400), "row")).toEqual({
+      readerAnchorReading: { ...reading, offsetInRow: 60 },
+    });
+  });
+
+  it("saves the paragraph's place in a row a reflow moved to hold it still", () => {
+    const layout = laidOut(18, 300);
+    placeAt(layout.paragraph, 98, 300);
+
+    expect(savedAt(layout, "row")).toEqual({
+      readerAnchorReading: { ...reading, offsetInRow: 80, rowWidth: 300 },
+    });
+  });
+
+  it("saves no reading once the paragraph has moved more than 1px since the capture", () => {
+    expect(savedAt(laidOut(40, 400), "row")).toEqual({});
+  });
+
+  it("saves no reading when it was captured in a row other than the anchor's", () => {
+    expect(
+      savedAt(laidOut(38, 400), "other").readerAnchorReading,
+    ).toBeUndefined();
   });
 });

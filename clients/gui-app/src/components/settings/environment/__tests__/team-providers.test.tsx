@@ -101,6 +101,7 @@ function seedLegacyProviderRecords(
     providers: [],
     removedProfiles: [],
     providerKeys: [],
+    accountAliases: [],
   });
 }
 
@@ -407,6 +408,7 @@ describe("TeamProviders items", () => {
           os: "any",
           value: { value: "https://new.example" },
           revision: 7,
+          from: null,
         },
       ]);
     });
@@ -530,6 +532,7 @@ describe("TeamProviders items", () => {
         os: null,
         value: { pinnedVersion: "1.3.0", autoDownload: true },
         revision: 3,
+        from: null,
       },
     ]);
 

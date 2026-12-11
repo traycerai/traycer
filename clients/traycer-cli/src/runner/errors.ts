@@ -39,6 +39,10 @@ export const CLI_ERROR_CODES = {
   // NOT the generic epic-access denial (whose "check Task access" guidance
   // would mislead here).
   ROLE_FORBIDDEN: "E_ROLE_FORBIDDEN",
+  // The receiving chat is closed to a person's message: an agent's chat, or
+  // one its host is still updating or could not check. The host's sentence
+  // names which.
+  CHAT_READ_ONLY: "E_CHAT_READ_ONLY",
 
   // --- Agent archive (`epic.setChatArchived`) ---
   // The host folds both conditions below into a generic `RPC_ERROR` with a
@@ -71,6 +75,11 @@ export const CLI_ERROR_CODES = {
   ENVIRONMENT_SEAT_WITHOUT_WRITE: "E_ENVIRONMENT_SEAT_WITHOUT_WRITE",
   HOST_IS_SANDBOX: "E_HOST_IS_SANDBOX",
   HOST_IN_ANOTHER_TEAM: "E_HOST_IN_ANOTHER_TEAM",
+  // The computer answered that it did not make the give it was asked for, and
+  // the cloud's directory does not show it as the team's. Nothing moved, so
+  // running the command again is safe. Deliberately not
+  // HOST_REQUEST_OUTCOME_UNKNOWN, which is a give that may have landed.
+  HOST_NOT_GIVEN: "E_HOST_NOT_GIVEN",
   // The host refused a run or launch on a provider the person turned off in
   // Settings -> Providers (HTTP 403, typed `PROVIDER_DISABLED`). Their own
   // setting stops the request and the message names the remedy.
@@ -408,6 +417,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.AGENT_NOT_FOUND,
     CLI_ERROR_CODES.AGENT_NOT_LOCAL,
     CLI_ERROR_CODES.ROLE_FORBIDDEN,
+    CLI_ERROR_CODES.CHAT_READ_ONLY,
     CLI_ERROR_CODES.AGENT_ARCHIVE_BUSY,
     CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND,
     CLI_ERROR_CODES.WORKTREE_MISSING,
@@ -419,6 +429,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
     CLI_ERROR_CODES.HOST_IS_SANDBOX,
     CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
+    CLI_ERROR_CODES.HOST_NOT_GIVEN,
     CLI_ERROR_CODES.PROVIDER_DISABLED,
     CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
     CLI_ERROR_CODES.PROFILE_NOT_READY,
@@ -509,6 +520,23 @@ export function toCliError(err: unknown): CliError {
     code: CLI_ERROR_CODES.UNEXPECTED,
     message: String(err),
     details: null,
+    exitCode: 1,
+  });
+}
+
+export function processFatalCommandError(result: {
+  readonly exitCode: number;
+  readonly data: unknown;
+  readonly error?: Pick<CliErrorInit, "code" | "message" | "details"> | null;
+}): CliError {
+  const details =
+    result.error == null
+      ? { commandExitCode: result.exitCode, commandResult: result.data }
+      : { commandExitCode: result.exitCode, commandError: result.error };
+  return cliError({
+    code: CLI_ERROR_CODES.UNEXPECTED,
+    message: "the CLI process failed while this command was running",
+    details,
     exitCode: 1,
   });
 }

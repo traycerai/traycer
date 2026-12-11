@@ -5,11 +5,14 @@ import {
   type DowngradeResult,
 } from "@traycer/protocol/framework/index";
 import {
+  hostSandboxUsageSummaryRequestSchema,
+  hostSandboxUsageSummaryResponseSchema,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
+  hostUsageSummaryRequestSchemaV40,
   hostUsageSummaryResponseSchemaV10,
-  type HostUsageSummaryRequest,
+  type HostUsageSummaryRequestV30,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 
 /**
@@ -194,7 +197,7 @@ export const hostUsageSummaryDowngradeV30ToV10 = defineDowngradePath<
 });
 
 function refuseEnvironmentOwner(
-  request: HostUsageSummaryRequest,
+  request: HostUsageSummaryRequestV30,
   target: "1.0" | "2.0",
 ): DowngradeResult<never> | null {
   if (request.owner?.kind !== "environment") return null;
@@ -206,3 +209,79 @@ function refuseEnvironmentOwner(
     },
   };
 }
+
+export const hostUsageSummaryV40 = defineRpcContract({
+  method: "host.usage.summary",
+  schemaVersion: { major: 4, minor: 0 } as const,
+  requestSchema: hostUsageSummaryRequestSchemaV40,
+  responseSchema: hostUsageSummaryResponseSchemaV10,
+});
+
+export const hostUsageSummaryUpgradeV30ToV40 = defineUpgradePath<
+  typeof hostUsageSummaryV30,
+  typeof hostUsageSummaryV40
+>({
+  from: hostUsageSummaryV30.schemaVersion,
+  to: hostUsageSummaryV40.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const hostUsageSummaryDowngradeV40ToV30 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV30
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV30.schemaVersion,
+  downgradeRequest: (request) => {
+    const owner = request.owner;
+    if (owner?.kind === "mine") {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "Combined personal usage requires host.usage.summary@4.0",
+        },
+      };
+    }
+    return { ok: true, value: { ...request, owner } };
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostUsageSummaryDowngradeV40ToV20 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV20
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV20.schemaVersion,
+  downgradeRequest: (request) => {
+    const older = hostUsageSummaryDowngradeV40ToV30.downgradeRequest(request);
+    return older.ok
+      ? hostUsageSummaryDowngradeV30ToV20.downgradeRequest(older.value)
+      : older;
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostUsageSummaryDowngradeV40ToV10 = defineDowngradePath<
+  typeof hostUsageSummaryV40,
+  typeof hostUsageSummaryV10
+>({
+  from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV10.schemaVersion,
+  downgradeRequest: (request) => {
+    const older = hostUsageSummaryDowngradeV40ToV20.downgradeRequest(request);
+    return older.ok
+      ? hostUsageSummaryDowngradeV20ToV10.downgradeRequest(older.value)
+      : older;
+  },
+  downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostSandboxUsageSummaryV10 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchema,
+  responseSchema: hostSandboxUsageSummaryResponseSchema,
+});

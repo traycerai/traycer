@@ -7,12 +7,16 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RefObject } from "react";
+import { Profiler, type RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
+import {
+  deleteButtonOf,
+  HostStarting,
+} from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
 import {
   Analytics,
   AnalyticsEvent,
@@ -34,6 +38,8 @@ import {
   type LandingDraftTab,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 
 /**
  * The row actions are exercised end to end by
@@ -87,7 +93,6 @@ function landingTab(
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
     closed: true,
     returnedSandbox: null,
     accountFollowsDefault: false,
@@ -174,6 +179,8 @@ function listedRowIds(): ReadonlyArray<string> {
 describe("ComposerDraftsControl", () => {
   beforeEach(() => {
     window.innerWidth = 1024;
+    useComposerDraftStore.setState({ drafts: {} });
+    useNewConversationModalStore.getState().resetForTests();
     useLandingDraftStore.setState({
       drafts: [
         landingTab({
@@ -198,6 +205,8 @@ describe("ComposerDraftsControl", () => {
     resetDraftMirrorCoordinatorForTests();
     resetActiveDraftsControlForTests();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useComposerDraftStore.setState({ drafts: {} });
+    useNewConversationModalStore.getState().resetForTests();
     actions.openRow.mockReset();
     actions.copyRow.mockReset();
     actions.deleteRow.mockReset();
@@ -223,7 +232,7 @@ describe("ComposerDraftsControl", () => {
     openList();
 
     expect(screen.queryByRole("button", { name: "All" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Start page" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 
   // The pill click is the "button" entry point (H06's shortcut and the
@@ -324,6 +333,64 @@ describe("ComposerDraftsControl", () => {
     const empty = screen.getByRole("button", { name: /drafts/i });
     expect(empty.getAttribute("aria-label")).toBe("Drafts");
     expect(empty.textContent).toBe("Drafts");
+  });
+
+  it.each([
+    {
+      composer: "a chat",
+      type: () => {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(
+            { epicId: "epic-1", chatId: "chat-1" },
+            typed("typing in a chat"),
+            null,
+          );
+      },
+    },
+    {
+      composer: "the new-agent",
+      type: () => {
+        useNewConversationModalStore
+          .getState()
+          .setContent("epic-1", typed("typing a new agent's prompt"));
+      },
+    },
+  ])("does not re-render for a keystroke in $composer composer", ({ type }) => {
+    const onRender = vi.fn();
+    render(
+      <Profiler id="drafts-control" onRender={onRender}>
+        {landingControl("landing-active", true)}
+      </Profiler>,
+    );
+    onRender.mockClear();
+
+    act(type);
+
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
+  it("recounts when another start-page draft gets text", () => {
+    useLandingDraftStore.setState({
+      drafts: [
+        ...useLandingDraftStore.getState().drafts,
+        landingTab({
+          id: "landing-blank",
+          content: { type: "doc", content: [{ type: "paragraph" }] },
+        }),
+      ],
+    });
+    renderLandingControl("landing-active");
+    const trigger = screen.getByRole("button", { name: /drafts/i });
+    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 1. Open drafts.");
+
+    act(() => {
+      useLandingDraftStore
+        .getState()
+        .setDraftContent("landing-blank", typed("A second thought"), null);
+    });
+
+    expect(trigger.getAttribute("aria-label")).toBe("Drafts: 2. Open drafts.");
   });
 
   it("renders a mention as a chip in the row, not the raw @ serialised form", () => {
@@ -538,6 +605,33 @@ describe("ComposerDraftsControl", () => {
       "group-data-[selected=true]/draft-row:opacity-100",
     );
     expect(word?.className).toContain("group-hover/draft-keys:opacity-100");
+  });
+
+  it("does not keyboard-delete a host-held row while this host is starting", () => {
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "landing-owned",
+          adoption: { state: "adopted", hostId: HOST_ID },
+          ownerHostId: HOST_ID,
+          origin: "own",
+        }),
+      ],
+      activeDraftId: null,
+    });
+    render(<HostStarting starting>{landingControl(null, true)}</HostStarting>);
+    openList();
+
+    const button = deleteButtonOf("landing-owned");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const row = button.closest<HTMLElement>("[data-draft-row-id]");
+    if (row === null) throw new Error("expected the host-held draft row");
+    fireEvent.mouseMove(row);
+    expect(row.getAttribute("data-selected")).toBe("true");
+
+    pressKey("d");
+
+    expect(actions.deleteRow).not.toHaveBeenCalled();
   });
 
   it("consumes Enter even with nothing highlighted, so it cannot submit", () => {

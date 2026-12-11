@@ -22,7 +22,6 @@ import {
 import {
   nodeUndeliveredSendsFs,
   UNDELIVERED_SENDS_FILE_NAME,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
@@ -117,8 +116,6 @@ interface Launch {
   readonly store: UndeliveredSendsStore;
   readonly clock: FakeClock;
   readonly changes: (readonly string[])[];
-  /** The open windows main counts; `w1` unless a test opens or closes one. */
-  readonly windows: string[];
   call(request: UndeliveredSendsRequest): UndeliveredSendsResponse;
   callAs(
     windowId: string,
@@ -133,14 +130,11 @@ const launches: Launch[] = [];
 
 /** One process start on `directory`: the real service, then the store. */
 async function launch(): Promise<Launch> {
-  return launchAt(1_000, UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT);
+  return launchAt(1_000);
 }
 
 /** A launch whose clock reads `now`. */
-async function launchAt(
-  now: number,
-  staleTombstonesKept: number,
-): Promise<Launch> {
+async function launchAt(now: number): Promise<Launch> {
   const clock = new FakeClock(now);
   const service = new DesktopStateService({
     directory,
@@ -156,25 +150,21 @@ async function launchAt(
     clock,
     logger: new RecordingLogger(),
     ledger: service,
-    staleTombstonesKept,
   });
   store.load();
   service.registerLegacyFamily("sends", sendsLegacyApplier(store));
   await service.recoverLegacy();
   const changes: (readonly string[])[] = [];
   store.onChange((keys) => changes.push(keys));
-  const windows = ["w1"];
   const callAs = (
     windowId: string,
     request: UndeliveredSendsRequest,
-  ): UndeliveredSendsResponse =>
-    store.call(request, { windowId, liveWindowIds: windows }).response;
+  ): UndeliveredSendsResponse => store.call(request, { windowId }).response;
   const started: Launch = {
     service,
     store,
     clock,
     changes,
-    windows,
     call: (request) => callAs("w1", request),
     callAs,
   };
@@ -336,7 +326,7 @@ describe("UndeliveredSendsStore", () => {
     expect(put(first, key, "null", handoff).kind).toBe("written");
 
     const reopened = await launch();
-    expect(read(reopened, key)).toBeNull();
+    expect(read(reopened, key)).toBe(UNDELIVERED_TOMBSTONE);
     const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
     expect(await readFile(path, "utf8")).toContain(key);
     const stop = reopened.service.onAccountRetirementCleanup(
@@ -597,7 +587,7 @@ describe("UndeliveredSendsStore", () => {
     );
 
     const second = await launch();
-    expect(read(second, sendKey("s1"))).toBeNull();
+    expect(read(second, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
     expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
   });
 
@@ -658,7 +648,6 @@ describe("UndeliveredSendsStore", () => {
         legacyFamilyPending: (family) =>
           first.service.legacyFamilyPending(family),
       },
-      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     crashing.load();
     fs.failWrites = 1;
@@ -687,28 +676,14 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBeNull();
   });
 
-  it("keeps a send written while the clear's cleanup runs after its rewrite failed", async () => {
-    const sendsPath = join(directory, UNDELIVERED_SENDS_FILE_NAME);
-    let land: (() => void) | null = null;
-    // The send lands between the cleanup's read of the file and its unlink.
-    serviceFs = {
-      ...nodeDesktopStateFs,
-      readFile: async (path) => {
-        const text = await nodeDesktopStateFs.readFile(path);
-        if (path === sendsPath && land !== null) {
-          land();
-          land = null;
-        }
-        return text;
-      },
-    };
+  it("keeps a send written after the clear's rewrite failed, and still drops the cleared ones", async () => {
     const first = await launch();
     put(first, sendKey("s1"), send("s1", {}), null);
     fs.failWrites = 1;
-    land = () => put(first, sendKey("s2"), send("s2", {}), null);
-
     await first.service.clear({ requestId: "clear-1" });
-    land?.();
+    expect(fs.failWrites).toBe(0);
+
+    put(first, sendKey("s2"), send("s2", {}), null);
 
     const second = await launch();
     expect(read(second, sendKey("s1"))).toBeNull();
@@ -812,7 +787,7 @@ describe("UndeliveredSendsStore", () => {
           clearRevision,
           writes: [putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original)],
         },
-        { windowId: "w1", liveWindowIds: ["w1", "w2"] },
+        { windowId: "w1" },
       );
       fs.failRead = null;
 
@@ -903,9 +878,9 @@ describe("UndeliveredSendsStore", () => {
     expect(read(first, sendKey("old"))).toBe(UNDELIVERED_TOMBSTONE);
     expect(read(first, sendKey("mid"))).not.toBe(UNDELIVERED_TOMBSTONE);
     expect(read(first, sendKey("new"))).not.toBe(UNDELIVERED_TOMBSTONE);
-    // A tombstone fences no window that loads after it, so a load drops it.
+    // A later launch keeps the marker so stale progress cannot revive the send.
     const second = await launch();
-    expect(read(second, sendKey("old"))).toBeNull();
+    expect(read(second, sendKey("old"))).toBe(UNDELIVERED_TOMBSTONE);
   });
 
   it("writes a stage retry only while its send and stage still hold", async () => {
@@ -940,227 +915,55 @@ describe("UndeliveredSendsStore", () => {
     expect(retry("k1")).toMatchObject({ outcomes: ["written"] });
   });
 
-  describe("tombstones in a long-running session", () => {
-    const mailboxKey = (id: string): string =>
-      undeliveredSendRecordKey(SENDS, `retry-request:${id}`);
-    const stageKey = (id: string): string =>
-      undeliveredSendRecordKey(STAGES, `pending-send:${id}`);
-
-    it("reclaims a removed send once every open window has listed past it", async () => {
+  describe("per-key delete markers", () => {
+    it("keeps a cancellation over late progress after many other deletions", async () => {
       const first = await launch();
-      first.windows.push("w2");
-      listAs(first, "w1", SENDS);
+      const original = send("cancelled", {});
+      writeAs(first, "w1", [putWrite(sendKey("cancelled"), original, null)]);
       listAs(first, "w2", SENDS);
-      const original = send("s1", {});
-      writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
       writeAs(first, "w1", [
-        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
+        putWrite(sendKey("cancelled"), UNDELIVERED_TOMBSTONE, original),
       ]);
 
-      // The second window listed before the send existed: it may still put
-      // it as new, and the tombstone refuses that.
-      writeAs(first, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);
-      expect(read(first, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
-      expect(
-        writeAs(first, "w2", [putWrite(sendKey("s1"), original, null)]),
-      ).toEqual(["conflict"]);
-
-      listAs(first, "w2", SENDS);
-      writeAs(first, "w1", [putWrite(sendKey("s3"), send("s3", {}), null)]);
-      expect(read(first, sendKey("s1"))).toBeNull();
-      expect(await tombstonesOnDisk(SENDS)).toBe(0);
-    });
-
-    it("puts a new record where a window saw one removed, before and after main reclaims the tombstone", async () => {
-      const first = await launch();
-      first.windows.push("w2");
-      listAs(first, "w1", SENDS);
-      listAs(first, "w2", SENDS);
-      const original = send("s1", {});
-      writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
-      writeAs(first, "w1", [
-        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
-      ]);
-
-      // Over the tombstone it left, expecting nothing; the window that listed
-      // before the removal still cannot put one there as new.
-      const second = send("s1", { createdAt: 2 });
-      expect(
-        writeAs(first, "w2", [putWrite(sendKey("s1"), second, null)]),
-      ).toEqual(["conflict"]);
-      expect(
-        writeAs(first, "w1", [putWrite(sendKey("s1"), second, null)]),
-      ).toEqual(["written"]);
-      writeAs(first, "w1", [
-        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, second),
-      ]);
-
-      // A window that listed the tombstone, after main reclaimed it.
-      listAs(first, "w2", SENDS);
-      writeAs(first, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);
-      expect(read(first, sendKey("s1"))).toBeNull();
-      const third = send("s1", { createdAt: 3 });
-      expect(
-        writeAs(first, "w2", [
-          putWrite(sendKey("s1"), third, UNDELIVERED_TOMBSTONE),
-        ]),
-      ).toEqual(["written"]);
-      expect(read(first, sendKey("s1"))).toBe(third);
-    });
-
-    it("stops counting a closed window's observation", async () => {
-      const first = await launch();
-      first.windows.push("w2");
-      listAs(first, "w1", SENDS);
-      listAs(first, "w2", SENDS);
-      const original = send("s1", {});
-      writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
-      writeAs(first, "w1", [
-        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
-      ]);
-      writeAs(first, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);
-      expect(read(first, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
-
-      first.windows.splice(first.windows.indexOf("w2"), 1);
-      writeAs(first, "w1", [putWrite(sendKey("s3"), send("s3", {}), null)]);
-      expect(await tombstonesOnDisk(SENDS)).toBe(0);
-    });
-
-    it("stays bounded while an open window never lists again, and refuses that window's stale put of a reclaimed send", async () => {
-      // Cross the same retention boundary without syncing dozens of batches.
-      const staleTombstonesKept = 4;
-      const sendCount = staleTombstonesKept + 6;
-      const first = await launchAt(1_000, staleTombstonesKept);
-      first.windows.push("w2");
-      for (const windowId of ["w1", "w2"]) {
-        listAs(first, windowId, SENDS);
-        listAs(first, windowId, STAGES);
+      for (let index = 0; index < 80; index += 1) {
+        const key = sendKey(`other-${index}`);
+        const value = send(`other-${index}`, {});
+        writeAs(first, "w1", [putWrite(key, value, null)]);
+        writeAs(first, "w1", [putWrite(key, UNDELIVERED_TOMBSTONE, value)]);
       }
-      const outcomes: string[] = [];
-      for (let index = 0; index < sendCount; index += 1) {
-        const id = `s${index}`;
-        const pending = send(id, { createdAt: index });
-        const mailbox = JSON.stringify({
-          userId: "user-a",
-          chatId: `chat-${id}`,
-          hostId: "host-a",
-        });
-        const stage = JSON.stringify({ clientRequestId: `create-${id}` });
-        outcomes.push(
-          ...writeAs(first, "w1", [
-            putWrite(sendKey(id), pending, null),
-            putWrite(stageKey(id), stage, null),
-          ]),
-          ...writeAs(first, "w1", [putWrite(mailboxKey(id), mailbox, null)]),
-          // Delivered: the stage is removed by name, and the cap evicts the
-          // oldest delivered send with its mailbox.
-          ...writeAs(first, "w1", [
-            putWrite(
-              sendKey(id),
-              send(id, {
-                createdAt: index,
-                delivery: { chatId: `chat-${id}` },
-              }),
-              pending,
-            ),
-            putWrite(stageKey(id), UNDELIVERED_TOMBSTONE, stage),
-            { kind: "cap-delivered", name: SENDS, keep: 2 },
-          ]),
-        );
-        // The writer hears what its cap evicted, and lists it.
-        listAs(first, "w1", SENDS);
-      }
-      // Every send of the busy window was taken.
-      expect(
-        outcomes.filter(
-          (outcome) => outcome !== "written" && outcome !== "unchanged",
-        ),
-      ).toEqual([]);
-      // The tail kept for the stale window, plus the last batch's own: a
-      // send and its mailbox, or a stage.
-      expect(await tombstonesOnDisk(SENDS)).toBeLessThanOrEqual(
-        staleTombstonesKept + 2,
-      );
-      expect(await tombstonesOnDisk(STAGES)).toBeLessThanOrEqual(
-        staleTombstonesKept + 1,
-      );
 
-      // The window that never listed again puts the first send as new, and a
-      // retry for it: neither brings it back.
-      expect(read(first, sendKey("s0"))).toBeNull();
-      expect(read(first, stageKey("s0"))).toBeNull();
-      expect(read(first, mailboxKey("s0"))).toBeNull();
+      expect(await tombstonesOnDisk(SENDS)).toBe(81);
       expect(
         writeAs(first, "w2", [
-          putWrite(sendKey("s0"), send("s0", {}), null),
-          putWrite(stageKey("s0"), "{}", null),
-          putWrite(mailboxKey("s0"), "{}", null),
+          putWrite(
+            sendKey("cancelled"),
+            send("cancelled", { text: "late" }),
+            original,
+          ),
         ]),
-      ).toEqual(["stale", "stale", "stale"]);
-      expect(
-        writeAs(first, "w2", [
-          {
-            kind: "put-retry",
-            key: mailboxKey("s0"),
-            value: JSON.stringify({ userId: "user-a", chatId: "chat-s0" }),
-            guard: { kind: "dispatch", sendKey: sendKey("s0") },
-          },
-        ]),
-      ).toEqual(["refused"]);
-      // Reading one record is not a list of the store.
-      read(first, sendKey("s0"));
-      expect(
-        writeAs(first, "w2", [putWrite(sendKey("s0"), send("s0", {}), null)]),
-      ).toEqual(["stale"]);
-      // Nor is expecting the tombstone of a record main has since reclaimed.
-      expect(
-        writeAs(first, "w2", [
-          putWrite(sendKey("s0"), send("s0", {}), UNDELIVERED_TOMBSTONE),
-        ]),
-      ).toEqual(["stale"]);
-      expect(read(first, sendKey("s0"))).toBeNull();
+      ).toEqual(["conflict"]);
+      expect(read(first, sendKey("cancelled"))).toBe(UNDELIVERED_TOMBSTONE);
 
-      // A record under a key minted from a fresh id needs no list; one under a
-      // key that holds anything, a tombstone included, is refused.
-      expect(
-        writeAs(first, "w2", [
-          { kind: "create", key: sendKey("minted"), value: send("minted", {}) },
-          {
-            kind: "create",
-            key: sendKey(`s${sendCount - 1}`),
-            value: send(`s${sendCount - 1}`, {}),
-          },
-        ]),
-      ).toEqual(["written", "conflict"]);
-
-      // Once it lists, it decides afresh, and a new send is taken.
-      listAs(first, "w2", SENDS);
-      expect(
-        writeAs(first, "w2", [
-          putWrite(sendKey("fresh"), send("fresh", {}), null),
-        ]),
-      ).toEqual(["written"]);
+      const reopened = await launch();
+      expect(read(reopened, sendKey("cancelled"))).toBe(UNDELIVERED_TOMBSTONE);
     });
 
-    it("refuses another window's put of a record a removed store held, until it lists", async () => {
+    it("lets the removing window replace its tombstone with an expected-null write", async () => {
       const first = await launch();
-      first.windows.push("w2");
-      listAs(first, "w1", SENDS);
-      listAs(first, "w2", SENDS);
       const original = send("s1", {});
       writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
-      writeAs(first, "w1", [{ kind: "remove-store", name: SENDS }]);
+      writeAs(first, "w1", [
+        putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
+      ]);
 
+      const replacement = send("s1", { createdAt: 2 });
       expect(
-        writeAs(first, "w2", [putWrite(sendKey("s1"), original, null)]),
-      ).toEqual(["stale"]);
-      listAs(first, "w2", SENDS);
-      expect(
-        writeAs(first, "w2", [putWrite(sendKey("s2"), send("s2", {}), null)]),
+        writeAs(first, "w1", [putWrite(sendKey("s1"), replacement, null)]),
       ).toEqual(["written"]);
+      expect(read(first, sendKey("s1"))).toBe(replacement);
     });
 
-    it("keeps a held removal over the file's record through the replay, then reclaims it", async () => {
+    it("keeps a held removal over the file's record through replay", async () => {
       const first = await launch();
       put(first, sendKey("s1"), send("s1", { text: "before" }), null);
 
@@ -1177,20 +980,17 @@ describe("UndeliveredSendsStore", () => {
 
       ledger.recover();
       await second.service.flush();
-      // The replayed removal masks the file's send for the window that listed
-      // the held view: until it lists the replayed store, it is told to.
+      // The replayed marker remains visible after the held journal merges.
       expect(read(second, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
       expect(
         writeAs(second, "w1", [
           putWrite(sendKey("s1"), send("s1", { text: "before" }), null),
         ]),
-      ).toEqual(["stale"]);
+      ).toEqual(["conflict"]);
       expect(read(second, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
 
-      listAs(second, "w1", SENDS);
-      writeAs(second, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);
-      expect(await tombstonesOnDisk(SENDS)).toBe(0);
-      expect(read(await launch(), sendKey("s1"))).toBeNull();
+      expect(await tombstonesOnDisk(SENDS)).toBe(1);
+      expect(read(await launch(), sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
     });
   });
 
@@ -1517,10 +1317,7 @@ describe("UndeliveredSendsStore", () => {
       const handoff = undeliveredSendRecordKey(HANDOFFS, "same-epic");
       const earlier = JSON.stringify({ chatId: "earlier" });
       const later = JSON.stringify({ chatId: "later" });
-      const firstHeld = await launchAt(
-        2_000,
-        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-      );
+      const firstHeld = await launchAt(2_000);
       expect(put(firstHeld, handoff, earlier, null)).toMatchObject({
         kind: "written",
       });
@@ -1673,10 +1470,7 @@ describe("UndeliveredSendsStore", () => {
       const firstText = await readFile(firstPath, "utf8");
       firstHeld.store.dispose();
 
-      const secondHeld = await launchAt(
-        2_000,
-        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-      );
+      const secondHeld = await launchAt(2_000);
       put(secondHeld, handoff, later, null);
       // The merged file is proven; the folder sync after the removals is not.
       let removed = false;

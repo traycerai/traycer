@@ -2253,7 +2253,6 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     { code: "TEAM_MEMBERSHIP_REQUIRED", state: "older-host", retryable: false },
     { code: "TEAM_MEMBERSHIP_UNAVAILABLE", state: null, retryable: false },
     { code: "INCOMPATIBLE", state: null, retryable: false },
-    { code: "REMOTE_ACCESS_OFF", state: null, retryable: false },
     { code: "HOST_RESTARTING", state: null, retryable: false },
     { code: "UNAUTHORIZED", state: null, retryable: true },
     { code: "TEAM_MEMBERSHIP_REQUIRED", state: null, retryable: true },
@@ -11783,7 +11782,7 @@ describe("RemoteSession probed silence verdict (D4)", () => {
 
 describe("RemoteSession sandbox session grant", () => {
   it(
-    "presents the session grant in authz v2 with an empty bearer, so no user credential reaches the sandbox",
+    "opens a sandbox session with the authz v2 grant and an empty account bearer",
     async () => {
       const relay = new FakeRelayHost();
       const lease = new MutableBearerLease("user-bearer-secret", "user-1");
@@ -11954,6 +11953,8 @@ describe("RemoteSession refused OPEN and browser jar payload", () => {
         ],
         removedKeys: [],
         issuedAt: 1,
+        removalId: null,
+        removalsOnly: false,
       };
 
       try {

@@ -20,8 +20,11 @@ export interface PersonalForMove {
 
 export const PERSONAL_FOR_MOVE_MAX_ITEMS = 4096;
 
-/** `auto_policy` is a setting of the configuration, not a row a move compares. */
-const NOT_COMPARED_KINDS: ReadonlySet<string> = new Set(["auto_policy"]);
+/** Neither auto policy nor local skills are rows a move compares. */
+const NOT_COMPARED_KINDS: ReadonlySet<string> = new Set([
+  "auto_policy",
+  "skill",
+]);
 
 const environmentMeSchema = z.object({
   environmentId: z.string().regex(PATH_ID_PATTERN),
@@ -40,7 +43,7 @@ export async function readPersonalForMove(
       environmentMeSchema,
     );
     const [read, secrets, records] = await Promise.all([
-      readConfigurationItems(cloud, environmentId),
+      readConfigurationItems(cloud, environmentId, []),
       listSecrets(cloud, environmentId),
       sendSettings(
         cloud,

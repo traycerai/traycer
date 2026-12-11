@@ -172,6 +172,7 @@ function buildFakeBridge(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -226,33 +227,6 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
-    readSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    getSlackAppManifest: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    registerSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    mintSlackAppInstallUrl: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    disconnectSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    setSlackAppDms: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    updateBotRunSettings: async () => ({ kind: "no_response" as const }),
-    updateBotReplyMode: async () => ({ kind: "no_response" as const }),
-    deleteBot: async () => ({ kind: "no_response" as const }),
     getSandboxGrants: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -725,16 +699,6 @@ function buildFakeBridge(
         }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
-        accountCaches: {
-          lease: async () => ({ kind: "held" as const }),
-          release: async () => undefined,
-          retiredBuckets: async () => [],
-          readIdentity: async () => null,
-          identityFence: async () => null,
-          writeIdentity: async () => undefined,
-          onRevoked: () => () => undefined,
-          onAuthorityChanged: () => () => undefined,
-        },
       },
     },
     service: {
@@ -922,6 +886,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
       onDownloadChange: (_handler) => ({ dispose: () => undefined }),
@@ -949,6 +914,8 @@ function buildFakeBridge(
       reportGuestFrameRehide: async () => undefined,
       onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
       answerPagePrompt: async () => undefined,
+      onPasskeyPickerChange: (_handler) => ({ dispose: () => undefined }),
+      answerPasskeyPicker: async () => undefined,
       onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
       reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
@@ -1215,46 +1182,6 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
       "send",
       87_000,
     );
-  });
-});
-
-describe("DesktopRunnerHost bot setup writes", () => {
-  it("forwards each bearer and request unchanged to the preload bridge", async () => {
-    const runSettings = vi.fn<DesktopPreloadBridge["updateBotRunSettings"]>(
-      async () => ({ kind: "no_response" }),
-    );
-    const replyMode = vi.fn<DesktopPreloadBridge["updateBotReplyMode"]>(
-      async () => ({ kind: "no_response" }),
-    );
-    const deleteBot = vi.fn<DesktopPreloadBridge["deleteBot"]>(async () => ({
-      kind: "no_response",
-    }));
-    const host = new DesktopRunnerHost({
-      bridge: {
-        ...buildFakeBridge(null).bridge,
-        updateBotRunSettings: runSettings,
-        updateBotReplyMode: replyMode,
-        deleteBot,
-      },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-    const settings = {
-      botId: "bot-1",
-      harness: "claude",
-      model: "model-1",
-      effort: null,
-      profile: null,
-    };
-    const reply = { botId: "bot-1", replyMode: "thread" } as const;
-    const deletion = { botId: "bot-1" };
-
-    await host.updateBotRunSettings("bearer-1", settings);
-    await host.updateBotReplyMode("bearer-1", reply);
-    await host.deleteBot("bearer-1", deletion);
-
-    expect(runSettings).toHaveBeenCalledWith("bearer-1", settings);
-    expect(replyMode).toHaveBeenCalledWith("bearer-1", reply);
-    expect(deleteBot).toHaveBeenCalledWith("bearer-1", deletion);
   });
 });
 

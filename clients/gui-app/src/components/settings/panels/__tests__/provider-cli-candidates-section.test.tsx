@@ -15,6 +15,7 @@ import {
   type Mock,
 } from "vitest";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS } from "@traycer/protocol/host/registry";
 import type {
   ProviderAdvisory,
   ProviderCliCandidate,
@@ -68,6 +69,8 @@ type SectionMocks = {
   hostSupportsMethod: boolean | null;
   // The host's negotiated `providers.setSelection`; null reads as no handshake.
   setSelectionVersion: SchemaVersion | null;
+  // Optional per-method version overrides for capability-gated pickers.
+  methodSchemaVersions: Readonly<Record<string, SchemaVersion>> | null;
   useVersionManagerSupport: Mock<(hostId: string | null) => boolean | null>;
   // Concretely typed, not bare `Mock`: a bare one is `Mock<Procedure>`, whose
   // return is `any`, and the two call sites below then trip
@@ -77,6 +80,12 @@ type SectionMocks = {
   >;
   lastVersionManagerProps: CapturedVersionManagerProps | null;
   versionManagerPanel: Mock<(props: CapturedVersionManagerProps) => ReactNode>;
+  // What the host's `providers.detectVersion` answered for the draft path.
+  detectVersionData: {
+    readonly executable: boolean;
+    readonly version: string | null;
+    readonly refusal: string | null;
+  } | null;
 };
 
 const openLink = vi.hoisted(() => vi.fn());
@@ -88,6 +97,7 @@ const mocks = vi.hoisted((): SectionMocks => ({
   ensurePackMutate: vi.fn(),
   hostSupportsMethod: false,
   setSelectionVersion: null,
+  methodSchemaVersions: null,
   useHostSupportsMethod: vi.fn(
     (hostId: string | null, _method: string): boolean | null => {
       // Mirrors the real boolean form: no host ⇒ not yet/never supported.
@@ -102,6 +112,7 @@ const mocks = vi.hoisted((): SectionMocks => ({
     return mocks.hostSupportsMethod;
   }),
   lastVersionManagerProps: null,
+  detectVersionData: null,
   versionManagerPanel: vi.fn(
     (props: CapturedVersionManagerProps): ReactNode => {
       mocks.lastVersionManagerProps = props;
@@ -148,8 +159,14 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: (
     _hostId: string | null,
     method: string,
-  ): SchemaVersion | null =>
-    method === "providers.setSelection" ? mocks.setSelectionVersion : null,
+  ): SchemaVersion | null => {
+    if (mocks.methodSchemaVersions !== null) {
+      return mocks.methodSchemaVersions[method] ?? null;
+    }
+    return method === "providers.setSelection"
+      ? mocks.setSelectionVersion
+      : null;
+  },
   useHostSupportsMethod: (
     hostId: string | null,
     method: string,
@@ -180,7 +197,7 @@ vi.mock("@/hooks/providers/use-providers-remove-custom-path-mutation", () => ({
 vi.mock("@/hooks/providers/use-providers-detect-version-query", () => ({
   useProvidersDetectVersion: () => ({
     isFetching: false,
-    data: undefined,
+    data: mocks.detectVersionData ?? undefined,
   }),
 }));
 
@@ -244,6 +261,7 @@ function providerState(args: {
   readonly advisory?: ProviderAdvisory | null;
   readonly nextRunBinary?: ProviderNextRunBinary | null;
   readonly packId?: string | null;
+  readonly antigravityCliPicker?: boolean;
   readonly managedVersions?: ProviderManagedVersions | null;
   readonly managedVersionsUnavailable?: ProviderCliState["managedVersionsUnavailable"];
 }): ProviderCliState {
@@ -290,6 +308,9 @@ function providerState(args: {
       ? { nextRunBinary: args.nextRunBinary }
       : {}),
     ...(args.packId !== undefined ? { packId: args.packId } : {}),
+    ...(args.antigravityCliPicker !== undefined
+      ? { antigravityCliPicker: args.antigravityCliPicker }
+      : {}),
     ...(args.managedVersions !== undefined
       ? { managedVersions: args.managedVersions }
       : {}),
@@ -325,6 +346,7 @@ function renderSectionWith(
 afterEach(() => {
   cleanup();
   mocks.hostSupportsMethod = false;
+  mocks.methodSchemaVersions = null;
   mocks.lastVersionManagerProps = null;
   vi.clearAllMocks();
 });
@@ -1831,7 +1853,7 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
     );
     expect(radios()).toHaveLength(1);
     expect(screen.queryByText("Default")).toBeNull();
-    expect(screen.queryByText(/existing chats keep the line/u)).toBeNull();
+    expect(screen.queryByText(/existing agents keep the line/u)).toBeNull();
   });
 
   it("keeps a single row for a sibling provider", () => {
@@ -1874,9 +1896,9 @@ describe("ProviderCliCandidatesSection: OpenCode Managed lines", () => {
 
 describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
   const NEW_CHATS_ONLY =
-    "New chats use the Managed line you pick; existing chats keep the line they started on.";
+    "New agents use the Managed line you pick; existing agents keep the line they started on.";
   const FOLLOW =
-    "Your chats use the line you pick, including existing ones from their next message.";
+    "Your agents use the line you pick, including existing ones from their next message.";
 
   function managedLine(line: 1 | 2): ProviderManagedLine {
     return {
@@ -1950,7 +1972,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled" }, undefined);
       expect(checked()).toEqual([false, false]);
       expect(
-        screen.getByText("New chats use Managed 2.x until you pick one."),
+        screen.getByText("New agents use Managed 2.x until you pick one."),
       ).toBeDefined();
       expect(screen.queryByText(FOLLOW)).toBeNull();
       expect(screen.queryByText(NEW_CHATS_ONLY)).toBeNull();
@@ -1973,7 +1995,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled", line: 1 }, undefined);
       expect(checked()).toEqual([false, false]);
       expect(
-        screen.getByText("New chats use Managed 1.x until you pick one."),
+        screen.getByText("New agents use Managed 1.x until you pick one."),
       ).toBeDefined();
       expect(screen.queryByText(FOLLOW)).toBeNull();
     });
@@ -1995,7 +2017,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
         expect(checked()).toEqual([false, false, false, false]);
         expect(
           screen.getByText(
-            "New chats use the OpenCode on your PATH until you pick one.",
+            "New agents use the OpenCode on your PATH until you pick one.",
           ),
         ).toBeDefined();
         expect(screen.queryByText(FOLLOW)).toBeNull();
@@ -2025,7 +2047,7 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
         );
         expect(checked()).toEqual([false, false, false, false]);
         expect(
-          screen.getByText("New chats use /opt/oc until you pick one."),
+          screen.getByText("New agents use /opt/oc until you pick one."),
         ).toBeDefined();
         expect(screen.queryByLabelText(CUSTOM_ROW)).not.toBeNull();
       });
@@ -2058,5 +2080,218 @@ describe("ProviderCliCandidatesSection: chats follow the Managed line", () => {
       renderOpencode({ kind: "bundled", line: 1 }, undefined);
       expect(checked()).toEqual([false, true]);
     });
+  });
+});
+
+describe("ProviderCliCandidatesSection: Antigravity CLI picker (negotiated floors)", () => {
+  const CLI_PICKER_HOST_VERSIONS: Readonly<Record<string, SchemaVersion>> =
+    Object.fromEntries(
+      ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
+        req.method,
+        req.version,
+      ]),
+    );
+
+  beforeEach(() => {
+    mocks.methodSchemaVersions = CLI_PICKER_HOST_VERSIONS;
+  });
+
+  afterEach(() => {
+    mocks.methodSchemaVersions = null;
+  });
+
+  it("enables Add custom path and opens the path input on a personal CLI host (packId='antigravity-cli')", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        antigravityCliPicker: true,
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(tooltipTextNear(button)).toBeNull();
+
+    fireEvent.click(button);
+    expect(
+      screen.getByPlaceholderText("/absolute/path/to/binary"),
+    ).toBeDefined();
+  });
+
+  it("holds Add custom path with the team-computer reason when packId is 'antigravity'", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        packId: "antigravity",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.1.1" })],
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(tooltipTextNear(button)).toBe(
+      "Custom CLI paths aren't available on a team computer.",
+    );
+
+    fireEvent.click(button);
+    expect(
+      screen.queryByPlaceholderText("/absolute/path/to/binary"),
+    ).toBeNull();
+  });
+
+  it("routes Retry on a failed antigravity-cli install through ensurePack with pack='antigravity-cli'", () => {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        antigravityCliPicker: true,
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: false })],
+        managedInstallState: {
+          status: "error",
+          reason: "network",
+          message: "offline",
+          retryAtMs: null,
+        },
+      }),
+    );
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledWith({
+      providerId: "antigravity",
+      pack: "antigravity-cli",
+    });
+  });
+
+  function pickerTable(
+    antigravityCliPicker: boolean,
+    candidates: readonly ProviderCliCandidate[],
+  ): ProviderCliState {
+    return providerState({
+      providerId: "antigravity",
+      antigravityCliPicker,
+      packId: null,
+      selected: { kind: "bundled" },
+      candidates,
+      managedInstallState: {
+        status: "error",
+        reason: "network",
+        message: "offline",
+        retryAtMs: null,
+      },
+    });
+  }
+
+  it("keeps a team host with no packId on the server table: Add held, Retry without a pack", () => {
+    renderSection(pickerTable(false, [bundledCandidate({ available: false })]));
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(tooltipTextNear(button)).toBe(
+      "Custom CLI paths aren't available on a team computer.",
+    );
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.ensurePackMutate.mock.calls[0]).toStrictEqual([
+      { providerId: "antigravity" },
+    ]);
+  });
+
+  it("keeps a personal host with no packId on the CLI picker: Add enabled, Retry names antigravity-cli", () => {
+    renderSection(pickerTable(true, [bundledCandidate({ available: false })]));
+
+    const button = screen.getByRole("button", { name: "Add custom path" });
+    expect(button.hasAttribute("aria-disabled")).toBe(false);
+    expect(button.hasAttribute("disabled")).toBe(false);
+
+    screen.getByRole("button", { name: "Retry" }).click();
+    expect(mocks.ensurePackMutate).toHaveBeenCalledWith({
+      providerId: "antigravity",
+      pack: "antigravity-cli",
+    });
+  });
+
+  it.each([
+    ["path", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
+    ["custom", "1.5.22", "Needs agy 1.5.23 or later. Run `agy update`."],
+    ["path", "1.5.23", null],
+    ["custom", "1.6.0", null],
+    ["bundled", "1.5.22", null],
+  ] as const)(
+    "explains an unavailable %s candidate at %s with %s",
+    (kind, version, reason) => {
+      renderSection(
+        providerState({
+          providerId: "antigravity",
+          antigravityCliPicker: true,
+          packId: "antigravity-cli",
+          selected: { kind: "bundled" },
+          candidates: [
+            pathCandidate({
+              kind,
+              path: "/usr/local/bin/agy",
+              version,
+              available: false,
+            }),
+          ],
+        }),
+      );
+
+      expect(tooltipTextNear(screen.getByText(`v${version}`))).toBe(reason);
+    },
+  );
+});
+
+describe("ProviderCliCandidatesSection: a refused Antigravity custom path", () => {
+  const REFUSAL = "That file is not the Antigravity CLI (`agy`).";
+
+  beforeEach(() => {
+    mocks.methodSchemaVersions = Object.fromEntries(
+      ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS.map((req) => [
+        req.method,
+        req.version,
+      ]),
+    );
+  });
+
+  afterEach(() => {
+    mocks.methodSchemaVersions = null;
+    mocks.detectVersionData = null;
+    mocks.addCustomPathMutate.mockReset();
+  });
+
+  function openDraft(path: string): void {
+    renderSection(
+      providerState({
+        providerId: "antigravity",
+        antigravityCliPicker: true,
+        packId: "antigravity-cli",
+        selected: { kind: "bundled" },
+        candidates: [bundledCandidate({ available: true, version: "1.5.23" })],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add custom path" }));
+    fireEvent.change(screen.getByPlaceholderText("/absolute/path/to/binary"), {
+      target: { value: path },
+    });
+  }
+
+  it("previews the host's refusal instead of a detected version", () => {
+    mocks.detectVersionData = {
+      executable: true,
+      version: null,
+      refusal: REFUSAL,
+    };
+    openDraft("/tmp/fake/agy");
+
+    expect(screen.getByText(REFUSAL)).toBeDefined();
+    expect(screen.queryByText(/^Detected/u)).toBeNull();
   });
 });

@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { vi } from "vitest";
+import type { HostOwnershipResult } from "../../../../shared/host-client/host-ownership";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { config } from "../../config";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import {
   STORED_CREDENTIAL_REJECTED_MESSAGE,
@@ -55,6 +57,51 @@ export function registerHostOnMachine(): void {
   const path = hostEnrollmentRecordPath("production");
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, "{}\n");
+}
+
+export const ENROLLED_HOST_ID = "host-local";
+
+/**
+ * The command's gate reads the production record; the host id is read from
+ * the record of the environment the test build is baked for, so both name it.
+ */
+export function registerHostWithIdOnMachine(hostId: string): void {
+  for (const environment of ["production", config.environment]) {
+    const path = hostEnrollmentRecordPath(environment);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ hostId })}\n`);
+  }
+}
+
+export const VIEWER_CANNOT_ADD_COMPUTER_SENTENCE =
+  "Only admins and editors of this team can add a computer.";
+
+/** The directory names the enrolled computer as the signed-in person's own. */
+export function directoryNamesPersonsComputer(): HostOwnershipResult {
+  return {
+    kind: "ok",
+    host: {
+      hostId: ENROLLED_HOST_ID,
+      owner: { kind: "user", id: "user-1" },
+      kind: "personal",
+      sharingGeneration: 1,
+      environmentId: null,
+    },
+  };
+}
+
+/** The directory names the enrolled computer as the team's. */
+export function directoryNamesTeamsComputer(): HostOwnershipResult {
+  return {
+    kind: "ok",
+    host: {
+      hostId: ENROLLED_HOST_ID,
+      owner: { kind: "team", id: "organization-acme", name: "acme" },
+      kind: "personal",
+      sharingGeneration: 1,
+      environmentId: MINTED_ENVIRONMENT_ID,
+    },
+  };
 }
 
 export function stagedTeamTokenFile(): string | null {

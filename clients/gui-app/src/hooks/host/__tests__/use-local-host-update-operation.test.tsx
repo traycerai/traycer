@@ -39,7 +39,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostControllerStatus,
@@ -53,6 +57,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { buildOverviewHostFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { useLocalHostUpdateOperation } from "../use-local-host-update-operation";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import {
   LOCAL_LIVENESS_PROOF_MS,
   holdsLifecycleGate,
@@ -259,6 +264,7 @@ function statusWith(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -266,17 +272,27 @@ function renderOperation(management: IHostManagement) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return renderHook(() => useLocalHostUpdateOperation(), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider
-          runnerHost={createFakeRunnerHost({ hostManagement: management })}
-        >
-          {children}
-        </RunnerHostProvider>
-      </QueryClientProvider>
-    ),
-  });
+  // The view kind of every render of the hook.
+  const renderedKinds: string[] = [];
+  const rendered = renderHook(
+    () => {
+      const operation = useLocalHostUpdateOperation();
+      renderedKinds.push(operation.view.kind);
+      return operation;
+    },
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider
+            runnerHost={createFakeRunnerHost({ hostManagement: management })}
+          >
+            {children}
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  return { ...rendered, queryClient, renderedKinds };
 }
 
 afterEach(() => {
@@ -465,6 +481,139 @@ describe("useLocalHostUpdateOperation — the 1s renderer tick ages the live-res
       expect(result.current.view.kind).not.toBe("restarting");
       expect(holdsLifecycleGate(result.current.view)).toBe(false);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("useLocalHostUpdateOperation — the 1s tick starts with a record that ages", () => {
+  it("does not re-render with no attempt record, then reads a record that arrives later as live at once and ages it out on time", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(CONTROLLER_READ_AT_MS);
+    try {
+      // This machine's host id and no client for it: no `host.status` poll,
+      // so the record clock is the only thing that could re-render the hook.
+      bindUnreachableLocalHost();
+      clientForHostIdMock.current = () => null;
+      const management = notImplementedManagement(CONTROLLER_STATUS_BASE);
+      const { result, queryClient, renderedKinds } =
+        renderOperation(management);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(result.current.hostId).toBe(LOCAL_HOST_ID);
+
+      renderedKinds.length = 0;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(renderedKinds).toEqual([]);
+
+      // Desktop publishes an attempt it has just probed as live. A clock still
+      // reading the mount's time would put that stamp 10 s in the future and
+      // refuse it.
+      await act(async () => {
+        queryClient.setQueryData(
+          hostControllerStatusQueryOptions(management).queryKey,
+          {
+            ...CONTROLLER_STATUS_BASE,
+            localAttempt: localAttempt({
+              phase: "restarting",
+              liveness: "live",
+              livenessObservedAtMs: Date.now(),
+            }),
+          },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(new Set(renderedKinds)).toEqual(new Set(["restarting"]));
+
+      // The proof lasts 5 s, and the first tick past it is the sixth.
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(result.current.view.kind).toBe("restarting");
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(result.current.view.kind).toBe("unknown");
+      expect(result.current.view.lastKnownKind).toBe("reconnecting");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("useLocalHostUpdateOperation — a record that time cannot change takes no tick", () => {
+  it.each(["failed", "waiting-for-work", "waiting-to-activate"] as const)(
+    "does not re-render over time with a retained %s record",
+    async (phase) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(CONTROLLER_READ_AT_MS);
+      try {
+        // No client for the host: nothing polls, so the record clock is the
+        // only thing that could re-render the hook.
+        bindUnreachableLocalHost();
+        clientForHostIdMock.current = () => null;
+        const { result, renderedKinds } = renderOperation(
+          notImplementedManagement({
+            ...CONTROLLER_STATUS_BASE,
+            localAttempt: localAttempt({
+              phase,
+              updatedAt: new Date(CONTROLLER_READ_AT_MS - 60_000).toISOString(),
+            }),
+          }),
+        );
+        await act(() => vi.advanceTimersByTimeAsync(100));
+        expect(result.current.view.attemptId).toBe("attempt-preparing-1");
+        const view = result.current.view;
+
+        renderedKinds.length = 0;
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+        expect(renderedKinds).toEqual([]);
+        expect(result.current.view).toBe(view);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps ticking for another attempt's record stamped ahead of the clock, and prefers it to the stale wire read once the clock reaches it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(CONTROLLER_READ_AT_MS);
+    try {
+      // The host answers once and then fails, which leaves a stale wire read
+      // of `attempt-1` for the record to be weighed against.
+      let answers = 0;
+      bindReachableLocalHost(() => {
+        answers += 1;
+        return answers === 1
+          ? Promise.resolve(statusWith(attemptOperation({})))
+          : Promise.reject(new Error("host went away"));
+      });
+      const { result } = renderOperation(
+        notImplementedManagement({
+          ...CONTROLLER_STATUS_BASE,
+          localAttempt: localAttempt({
+            phase: "waiting-to-activate",
+            updatedAt: new Date(CONTROLLER_READ_AT_MS + 10_000).toISOString(),
+          }),
+        }),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      const refreshStatus = result.current.refreshStatus;
+      if (refreshStatus === undefined)
+        throw new Error("the bound hook returns refreshStatus");
+      await act(async () => {
+        await refreshStatus();
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(result.current.view.attemptId).toBe("attempt-1");
+      // No more interval polls from here: each would re-render the hook and
+      // re-read the clock by itself.
+      focusManager.setFocused(false);
+
+      // The record is believed from one second (the clock slack) before its
+      // own timestamp.
+      await act(() => vi.advanceTimersByTimeAsync(7_000));
+      expect(result.current.view.attemptId).toBe("attempt-1");
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(result.current.view.attemptId).toBe("attempt-preparing-1");
+    } finally {
+      focusManager.setFocused(undefined);
       vi.useRealTimers();
     }
   });

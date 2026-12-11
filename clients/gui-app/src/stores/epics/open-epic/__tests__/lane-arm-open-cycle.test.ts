@@ -695,12 +695,11 @@ function recordingWorkspaceContext(): {
   let reads = 0;
   return {
     unaries: {
+      ...absentLaneUnaries(),
       getWorkspaceContext: () => {
         reads += 1;
         return Promise.resolve(WORKSPACE_CONTEXT);
       },
-      retryMigration: () =>
-        Promise.reject(new Error("this test never retries a migration")),
     },
     reads: () => reads,
   };
@@ -797,6 +796,7 @@ describe("a lane-selected session retries a failed migration", () => {
     let retries = 0;
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => {
           retries += 1;
@@ -831,6 +831,7 @@ describe("a lane-selected session retries a failed migration", () => {
     // its Retry button gone, for the rest of the session.
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => Promise.reject(new Error("host refused")),
       },
@@ -871,6 +872,7 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     const rig = openLaneRig({
       unaries: {
+        ...absentLaneUnaries(),
         getWorkspaceContext: () => Promise.resolve(WORKSPACE_CONTEXT),
         retryMigration: () => retryAnswer,
       },
@@ -916,12 +918,11 @@ function controllableWorkspaceContext(): {
   let resolvers: Array<(context: EarlyMetaEpic) => void> = [];
   return {
     unaries: {
+      ...absentLaneUnaries(),
       getWorkspaceContext: () =>
         new Promise<EarlyMetaEpic>((resolve) => {
           resolvers.push(resolve);
         }),
-      retryMigration: () =>
-        Promise.reject(new Error("this test never retries a migration")),
     },
     resolveAll: (context) => {
       const pending = resolvers;
@@ -1167,6 +1168,19 @@ describe("pool status retry followed by confirmed access loss", () => {
     rig.openLanes();
     await settle(rig.handle);
 
+    const admitted = {
+      snapshotLoaded: true,
+      poolTaskStatus: "status-ready",
+      permissionRole: "editor",
+      accessLost: false,
+      recordsTransportStatus: "open",
+    };
+    expect(rig.handle.store.getState()).toMatchObject({
+      ...admitted,
+      controlTransportStatus: "open",
+      snapshotFetchError: null,
+    });
+
     rig.emitStatusFatal({
       code: "EPIC_ACCESS_DENIED",
       reason: "The task is no longer available to this viewer",
@@ -1176,9 +1190,11 @@ describe("pool status retry followed by confirmed access loss", () => {
     });
     await settle(rig.handle);
 
-    expect(rig.handle.store.getState().accessLost).toBe(false);
-    expect(rig.handle.store.getState().permissionRole).toBe("editor");
-    expect(rig.handle.store.getState().poolTaskStatus).toBeNull();
+    expect(rig.handle.store.getState()).toMatchObject({
+      ...admitted,
+      controlTransportStatus: "closed",
+      snapshotFetchError: { code: "EPIC_ACCESS_DENIED" },
+    });
     rig.handle.dispose();
   });
 });

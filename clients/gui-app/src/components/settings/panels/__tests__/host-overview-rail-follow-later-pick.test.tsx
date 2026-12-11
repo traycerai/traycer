@@ -45,13 +45,13 @@ const reads = vi.hoisted(() => ({
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
   useEnvironmentStatusRead: () => reads.old,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => ({
     kind: "binding" as const,
     query: { data: reads.binding, isError: false },
   }),
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   readsHostBindingsFromPool: () => false,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -65,7 +65,6 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -88,7 +87,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,

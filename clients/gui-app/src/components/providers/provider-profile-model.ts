@@ -239,6 +239,10 @@ export function profileInventorySummary(
   };
 }
 
+/** A disabled account no agent can run on: the composer's Send hint, and the reason its pick is refused. */
+export const PROFILE_DISABLED_HINT =
+  "Profile disabled — enable it or choose another profile";
+
 /** A `waiting` account settles by itself, so no surface offers a sign-in over it. */
 export function profileSignInWithheld(profile: ProviderProfile): boolean {
   return profile.personNotice === "waiting";

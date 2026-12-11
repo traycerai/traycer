@@ -73,7 +73,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   startPage: {
     kind: "group",
     search: { anchor: "appearance-start-page" },
-    label: "Start page",
+    label: "Wallpaper",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -101,7 +101,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   // The effect rows exist only once a wallpaper is chosen, and Tint only for
   // the effect it adjusts. Strength applies to all three.
   // With no row of their own to land on, their names are found through the
-  // Start page group rather than the page: a page result opens Appearance on
+  // Wallpaper group rather than the page: a page result opens Appearance on
   // Themes, where none of these is.
   wallpaperEffect: {
     kind: "row",
@@ -131,31 +131,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
-  showGreeting: {
-    kind: "row",
-    group: "startPage",
-    search: { anchor: "appearance-show-greeting" },
-    label: "Show greeting",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["welcome", "hello", "home"],
-  },
-  showRecentTasks: {
-    kind: "row",
-    group: "startPage",
-    search: { anchor: "appearance-show-recent-tasks" },
-    label: "Show tasks on the start page",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: [
-      "history",
-      "current tasks",
-      "pinned",
-      "in progress",
-      "open tabs",
-      "home",
-    ],
-  },
+
   // App-wide chrome: zoom, the pointer cursor, and how panels move and read.
   // Motion and readability used to be a group of its own beside this one; the
   // two are one area of the page now, so its vocabulary folds in here.
@@ -328,7 +304,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     search: { contributesTo: "diffViewer" },
     label: "Layout",
     description:
-      "Old and new side by side, or in one column. File edits in chat always use one column.",
+      "Old and new side by side, or in one column. File edits in messages always use one column.",
     availableWhen: alwaysAvailable,
     keywords: ["split", "unified", "side by side", "inline", "view"],
   },
@@ -338,7 +314,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     search: { anchor: "appearance-diff-line-numbers" },
     label: "Line numbers",
     description:
-      "Line numbers, backgrounds and gutter marks also apply to file edits in chat.",
+      "Line numbers, backgrounds and gutter marks also apply to file edits in messages.",
     availableWhen: alwaysAvailable,
     keywords: ["line numbers", "gutter"],
   },
@@ -395,7 +371,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
       "office",
       "agents",
       "comm graph",
-      "epic canvas",
+      "task canvas",
       "tile",
       "icons",
       "artifacts",
@@ -421,7 +397,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     search: { anchor: "appearance-artifact-icon-colors" },
     label: "Color icons by type",
     description:
-      "Give chats, agents, terminals, and artifacts distinct icon colors. Turn off to use neutral icons.",
+      "Give agents, terminals, and artifacts distinct icon colors. Turn off to use neutral icons.",
     availableWhen: alwaysAvailable,
     keywords: ["icons", "color", "file type", "monochrome", "neutral"],
   },

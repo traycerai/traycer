@@ -91,6 +91,8 @@ import { configShellGetCommand } from "../config-shell-get";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
 import { makeCtx } from "./command-test-helpers";
+import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 interface FetchCall {
   readonly method: string;
@@ -99,6 +101,7 @@ interface FetchCall {
   readonly expectedHostId: string | null;
 }
 
+const IDENTITY_PATH = "/api/v3/user/negotiated";
 const HOSTS_PATH =
   "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
 const VARIABLE_ROWS_PATH =
@@ -113,6 +116,10 @@ let shellRows: readonly Record<string, unknown>[];
 let hostPlacements: readonly Record<string, unknown>[];
 let responseOverrides: Map<string, Response>;
 let responseSequences: Map<string, Response[]>;
+/** What the identity route answers; it honours the request's own signal. */
+let identityAnswer: (
+  signal: AbortSignal | null | undefined,
+) => Promise<Response>;
 
 const signedInCredentials = {
   token: "test-token",
@@ -145,6 +152,8 @@ beforeEach(async () => {
   hostPlacements = [{ hostId: "host-test-1", environmentId: "env-test-1" }];
   responseOverrides = new Map();
   responseSequences = new Map();
+  identityAnswer = async () =>
+    Response.json({ error: "not found" }, { status: 404 });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
@@ -175,6 +184,9 @@ beforeEach(async () => {
         return sequenced;
       if (method === "GET" && `${url.pathname}${url.search}` === HOSTS_PATH) {
         return Response.json({ hosts: hostPlacements });
+      }
+      if (method === "GET" && url.pathname === IDENTITY_PATH) {
+        return identityAnswer(init?.signal);
       }
       if (method === "POST" && url.pathname === "/api/v3/auth/refresh") {
         return Response.json(
@@ -326,6 +338,55 @@ function hostRefusal(method: string): HostRpcError {
   });
 }
 
+function teamSubscription(
+  teamId: string,
+  slug: string,
+): AuthenticatedUser["teamSubscriptions"][number] {
+  const { userSubscription } = createAuthenticatedUserFixture(undefined);
+  return {
+    ...userSubscription,
+    credit: {
+      id: "credit-test-1",
+      userId: signedInCredentials.user.id,
+      customerId: userSubscription.customerId,
+      bonusCredits: 0,
+      consumedFromPlan: 0,
+      consumedFromBonus: 0,
+      lastResetAt: new Date("2024-01-01T00:00:00Z"),
+      orgId: teamId,
+    },
+    team: {
+      id: teamId,
+      slug,
+      avatarUrl: null,
+      privacyMode: false,
+      createdAt: new Date("2024-01-01T00:00:00Z"),
+      updatedAt: new Date("2024-01-01T00:00:00Z"),
+    },
+    bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+    totalPlanCredits: 0,
+    hasActiveBundle: false,
+  };
+}
+
+/** The signed-in user's record, as the negotiated identity route serves it. */
+function identityRecord(overrides: Partial<AuthenticatedUser>): Response {
+  const user = createAuthenticatedUserFixture({
+    ...overrides,
+    user: {
+      ...createAuthenticatedUserFixture(undefined).user,
+      id: signedInCredentials.user.id,
+    },
+  });
+  return new Response(JSON.stringify(user), {
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "x-traycer-user-record-version": "3.0",
+    },
+  });
+}
+
 /** A pid that ran and is gone. */
 function deadPid(): number {
   const finished = spawnSync(process.execPath, ["-e", ""]);
@@ -458,28 +519,126 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBe(before);
   });
 
-  it("refuses to mask a variable supplied by the environment", async () => {
-    await signInAndEnroll();
-    variableRows = [
-      {
-        key: "SHARED",
-        os: "any",
-        value: { value: "environment" },
-        revision: 1,
-      },
+  describe("a refused unset of an environment variable", () => {
+    const TEAM_ID = "team-test-1";
+
+    async function refusedUnset(): Promise<unknown> {
+      await signInAndEnroll();
+      variableRows = [
+        {
+          key: "SHARED",
+          os: "any",
+          value: { value: "environment" },
+          revision: 1,
+        },
+      ];
+      const before = await configFileContents();
+      const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
+        makeCtx(),
+      ).catch((value: unknown) => value);
+      expect(await configFileContents()).toBe(before);
+      expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+      return error;
+    }
+
+    function refusalOf(page: string): { message: string; exitCode: number } {
+      return {
+        message: `Change this in ${page}, or use config env delete --key SHARED.`,
+        exitCode: 1,
+      };
+    }
+
+    function refreshCalls(): FetchCall[] {
+      return calls.filter(
+        (call) =>
+          call.method === "POST" && call.path === "/api/v3/auth/refresh",
+      );
+    }
+
+    const settingsPages: readonly (readonly [
+      string,
+      Partial<AuthenticatedUser>,
+      string,
+    ])[] = [
+      [
+        "Personal when the user's personal environment is the target",
+        { environments: { personal: "env-test-1", teams: [] } },
+        "Settings ▸ Personal",
+      ],
+      [
+        "the team's slug when a team subscription names one",
+        {
+          environments: {
+            personal: null,
+            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
+          },
+          teamSubscriptions: [teamSubscription(TEAM_ID, "acme")],
+        },
+        "Settings ▸ acme",
+      ],
+      [
+        "your team when the team has no subscription slug",
+        {
+          environments: {
+            personal: null,
+            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
+          },
+        },
+        "Settings ▸ your team",
+      ],
+      [
+        "Settings alone when the user does not list the environment",
+        { environments: { personal: "env-other", teams: [] } },
+        "Settings",
+      ],
     ];
-    const before = await configFileContents();
 
-    const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
-      makeCtx(),
-    ).catch((value: unknown) => value);
+    it.each(settingsPages)("names %s", async (_name, record, page) => {
+      identityAnswer = async () => identityRecord(record);
 
-    expect(error).toMatchObject({
-      message: expect.stringContaining("config env delete"),
-      exitCode: 1,
+      expect(await refusedUnset()).toMatchObject(refusalOf(page));
+      expect(refreshCalls()).toHaveLength(0);
     });
-    expect(await configFileContents()).toBe(before);
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+
+    it("names Settings alone, without a refresh, when the identity read is rejected", async () => {
+      identityAnswer = async () =>
+        Response.json({ error: "unauthorized" }, { status: 401 });
+
+      expect(await refusedUnset()).toMatchObject(refusalOf("Settings"));
+      expect(refreshCalls()).toHaveLength(0);
+    });
+
+    it("names Settings alone after 3 seconds when the identity read stalls, and never refreshes", async () => {
+      const asked = Promise.withResolvers<void>();
+      identityAnswer = (signal) =>
+        new Promise<Response>((_resolve, reject) => {
+          asked.resolve();
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        });
+      await signInAndEnroll();
+      variableRows = [
+        {
+          key: "SHARED",
+          os: "any",
+          value: { value: "environment" },
+          revision: 1,
+        },
+      ];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const pending = buildConfigEnvUnsetCommand({ key: "SHARED" })(
+          makeCtx(),
+        ).catch((value: unknown) => value);
+        await asked.promise;
+        await vi.advanceTimersByTimeAsync(3_000);
+
+        expect(await pending).toMatchObject(refusalOf("Settings"));
+        expect(refreshCalls()).toHaveLength(0);
+        expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
@@ -999,6 +1158,73 @@ describe("config env direct environment storage", () => {
     });
   });
 
+  it.each(["agent", "desktop"] as const)(
+    "hands the running host an environment save from the %s session, so the list a person asks the host for next has it",
+    async (session) => {
+      await signInAndEnroll();
+      if (session === "desktop") h.runByDesktop.mockReturnValue(true);
+      else {
+        vi.stubEnv("TRAYCER_AGENT_ID", "agent-fixture");
+        h.isAgentSession.mockReturnValue(true);
+      }
+      try {
+        runHost("host-test-1", {});
+        // A stand-in for the host's contract: `environment.readNow` re-reads
+        // the environment into the copy `config.env.list` answers from. The
+        // host's side of it is tested with the host.
+        let hostCopy: readonly {
+          readonly key: unknown;
+          readonly value: unknown;
+        }[] = [];
+        h.callHostRpcAtResolvedEndpoint.mockImplementation(
+          async (method: string) => {
+            if (method === "environment.readNow") {
+              hostCopy = variableRows.map((row) => ({
+                key: row.key,
+                value:
+                  typeof row.value === "object" &&
+                  row.value !== null &&
+                  "value" in row.value
+                    ? row.value.value
+                    : null,
+              }));
+              return { applied: true };
+            }
+            if (method === "config.env.list") return { entries: hostCopy };
+            throw new Error(`unexpected host method ${method}`);
+          },
+        );
+
+        await buildConfigEnvSetCommand({
+          key: "AGENT_SAVE",
+          value: "from-agent",
+        })(makeCtx());
+
+        expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledExactlyOnceWith(
+          "environment.readNow",
+          { environmentId: "env-test-1" },
+          { hostId: "host-test-1", websocketUrl: "ws://127.0.0.1:4321/rpc" },
+          {
+            token: signedInCredentials.token,
+            authnBaseUrl: config.authnBaseUrl,
+            userId: signedInCredentials.user.id,
+          },
+          expect.anything(),
+        );
+
+        // A person asks next, from their own terminal.
+        h.runByDesktop.mockReturnValue(false);
+        h.isAgentSession.mockReturnValue(false);
+        vi.unstubAllEnvs();
+        expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([
+          { key: "AGENT_SAVE", value: "from-agent" },
+        ]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("does not hand over a rejected authn write", async () => {
     await signInAndEnroll();
     runHost("host-test-1", { "environment.readNow": { applied: true } });
@@ -1453,6 +1679,36 @@ describe("config env direct environment storage", () => {
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
     expect(await configFileContents()).toBeNull();
   });
+
+  it.each([
+    "Change this in Settings ▸ Personal.",
+    "Change this in Settings ▸ acme.",
+    "Change this in Settings ▸ your team.",
+    "Change this in Settings.",
+  ])(
+    "reports an unreachable placement when Desktop's host refuses the save with %j",
+    async (message) => {
+      await signInAndEnroll();
+      h.runByDesktop.mockReturnValue(true);
+      failFetch();
+      runHost("host-test-1", {
+        "config.env.set": new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "request-1",
+          method: "config.env.set",
+          fatalDetails: null,
+        }),
+      });
+      const error = await buildConfigEnvSetCommand({
+        key: "OFFLINE_KEY",
+        value: "value",
+      })(makeCtx()).catch((value: unknown) => value);
+      expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+      expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+      expect(await configFileContents()).toBeNull();
+    },
+  );
 
   it("saves to the shared file without asking the host when Desktop has Local placement", async () => {
     await signInAndEnroll();

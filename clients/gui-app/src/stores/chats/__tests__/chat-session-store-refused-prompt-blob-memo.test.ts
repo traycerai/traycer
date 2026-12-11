@@ -101,7 +101,10 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
   getImageBytes: (hash: string) =>
     Promise.resolve(hash === SHA256 ? IMAGE_BYTES : undefined),
-  startImageRestore: () => ({ putAtHash: () => Promise.resolve(true) }),
+  startImageRestore: () => ({
+    putAtHash: () => Promise.resolve(true),
+    end: () => undefined,
+  }),
   // Not used by anything this file drives, and still required: this factory is
   // built from scratch rather than spread over `importOriginal`, so every
   // export the module has must appear here or the importer gets `undefined`.

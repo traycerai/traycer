@@ -1,5 +1,4 @@
 import { loggableIpcError } from "./desktop-state-fault";
-import type { AccountCacheAuthority } from "../auth/account-caches";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
@@ -58,6 +57,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
@@ -72,25 +72,6 @@ import type {
   VoiceSessionMintRequest,
   VoiceTrayAction,
 } from "../host-client/voice-sessions";
-import type {
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppWriteResult,
-} from "../host-client/slack-app";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "../host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
@@ -221,6 +202,60 @@ export interface IDeviceDictationHost {
     readonly callbacks: DeviceDictationCallbacks;
   }): DeviceDictationSession;
 }
+
+/**
+ * The kind of screen in front of the person, as a crash report names it: one
+ * fixed word from the app's own navigation, so reports group by it. Never an
+ * id or a title. Inside a task, the kind of the tile the phone shows; `task`
+ * is a task with no tile open, and `other` a tile with no kind of its own.
+ */
+export type VisibleScreenKind =
+  | "sign_in"
+  | "onboarding"
+  | "home"
+  | "new_task"
+  | "task_history"
+  | "tracy"
+  | "settings"
+  | "sample_workspace"
+  | "notifications"
+  | "task"
+  | "chat"
+  | "canvas"
+  | "page"
+  | "document"
+  | "file"
+  | "terminal"
+  | "browser"
+  | "diff"
+  | "pull_request"
+  | "simulator"
+  | "graph"
+  | "other";
+
+/**
+ * A canvas's boards, and how many of them are live: rendered as a page
+ * rather than a placeholder, which is what a canvas costs in memory.
+ */
+export interface CanvasBoardCounts {
+  readonly boards: number;
+  readonly liveBoards: number;
+  /**
+   * Whether the canvas is drawn in a page of its own (the iOS canvas page),
+   * which paints boards at the size they are shown. False everywhere else,
+   * and on iOS when that page could not be opened: the canvas is then drawn
+   * in the app's page and every board costs its full size.
+   */
+  readonly inCanvasPage: boolean;
+}
+
+/**
+ * The screen in front of the person (see {@link VisibleScreenKind}). A
+ * canvas carries its counts, or `null` until its editor has published them.
+ */
+export type VisibleScreen =
+  | { readonly kind: "canvas"; readonly counts: CanvasBoardCounts | null }
+  | { readonly kind: Exclude<VisibleScreenKind, "canvas"> };
 
 /**
  * Composite runner-host surface consumed by `gui-app` on standalone desktop
@@ -552,6 +587,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  /** One sandbox by id, a destroyed one included. Never throws. */
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -593,6 +633,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * dictation. Shells with no such item take no action.
    */
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void>;
+  /**
+   * Tells the shell which screen is in front of the person, each time it
+   * changes, so the shell's own crash reports can say what was open. The
+   * phone shells put it on every report, theirs and their native SDKs'.
+   * Shells with no crash reports of their own take no action.
+   */
+  reportVisibleScreen(screen: VisibleScreen): void;
   createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,
@@ -636,51 +683,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  /**
-   * A bot's Slack app (traycer-server `/api/slack/apps/*`) with the person's
-   * bearer, for its members: the app as they see it, the manifest it is
-   * created from, the credentials' registration, Slack's install URL, the
-   * disconnect and the DM setting. Same placement as the sandbox control
-   * plane above: desktop in Electron main, mobile through the native HTTP
-   * layer. See `host-client/slack-app.ts`. Never throw.
-   */
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  /**
-   * No host in the path. Never throws. Never
-   * throw.
-   */
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
    * sandbox host holds, and the answer to an agent's grant request. See
@@ -796,11 +798,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly deviceFlow: IDeviceFlowHost;
 
   readonly secureStorage: ISecureStorage;
-  /**
-   * The desktop main process's authority over account caches, or `null` in a
-   * shell whose caches have one lifetime for the device.
-   */
-  readonly accountCaches: AccountCacheAuthority | null;
   readonly notifications: INotificationHost;
   readonly tray: ITrayState;
   readonly workspaceFolders: IWorkspaceFoldersHost;

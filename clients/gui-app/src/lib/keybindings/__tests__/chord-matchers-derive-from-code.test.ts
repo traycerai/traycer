@@ -115,11 +115,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // came, and macOS's standard key bindings are looked up by that character,
   // as Cocoa does. A replay of the typed key, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
-  // The Threads page reads a key to tell the person's own native scrolling and
-  // activation (Page Up/Down, arrows, Home, End and Space) from other keys,
-  // so a pending unread landing yields to a page the person scrolled by
-  // keyboard. Named navigation keys, not a registered chord.
-  "gui-app/src/components/bots/bot-threads-view.tsx": 1,
   // These reads drive viewport editing and resize-handle navigation. They do
   // not resolve registered shortcut identity, which remains code-derived.
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
@@ -130,7 +125,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // drag or resize in flight. Named keys, not registered chords.
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
-  "gui-app/src/components/chat/chat-messages.tsx": 10,
+  "gui-app/src/components/chat/chat-messages.tsx": 11,
   // Marks editor input before Tiptap handles editing keys and layout-aware
   // undo or redo. The event still goes to the editor's normal keymaps.
   "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
@@ -151,6 +146,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
+  // Escape in the composer drops the message a bot reply is quoting. A named
+  // key, not a registered chord.
+  "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 1,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
@@ -160,7 +158,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,
-  "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx": 2,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-artifact-search.tsx": 7,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx": 3,
   "gui-app/src/components/epic-canvas/sidebar/epic-sidebar-filter.ts": 2,
@@ -194,10 +191,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // ContextMenu and Shift+F10, plus Enter and Space on a surface that opts in
   // (the Activity label). Named keys, none of them a registered chord.
   "gui-app/src/components/layout/tabs/group-editor-anchor.tsx": 5,
-  // The phone's talk button under push-to-talk: Space and Enter are held, not
-  // clicked, so the key-down and key-up handlers read the button's own
-  // activation keys by name. Named keys, not a registered chord.
-  "gui-app/src/components/layout/voice/voice-phone-view.tsx": 2,
   // The guided tour's card answers arrows, Enter and Escape by name; none is
   // a registered chord.
   // Arrows, Home and End walking the minimap's own list - named keys inside an
@@ -233,8 +226,17 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // (every key from an Android soft keyboard) is sent under its own name, so
   // the page acts on it. Forwarded to the page, not a registered chord.
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
+  // Text typed while the window starts, before anything has focus, is kept
+  // and typed into the restored chat's message box once its editor is ready:
+  // a key is read to tell typing from other keys and to replay the character
+  // it types. Not a registered chord.
+  "gui-app/src/lib/composer/startup-keys.ts": 6,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
+  // Cmd+Fn+Delete deletes to the end of the line in every text box: the named
+  // Delete key, for the platform text-editing convention macOS binds nothing
+  // to. Not a registered chord.
+  "gui-app/src/lib/keybindings/delete-to-line-end.ts": 1,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
   // convention, so they follow the letter the layout produces, the same way
   // the system text bindings they stand in for do.
@@ -252,7 +254,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // produce, and keeps Tab for the app's own focus order; both are reads of
   // the key, not chords.
   "gui-app/src/lib/simulator-view/simulator-input-encoding.ts": 2,
-  "gui-app/src/lib/terminal-line-edit.ts": 6,
+  "gui-app/src/lib/terminal-line-edit.ts": 7,
+  // The code a highlight slot shows (`ShownCode`) has a `code` and a `key`
+  // field, so the scan reads it as an event; the `.key` there is its cache
+  // key, not a keyboard key.
+  "gui-app/src/markdown/shiki-highlight-cache.ts": 3,
   "gui-app/src/providers/keybinding-provider.tsx": 2,
   // `${item.kind}:${item.key}` builds a row key for an environment
   // configuration item; the `.key` there is a field, not a keyboard key.

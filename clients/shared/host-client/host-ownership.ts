@@ -10,7 +10,6 @@ const ownershipSchema = z
     hostId: z.string().min(1),
     owner: hostOwnerPrincipalSchema,
     kind: hostRegistryKindSchema,
-    remoteAccess: z.boolean(),
     sharingGeneration: z.number().int().nonnegative().nullable().optional(),
     environmentId: z.string().min(1).nullable().optional(),
   })
@@ -38,7 +37,7 @@ export function generationsAgree(
   return left === null || right === null || left === right;
 }
 
-/** Reads ownership even with Remote access off; never makes a host addressable. */
+/** Reads ownership; never makes a host addressable. */
 export function readHostOwnershipViaHttp(
   authnBaseUrl: string,
   bearer: string,
@@ -79,6 +78,8 @@ async function readOwnership(
 ): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
+  // `remoteAccess` keeps a computer left Off listed by an authn from before
+  // Remote access was always on; nothing reads the field.
   url.searchParams.set("include", "owner,remoteAccess,sandboxState,binding");
   if (forClaim) url.searchParams.set("claimHostId", hostId);
   const abort = composeRequestAbort(null, timeoutMs);

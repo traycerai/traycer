@@ -113,10 +113,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
-import type {
-  EnvironmentStatusResponseV13,
-  SetupScript,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { world } from "./local-pick-computer-away-mocks";
 import {
@@ -207,9 +204,6 @@ const AWAY_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   },
   "config.shell.listDetected": () => {
     throw transportFailure("config.shell.listDetected");
-  },
-  "environment.localOverrides": () => {
-    throw transportFailure("environment.localOverrides");
   },
   "environment.review": () => {
     throw transportFailure("environment.review");
@@ -924,40 +918,7 @@ function setActiveAwayHostLists(input: {
   });
 }
 
-const DEFINITION = { name: "reviewer", text: "Review the diff.", revision: 3 };
-
 describe("Local pick naming the window's active computer, listed offline: regions that read the ambient host", () => {
-  it("Agents ▸ Definitions shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
-    recordRegionManifests();
-    localPick();
-    setActiveAwayHostLists({ awayConnectivity: "offline", leases: [] });
-    const harness = mountWindowHost({
-      "environment.agentDefinitions.list": () => ({
-        definitions: [DEFINITION],
-      }),
-    });
-    nameAwayHostInHarnessDirectory();
-    const { rerender } = render(settingsPage(harness, "agents"));
-
-    await userEvent.click(await screen.findByTestId("agents-tab-definitions"));
-    const panel = await screen.findByRole("tabpanel");
-    await within(panel).findByTestId("host-scope-unreachable");
-    expect(within(panel).queryByTestId("agent-definitions")).toBeNull();
-    expect(within(panel).queryByText("No agent definitions yet.")).toBeNull();
-    expect(hostIdsOf(harness, "environment.agentDefinitions.list")).toEqual([]);
-
-    setActiveAwayHostLists({ awayConnectivity: "connectable", leases: [] });
-    rerender(settingsPage(harness, "agents"));
-
-    expect(await screen.findByTestId("agent-definitions")).not.toBeNull();
-    expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
-    await waitFor(() => {
-      expect(hostIdsOf(harness, "environment.agentDefinitions.list")).toContain(
-        AWAY_HOST_ID,
-      );
-    });
-  });
-
   it("Permissions ▸ Browser shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
     recordRegionManifests();
     localPick();
@@ -1065,80 +1026,6 @@ describe("Local pick of a computer that is not the window's: Memories", () => {
   });
 });
 
-const MAC_SCRIPT: SetupScript = {
-  os: "macos",
-  text: "brew bundle",
-  revision: 4,
-};
-
-function setupHandlers(): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.status": () => environmentStatusFixture({}),
-    "environment.setup.get": () => ({ scripts: [MAC_SCRIPT] }),
-    "environment.setup.attempts": () => ({ attempts: [] }),
-    "environment.setup.put": () => ({
-      outcome: "saved" as const,
-      revision: 5,
-    }),
-  };
-}
-
-describe("Local pick of a computer that is not the window's: Machine setup", () => {
-  it("reads and saves the picked computer's setup script, not the window's", async () => {
-    recordRegionManifests();
-    localPick();
-    setHostLists({ awayConnectivity: "connectable", leases: [] });
-    const picked = buildEnvironmentClient({
-      hostId: AWAY_HOST_ID,
-      handlers: setupHandlers(),
-    });
-    world.clients.set(AWAY_HOST_ID, picked.client);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
-
-    const field = await screen.findByRole("textbox", {
-      name: "macOS setup script",
-    });
-    await waitFor(() => {
-      expect(sentTo(picked.messenger, "environment.setup.get")).not.toEqual([]);
-      expect(
-        sentTo(picked.messenger, "environment.setup.attempts"),
-      ).not.toEqual([]);
-    });
-    expect(sentTo(harness.messenger, "environment.setup")).toEqual([]);
-
-    fireEvent.change(field, { target: { value: "brew bundle --global" } });
-    fireEvent.click(
-      within(screen.getByTestId("setup-scripts")).getByRole("button", {
-        name: "Save",
-      }),
-    );
-
-    await waitFor(() => {
-      expect(sentTo(picked.messenger, "environment.setup.put")).toEqual([
-        "environment.setup.put",
-      ]);
-    });
-    expect(sentTo(harness.messenger, "environment.setup")).toEqual([]);
-  });
-
-  it("shows the away notice, and sends neither computer a setup request, when the picked one is listed offline", async () => {
-    recordRegionManifests();
-    localPick();
-    setHostLists({ awayConnectivity: "offline", leases: [] });
-    const away = awayClient();
-    world.clients.set(AWAY_HOST_ID, away.client);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
-
-    await screen.findByTestId("host-scope-unreachable");
-    expectAwayNotice();
-    expect(screen.queryByTestId("setup-scripts")).toBeNull();
-    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
-    expect(sentTo(harness.messenger, "environment.setup")).toEqual([]);
-  });
-});
-
 /** G is in neither list; the window's own computer is the only one left. */
 function removeAwayComputer(listsFailed: boolean): void {
   world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
@@ -1148,15 +1035,15 @@ function removeAwayComputer(listsFailed: boolean): void {
   world.listsFailed = listsFailed;
 }
 
-describe("Local pick of a computer that left the account: Machine setup", () => {
+describe("Local pick of a computer that left the account: Memories", () => {
   it("shows the same page on Personal, and asks the removed computer nothing", async () => {
     recordRegionManifests();
     localPick();
     removeAwayComputer(false);
     const away = awayClient();
     world.clients.set(AWAY_HOST_ID, away.client);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
 
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
@@ -1164,15 +1051,15 @@ describe("Local pick of a computer that left the account: Machine setup", () => 
       );
     });
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
-    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+    expect(sentTo(away.messenger, "config.agentMemories")).toEqual([]);
   });
 
   it("keeps the pick while the account's host list could not be read", async () => {
     recordRegionManifests();
     localPick();
     removeAwayComputer(true);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
 
     await screen.findByTestId("host-scope-lists-failed");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -1183,7 +1070,7 @@ describe("Local pick of a computer that left the account: Machine setup", () => 
   });
 });
 
-describe("A computer chosen inside a configuration that left the account: Machine setup", () => {
+describe("A computer chosen inside a configuration that left the account: Memories", () => {
   const AWAY_CHOICE = { hostId: AWAY_HOST_ID, name: AWAY_HOST_NAME };
   const TEAM = environmentPickValue({
     kind: "team",
@@ -1203,8 +1090,8 @@ describe("A computer chosen inside a configuration that left the account: Machin
     removeAwayComputer(false);
     const away = awayClient();
     world.clients.set(AWAY_HOST_ID, away.client);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
 
     await waitFor(() => {
       expect(chosenInside()).toEqual({});
@@ -1213,7 +1100,7 @@ describe("A computer chosen inside a configuration that left the account: Machin
       PERSONAL_PICK,
     );
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
-    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+    expect(sentTo(away.messenger, "config.agentMemories")).toEqual([]);
   });
 
   it("drops it the same way when a reload restored it", async () => {
@@ -1221,7 +1108,7 @@ describe("A computer chosen inside a configuration that left the account: Machin
     removeAwayComputer(false);
     const away = awayClient();
     world.clients.set(AWAY_HOST_ID, away.client);
-    const harness = mountWindowHost(setupHandlers());
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
     const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
     window.localStorage.setItem(
       settingsEnvironmentPickKey(userId, browserTabId()),
@@ -1236,7 +1123,7 @@ describe("A computer chosen inside a configuration that left the account: Machin
     render(
       <>
         <SettingsEnvironmentPickPersistLifecycleBridge />
-        {settingsPage(harness, "machine-setup")}
+        {settingsPage(harness, "agent-memories")}
       </>,
     );
 
@@ -1247,14 +1134,14 @@ describe("A computer chosen inside a configuration that left the account: Machin
       PERSONAL_PICK,
     );
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
-    expect(sentTo(away.messenger, "environment.setup")).toEqual([]);
+    expect(sentTo(away.messenger, "config.agentMemories")).toEqual([]);
   });
 
   it("drops only that entry, keeping a choice made after the page rendered", () => {
     recordRegionManifests();
     chooseAwayInPersonalAndTeam();
     removeAwayComputer(false);
-    const harness = mountWindowHost(setupHandlers());
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
     const windowChoice = { hostId: WINDOW_HOST_ID, name: "Window computer" };
     const OTHER_TEAM = environmentPickValue({
       kind: "team",
@@ -1276,7 +1163,7 @@ describe("A computer chosen inside a configuration that left the account: Machin
 
     render(
       <>
-        {settingsPage(harness, "machine-setup")}
+        {settingsPage(harness, "agent-memories")}
         <LaterChoice />
       </>,
     );
@@ -1291,8 +1178,8 @@ describe("A computer chosen inside a configuration that left the account: Machin
     recordRegionManifests();
     chooseAwayInPersonalAndTeam();
     removeAwayComputer(true);
-    const harness = mountWindowHost(setupHandlers());
-    render(settingsPage(harness, "machine-setup"));
+    const harness = mountWindowHost(memoriesHandlers("env-window"));
+    render(settingsPage(harness, "agent-memories"));
 
     expect(chosenInside()).toEqual({
       personal: AWAY_CHOICE,

@@ -24,8 +24,10 @@ import { configurationTextValueSchema } from "@/hooks/environment/team/configura
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
-import { HiddenVariableValue } from "@/components/settings/panels/env-override-editor";
-import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
+import {
+  hasLineBreak,
+  useLineBreakField,
+} from "@/components/settings/use-line-break-field";
 import { useCanEditConfiguration } from "./configuration-source";
 
 import {
@@ -33,11 +35,13 @@ import {
   configurationItemDraft,
   failureInScope,
   pendingWriteInScope,
+  renamedRow,
   textWriteScope,
   type ConfigurationItemWrite,
   type ConfigurationItemWriteFailure,
   type ConfigurationItemWrites,
   type ConfigurationWriteTrigger,
+  type PendingItemWrite,
 } from "./configuration-item-writes";
 
 import {
@@ -84,7 +88,7 @@ export function TeamTextItems(props: {
   const accepted = shown !== null && shown.accepted !== null;
   const busy = props.writes.pending !== null;
   const failure = failureInScope(props.writes, scope);
-  const inventory = textInventory(props.items, pending, props.writes.drafts);
+  const inventory = textInventory(props.items, shown, props.writes.drafts);
   const newDraft = newTextDraft(props);
   const rows = inventory.filter(scope);
   const [adding, setAdding] = useState(false);
@@ -109,10 +113,7 @@ export function TeamTextItems(props: {
           <ul className="divide-y divide-border/40">
             {fresh === null ? null : (
               <li>
-                <AcceptedNewTextItem
-                  write={fresh}
-                  providerId={props.providerId}
-                />
+                <AcceptedNewTextItem write={fresh} />
               </li>
             )}
             {rows.map((item) => (
@@ -218,14 +219,9 @@ function TeamTextHeader(): ReactNode {
 
 function AcceptedNewTextItem(props: {
   readonly write: ConfigurationItemWrite;
-  readonly providerId: string | null;
 }): ReactNode {
   const phone = useIsSmallViewport();
   const value = configurationTextValueSchema.parse(props.write.value).value;
-  const masked = classifyCredential({
-    name: storedName(props.write.key, props.providerId),
-    value,
-  }).credentialLike;
   return (
     <section
       aria-label={props.write.key}
@@ -234,16 +230,7 @@ function AcceptedNewTextItem(props: {
       {phone ? (
         <VariablePhoneRow
           name={props.write.key}
-          value={
-            masked ? (
-              <HiddenVariableValue
-                name={props.write.key}
-                className={undefined}
-              />
-            ) : (
-              value
-            )
-          }
+          value={value}
           badge={null}
           disabled
           onEdit={null}
@@ -253,29 +240,14 @@ function AcceptedNewTextItem(props: {
           <span className="truncate font-mono text-ui-xs text-foreground">
             {props.write.key}
           </span>
-          <TextValue name={props.write.key} value={value} masked={masked} />
+          <TextValue value={value} />
         </div>
       )}
     </section>
   );
 }
 
-/** A value shown as text, or dots when it looks like a key. */
-function TextValue(props: {
-  readonly name: string;
-  readonly value: string;
-  readonly masked: boolean;
-}): ReactNode {
-  if (props.masked)
-    return (
-      <HiddenVariableValue
-        name={props.name}
-        className={cn(
-          VALUE_FIELD_PLACEMENT,
-          "font-mono text-ui-xs text-muted-foreground",
-        )}
-      />
-    );
+function TextValue(props: { readonly value: string }): ReactNode {
   return (
     <span
       className={cn(
@@ -326,19 +298,47 @@ function newTextDraft(props: {
 
 function textInventory(
   items: readonly ConfigurationItem[],
-  pending: ConfigurationItemWrite | null,
+  pending: PendingItemWrite | null,
   drafts: readonly ConfigurationItemWrite[],
 ): readonly ConfigurationItem[] {
   const inventory = [...items];
-  const retained = pending === null ? drafts : [...drafts, pending];
+  const retained = pending === null ? drafts : [...drafts, pending.write];
   for (const write of retained) {
+    const original = write.original;
+    if (original === null) continue;
+    // A rename's original stays listed at its old address, and is never
+    // listed twice, until a read shows the new name its accepted write made.
+    // A new name another row already holds is not this rename's: a refused
+    // rename keeps its row, even once a teammate removed the original.
+    const madeNewName = write === pending?.write && pending.accepted !== null;
     if (
-      write.original !== null &&
-      !inventory.some((item) => sameConfigurationItemAddress(item, write))
+      !inventory.some(
+        (item) =>
+          sameConfigurationItemAddress(item, original) ||
+          (madeNewName && sameConfigurationItemAddress(item, write)),
+      )
     )
-      inventory.push(write.original);
+      inventory.push(original);
   }
   return inventory;
+}
+
+/**
+ * The key a saved row is being renamed to: by its write in flight, else by
+ * its held draft; else its own. Another row's write never renames it.
+ */
+function renamedKey(
+  item: ConfigurationItem,
+  pending: ConfigurationItemWrite | null,
+  draft: ConfigurationItemWrite | null,
+): string {
+  for (const write of [pending, draft]) {
+    if (write === null) continue;
+    const renamed = renamedRow(write);
+    if (renamed !== null && sameConfigurationItemAddress(renamed, item))
+      return write.key;
+  }
+  return item.key;
 }
 
 function textDraftName(
@@ -494,13 +494,13 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
-  const masked =
-    props.item !== null &&
-    classifyCredential({ name: displayName, value: saved }).credentialLike;
   const [name, setName] = useState(
     props.item === null
       ? textDraftName(props.draft, props.providerId)
-      : displayName,
+      : storedName(
+          renamedKey(props.item, props.pending, props.draft),
+          props.providerId,
+        ),
   );
   const [value, setValue] = useState(
     props.draft === null
@@ -524,13 +524,16 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
       commitSavedText(
         {
           ...props,
+          name,
+          displayName,
+          onName: setName,
           value,
           saved,
           typedOn: PHONE_SAVE_ONLY,
         },
         "person",
       );
-      if (value === saved) dismiss();
+      if (value === saved && name.trim() === displayName) dismiss();
       return;
     }
     if (!NAME_PATTERN.test(name.trim())) return;
@@ -552,7 +555,6 @@ function PhoneTeamTextEditor(props: TeamTextEditorProps): ReactNode {
       value={value}
       saved={saved}
       displayName={displayName}
-      masked={masked}
       open={open}
       canEdit={canEdit}
       onSave={save}
@@ -573,8 +575,6 @@ interface PhoneTeamTextContentProps extends TeamTextEditorProps {
   readonly value: string;
   readonly saved: string;
   readonly displayName: string;
-  /** The saved value looks like a key: shown as dots, only removed. */
-  readonly masked: boolean;
   readonly open: boolean;
   readonly canEdit: boolean;
   readonly onSave: () => void;
@@ -601,13 +601,7 @@ function PhoneTeamTextContent(props: PhoneTeamTextContentProps): ReactNode {
       {props.item === null ? null : (
         <VariablePhoneRow
           name={displayName}
-          value={
-            props.masked ? (
-              <HiddenVariableValue name={displayName} className={undefined} />
-            ) : (
-              saved
-            )
-          }
+          value={saved}
           badge={
             props.osLabel === null ? null : (
               <Badge variant="secondary" size="xs">
@@ -638,9 +632,7 @@ function PhoneTeamTextSheet(
       title={props.item === null ? "Add a variable" : props.displayName}
       busy={props.busy}
       saveDisabled={
-        props.item === null
-          ? !NAME_PATTERN.test(props.name.trim())
-          : props.masked
+        props.item === null ? !NAME_PATTERN.test(props.name.trim()) : false
       }
       removeLabel={`Remove ${props.displayName}`}
       onSave={props.onSave}
@@ -667,7 +659,6 @@ function PhoneTeamTextSheet(
         busy={props.busy}
         isNew={props.item === null}
         displayName={props.displayName}
-        masked={props.masked}
         onName={props.onName}
         onValue={props.onValue}
       />
@@ -683,7 +674,6 @@ function PhoneTeamTextFields(props: {
   readonly busy: boolean;
   readonly isNew: boolean;
   readonly displayName: string;
-  readonly masked: boolean;
   readonly onName: (name: string) => void;
   readonly onValue: (value: string) => void;
 }): ReactNode {
@@ -696,7 +686,6 @@ function PhoneTeamTextFields(props: {
         <Input
           id={nameId}
           value={props.name}
-          readOnly={!props.isNew}
           disabled={props.busy}
           spellCheck={false}
           font="mono"
@@ -707,34 +696,24 @@ function PhoneTeamTextFields(props: {
           onChange={(event) => props.onName(event.target.value)}
         />
       </label>
-      {props.masked ? (
-        <div className="flex flex-col gap-2 text-ui-sm">
-          Value
-          <HiddenVariableValue
-            name={props.displayName}
-            className="font-mono text-ui-xs text-muted-foreground"
-          />
-        </div>
-      ) : (
-        <label htmlFor={valueId} className="flex flex-col gap-2 text-ui-sm">
-          Value
-          <Textarea
-            id={valueId}
-            value={props.value}
-            disabled={props.busy}
-            spellCheck={false}
-            font="mono"
-            rows={4}
-            placeholder="value"
-            aria-label={
-              props.isNew
-                ? "New variable value"
-                : `Value for ${props.displayName}`
-            }
-            onChange={(event) => props.onValue(event.target.value)}
-          />
-        </label>
-      )}
+      <label htmlFor={valueId} className="flex flex-col gap-2 text-ui-sm">
+        Value
+        <Textarea
+          id={valueId}
+          value={props.value}
+          disabled={props.busy}
+          spellCheck={false}
+          font="mono"
+          rows={4}
+          placeholder="value"
+          aria-label={
+            props.isNew
+              ? "New variable value"
+              : `Value for ${props.displayName}`
+          }
+          onChange={(event) => props.onValue(event.target.value)}
+        />
+      </label>
     </>
   );
 }
@@ -744,13 +723,15 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
   const saved = shownText(props.item, props.pending, props.accepted);
   const displayName =
     props.item === null ? "" : storedName(props.item.key, props.providerId);
-  const masked =
-    props.item !== null &&
-    classifyCredential({ name: displayName, value: saved }).credentialLike;
+  // A row remounted while its rename is in flight, or held after a refusal,
+  // shows the new name.
   const [name, setName] = useState(() =>
     props.item === null
       ? textDraftName(props.draft, props.providerId)
-      : displayName,
+      : storedName(
+          renamedKey(props.item, props.pending, props.draft),
+          props.providerId,
+        ),
   );
   const [value, setValue] = useState(() =>
     props.draft === null
@@ -776,6 +757,10 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
     currentItem: props.currentItem,
     draft: props.draft,
     busy: props.busy,
+    name,
+    displayName,
+    providerId: props.providerId,
+    onName: setName,
     value,
     saved,
     kind: props.kind,
@@ -811,7 +796,7 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
           name={name}
           value={value}
           displayName={displayName}
-          masked={masked}
+          lineBreak={hasLineBreak(saved) || hasLineBreak(value)}
           osLabel={props.osLabel}
           busy={props.busy}
           removing={removing}
@@ -858,7 +843,6 @@ function InlineTeamTextEditor(props: TeamTextEditorProps): ReactNode {
         <ReadOnlyTextRow
           name={displayName}
           value={saved}
-          masked={masked}
           osLabel={props.osLabel}
         />
       )}
@@ -878,6 +862,11 @@ interface SavedTextCommit {
   readonly currentItem: ConfigurationItem | null;
   readonly draft: ConfigurationItemWrite | null;
   readonly busy: boolean;
+  /** The name as typed, and the saved one it renames. */
+  readonly name: string;
+  readonly displayName: string;
+  readonly providerId: string | null;
+  readonly onName: (name: string) => void;
   readonly value: string;
   readonly saved: string;
   readonly kind: "variable" | "env_override";
@@ -891,15 +880,24 @@ interface SavedTextCommit {
  * A saved row's value, written by the person (a blur, the phone's Save) or by
  * the row as it unmounts. A revision change, or leaving the page, unmounts the
  * row without a blur, so the unmount writes a dirty value; the hook decides
- * what an unmount may send (`ConfigurationWriteTrigger`). A saved row's name
- * is read-only: a saved name is not renamed.
+ * what an unmount may send (`ConfigurationWriteTrigger`). A new name renames
+ * the row in the same save, keeping its value: the write's original is the
+ * row at its old key (`configuration-item-writes.ts` sends that as `from`).
  */
 function commitSavedText(
   snap: SavedTextCommit,
   trigger: ConfigurationWriteTrigger,
 ): void {
-  if (snap.item === null) return;
-  if (snap.busy || snap.value === snap.saved) return;
+  if (snap.item === null || snap.busy) return;
+  const key = savedTextKey(snap, snap.item, trigger);
+  if (key === null) return;
+  if (key === snap.item.key && snap.value === snap.saved) {
+    // The person put the saved name and value back: a draft held for the row
+    // goes, or a remount would type it again. An unmount keeps it.
+    if (trigger === "person" && snap.draft !== null)
+      snap.onDiscardDraft(snap.draft);
+    return;
+  }
   putText({
     kind: snap.kind,
     draft: snap.draft,
@@ -908,11 +906,42 @@ function commitSavedText(
       trigger === "person"
         ? snap.onWrite
         : (write) => snap.onUnmountWrite(write, snap.typedOn.current),
-    key: snap.item.key,
+    key,
     os: snap.item.os,
     value: snap.value,
-    original: snap.currentItem,
+    original: renameSource(snap),
   });
+}
+
+/**
+ * The row a saved row's write is typed over: the row as read or, once a read
+ * no longer lists it, the row its held draft was typed over. A source a
+ * teammate removed stays a rename's precondition, so the service refuses the
+ * retry rather than the retry recreating it.
+ */
+function renameSource(snap: SavedTextCommit): ConfigurationItem | null {
+  return snap.currentItem ?? snap.draft?.original ?? null;
+}
+
+/**
+ * Where a saved row's write goes: its own key, or the person's new name. An
+ * unmount never renames, so it writes nothing once the name was changed. A
+ * name that is not a variable name, or one typed on a row with no source to
+ * rename, snaps back to the saved name and the value is written as it stands.
+ */
+function savedTextKey(
+  snap: SavedTextCommit,
+  item: ConfigurationItem,
+  trigger: ConfigurationWriteTrigger,
+): string | null {
+  const name = snap.name.trim();
+  if (name === snap.displayName) return item.key;
+  if (trigger === "unmount") return null;
+  if (!NAME_PATTERN.test(name) || renameSource(snap) === null) {
+    snap.onName(snap.displayName);
+    return item.key;
+  }
+  return snap.providerId === null ? name : `${snap.providerId}:${name}`;
 }
 
 function putText(input: {
@@ -953,7 +982,10 @@ function textRowWrite(
 ): ConfigurationItemWrite | null {
   if (pending === null) return null;
   if (item === null) return pending.original === null ? pending : null;
-  return sameConfigurationItemAddress(pending, item) ? pending : null;
+  // A rename's write is the row it renames, never a row its new name names.
+  return sameConfigurationItemAddress(renamedRow(pending) ?? pending, item)
+    ? pending
+    : null;
 }
 
 function EditableTextRow(props: {
@@ -961,8 +993,12 @@ function EditableTextRow(props: {
   readonly name: string;
   readonly value: string;
   readonly displayName: string;
-  /** The saved value looks like a key: dots in place of its field. */
-  readonly masked: boolean;
+  /**
+   * The saved value or the draft has a line break: a field that keeps it,
+   * Enter a newline. That field reads every line break as LF, so an edited
+   * value is saved with LF; an untouched one is never written.
+   */
+  readonly lineBreak: boolean;
   readonly osLabel: string | null;
   readonly busy: boolean;
   readonly removing: boolean;
@@ -975,6 +1011,10 @@ function EditableTextRow(props: {
   readonly onDismiss: () => void;
 }): ReactNode {
   const isNew = props.item === null;
+  const { multiline, onPaste, placeCaret } = useLineBreakField(
+    props.lineBreak,
+    props.onValue,
+  );
   const valueLabel = isNew
     ? "New variable value"
     : `Value for ${props.displayName}`;
@@ -996,7 +1036,6 @@ function EditableTextRow(props: {
       <div className="flex min-w-0 items-center gap-1.5">
         <Input
           value={props.name}
-          readOnly={!isNew}
           disabled={props.busy}
           spellCheck={false}
           aria-label={
@@ -1016,8 +1055,21 @@ function EditableTextRow(props: {
           </Badge>
         )}
       </div>
-      {props.masked ? (
-        <TextValue name={props.displayName} value={props.value} masked />
+      {multiline ? (
+        <Textarea
+          ref={placeCaret}
+          value={props.value}
+          disabled={props.busy}
+          spellCheck={false}
+          aria-label={valueLabel}
+          placeholder="value"
+          className={cn("min-w-0", VALUE_FIELD_PLACEMENT)}
+          onChange={(event) => props.onValue(event.target.value)}
+          onBlur={props.onCommit}
+          font="mono"
+          size="xs"
+          rows={4}
+        />
       ) : (
         <Input
           value={props.value}
@@ -1027,6 +1079,7 @@ function EditableTextRow(props: {
           placeholder="value"
           className={cn("h-8 min-w-0", VALUE_FIELD_PLACEMENT)}
           onChange={(event) => props.onValue(event.target.value)}
+          onPaste={onPaste}
           onKeyDown={onKeyDown}
           onBlur={props.onCommit}
           font="mono"
@@ -1116,7 +1169,6 @@ function NewTextActions(props: {
 function ReadOnlyTextRow(props: {
   readonly name: string;
   readonly value: string;
-  readonly masked: boolean;
   readonly osLabel: string | null;
 }): ReactNode {
   return (
@@ -1131,7 +1183,7 @@ function ReadOnlyTextRow(props: {
           </Badge>
         )}
       </span>
-      <TextValue name={props.name} value={props.value} masked={props.masked} />
+      <TextValue value={props.value} />
     </div>
   );
 }

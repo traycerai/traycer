@@ -32,11 +32,20 @@ const realStartImageWrite = landingImageStore.startImageWrite;
 
 /** The import's puts, through the write it starts; each still stores by default. */
 function spyOnImageWritePut(): Mock<(bytes: ImageBytes) => Promise<string>> {
-  let write = realStartImageWrite();
-  const put = vi.fn((bytes: ImageBytes) => write.put(bytes));
+  let write: landingImageStore.LandingImageWrite | null = null;
+  const put = vi.fn((bytes: ImageBytes) => {
+    if (write === null) throw new Error("the import puts through its write");
+    return write.put(bytes);
+  });
   vi.spyOn(landingImageStore, "startImageWrite").mockImplementation(() => {
-    write = realStartImageWrite();
-    return { put };
+    const started = realStartImageWrite();
+    write = started;
+    return {
+      put,
+      end: () => {
+        started.end();
+      },
+    };
   });
   return put;
 }
@@ -426,10 +435,14 @@ describe("importImagesIntoLanding", () => {
         bytesOf([30, 30, 30]),
       ];
       const hashes = await Promise.all(byteSets.map((b) => seedSourceImage(b)));
-      const originalPut = (bytes: ImageBytes): Promise<string> =>
-        realStartImageWrite().put(bytes);
+      const putSpy = spyOnImageWritePut();
+      // Through the write the import started, which it ends.
+      const originalPut = requireDefined(
+        putSpy.getMockImplementation(),
+        "the import's put",
+      );
       let call = 0;
-      spyOnImageWritePut().mockImplementation(async (bytes) => {
+      putSpy.mockImplementation(async (bytes) => {
         const index = call;
         call += 1;
         if (index === failIndex) {

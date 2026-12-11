@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DEVICE_PREFERENCE_KEYS,
@@ -15,7 +15,7 @@ import {
 import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
-/** Routed records a module writes itself, through no zustand persist store. */
+/** Routes without a zustand persist store, including the retained legacy route. */
 const OWN_WRITER_KEYS: ReadonlySet<string> = new Set([
   THEME_KEY,
   BOT_BOX_DRAFTS_ROUTE_KEY,

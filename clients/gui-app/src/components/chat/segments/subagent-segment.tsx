@@ -12,6 +12,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LivePulse } from "@/components/ui/live-pulse";
@@ -42,7 +43,9 @@ import type {
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { ToolImageGallery } from "./tool-image-gallery";
+import { firstLineOf, genericToolRowName } from "./tool-row-display";
 import {
   cleanSubagentNotificationText,
   subagentHasChildText,
@@ -178,14 +181,13 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
   const displayTask = cleanSubagentNotificationText(task);
   const displayName = cleanSubagentNotificationText(name) ?? "Subagent";
   const displayAgentType = cleanSubagentNotificationText(agentType);
-  const lastProgress = displayProgressUpdates.at(-1)?.text ?? null;
-  // Collapsed line shows what's happening now (live progress) or the result -
-  // never the task. Task + full progress live in the expanded body. The
-  // Result presence rule holds here too (`shownSubagentResult`).
-  const summary =
-    shownSubagentResult(result, nested) ??
-    lastProgress ??
-    (isStreaming ? "Starting…" : null);
+  // Never the task: Task + full progress live in the expanded body.
+  const summary = subagentCardLine(
+    result,
+    displayProgressUpdates,
+    nested,
+    isStreaming,
+  );
 
   const header = (
     <>
@@ -208,12 +210,10 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
           <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span
-            data-find-skip
-            className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground"
-          >
-            {summary}
-          </span>
+          <SubagentLineText
+            line={summary}
+            className="min-w-0 flex-1 text-ui-sm text-muted-foreground"
+          />
         </>
       ) : (
         <span aria-hidden className="flex-1" />
@@ -351,7 +351,7 @@ function PromotedSubagentSegment(
   } = props;
   const stickyOffset = useContext(ChatStickyOffsetContext);
   const { setElement: setHeaderElement, height: headerHeight } =
-    useMeasuredElementHeight();
+    useMeasuredElementHeight(false);
   const collapsibleKey = useSubagentCollapsibleKey(id);
   const headerFindUnitId = chatFindSubagentHeaderUnitId(id);
   const bodyFindUnitId = chatFindSubagentBodyUnitId(id);
@@ -379,11 +379,11 @@ function PromotedSubagentSegment(
     toolImageResults.length === 0 ? null : (
       <ToolImageGallery id={cardId} imageResults={toolImageResults} />
     );
-  const lastProgress = dedupedProgress.at(-1)?.text ?? null;
-  // Collapsed line shows live progress only. Finished cards omit it because
-  // the final result is visible in the expanded body and duplicates the title.
-  const headerSummary = lastProgress ?? "Starting…";
-  const showHeaderSummary = isStreaming;
+  // Shown only while the subagent runs. Finished cards omit it because the
+  // final result is visible in the expanded body and duplicates the title.
+  const headerSummary = isStreaming
+    ? subagentCardLine(result, dedupedProgress, nested, isStreaming)
+    : null;
 
   return (
     <Collapsible
@@ -416,7 +416,6 @@ function PromotedSubagentSegment(
           displayName={displayName}
           displayAgentType={displayAgentType}
           headerSummary={headerSummary}
-          showHeaderSummary={showHeaderSummary}
           isStreaming={isStreaming}
           endState={endState}
           stopped={stopped}
@@ -460,8 +459,7 @@ interface PromotedSubagentTriggerProps {
   readonly headerFindUnitId: string;
   readonly displayName: string;
   readonly displayAgentType: string | null;
-  readonly headerSummary: string;
-  readonly showHeaderSummary: boolean;
+  readonly headerSummary: SubagentCardLine | null;
   readonly isStreaming: boolean;
   readonly endState: SegmentEndState;
   readonly stopped: boolean;
@@ -489,10 +487,10 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
     id,
     isStreaming,
     open,
-    showHeaderSummary,
     startedAt,
     stopped,
   } = props;
+  const showHeaderSummary = headerSummary !== null;
   return (
     <CollapsibleTrigger
       aria-label="Subagent"
@@ -538,6 +536,7 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
               <LivePulse
                 size="xs"
                 tone="active"
+                running
                 ariaLabel="Subagent running"
                 className={undefined}
               />
@@ -552,15 +551,13 @@ function PromotedSubagentTrigger(props: PromotedSubagentTriggerProps) {
             />
           </span>
         </span>
-        {showHeaderSummary ? (
+        {headerSummary !== null ? (
           <span className="flex w-full min-w-0 items-start gap-1.5 pl-2 text-muted-foreground">
             <span
               aria-hidden
               className="mt-[0.2rem] h-2.5 w-3 shrink-0 rounded-bl-sm border-b border-l border-muted-foreground/35"
             />
-            <span data-find-skip className="min-w-0 flex-1 truncate">
-              {headerSummary}
-            </span>
+            <SubagentLineText line={headerSummary} className="min-w-0 flex-1" />
           </span>
         ) : null}
       </span>
@@ -646,6 +643,110 @@ function shownSubagentResult(
 }
 
 /**
+ * The line a subagent card's header draws, for every card variant: the result
+ * (under the Result presence rule), else the newest progress line, else what
+ * the newest entry in its conversation shows, else "Starting…" while it runs
+ * with no such entry yet. A harness that sends progress lines keeps them here;
+ * one that sends none shows its latest step instead.
+ */
+function subagentCardLine(
+  result: string | null,
+  progress: ReadonlyArray<ProgressUpdateItem>,
+  nested: ReadonlyArray<SubagentChildSegment>,
+  isStreaming: boolean,
+): SubagentCardLine | null {
+  const shownResult = shownSubagentResult(result, nested);
+  if (shownResult !== null) return endTruncated(shownResult);
+  const lastProgress = progress.at(-1)?.text ?? null;
+  if (lastProgress !== null) return endTruncated(lastProgress);
+  for (let index = nested.length - 1; index >= 0; index -= 1) {
+    const line = subagentChildLine(nested[index]);
+    if (line !== null) return line;
+  }
+  return isStreaming ? endTruncated("Starting…") : null;
+}
+
+/**
+ * A card's header line and the end it is cut from when it overflows: a file
+ * path loses its start, as the file row's own path does, so the file name
+ * stays in view.
+ */
+interface SubagentCardLine {
+  readonly text: string;
+  readonly cutFrom: "start" | "end";
+}
+
+function endTruncated(text: string): SubagentCardLine {
+  return { text, cutFrom: "end" };
+}
+
+function endTruncatedLine(text: string | null): SubagentCardLine | null {
+  return text === null ? null : endTruncated(text);
+}
+
+function SubagentLineText(props: {
+  readonly line: SubagentCardLine;
+  readonly className: string;
+}) {
+  const { className, line } = props;
+  if (line.cutFrom === "start") {
+    return (
+      <StartTruncatedText data-find-skip className={className}>
+        {line.text}
+      </StartTruncatedText>
+    );
+  }
+  return (
+    <span data-find-skip className={cn(className, "truncate")}>
+      {line.text}
+    </span>
+  );
+}
+
+/**
+ * One conversation entry as a single line, in the words its own row uses: a
+ * tool by its row's name and input, a file change by its path, a command and
+ * prose by their first line, a nested agent by its name. Reasoning has no line:
+ * whether it is drawn at all is the reader's Thinking setting.
+ */
+function subagentChildLine(
+  child: SubagentChildSegment,
+): SubagentCardLine | null {
+  switch (child.kind) {
+    case "tool": {
+      const name = genericToolRowName(child.toolName);
+      const input = toolHeaderLine(
+        child.toolName,
+        child.inputSummary,
+        child.inputDetail,
+      );
+      return endTruncated(input === null ? name : `${name} · ${input}`);
+    }
+    case "file_change":
+      return { text: child.filePath, cutFrom: "start" };
+    case "command":
+      return endTruncatedLine(firstLineOf(child.command));
+    case "text":
+      return endTruncatedLine(firstLineOf(child.markdown));
+    case "subagent":
+      return endTruncated(
+        cleanSubagentNotificationText(child.name) ?? "Subagent",
+      );
+    case "provider_notice":
+      return endTruncatedLine(firstLineOf(child.title));
+    case "error":
+      return endTruncatedLine(firstLineOf(child.message));
+    case "reasoning":
+      return null;
+    default: {
+      const _exhaustive: never = child;
+      void _exhaustive;
+      return null;
+    }
+  }
+}
+
+/**
  * The Result panel under its own find unit, drawn only when the card has no
  * child text (`subagentHasChildText`): once the subagent's prose renders in the
  * conversation, its final message is already there, and a second copy would
@@ -667,7 +768,7 @@ function SubagentResultSection(props: {
   );
 }
 
-const OPEN_AS_CHAT_LABEL = "Open as chat";
+const OPEN_AS_CHAT_LABEL = "Open as an agent";
 
 /**
  * The card header's open-as-chat control, or `null` when there is nowhere to
@@ -925,6 +1026,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel="Workflow running"
             className={undefined}
           />

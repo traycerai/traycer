@@ -90,7 +90,7 @@ export function SimulatorsPanelBody(props: LeftPanelSlotProps) {
     <SidebarContent className="min-h-0">
       <SidebarGroup className="min-h-0 flex-1">
         <SidebarGroupContent className="flex min-h-0 flex-1 flex-col">
-          <SimulatorListFeedback model={model} epicId={epicId} tabId={tabId} />
+          <SimulatorListFeedback model={model} />
           <div
             ref={listRef}
             className="min-w-0 space-y-1"
@@ -112,11 +112,13 @@ export function SimulatorsPanelBody(props: LeftPanelSlotProps) {
   );
 }
 
-/** Loading, not-ready, unreadable and empty: what the panel says instead of rows. */
+/**
+ * Loading, not-ready, unreadable and empty: what the panel says instead of
+ * rows, in one line. The list's heading carries the way to open a simulator,
+ * which works whether or not the task can list them.
+ */
 export function SimulatorListFeedback(props: {
   readonly model: SimulatorListModel;
-  readonly epicId: string;
-  readonly tabId: string;
 }) {
   const { model } = props;
   if (model.notReady)
@@ -126,7 +128,7 @@ export function SimulatorListFeedback(props: {
         className="px-2 py-2 text-ui-xs text-muted-foreground"
         data-testid="simulator-list-not-ready"
       >
-        Mobile simulators in tasks aren't available yet.
+        Simulators you open don't show in this list yet.
       </p>
     );
   if (model.loading)
@@ -166,19 +168,12 @@ export function SimulatorListFeedback(props: {
     );
   if (model.rowCount > 0) return null;
   return (
-    <div
-      className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center text-muted-foreground"
+    <p
+      className="px-2 py-2 text-ui-xs text-muted-foreground"
       data-testid="simulator-list-empty-state"
     >
-      <Smartphone className="size-8 text-muted-foreground/45" aria-hidden />
-      <p className="text-ui-sm">No simulators open in this task.</p>
-      <SimulatorCreatePicker
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onOpened={null}
-        testId="simulator-empty-add"
-      />
-    </div>
+      No simulator open.
+    </p>
   );
 }
 

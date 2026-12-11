@@ -155,7 +155,6 @@ function renderSection(input: {
           hostId={HOST_ID}
           isSelectedHostLocal
           canAddProfile
-          credentialRefusal={null}
           onOpenCliSettings={() => undefined}
           startInReauth={false}
           failedAttempt={null}

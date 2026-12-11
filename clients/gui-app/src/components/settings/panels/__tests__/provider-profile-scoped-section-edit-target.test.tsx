@@ -150,7 +150,6 @@ function ListedSection(props: {
       hostId={HOST_ID}
       isSelectedHostLocal
       canAddProfile
-      credentialRefusal={null}
       onOpenCliSettings={() => undefined}
       startInReauth={props.startInReauth}
       failedAttempt={null}
@@ -251,7 +250,12 @@ function startLoginTargets(mounted: Mounted): unknown[] {
 }
 
 /** The section's own reads; every other call acts on an account. */
-const READS = new Set(["providers.list", "host.getRateLimitUsage"]);
+// `environment.host.read` is the save scope's binding read on mount.
+const READS = new Set([
+  "providers.list",
+  "host.getRateLimitUsage",
+  "environment.host.read",
+]);
 
 function writes(mounted: Mounted): string[] {
   return mounted

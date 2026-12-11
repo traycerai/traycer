@@ -145,6 +145,13 @@ const sessionsState = vi.hoisted<{ value: BrowserSessionsState }>(() => ({
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -343,6 +350,12 @@ describe("SwitcherBrowsersList", () => {
   it("shows the URL on the row, where desktop only has a hover tooltip", () => {
     renderList(() => undefined);
     expect(screen.getByText("https://shop.example/cart")).toBeTruthy();
+  });
+
+  it("draws a local icon without requesting anything from the tab's site", () => {
+    renderList(() => undefined);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("opens a tapped tab as the shown tile and closes the sheet", async () => {
@@ -594,13 +607,15 @@ describe("SwitcherBrowsersList", () => {
     vi.useRealTimers();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open driving chat: Checkout agent" }),
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
     );
 
     expect(openTiles()).toMatchObject([{ type: "chat", id: "chat-driver" }]);
   });
 
-  it("mounts the desktop empty state, add affordance included", () => {
+  it("mounts the desktop empty state, with the header's add as the one add", () => {
     replaceSessions([], "live");
     renderList(() => undefined);
     const empty = screen.getByTestId("browser-list-empty-state");
@@ -609,16 +624,12 @@ describe("SwitcherBrowsersList", () => {
     // window can see anywhere, so "yet" is the honest word. The other-machine
     // headline is pinned where the component is defined.
     expect(screen.getByText("No browsers yet.")).toBeTruthy();
-    // On an empty list the header "+" and this labelled button are BOTH on
-    // screen and share an accessible name, which device verification caught as
-    // a two-match query waiting to happen. Pinned here so the ambiguity is a
-    // stated fact rather than a trap for the next name-only query.
     expect(screen.getAllByRole("button", { name: "Add browser" })).toHaveLength(
-      2,
+      1,
     );
     expect(
-      within(empty).getByRole("button", { name: "Add browser" }),
-    ).toBeTruthy();
+      within(empty).queryByRole("button", { name: "Add browser" }),
+    ).toBeNull();
   });
 
   it("keeps the rows reachable and offers Retry when the catalog fails to load", () => {

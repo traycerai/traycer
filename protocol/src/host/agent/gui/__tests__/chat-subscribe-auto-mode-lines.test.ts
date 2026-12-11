@@ -51,6 +51,9 @@ import {
   chatSubscribeV147,
   chatSubscribeV148,
   chatSubscribeV149,
+  chatSubscribeV150,
+  chatSubscribeV151,
+  chatSubscribeV152,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -250,6 +253,9 @@ const CHAT_SUBSCRIBE_LINES = [
   { label: "1.47", contract: chatSubscribeV147 },
   { label: "1.48", contract: chatSubscribeV148 },
   { label: "1.49", contract: chatSubscribeV149 },
+  { label: "1.50", contract: chatSubscribeV150 },
+  { label: "1.51", contract: chatSubscribeV151 },
+  { label: "1.52", contract: chatSubscribeV152 },
 ] as const;
 
 // The boundary is never restated as a literal - that minor has been renumbered
@@ -272,7 +278,7 @@ const CHAT_SUBSCRIBE_LINES = [
 // checked AGAINST that predicate, which is the agreement that matters - the
 // client offers `auto` by the predicate and the host parses by the schema.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
-  for (let minor = 0; minor <= 50; minor += 1) {
+  for (let minor = 0; minor <= 51; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;
   }
   throw new Error(

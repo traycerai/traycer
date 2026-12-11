@@ -113,7 +113,6 @@ vi.mock(
       })),
       state: "ready" as const,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -126,7 +125,6 @@ vi.mock(
         })),
         state: "ready" as const,
         thisComputerUnread: false,
-        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry: () => undefined,
@@ -148,7 +146,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: new Map(),
     ownSettingsHostIds: [],
@@ -168,7 +166,7 @@ vi.mock("@/components/settings/panels/worktrees-enrichment", () => ({
   }),
 }));
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => () => ({
     wsStreamClient: {},
     close: () => {},
   }),

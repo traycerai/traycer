@@ -160,6 +160,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
     "small scalar included in the fixed store charge",
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
+  managedCommandsOpenOnly: "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
@@ -186,6 +187,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   managedCommands: "charged by chatWholeSetSliceBytes",
   heldUpdates: true,
   portForwards: true,
+  personWrite: true,
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,
@@ -214,7 +216,6 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   liveTurnUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
-  suggestedPrompt: true,
   opencodeLineHeld: true,
   thinkingTokens: true,
 } as const satisfies Readonly<Record<ChatSessionDataKey, true | string>>;

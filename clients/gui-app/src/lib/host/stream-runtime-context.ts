@@ -50,6 +50,46 @@ export interface StreamRuntimeBinding {
   readonly retain: (() => () => void) | null;
 }
 
+// The identity each app-wide stream client was built to subscribe as, keyed by
+// the client itself, so a reader labels a frame by the instance that answered
+// it and never by whoever is signed in when it happens to read.
+const viewerByStreamClient = new WeakMap<
+  IHostStreamClient<HostStreamRpcRegistry>,
+  string
+>();
+const identityByStreamClient = new WeakMap<
+  IHostStreamClient<HostStreamRpcRegistry>,
+  string
+>();
+
+export function recordStreamClientIdentity(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+  identity: string,
+): void {
+  identityByStreamClient.set(client, identity);
+}
+
+export function readStreamClientIdentity(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+): string | null {
+  return identityByStreamClient.get(client) ?? null;
+}
+
+/** Records the user a stream client was built for, where it is built. */
+export function recordStreamClientViewer(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+  userId: string,
+): void {
+  viewerByStreamClient.set(client, userId);
+}
+
+/** The user a stream client was built for; `null` when its builder recorded none. */
+export function readStreamClientViewer(
+  client: IHostStreamClient<HostStreamRpcRegistry>,
+): string | null {
+  return viewerByStreamClient.get(client) ?? null;
+}
+
 export const StreamRuntimeContext = createContext<StreamRuntimeBinding | null>(
   null,
 );

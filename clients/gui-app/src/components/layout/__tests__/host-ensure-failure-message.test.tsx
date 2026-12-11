@@ -267,6 +267,7 @@ function mountRealChainWithNarrator(
             <HostReadinessControllerProvider
               onConfigureShell={() => undefined}
               onOpenSettings={() => undefined}
+              startPageShown={false}
             >
               <DefaultHostReadyGate>
                 <main>app</main>

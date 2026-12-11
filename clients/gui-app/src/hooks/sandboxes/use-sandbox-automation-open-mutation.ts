@@ -1,8 +1,10 @@
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  useMutation,
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+  onWritePress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import type {
   SandboxAutomationOpenTarget,
   SandboxSummary,
@@ -53,24 +55,37 @@ export function useSandboxAutomationOpen(
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useMutation({
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SandboxAutomationOpened,
+    Error,
+    SandboxAutomationOpenTarget | null,
+    WritePress,
+    SandboxAutomationOpenContext
+  >(press, {
     mutationKey: sandboxMutationKeys.automationOpen(userId),
     onMutate: (): SandboxAutomationOpenContext => ({
       directory: binding === null ? null : binding.directory,
       userId: signedInUserId(),
     }),
-    mutationFn: async (
-      target: SandboxAutomationOpenTarget | null,
-    ): Promise<SandboxAutomationOpened> => {
-      if (binding === null) {
-        throw new Error("Sign in to start Automations.");
-      }
-      const result = await binding.auth.openSandboxAutomation(target);
-      if (result.kind === "ok") {
-        return { sandbox: result.sandbox, settled: result.settled };
-      }
-      throw new SandboxOperationError(result);
-    },
+    mutationFn: (target, write) =>
+      onWritePress(
+        write,
+        "sandboxes.automation.open",
+        target === null
+          ? "Couldn't start Automations. Retry it from Settings ▸ Sandboxes."
+          : "Couldn't open this team sandbox.",
+        async (): Promise<SandboxAutomationOpened> => {
+          if (binding === null) {
+            throw new Error("Sign in to start Automations.");
+          }
+          const result = await binding.auth.openSandboxAutomation(target);
+          if (result.kind === "ok") {
+            return { sandbox: result.sandbox, settled: result.settled };
+          }
+          throw new SandboxOperationError(result);
+        },
+      ),
     onSettled: (_data, _error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();

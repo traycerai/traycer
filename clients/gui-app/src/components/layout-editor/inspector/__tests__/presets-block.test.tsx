@@ -17,6 +17,7 @@ import {
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { LAYOUT_PRESET_IDS, PRESET_LABELS } from "@/lib/layout/layout-presets";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -53,6 +54,23 @@ afterEach(() => {
 });
 
 describe("applying a preset offers an Undo (L-133 overturned)", () => {
+  it("stops watching the outgoing preset toast when the account changes", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    render(<PresetsBlock reveal={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Apply Compact" }));
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-b", username: "user-b" },
+      }),
+    );
+    act(() =>
+      useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" }),
+    );
+    expect(toast.dismiss).not.toHaveBeenCalled();
+  });
+
   it("puts back the values alone, so a later arrangement change survives", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 

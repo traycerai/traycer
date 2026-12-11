@@ -369,7 +369,9 @@ describe("FallbackSettingsPanel - a draft cannot travel to another host", () => 
     // The header names the host it is now configuring, so the surface is not
     // silently pointing somewhere else.
     expect(
-      screen.getByText(/Applies to your chat agents on Laptop/),
+      screen.getByText(
+        /Applies to your agents using the message interface on Laptop/,
+      ),
     ).toBeTruthy();
   });
 
@@ -381,7 +383,11 @@ describe("FallbackSettingsPanel - a draft cannot travel to another host", () => 
         "Applies to your agents on every computer and sandbox running Personal.",
       ),
     ).toBeTruthy();
-    expect(screen.queryByText(/Applies to your chat agents on/)).toBeNull();
+    expect(
+      screen.queryByText(
+        /Applies to your agents using the message interface on/,
+      ),
+    ).toBeNull();
     personal.unmount();
 
     useSettingsEnvironmentPickStore.setState({
@@ -389,7 +395,9 @@ describe("FallbackSettingsPanel - a draft cannot travel to another host", () => 
     });
     renderPanel();
     expect(
-      screen.getByText(/Applies to your chat agents on Studio/),
+      screen.getByText(
+        /Applies to your agents using the message interface on Studio/,
+      ),
     ).toBeTruthy();
   });
 

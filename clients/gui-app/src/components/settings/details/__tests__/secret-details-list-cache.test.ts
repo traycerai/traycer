@@ -146,7 +146,6 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
-        ownHostId: null,
       },
       STATUS,
     );
@@ -190,7 +189,6 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
-        ownHostId: null,
       },
       STATUS,
     );
@@ -223,7 +221,6 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
         ),
         environmentAnswers: beginEnvironmentCloudAnswers(signInMoves),
         queryClient: harness.queryClient,
-        ownHostId: null,
       },
       STATUS,
     );

@@ -2,6 +2,10 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
+import {
+  removeRemotePartitions,
+  renewRemotePartitionWriterId,
+} from "../browser-view/remote-network/remote-partition-store";
 import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
@@ -36,10 +40,6 @@ import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal"
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import {
-  registerAccountCacheIpc,
-  type AccountCacheIo,
-} from "./account-cache-ipc";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
@@ -62,8 +62,6 @@ export interface DesktopStateIpcBridge {
     >
   >;
   readonly disposeFns: Array<() => void>;
-  /** Where account caches keep the saved identity; absent, none is kept. */
-  readonly accountCacheIo?: AccountCacheIo;
   readonly windowRegistry: {
     getRecordById(windowId: string): { readonly windowId: string } | null;
     getRecordByWebContentsId(id: number): { readonly windowId: string } | null;
@@ -260,8 +258,6 @@ export function registerDesktopStateIpc(
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
   );
-  if (bridge.accountCacheIo !== undefined)
-    registerAccountCacheIpc(bridge, service, accounts, bridge.accountCacheIo);
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
@@ -478,8 +474,17 @@ export function registerDesktopStateIpc(
     RunnerHostInvoke.desktopStateClear,
     async (_event, raw): Promise<DesktopStateClearResult> => {
       const request = clearSchema.parse(raw);
+      // The clear is accepted and proven first, so a refused clear deletes
+      // nothing. Real tabs' remote partitions go next, guests closed, data and
+      // index rows proven on disk, before the reply, so a reply still means
+      // they are gone too. Then this desktop names itself anew to every home.
+      // The primary jar is not touched here, so neither are the sign-outs from
+      // it a home has not answered: each stays held until its home answers.
       const done = await service.clear({ requestId: request.requestId });
-      return { ...done, admission: accounts.current() };
+      const reply = { ...done, admission: accounts.current() };
+      await removeRemotePartitions(() => true);
+      await renewRemotePartitionWriterId();
+      return reply;
     },
   );
 

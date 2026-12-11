@@ -4,6 +4,7 @@ import { setEnvOverride } from "../store/config-store";
 import {
   listEnvironmentVariables,
   saveConfig,
+  settingsPageOf,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
@@ -35,7 +36,7 @@ export function buildConfigEnvUnsetCommand(
         if (variables.has(args.key)) {
           throw cliError({
             code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-            message: `Change this in the dashboard, or use config env delete --key ${args.key}.`,
+            message: `Change this in ${await settingsPageOf(target)}, or use config env delete --key ${args.key}.`,
             details: { key: args.key },
             exitCode: 1,
           });

@@ -463,6 +463,7 @@ export function FileChangeHeader(props: FileChangeHeaderProps) {
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="File change in progress"
           className={undefined}
         />

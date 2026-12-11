@@ -31,6 +31,10 @@ export function buildUsageChartOption(input: {
   readonly columns: readonly UsageChartColumn[];
   readonly scale: UsageSeriesScale;
   readonly metric: UsageMetric;
+  readonly missingAsGap?: boolean;
+  readonly formatValue?:
+    | ((value: number, metric: UsageMetric) => string)
+    | undefined;
   /**
    * Legend-filtered series keys. Zeroing a series' VALUES is not enough to
    * hide it: a stacked line at zero still draws its 2px stroke, so a
@@ -41,10 +45,8 @@ export function buildUsageChartOption(input: {
   readonly hiddenSeries: ReadonlySet<string>;
 }): UsageChartOption {
   const { columns, scale, metric, hiddenSeries } = input;
-  // A one-point line with hidden symbols renders zero visible pixels - an
-  // epic whose whole life fits in one day would show an empty chart. The
-  // dot only appears when it is the ONLY mark available.
-  const showSymbol = columns.length === 1;
+  // A single point, including one isolated by gaps, needs a visible symbol.
+  const showSymbol = columns.length === 1 || input.missingAsGap === true;
   return {
     animationDuration: 300,
     grid: { left: 4, right: 12, top: 12, bottom: 4, containLabel: true },
@@ -68,7 +70,8 @@ export function buildUsageChartOption(input: {
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 11,
-        formatter: (value: number) => formatMetricValue(value, metric),
+        formatter: (value: number) =>
+          (input.formatValue ?? formatMetricValue)(value, metric),
       },
       splitLine: { lineStyle: { color: "var(--border)", opacity: 0.5 } },
     },
@@ -81,15 +84,20 @@ export function buildUsageChartOption(input: {
       formatter: (params) => {
         const list = Array.isArray(params) ? params : [params];
         const day = list[0]?.name ?? "";
+        const missingValue = input.missingAsGap ? null : 0;
+        if (input.missingAsGap && list.length === 0)
+          return '<div style="opacity:0.7">Unavailable</div>';
         return buildUsageTooltipHtml(
           day,
           list.map((param) => ({
             label: param.seriesName ?? "",
             colorVar:
               typeof param.color === "string" ? param.color : "currentColor",
-            value: typeof param.value === "number" ? param.value : 0,
+            value: typeof param.value === "number" ? param.value : missingValue,
+            ...(input.missingAsGap ? { showZero: true } : {}),
           })),
           metric,
+          input.formatValue,
         );
       },
     },
@@ -103,11 +111,13 @@ export function buildUsageChartOption(input: {
       // (slot order, color, legend chip, tooltip filtering all unchanged).
       const hidden =
         hiddenSeries.has(seriesKey) ||
-        columns.every(
-          (column) =>
-            (column.segments.find((segment) => segment.seriesKey === seriesKey)
-              ?.value ?? 0) === 0,
-        );
+        (input.missingAsGap !== true &&
+          columns.every(
+            (column) =>
+              (column.segments.find(
+                (segment) => segment.seriesKey === seriesKey,
+              )?.value ?? 0) === 0,
+          ));
       return {
         name: scale.labelFor(seriesKey),
         type: "line" as const,
@@ -116,6 +126,7 @@ export function buildUsageChartOption(input: {
         stack: "usage",
         smooth: true,
         showSymbol: showSymbol && !hidden,
+        ...(input.missingAsGap ? { showAllSymbol: true } : {}),
         symbolSize: 6,
         color: colorVar,
         lineStyle: { width: hidden ? 0 : 2 },
@@ -137,7 +148,7 @@ export function buildUsageChartOption(input: {
         data: columns.map(
           (column) =>
             column.segments.find((segment) => segment.seriesKey === seriesKey)
-              ?.value ?? 0,
+              ?.value ?? (input.missingAsGap ? null : 0),
         ),
       };
     }),
@@ -147,7 +158,8 @@ export function buildUsageChartOption(input: {
 export interface UsageTooltipEntry {
   readonly label: string;
   readonly colorVar: string;
-  readonly value: number;
+  readonly value: number | null;
+  readonly showZero?: boolean;
 }
 
 /**
@@ -161,20 +173,23 @@ export function buildUsageTooltipHtml(
   day: string,
   entries: readonly UsageTooltipEntry[],
   metric: UsageMetric,
+  formatValue: ((value: number, metric: UsageMetric) => string) | undefined,
 ): string {
-  const nonZero = entries.filter((entry) => entry.value > 0);
+  const visible = entries.filter(
+    (entry) => entry.value !== 0 || entry.showZero === true,
+  );
   const header = `<div style="font-weight:500;margin-bottom:2px">${escapeHtml(day)}</div>`;
-  if (nonZero.length === 0) {
+  if (visible.length === 0) {
     return `${header}<div style="opacity:0.7">No usage</div>`;
   }
-  const rows = nonZero
+  const rows = visible
     .map(
       (entry) =>
         `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">` +
         `<span style="display:inline-flex;align-items:center;gap:6px">` +
         `<span style="width:8px;height:8px;border-radius:9999px;background:${escapeHtml(entry.colorVar)}"></span>` +
         `${escapeHtml(entry.label)}</span>` +
-        `<span style="font-variant-numeric:tabular-nums;font-weight:500">${escapeHtml(formatMetricValue(entry.value, metric))}</span>` +
+        `<span style="font-variant-numeric:tabular-nums;font-weight:500">${escapeHtml(entry.value === null ? "Unavailable" : (formatValue ?? formatMetricValue)(entry.value, metric))}</span>` +
         `</div>`,
     )
     .join("");

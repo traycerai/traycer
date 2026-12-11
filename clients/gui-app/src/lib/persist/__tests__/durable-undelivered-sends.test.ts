@@ -12,6 +12,7 @@ import {
   handSend,
   created,
   claim,
+  dispatchFor,
   handoffFor,
   recordKey,
   seedLegacyHandoff,
@@ -27,6 +28,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
@@ -155,6 +157,46 @@ describe("undelivered sends on the desktop", () => {
     ).toMatchObject({ clientRequestId: freshKey });
   });
 
+  it("lets the removing window replace its observed handoff while refusing a stale update", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const writer = await openWindow(main, "w1");
+    const original = handoffFor("epic-reused", "action-original");
+    expect(writer.handoffs.registerInitialChatHandoff(original)).toBe(true);
+    await writer.handoffs.useInitialChatHandoffStore.persist.rehydrate();
+    expect(
+      writer.handoffs.useInitialChatHandoffStore.getState().handoffs[
+        `${USER}\x1fepic-reused`
+      ],
+    ).toMatchObject({ clientActionId: "action-original" });
+
+    const stale = await openWindow(main, "w2");
+    expect(
+      stale.handoffs.useInitialChatHandoffStore.getState().handoffs[
+        `${USER}\x1fepic-reused`
+      ],
+    ).toMatchObject({ clientActionId: "action-original" });
+
+    main.hold("w2");
+    writer.handoffs.useInitialChatHandoffStore.persist.clearStorage();
+    const key = recordKey(HANDOFFS, `${USER}\x1fepic-reused`);
+    expect(main.read(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+    expect(
+      stale.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markFailed(
+          { hostId: original.hostId, userId: USER, epicId: original.epicId },
+          "late failure",
+        ),
+    ).toBe(true);
+    expect(main.read(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+
+    const replacement = handoffFor("epic-reused", "action-replacement");
+    expect(writer.handoffs.registerInitialChatHandoff(replacement)).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-reused`)).toMatchObject({
+      clientActionId: "action-replacement",
+    });
+  });
+
   it("gives exactly one of two racing windows the claim", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
@@ -164,16 +206,74 @@ describe("undelivered sends on the desktop", () => {
     created(first, id);
     main.hold("w1");
     main.hold("w2");
+    const sendRecordKey = recordKey(SENDS, id);
+    const initialRecord = main.read(sendRecordKey);
+    if (initialRecord === null) throw new Error("send was not stored");
+    const windowsThatWrote = new Set<string>();
+    const callMain = main.store.call.bind(main.store);
+    // Each renderer decides from the same pre-claim record before its first
+    // write; main still handles both writes and their read-backs normally.
+    const mainCall = vi
+      .spyOn(main.store, "call")
+      .mockImplementation((request, caller) => {
+        if (request.kind === "write" && caller.windowId !== null)
+          windowsThatWrote.add(caller.windowId);
+        const result = callMain(request, caller);
+        if (
+          request.kind === "get" &&
+          request.key === sendRecordKey &&
+          caller.windowId !== null &&
+          !windowsThatWrote.has(caller.windowId) &&
+          result.response.kind === "value"
+        )
+          return {
+            ...result,
+            response: { ...result.response, value: initialRecord },
+          };
+        return result;
+      });
 
-    const claims = [
-      await claim(first, id, "chat-1"),
-      await claim(second, id, "chat-2"),
-    ];
-
-    expect(claims).toEqual([true, false]);
-    expect(stored(main, SENDS, id)).toMatchObject({
-      dispatch: { input: { chatId: "chat-1" } },
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: undefined,
     });
+    const bothReady = Promise.withResolvers<void>();
+    let readyCount = 0;
+    const claimAtBarrier = async (
+      window: typeof first,
+      chatId: string,
+    ): Promise<boolean> => {
+      const ownership = window.ownership.holdPendingSandboxSendOwnership(id);
+      await ownership.ready;
+      readyCount += 1;
+      if (readyCount === 2) bothReady.resolve();
+      await bothReady.promise;
+      try {
+        return window.pending.usePendingSandboxSendStore
+          .getState()
+          .beginDispatch(id, dispatchFor(chatId));
+      } finally {
+        ownership.release();
+      }
+    };
+
+    try {
+      const claims = await Promise.all([
+        claimAtBarrier(first, "chat-1"),
+        claimAtBarrier(second, "chat-2"),
+      ]);
+      expect([...windowsThatWrote].sort()).toEqual(["w1", "w2"]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      expect(stored(main, SENDS, id)).toMatchObject({
+        dispatch: { input: { chatId: claims[0] ? "chat-1" : "chat-2" } },
+      });
+    } finally {
+      if (originalLocks === undefined)
+        Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", originalLocks);
+      mainCall.mockRestore();
+    }
   });
 
   it("imports Local Storage once, and never a copy left behind", async () => {
@@ -433,9 +533,41 @@ describe("undelivered sends on the desktop", () => {
     expect(createdKey).not.toBeNull();
     expect(stored(main, STAGES, surface)).toMatchObject({
       clientRequestId: createdKey,
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
     });
+    expect(
+      window.staged.useStagedSandboxStore.getState().bySurface[surface],
+    ).toMatchObject({
+      phase: "handoff",
+      createdSandboxId: "sbx-1",
+      createdHostId: SANDBOX_HOST,
+      failure: null,
+    });
+
+    const rejectedWritesBeforeDispatch = fs.rejectedWriteData.length;
     fs.failWrites = true;
     expect(await claim(window, id, "chat-1")).toBe(false);
+    const rejectedDispatches = fs.rejectedWriteData
+      .slice(rejectedWritesBeforeDispatch)
+      .flatMap((data) => {
+        const envelope = z
+          .object({
+            body: z.object({ entries: z.record(z.string(), z.string()) }),
+          })
+          .parse(JSON.parse(data));
+        const sendKey = recordKey(SENDS, id);
+        if (!Object.hasOwn(envelope.body.entries, sendKey)) return [];
+        const serializedSend = envelope.body.entries[sendKey];
+        const send = z
+          .object({ dispatch: z.unknown() })
+          .loose()
+          .parse(JSON.parse(serializedSend));
+        return [send.dispatch];
+      });
+    expect(rejectedDispatches).toContainEqual(dispatchFor("chat-1"));
     fs.failWrites = false;
     await main.close();
     const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
@@ -466,7 +598,7 @@ describe("undelivered sends on the desktop", () => {
     const main = await start(null, fs);
     const window = await openWindow(main, "w1");
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-saved", "action-saved"),
       ),
     ).toBe(true);
@@ -476,7 +608,7 @@ describe("undelivered sends on the desktop", () => {
 
     fault = "sync";
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-unproven", "action-unproven"),
       ),
     ).toBe(false);

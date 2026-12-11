@@ -1,8 +1,5 @@
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import {
-  formatUnreadCount,
-  labelWithUnreadCount,
-} from "@/lib/notifications/unread-count";
+import { formatUnreadCount } from "@/lib/notifications/unread-count";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -40,7 +37,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isMobileApp } from "@/lib/mobile-app";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import {
   activateTabIntent,
@@ -48,19 +45,10 @@ import {
   openPhaseMigrationIntent,
 } from "@/lib/tab-navigation";
 import { useRegionShown } from "@/lib/layout-overrides";
-import { openTracyEntry } from "@/lib/bots/open-bot-channel";
-import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
-import { useTracyEntryItemId } from "@/stores/bots/tracy-entry";
-import { useTracyEntrySignals } from "@/components/layout/tabs/use-tracy-entry-signals";
-import {
-  TRACY_ENTRY_LABEL,
-  TracyEntryIcon,
-} from "@/components/layout/tabs/tracy-strip-entry";
 import { cn } from "@/lib/utils";
 import { epicDisplayTitle } from "@/lib/display-title";
-import { useAmbientHistorySearchState } from "@/hooks/home/use-history-search-state";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
-import { hasActiveHistoryFilters } from "@/lib/history-search";
+import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
   historyRowTimeMs,
@@ -95,7 +83,7 @@ const LIST_FADE_CLASS =
  * Left hamburger drawer for the mobile shell. It re-homes the global controls
  * that the desktop header carries (Settings, identity / account) into a single
  * menu. Its rows follow the vertical tab strip's order, so the drawer and the
- * strip are one list in two frames: Notifications, All tasks, Home, Tracy, New
+ * strip are one list in two frames: Notifications, All tasks, Home, New
  * task, then an inline recent task list (the same `useHistoryQuery` source the
  * landing page renders). Sign out rides the identity row as an icon, joined by
  * Manage subscription on every shell EXCEPT the installed mobile app (see the
@@ -136,7 +124,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleNewTask = () => {
     close();
-    activateTabIntent(navigate, openNewEpicIntent(), undefined);
+    startNewTask({ replace: false });
   };
   const handleHome = () => {
     close();
@@ -261,7 +249,6 @@ export function MobileNavDrawer(): ReactNode {
             <span className="flex-1 text-left">Home</span>
           </Button>
         ) : null}
-        <MobileNavTracyRow onOpened={close} />
         <Button
           type="button"
           variant="default"
@@ -322,7 +309,11 @@ export function MobileNavDrawer(): ReactNode {
        this component too, and it has a pointer rather than a finger. A
        surface whose only dismissal is a drag would be a surface that
        window cannot close, so it takes the Sheet. */
-    <MobileNavDrawerSurface open={open} onOpenChange={setOpen}>
+    <MobileNavDrawerSurface
+      open={open}
+      onOpenChange={setOpen}
+      widthClassName="w-3/4"
+    >
       {panel}
     </MobileNavDrawerSurface>
   ) : (
@@ -392,64 +383,6 @@ function MobileNavNotificationsRow(props: {
   );
 }
 
-/**
- * The fixed Tracy entry, beneath Home, as the strip draws it beside Home. It
- * opens as the strip's entry does: the surface on the channel it shows, a
- * restored surface whose host this client can no longer dial first moving
- * to this window's host.
- */
-function MobileNavTracyRow(props: {
-  readonly onOpened: () => void;
-}): ReactNode {
-  const { onOpened } = props;
-  const itemId = useTracyEntryItemId();
-  const navigate = useNavigate();
-  const connectable = useConnectableHostIds();
-  if (itemId === null) return null;
-  return (
-    <MobileNavTracyButton
-      onOpen={() => {
-        onOpened();
-        openTracyEntry(
-          navigate,
-          connectable.resolved
-            ? (id) => connectable.hostIds.includes(id)
-            : null,
-        );
-      }}
-    />
-  );
-}
-
-function MobileNavTracyButton(props: {
-  readonly onOpen: () => void;
-}): ReactNode {
-  const signals = useTracyEntrySignals();
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      className={cn(ROW_CLASS, "mb-1 shrink-0")}
-      data-testid="mobile-nav-tracy"
-      data-unread={signals.unread ? "" : undefined}
-      aria-label={labelWithUnreadCount(TRACY_ENTRY_LABEL, signals.unreadCount)}
-      onClick={() => {
-        props.onOpen();
-      }}
-    >
-      <TracyEntryIcon className={undefined} muted={signals.muted} />
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate text-left",
-          signals.unread && "font-semibold",
-        )}
-      >
-        {TRACY_ENTRY_LABEL}
-      </span>
-    </Button>
-  );
-}
-
 // Single source of a row's display label; raw epic titles can be empty, so
 // apply the source-aware "Untitled task" fallback (phases carry their own
 // baked fallback and render verbatim). Mirrors the landing list.
@@ -492,10 +425,10 @@ function DrawerRowProvenanceLabel(props: {
 
 /**
  * Inline recent-task list under "New task". Same data source as the landing
- * page's embedded list (`useHistoryQuery` → `useCloudEpicTasksQuery`) and the
- * same ambient search memory every history surface shares - the drawer shows
- * the list the way the user last filtered it, with no filter/sort/selection
- * chrome of its own; the full surface stays one tap away through All tasks.
+ * page's embedded list (`useHistoryQuery` → `useCloudEpicTasksQuery`), always
+ * queried with `DEFAULT_HISTORY_SEARCH` (all tasks sorted by activity) so
+ * searches, filters, or sort choices in All tasks do not affect the drawer;
+ * the full surface stays one tap away through All tasks.
  */
 function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   const navigate = useNavigate();
@@ -505,7 +438,6 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
   // formatter per row - rather than a per-row `useRelativeTimestamp`, which
   // would take one subscription each to re-render the same list anyway.
   const now = useSampledNow();
-  const { search } = useAmbientHistorySearchState();
   const {
     data,
     isPending,
@@ -519,8 +451,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     currentUserId,
     activityRefreshScope,
     hostId,
-    sort,
-  } = useHistoryQuery({ search, nowMs: null });
+  } = useHistoryQuery({ search: DEFAULT_HISTORY_SEARCH, nowMs: null });
   // Memoized so the id list below only changes when the page does, not on
   // every render's fresh empty array.
   const pageItems = useMemo(() => data?.items ?? [], [data]);
@@ -528,9 +459,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     items: pageItems,
     userId: currentUserId,
     hostId,
-    // The sort the rows are in, as History's panel judges it.
-    enabled: !hasActiveHistoryFilters({ ...search, sort }) && sort === "recent",
-    refreshEnabled: sort === "recent",
+    enabled: true,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
@@ -583,6 +512,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
           focus: {
             focusedAt: undefined,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: "phase",
           },
@@ -596,7 +526,6 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
     openEpicFromList(navigate, item.epicId, pathname, {
       title: item.title,
       source: "direct_ui",
-      tracyOrigin: null,
     });
   };
 
@@ -708,7 +637,10 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 in a third of the width. Formatted here rather than by changing
                 `updatedLabel`, which the landing list and the tray also read. */}
             <span className="shrink-0 text-ui-xs text-muted-foreground">
-              {formatRelativeTimestamp(historyRowTimeMs(item, sort), now)}
+              {formatRelativeTimestamp(
+                historyRowTimeMs(item, DEFAULT_HISTORY_SEARCH.sort),
+                now,
+              )}
             </span>
             {/* A tap on this row opens the task, so the status dot's sentence
                 has no hover to live in. The two-word label is the visible

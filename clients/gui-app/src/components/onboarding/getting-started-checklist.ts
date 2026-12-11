@@ -197,8 +197,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
     enabled: true,
   });
   // Complete once a second computer runs Personal: the computers Personal
-  // reaches, not the account's host list, which leaves out a computer with
-  // remote access off.
+  // reaches, not the account's host list.
   const running = useHostsRunningPersonal(true);
   const user = useAuthUser().data ?? null;
   const staged = useStagedSandboxInThisWindow();

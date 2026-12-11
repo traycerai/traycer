@@ -117,22 +117,31 @@ function supervisorIncarnation(text: string): RecordedIncarnation | null {
     : { pid: record.pid, identity: record.startIdentity };
 }
 
-// This read is deliberately synchronous at the Scheduler actuator. An
-// earlier asynchronous observation can no longer authorize the launch.
+function gone(record: RecordedIncarnation | null): boolean {
+  if (record === null) return true;
+  const exists = probeProcessExistenceWithoutSpawn(record.pid);
+  if (exists === "gone") return true;
+  if (exists === "unknown" || !isProcessStartIdentity(record.identity))
+    return false;
+  return (
+    matchLiveProcessStartIdentity(record.pid, record.identity) === "different"
+  );
+}
+
 export function windowsRestartSlotIsEmpty(
   environment: Environment,
   incumbent: WindowsRestartIncumbent,
 ): boolean {
-  const gone = (record: RecordedIncarnation | null): boolean => {
-    if (record === null) return true;
-    const exists = probeProcessExistenceWithoutSpawn(record.pid);
-    if (exists === "gone") return true;
-    if (exists === "unknown" || !isProcessStartIdentity(record.identity))
-      return false;
-    return (
-      matchLiveProcessStartIdentity(record.pid, record.identity) === "different"
-    );
-  };
+  // A converged stop accounts for unrecorded processes in its sweep.
+  for (const record of [incumbent.runtime, incumbent.supervisor]) {
+    if (record !== "unknown" && !gone(record)) return false;
+  }
+  return recordedHostSlotIsEmpty(environment);
+}
+
+// Synchronous at the service-manager edge. An earlier observation cannot
+// authorize a launch or takeover after a different host appears.
+export function recordedHostSlotIsEmpty(environment: Environment): boolean {
   const read = (path: string): string | null => {
     const record = readRegularFileBytesNoFollowSync(
       path,
@@ -166,10 +175,6 @@ export function windowsRestartSlotIsEmpty(
     if (again === null && listing === "record-listed") throw new Error();
     return again;
   };
-  for (const record of [incumbent.runtime, incumbent.supervisor]) {
-    // A converged stop accounts for unrecorded processes in its sweep.
-    if (record !== "unknown" && !gone(record)) return false;
-  }
   try {
     const runtime = read(hostPidMetadataPath(environment));
     if (runtime !== null) {

@@ -608,7 +608,7 @@ function layoutInitializer(state: unknown, clearRevision: number) {
     id: { key: LAYOUT_KEY, accountId: null },
     admissionId: null,
     clearRevision,
-    edit: { version: 9, fields: [], initialize: jsonObject(state) },
+    edit: { version: 10, fields: [], initialize: jsonObject(state) },
   };
 }
 
@@ -700,14 +700,14 @@ describe("desktop preference reset", () => {
     expect(bridge.writes).toEqual([layoutInitializer(beforeClear, 0)]);
     await service.flush();
     expect(await fileBody(fs, "layout")).toEqual({
-      version: 9,
+      version: 10,
       state: beforeClear,
     });
 
     const clear = await service.clear({ requestId: "clear" });
     const cleared = layout.useLayoutStore.getState();
     expect(textField(cleared.arrangement, "tabStripPlacement")).toBe("left");
-    expect(textField(cleared.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(cleared.arrangement, "sidebarSide")).toBe("left");
     expect(textField(cleared.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(cleared.overrides)).toBeNull();
     const defaults = layout.DEFAULT_LAYOUT_SNAPSHOT;
@@ -717,7 +717,7 @@ describe("desktop preference reset", () => {
     ]);
     await service.flush();
     expect(await fileBody(fs, "layout")).toEqual({
-      version: 9,
+      version: 10,
       state: defaults,
     });
 
@@ -727,7 +727,7 @@ describe("desktop preference reset", () => {
     await untilHydrated(() => reloaded.useLayoutStore.persist.hasHydrated());
     const again = reloaded.useLayoutStore.getState();
     expect(textField(again.arrangement, "tabStripPlacement")).toBe("left");
-    expect(textField(again.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(again.arrangement, "sidebarSide")).toBe("left");
     expect(textField(again.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(again.overrides)).toBeNull();
     expect(reopened.writes).toEqual([]);
@@ -938,7 +938,7 @@ describe("desktop preference reset", () => {
       requestId: "other-window-layout",
       id: { key: LAYOUT_KEY, accountId: null },
       value: jsonObject({
-        version: 9,
+        version: 10,
         state: {
           basePreset: "default",
           overrides: {},

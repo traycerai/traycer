@@ -7,7 +7,6 @@ import {
 import { LandingSendStore } from "../../desktop-state/landing-send-store";
 import {
   nodeUndeliveredSendsFs,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
 } from "../../desktop-state/undelivered-sends-store";
 import { undeliveredSendRecordKey } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -600,7 +599,7 @@ function saveInitialChatOverIpc(senderId: number, epicId: string): string {
     syncFromWindow(channel, senderId, {
       kind: "write",
       clearRevision: 0,
-      writes: [{ kind: "create", key, value }],
+      writes: [{ kind: "put", key, value, expected: null }],
     }),
   ).toMatchObject({ kind: "written", outcomes: ["written"] });
   expect(syncFromWindow(channel, senderId, { kind: "get", key })).toMatchObject(
@@ -669,17 +668,19 @@ async function writeDraftPicks(
 ): Promise<void> {
   await loadDraftPicks(windows, 101);
   for (const draftKey of drafts) {
-    await draftWindowInvoke(RunnerHostInvoke.desktopStateSetItem, 101, {
-      requestId: "choose-model:" + draftKey,
-      admissionId: windows.accounts.current().admissionId,
-      clearRevision: 0,
-      id: { key: RUN_SETTINGS, accountId: ACCOUNT },
-      edit: {
-        version: 2,
-        fields: [],
-        operation: { kind: "run-draft", draftKey, ...PICK },
-      },
-    });
+    await expect(
+      draftWindowInvoke(RunnerHostInvoke.desktopStateSetItem, 101, {
+        requestId: "choose-model:" + draftKey,
+        admissionId: windows.accounts.current().admissionId,
+        clearRevision: 0,
+        id: { key: RUN_SETTINGS, accountId: ACCOUNT },
+        edit: {
+          version: 2,
+          fields: [],
+          operation: { kind: "run-draft", draftKey, ...PICK },
+        },
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
   }
 }
 
@@ -1091,7 +1092,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         clock: systemDesktopStateClock,
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
         ledger: windows.preferences,
-        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
       });
       handoffs.setAccountRetirementEvidence(
         () => windows.preferences.sharedAccountRecordsReady(),

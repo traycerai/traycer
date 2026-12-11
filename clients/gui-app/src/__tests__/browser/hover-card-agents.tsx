@@ -24,7 +24,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { HoverCard, HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCard,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -181,7 +185,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -196,6 +200,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         sessions: null,
         updatesExternallyManaged: null,
         previousExit: null,
+        recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -351,7 +356,7 @@ function AgentRows(): ReactNode {
       className="flex w-72 shrink-0 flex-col border-r border-border bg-background"
     >
       <div ref={setScrollElement} className="min-h-0 flex-1 overflow-auto p-2">
-        <HoverCardGroup>
+        <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
           <ChatTreeVirtualList
             model={model}
             tabId={FIXTURE_TAB_ID}

@@ -96,6 +96,7 @@ function readinessController(
     // narrator-owned kind (loading-host) suppresses the toast behind its
     // dead-pointer-events overlay rather than blocking the app from mounting.
     hasBeenDefaultHostReady: true,
+    startPageAwaitingHost: false,
   };
 }
 

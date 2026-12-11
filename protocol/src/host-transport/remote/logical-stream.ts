@@ -388,18 +388,32 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   }
 
   /**
-   * An attempt to get the held session back failed. A stream that is open or
-   * held keeps its subscription, and a reset would leave it waiting on a
-   * snapshot that a resume never sends, so only a stream with nothing to keep
-   * hears the attempt, as a plain `reconnecting` with its cause. The session,
-   * and any SUBSCRIBE it carries, outlives the attempt, so the version agreed
-   * for that SUBSCRIBE stands.
+   * A claim mint for the held session produced no grant (the session's
+   * `onGrantNotIssued` while relinking), or the relink outlasted its opening
+   * budget. A claim dial that fails after its mint succeeded does not come
+   * here. A stream that is open or held keeps its subscription, and a reset
+   * would leave it waiting on a snapshot that a resume never sends, so only a
+   * stream that has not opened hears it.
+   *
+   * Within the budget it hears `"held"`, with the mint's cause, because that is
+   * what it still is: the session, and any SUBSCRIBE it carries, outlives the
+   * attempt, so the version agreed for that SUBSCRIBE stands and the stream
+   * opens or turns on the session's outcome like any other. Only a rebuild,
+   * the hold passing or a refused resume says otherwise, and each of those
+   * turns every stream itself ({@link notifyStatus}).
+   *
+   * Past the budget it hears `null`: whatever waits on its first frame (a
+   * tunnel's `accept`) stops waiting, while open and held streams stay as
+   * they are.
    */
-  notifyRetrying(retryCause: FatalErrorDetails | null): void {
+  notifyRetrying(
+    retryCause: FatalErrorDetails | null,
+    continuity: "held" | null,
+  ): void {
     if (this.disposed || this.held || this.status === "open") {
       return;
     }
-    this.transition("reconnecting", null, retryCause, null);
+    this.transition("reconnecting", null, retryCause, continuity);
   }
 
   /** The session resumed. A stream never held has nothing to go back to. */

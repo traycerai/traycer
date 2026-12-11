@@ -192,17 +192,11 @@ function isBeforeConsentGate(version: NegotiatedMethodVersion): boolean {
 /**
  * `your settings · on MacBook Pro, dev-box`: the hosts running Personal
  * (`useHostsRunningPersonal`), two named, the rest counted, or `· not on any
- * computer or sandbox` while none does. While none it may name runs it but
- * one it may not does (`hiddenRunning`), it claims neither.
+ * computer or sandbox` while none does.
  */
-export function personalSubtitle(
-  names: readonly string[],
-  hiddenRunning: boolean,
-): string {
+export function personalSubtitle(names: readonly string[]): string {
   if (names.length === 0)
-    return hiddenRunning
-      ? "your settings"
-      : "your settings · not on any computer or sandbox";
+    return "your settings · not on any computer or sandbox";
   const [first, second] = names;
   if (names.length === 1) return `your settings · on ${first}`;
   const rest = names.length - 2;

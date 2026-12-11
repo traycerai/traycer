@@ -1,3 +1,5 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   readWriteFieldBusy,
@@ -22,8 +24,13 @@ import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
   FileDiff,
   FilePlus,
+  Eye,
   GitPullRequest,
   Lock,
+  Maximize2,
+  MessagesSquare,
+  MoreHorizontal,
+  Plus,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -34,10 +41,34 @@ import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { runTileStripCommitHandoff } from "@/components/epic-canvas/dnd/tile-strip-commit-handoff";
 import { useTileTabDisplacement } from "@/components/epic-canvas/dnd/use-tile-tab-displacement";
-import { useRegionValue } from "@/lib/layout-overrides";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import {
+  isTaskBotOrThread,
+  useOwningBotChatId,
+} from "@/components/task-bots/chat-rows";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
+import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
+import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useThreadTabTitle } from "./use-thread-tab-title";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -87,6 +118,7 @@ import { CommGraphTileIcon } from "@/components/epic-canvas/comm-graph/comm-grap
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
+  persistChatTileTitle,
   useEpicCanvasStore,
   useIsActivePane,
   useTabActivation,
@@ -95,7 +127,6 @@ import { useRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { WORKSPACE_FILE_TAB_KIND } from "@/stores/epics/canvas/types";
 import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
 import { useChatUsageDialogStore } from "@/stores/chats/chat-usage-dialog-store";
@@ -172,6 +203,18 @@ export interface TabStripProps {
   readonly onCloseGroup: (groupId: string) => void;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly canRenameTabs: boolean;
+  /**
+   * Chat tabs in a bots or threads pane draw a mascot and keep the close
+   * button on the active tab. Absent on every other strip.
+   */
+  readonly taskPane?: boolean;
+  /**
+   * The leading task pane replaces split and close-group with "Split into
+   * tiles" and More. A task pane that does not lead shows neither.
+   */
+  readonly taskTools?: boolean;
+  readonly canCloseOtherTiles?: boolean;
+  readonly onCloseOtherTiles?: () => void;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -220,6 +263,8 @@ function useTabElementRegistry() {
  * insertion index from the cursor x against rendered tab rects.
  */
 export function TabStrip(props: TabStripProps) {
+  const presentation = useContext(EpicSessionPresentationContext);
+  const readOnly = presentation !== null && presentation.kind !== "ready";
   const {
     epicId,
     tabId,
@@ -235,6 +280,9 @@ export function TabStrip(props: TabStripProps) {
     canRenameTabs,
     menuHandlers,
   } = props;
+  const taskPane = props.taskPane === true;
+  const taskTools = props.taskTools === true;
+  const canCloseOtherTiles = props.canCloseOtherTiles === true;
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -254,6 +302,7 @@ export function TabStrip(props: TabStripProps) {
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
+    disabled: readOnly,
   });
 
   // Auto-scroll active tab into view when it changes.
@@ -326,7 +375,8 @@ export function TabStrip(props: TabStripProps) {
         data-group-id={groupId}
         data-view-tab-id={tabId}
         className={cn(
-          "relative flex h-9 shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
+          "relative flex shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
+          taskPane ? "h-10" : "h-9",
         )}
       >
         <div className="relative flex min-w-0 flex-1 items-stretch">
@@ -362,6 +412,7 @@ export function TabStrip(props: TabStripProps) {
                     onClose={onCloseTab}
                     onPromotePreview={onPromotePreview}
                     canRenameTabs={canRenameTabs}
+                    taskPane={taskPane}
                     menuProps={{
                       groupId,
                       tabId: tab.instanceId,
@@ -388,26 +439,94 @@ export function TabStrip(props: TabStripProps) {
             tabs.length === 0 && "border-l border-canvas-border/70",
           )}
         >
-          <SplitGroupButton groupId={groupId} onSplit={onSplit} />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => onCloseGroup(groupId)}
-            aria-label="Close group"
-            data-testid="tab-strip-close-group"
-          >
-            <X className="size-4" />
-          </Button>
+          <TabStripTools
+            taskTools={taskTools}
+            taskPane={taskPane}
+            epicId={epicId}
+            activeChat={activeChatTile(tabs, activeTabId)}
+            groupId={groupId}
+            onSplit={onSplit}
+            onCloseGroup={onCloseGroup}
+            canCloseOtherTiles={canCloseOtherTiles}
+            onCloseOtherTiles={props.onCloseOtherTiles}
+          />
         </div>
       </div>
     </ChatIndicatorHostScopes>
   );
 }
 
+/** A chat in front of a strip: its id and the host its tab is bound to. */
+interface ActiveChatTile {
+  readonly chatId: string;
+  readonly hostId: string;
+}
+
+function activeChatTile(
+  tabs: ReadonlyArray<EpicCanvasTileRef>,
+  activeTabId: string | null,
+): ActiveChatTile | null {
+  const active = tabs.find((tab) => tab.instanceId === activeTabId);
+  if (active === undefined || active.type !== "chat") return null;
+  return { chatId: active.id, hostId: active.hostId };
+}
+
+function TabStripTools(props: {
+  readonly taskTools: boolean;
+  readonly taskPane: boolean;
+  readonly epicId: string;
+  /** The chat the strip's active tab shows, null for any other tile. */
+  readonly activeChat: ActiveChatTile | null;
+  readonly groupId: string;
+  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
+  readonly onCloseGroup: (groupId: string) => void;
+  readonly canCloseOtherTiles: boolean;
+  readonly onCloseOtherTiles: (() => void) | undefined;
+}): ReactNode {
+  if (props.taskPane && !props.taskTools) return null;
+  if (props.taskTools) {
+    return (
+      <>
+        <SplitGroupButton
+          groupId={props.groupId}
+          onSplit={props.onSplit}
+          tiles
+        />
+        <TaskPaneMoreMenu
+          epicId={props.epicId}
+          activeChat={props.activeChat}
+          canCloseOtherTiles={props.canCloseOtherTiles}
+          onCloseOtherTiles={props.onCloseOtherTiles}
+        />
+      </>
+    );
+  }
+  return (
+    <>
+      <SplitGroupButton
+        groupId={props.groupId}
+        onSplit={props.onSplit}
+        tiles={false}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => props.onCloseGroup(props.groupId)}
+        aria-label="Close group"
+        data-testid="tab-strip-close-group"
+      >
+        <X className="size-4" />
+      </Button>
+    </>
+  );
+}
+
 interface SplitGroupButtonProps {
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
+  /** Task panes name the same split "Split into tiles". */
+  readonly tiles: boolean;
 }
 
 function SplitGroupButton(props: SplitGroupButtonProps) {
@@ -418,7 +537,7 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const splitVerticalBinding = useBindingForAction("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
-  const actionLabel = splitsDown ? "Split group down" : "Split group right";
+  const actionLabel = splitActionLabel(splitsDown, props.tiles);
   const shortcut = splitsDown ? splitVerticalBinding : splitHorizontalBinding;
 
   return (
@@ -475,6 +594,180 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   );
 }
 
+function shortenedTitleClass(
+  pinClose: boolean,
+  leaderBadge: CanvasLeaderBadge | null,
+): string {
+  if (pinClose) return "right-5 flex";
+  if (leaderBadge === null) {
+    return "right-5 hidden group-focus-within:flex group-hover:flex";
+  }
+  return "right-0";
+}
+
+/**
+ * A tab's icon in the canvas strip: a chat tab's record-stated mark, else what
+ * the strip drew before (`LineageChatTabIcon` in a task pane or for a bot's
+ * or thread's tile, the tab kind's icon otherwise).
+ */
+export function TabItemIcon(props: {
+  readonly taskPane: boolean;
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+  readonly browserPresentation: BrowserTabPresentation | null;
+}): ReactNode {
+  // A bot's or thread's published copy is still that chat: it carries its
+  // read-only mark in the body, not in place of the bot's face.
+  const chat = tileChatIdentity(props.tab);
+  const chatId = chat === null ? null : chat.chatId;
+  // A bot or thread moved into a tile of its own keeps its face there; any
+  // other chat in such a tile, a bot's agent, keeps its status.
+  const botOrThread = useMaybeEpicStore(
+    (state: OpenEpicState) =>
+      !props.taskPane && chatId !== null && isTaskBotOrThread(state, chatId),
+    false,
+  );
+  const existing =
+    chatId !== null && (props.taskPane || botOrThread) ? (
+      <LineageChatTabIcon chatId={chatId} />
+    ) : (
+      <TabIcon
+        epicId={props.epicId}
+        tab={props.tab}
+        titleGenerationPending={props.titleGenerationPending}
+        browserPresentation={props.browserPresentation}
+      />
+    );
+  // Any chat tab whose record says thread or bot wears that, wherever the
+  // tab sits and whatever list its chat is in; the rest keep `existing`.
+  return chat === null ? (
+    existing
+  ) : (
+    <TaskChatTabIcon tab={chat} fallback={existing} />
+  );
+}
+
+/**
+ * The icon a bot's or thread's chat tab drew before its record could state a
+ * kind, for the tabs the stated kind does not decide: the thread mark for a
+ * loaded row that names a bot it is a thread of, else its bot's mascot.
+ */
+function LineageChatTabIcon(props: { readonly chatId: string }): ReactNode {
+  const owningBotChatId = useOwningBotChatId(props.chatId);
+  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
+    return (
+      <MessagesSquare
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    );
+  }
+  return <TaskChatTabMascot chatId={props.chatId} />;
+}
+
+function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
+  if (splitsDown) return "Split group down";
+  if (tiles) return "Split into tiles";
+  return "Split group right";
+}
+
+function TaskPaneMoreMenu(props: {
+  readonly epicId: string;
+  readonly activeChat: ActiveChatTile | null;
+  readonly canCloseOtherTiles: boolean;
+  readonly onCloseOtherTiles: (() => void) | undefined;
+}): ReactNode {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="More"
+          data-testid="tab-strip-more"
+        >
+          <MoreHorizontal className="size-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {props.activeChat === null ? null : (
+          <DetailedViewMenuItem chat={props.activeChat} />
+        )}
+        <DropdownMenuItem
+          onSelect={() => {
+            createTaskBot(props.epicId);
+          }}
+        >
+          <Plus aria-hidden />
+          Add a bot
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            showTaskPanel(props.epicId, "bots", null);
+          }}
+        >
+          <Maximize2 aria-hidden />
+          Everything in this task
+        </DropdownMenuItem>
+        {props.canCloseOtherTiles && props.onCloseOtherTiles !== undefined ? (
+          <DropdownMenuItem onSelect={props.onCloseOtherTiles}>
+            <X aria-hidden />
+            Close the other tiles
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * Switches the bot's chat or the thread in front between its conversation and
+ * Detailed view, as the eye in the chat does; none for any other chat, nor for
+ * a new thread nothing has been written in yet.
+ */
+export function DetailedViewMenuItem(props: {
+  readonly chat: ActiveChatTile;
+}): ReactNode {
+  const { chatId } = props.chat;
+  const courierChat = useIsCourierChat(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  const blank = useIsBlankNewThread(props.chat);
+  if (!courierChat || blank) return null;
+  return (
+    <DropdownMenuItem
+      onSelect={() => {
+        setCourierDetailedView(chatId, !detailed);
+      }}
+    >
+      <Eye aria-hidden />
+      {detailed ? "Leave detailed view" : "Detailed view"}
+    </DropdownMenuItem>
+  );
+}
+
+/**
+ * Whether the chat is a thread started on its own, not from a message, whose
+ * transcript, as last loaded here, has nothing in it yet: not what its
+ * conversation draws, which leaves out rows a Detailed view still shows.
+ */
+function useIsBlankNewThread(chat: ActiveChatTile): boolean {
+  // The host its conversation is keyed by, while it is such a thread.
+  const threadHostId = useMaybeEpicStore((s) => {
+    if (!Object.hasOwn(s.chats.byId, chat.chatId)) return null;
+    const record = s.chats.byId[chat.chatId];
+    if (record.threadOf === undefined) return null;
+    if (record.anchorMessageId !== undefined) return null;
+    return record.hostId ?? chat.hostId;
+  }, null);
+  const summary = useCourierThreadSummary({
+    hostId: threadHostId,
+    chatId: chat.chatId,
+  });
+  return threadHostId !== null && summary !== null && !summary.hasHistory;
+}
+
 interface TabItemProps {
   readonly tab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -488,10 +781,12 @@ interface TabItemProps {
   readonly onClose: (groupId: string, tabId: string) => void;
   readonly onPromotePreview: (groupId: string) => void;
   readonly canRenameTabs: boolean;
+  /** Chat tabs draw a mascot, and the active tab keeps its close button. */
+  readonly taskPane: boolean;
   readonly menuProps: Omit<
     TabStripContextMenuProps,
     | "canRename"
-    | "canRevealInSidebar"
+    | "revealRow"
     | "onCopyFilePath"
     | "onEditTitle"
     | "onOpenUsage"
@@ -619,22 +914,35 @@ function useTabRenameControl(args: {
     isTerminalTab && terminalTabUsesLegacyReads(terminalControl)
       ? resolvedHostClient
       : null;
+  const titleOwner = useChatTitleOwner(
+    tab.type === "chat" ? { epicId, chatId: tab.id, hostId: tab.hostId } : null,
+    tab.instanceId,
+    tab.type === "chat" ? tab.ownerUserId : undefined,
+  );
   const fallbackDisplayTitle = useEpicTabDisplayTitle(
     {
       id: tab.id,
       name: tab.name,
       type: tab.type,
       hostId: tabHostId(tab),
+      titleOwner,
     },
     epicId,
     terminalHostClient,
   );
-  useRecordTitleWriteThrough(tab, epicId, viewTabId, fallbackDisplayTitle);
+  const threadTitle = useThreadTabTitle(epicId, tab);
+  const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
+  useRecordTitleWriteThrough(
+    tab,
+    epicId,
+    viewTabId,
+    threadTitle ?? fallbackDisplayTitle.saveable,
+  );
   const displayTitle =
     browserPresentation?.title ??
     (terminalControl?.mode === "capable" || terminalControl?.mode === "unknown"
       ? terminalControl.displayTitle
-      : fallbackDisplayTitle);
+      : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
   const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
@@ -674,8 +982,8 @@ function useTabRenameControl(args: {
  * is before its title is generated, and only an explicit rename touched it
  * afterwards: so every reader that has no live source (the drag overlay chip,
  * the strip before the projection hydrates) kept announcing "Untitled agent"
- * for the tile's life. Written through the same rename action an explicit
- * rename uses, held to the tile's own host, and only when the live answer is
+ * for the tile's life. Chat titles are written to the resolving instance.
+ * Other record-backed tiles use the artifact rename action. The live answer must be
  * a different non-empty title - the hook falls back to the snapshot itself,
  * so an unresolved title never writes. Terminal tiles are out: their snapshot
  * carries a title source the terminal rename path owns.
@@ -706,8 +1014,12 @@ function useRecordTitleWriteThrough(
   const hostId = tabHostId(tab);
   useEffect(() => {
     if (nextName === null) return;
+    if (tab.type === "chat") {
+      persistChatTileTitle(viewTabId, tab, nextName);
+      return;
+    }
     renameArtifactInTab(viewTabId, tab.id, nextName, hostId);
-  }, [hostId, nextName, renameArtifactInTab, tab.id, viewTabId]);
+  }, [hostId, nextName, renameArtifactInTab, tab, viewTabId]);
 }
 
 function canRenameCanvasTab(
@@ -723,6 +1035,19 @@ function canRenameCanvasTab(
     return true;
   }
   return terminalControl.mode === "capable" && terminalControl.canMutate;
+}
+
+function useTabDragDisabled(): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return (
+    useDragSourceDisabled() ||
+    (presentation !== null && presentation.kind !== "ready")
+  );
+}
+
+function useTabDropDisabled(isDragging: boolean): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return isDragging || (presentation !== null && presentation.kind !== "ready");
 }
 
 function TabItemBody(
@@ -742,6 +1067,7 @@ function TabItemBody(
     onClose,
     onPromotePreview,
     canRenameTabs,
+    taskPane,
     menuProps,
     domRef,
   } = props;
@@ -769,7 +1095,7 @@ function TabItemBody(
     }),
     [epicId, groupId, isPreview, tab.instanceId, tabId],
   );
-  const dragDisabled = useDragSourceDisabled();
+  const dragDisabled = useTabDragDisabled();
   const {
     listeners,
     setNodeRef: dragRef,
@@ -789,16 +1115,16 @@ function TabItemBody(
     }),
     [groupId, index, tab.instanceId, tabId],
   );
+  const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
     id: getArtifactTabDropId(groupId, tab.instanceId),
     data: dropData,
     // Keep the dimmed source frame as layout space, never as a drop target.
     // Otherwise provisional reordering can slide it beneath the pointer and
     // mask the adjacent tab that should drive the next insertion boundary.
-    disabled: isDragging,
+    disabled: dropDisabled,
   });
   const { onRename } = menuProps;
-  const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
@@ -933,18 +1259,21 @@ function TabItemBody(
             onKeyDown={handleKeyDown}
             onAuxClick={handleAuxClick}
             // No fixed height: the tab stretches to the scroller's row, which
-            // is 35px (the strip's h-9 less its border-b). A fixed h-9 here
-            // overflowed that row by 1px, and because an overflow-x scroller
-            // computes overflow-y to auto, the wheel scrolled the whole strip
-            // up and down by that pixel. `pt-px` keeps the icon and title on
-            // the strip's full 36px centre line, where the clipped h-9 tab
-            // drew them.
+            // is the strip's height less its border-b (35px in an ordinary
+            // pane, 39px in a task's). A tab as tall as the strip overflowed
+            // that row by 1px, and because an overflow-x scroller computes
+            // overflow-y to auto, the wheel scrolled the whole strip up and
+            // down by that pixel. `pt-px` keeps the icon and title on the
+            // strip's full-height centre line.
             className={cn(
               "group relative flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-canvas-border/70 px-3 pt-px text-ui-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               "transition-[background-color,color] duration-300 ease-spring",
-              "hover:bg-card/60 active:scale-97",
-              isActive && "bg-(--app-background) text-canvas-foreground",
-              !isActive && "text-muted-foreground hover:text-foreground/90",
+              "active:scale-97",
+              // Foreground alphas, as the task list's rows: a task's ground is
+              // the card tone, which a token fill can equal in a palette.
+              isActive && "bg-foreground/8 text-canvas-foreground",
+              !isActive &&
+                "text-muted-foreground hover:bg-foreground/5 hover:text-foreground/90",
             )}
           >
             <TabStripDropIndicator visible={showDropIndicatorBefore} />
@@ -956,7 +1285,8 @@ function TabItemBody(
                 testId="tab-active-accent"
               />
             ) : null}
-            <TabIcon
+            <TabItemIcon
+              taskPane={taskPane}
               epicId={epicId}
               tab={tab}
               titleGenerationPending={titleGenerationPending}
@@ -971,6 +1301,8 @@ function TabItemBody(
               isEditing={rename.isEditing}
               isPreview={isPreview}
               leaderBadge={leaderBadge}
+              pinClose={isActive}
+              taskPane={taskPane}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -981,9 +1313,7 @@ function TabItemBody(
       <TabStripContextMenu
         {...menuProps}
         canRename={canRename}
-        canRevealInSidebar={
-          tab.type !== WORKSPACE_FILE_TAB_KIND || fileTreeShown
-        }
+        revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
         onEditTitle={onEditTitle}
         onOpenUsage={onOpenUsage}
@@ -1011,6 +1341,13 @@ interface TabItemLabelSlotProps {
   readonly isEditing: boolean;
   readonly isPreview: boolean;
   readonly leaderBadge: CanvasLeaderBadge | null;
+  /** A tile's front tab keeps its close button visible. */
+  readonly pinClose: boolean;
+  /**
+   * A task pane's tabs keep room for the close button beside the title, so
+   * the button never cuts the title, and take a longer title before cutting.
+   */
+  readonly taskPane: boolean;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1026,6 +1363,8 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     isEditing,
     isPreview,
     leaderBadge,
+    pinClose,
+    taskPane,
     onClose,
     tabInstanceId,
     tabIndex,
@@ -1046,14 +1385,19 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     <>
       {/* The title keeps the tab width stable; hints share its overlay.
           On release, restore the title and close control together without an exit fade. */}
-      <span className="relative min-w-[7ch] max-w-40">
+      <span
+        className={cn(
+          "relative min-w-[7ch]",
+          taskPane ? "max-w-60 pr-5" : "max-w-40",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger asChild>
             <span
               data-testid={`tab-title-${tabInstanceId}`}
               className={cn(
                 "inline-flex max-w-full min-w-0 items-center gap-1 pr-1 align-bottom group-focus-within:opacity-0 group-hover:opacity-0",
-                leaderBadge !== null && "opacity-0",
+                (leaderBadge !== null || pinClose) && "opacity-0",
                 isPreview && "italic",
                 isActive ? "font-medium" : "font-normal",
               )}
@@ -1069,9 +1413,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
-            leaderBadge === null
-              ? "right-5 hidden group-focus-within:flex group-hover:flex"
-              : "right-0",
+            shortenedTitleClass(pinClose, leaderBadge),
             isPreview && "italic",
             isActive ? "font-medium" : "font-normal",
           )}
@@ -1108,6 +1450,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             "pointer-events-none absolute right-2 inline-flex size-4 items-center justify-center rounded-sm opacity-0 transition-[background-color,color,opacity] focus-visible:opacity-100",
             "hover:bg-foreground/5",
             "group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
+            pinClose && "pointer-events-auto opacity-100",
           )}
         >
           <X className="size-3" />
@@ -1295,9 +1638,9 @@ function TabStripDropIndicator(props: { readonly visible: boolean }) {
   // for the length of the exit (~110ms measured). A drop indicator states one
   // destination, so it unmounts immediately and only its entry animates.
   if (!props.visible) return null;
-  // `bottom-0.75`, not `bottom-1`: the tab is 35px (it fills the strip's row),
-  // and the 3px inset keeps the line at 4px-32px, where it sat when the tab
-  // was a fixed 36px.
+  // `bottom-0.75`, not `bottom-1`: the tab fills the strip's row, which ends
+  // 1px above the strip's edge at its border-b, so the 3px inset keeps the
+  // line 4px from the strip's top and bottom edges.
   return (
     <m.span
       aria-hidden
@@ -1484,7 +1827,6 @@ function BrowserTabAttentionIcon(props: {
   }
   return (
     <BrowserFavicon
-      faviconUrl={props.presentation?.faviconUrl ?? null}
       isolated={props.presentation?.isolated ?? false}
       className="size-3.5"
     />

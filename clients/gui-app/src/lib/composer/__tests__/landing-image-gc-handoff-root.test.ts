@@ -135,7 +135,9 @@ describe("landing image GC: pending initial-chat handoff is a root source", () =
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.startImageWrite().put(bytesOf([9, 9, 9]));
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytesOf([9, 9, 9]));
+    imageWrite.end();
     // Nothing else references this hash: no draft, no live runtime mirror.
     // The pending handoff is the ONLY thing keeping it alive.
     m.handoff.useInitialChatHandoffStore.getState().register({
@@ -147,6 +149,7 @@ describe("landing image GC: pending initial-chat handoff is a root source", () =
       settings: SETTINGS,
       worktreeIntent: null,
       placement: null,
+      opensNewTask: false,
       messageId: "msg-1",
       clientActionId: "cai-1",
       createdAt: 1,
@@ -169,7 +172,9 @@ describe("landing image GC: pending initial-chat handoff is a root source", () =
     m.gc.markLandingDraftsReady();
     await flush();
 
-    const hash = await m.store.startImageWrite().put(bytesOf([4, 4, 4]));
+    const imageWrite = m.store.startImageWrite();
+    const hash = await imageWrite.put(bytesOf([4, 4, 4]));
+    imageWrite.end();
     m.handoff.useInitialChatHandoffStore.getState().register({
       hostId: "host-1",
       userId: "user-1",
@@ -179,6 +184,7 @@ describe("landing image GC: pending initial-chat handoff is a root source", () =
       settings: SETTINGS,
       worktreeIntent: null,
       placement: null,
+      opensNewTask: false,
       messageId: "msg-2",
       clientActionId: "cai-2",
       createdAt: 1,

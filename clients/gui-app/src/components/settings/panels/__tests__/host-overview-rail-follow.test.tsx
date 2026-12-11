@@ -44,7 +44,6 @@ vi.mock(
       })),
       state: "ready" as const,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -67,7 +66,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,

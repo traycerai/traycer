@@ -12,7 +12,15 @@
  */
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
@@ -32,7 +40,10 @@ import {
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -56,7 +67,10 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: (id: string) => ({ id, userId: "user-1" }),
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
@@ -138,7 +152,28 @@ vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", () => ({
   TabSwitcherSheet: () => null,
 }));
 
-const OPEN_EPIC_HANDLE = {} as OpenEpicStoreHandle;
+// A real, empty task store: the chat body reads its chat's kind from it, which
+// an empty object has no store to answer.
+const OPEN_EPIC_HANDLE: OpenedStoreForTest = openStoreForTest({
+  epicId: "epic-mobile-presentation",
+  userId: null,
+  factories: {
+    streamClientFactory: () => ({
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      applyArtifactRoomUpdate: () => undefined,
+      artifactRoomAwareness: () => undefined,
+      retryMigration: () => undefined,
+      close: () => undefined,
+    }),
+    laneSelection: null,
+  },
+  writeCommand: null,
+});
+
+afterAll(() => {
+  OPEN_EPIC_HANDLE.dispose();
+});
 
 function chat(n: number): EpicCanvasTileRef {
   return {

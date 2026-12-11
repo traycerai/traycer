@@ -8,8 +8,6 @@ import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
-import type { TracySurfaceSource } from "@/stores/tabs/kinds/tracy";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   makeSelectHeaderItem,
@@ -103,7 +101,6 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
     () => new Map<string, LandingDraftTab>(draftTabs.map((t) => [t.id, t])),
     [draftTabs],
   );
-  const tracySource = useTracySurfaceStore(selectTracySource);
 
   return useMemo<ReadonlyArray<HeaderTab>>(
     () =>
@@ -111,14 +108,12 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
         resolveRef(ref, {
           epicTabsById,
           draftTabsById,
-          tracySource,
           systemTabs,
           structuralLockRevision,
           epicSessionHostRevision: epicSessionHostRevisionValue,
         }),
       ),
     [
-      tracySource,
       draftTabsById,
       epicSessionHostRevisionValue,
       epicTabsById,
@@ -187,7 +182,6 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
       new Map<string, LandingDraftTab>(draftTabs.map((tab) => [tab.id, tab])),
     [draftTabs],
   );
-  const tracySource = useTracySurfaceStore(selectTracySource);
 
   return useMemo(
     () =>
@@ -195,14 +189,12 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
         projectHeaderStripItem(item, {
           epicTabsById,
           draftTabsById,
-          tracySource,
           systemTabs,
           structuralLockRevision,
           epicSessionHostRevision: epicSessionHostRevisionValue,
         }),
       ),
     [
-      tracySource,
       draftTabsById,
       epicSessionHostRevisionValue,
       epicTabsById,
@@ -325,28 +317,54 @@ function useOpenLandingDrafts(): readonly LandingDraftTab[] {
   );
 }
 
+/**
+ * Drafts by id, built once per drafts array: every strip tab reads its draft
+ * from the store on each landing-store change, and a scan per tab made each
+ * change cost tabs x drafts. The store replaces the array on every change, so
+ * an index is never stale. The first row for an id wins, as `find` did.
+ */
+const landingDraftIndexes = new WeakMap<
+  ReadonlyArray<LandingDraftTab>,
+  ReadonlyMap<string, LandingDraftTab>
+>();
+
+function landingDraftById(
+  drafts: ReadonlyArray<LandingDraftTab>,
+  id: string,
+): LandingDraftTab | null {
+  let index = landingDraftIndexes.get(drafts);
+  if (index === undefined) {
+    const built = new Map<string, LandingDraftTab>();
+    for (const draft of drafts) {
+      if (!built.has(draft.id)) built.set(draft.id, draft);
+    }
+    landingDraftIndexes.set(drafts, built);
+    index = built;
+  }
+  return index.get(id) ?? null;
+}
+
 export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
   const epic = useEpicCanvasStore((state) =>
     ref?.kind === "epic" ? (state.tabsById[ref.id] ?? null) : null,
   );
   const cachedDraft = useLandingDraftStore((state) =>
-    ref?.kind === "draft"
-      ? (state.drafts.find((candidate) => candidate.id === ref.id) ?? null)
-      : null,
+    ref?.kind === "draft" ? landingDraftById(state.drafts, ref.id) : null,
   );
-  const draft = useLandingDraftRetirements(() =>
-    cachedDraft !== null && isOpenLandingDraft(cachedDraft)
-      ? cachedDraft
-      : null,
+  // A host-only row rewrite keeps the mounted tab model when the displayed
+  // fields are equal. The last model belongs to this subscription.
+  const draft = useLandingDraftRetirements(
+    useShallow(() =>
+      cachedDraft !== null && isOpenLandingDraft(cachedDraft)
+        ? draftHeaderTab(cachedDraft)
+        : null,
+    ),
   );
   const system = useTabsStore((state) => {
     if (ref?.kind === "history") return state.systemTabs.history;
     if (ref?.kind === "settings") return state.systemTabs.settings;
     return null;
   });
-  const tracy = useTracySurfaceStore((state) =>
-    ref?.kind === "tracy" ? selectTracySource(state) : null,
-  );
   // Subscribe to the value itself so compiler caching sees registry-only moves.
   const hostId = useSyncExternalStore(
     subscribeEpicSessionHosts,
@@ -362,14 +380,7 @@ export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
     return memoizedEpicHeaderTab(epic, hostId, lockSnapshot);
   }
   if (ref.kind === "draft") {
-    return draft === null
-      ? null
-      : memoizedHeaderTab(draftHeaderTabCache, draft, TAB_KINDS.draft.build);
-  }
-  if (ref.kind === "tracy") {
-    return tracy === null
-      ? null
-      : memoizedHeaderTab(tracyHeaderTabCache, tracy, TAB_KINDS.tracy.build);
+    return draft;
   }
   if (ref.kind === "history") {
     return system === null
@@ -442,30 +453,8 @@ const epicHeaderTabCache = new WeakMap<
   Map<EpicHeaderTabCacheKey, HeaderTab>
 >();
 const draftHeaderTabCache = new WeakMap<LandingDraftTab, HeaderTab>();
-const tracyHeaderTabCache = new WeakMap<TracySurfaceSource, HeaderTab>();
-
-let lastTracySource: TracySurfaceSource | null = null;
-
-/**
- * The surface store as the `tracy` kind's build source, `null` while the
- * surface is closed. The same object while the host and channel are the
- * same, so the header tab keeps its identity across unrelated store writes.
- */
-function selectTracySource(state: {
-  readonly open: boolean;
-  readonly hostId: string | null;
-  readonly botId: string | null;
-}): TracySurfaceSource | null {
-  if (!state.open || state.hostId === null) return null;
-  if (
-    lastTracySource !== null &&
-    lastTracySource.hostId === state.hostId &&
-    lastTracySource.botId === state.botId
-  ) {
-    return lastTracySource;
-  }
-  lastTracySource = { hostId: state.hostId, botId: state.botId };
-  return lastTracySource;
+function draftHeaderTab(draft: LandingDraftTab): HeaderTab {
+  return memoizedHeaderTab(draftHeaderTabCache, draft, TAB_KINDS.draft.build);
 }
 const historyHeaderTabCache = new WeakMap<SystemTab, HeaderTab>();
 const settingsHeaderTabCache = new WeakMap<SystemTab, HeaderTab>();
@@ -485,7 +474,6 @@ function memoizedHeaderTab<S extends object>(
 interface HeaderTabSources {
   readonly epicTabsById: ReadonlyMap<string, EpicViewTab>;
   readonly draftTabsById: ReadonlyMap<string, LandingDraftTab>;
-  readonly tracySource: TracySurfaceSource | null;
   readonly systemTabs: {
     readonly history: SystemTab | null;
     readonly settings: SystemTab | null;
@@ -534,17 +522,7 @@ function resolveRef(
   ref: TabRef,
   sources: HeaderTabSources,
 ): ReadonlyArray<HeaderTab> {
-  const { epicTabsById, draftTabsById, tracySource, systemTabs } = sources;
-  if (ref.kind === "tracy") {
-    if (tracySource === null) return [];
-    return [
-      memoizedHeaderTab(
-        tracyHeaderTabCache,
-        tracySource,
-        TAB_KINDS.tracy.build,
-      ),
-    ];
-  }
+  const { epicTabsById, draftTabsById, systemTabs } = sources;
   if (ref.kind === "sample-workspace")
     return [TAB_KINDS["sample-workspace"].build(null)];
   if (ref.kind === "epic") {
@@ -561,9 +539,7 @@ function resolveRef(
   if (ref.kind === "draft") {
     const source = draftTabsById.get(ref.id);
     if (source === undefined) return [];
-    return [
-      memoizedHeaderTab(draftHeaderTabCache, source, TAB_KINDS.draft.build),
-    ];
+    return [draftHeaderTab(source)];
   }
   if (ref.kind === "history") {
     const source = systemTabs.history;
@@ -598,12 +574,10 @@ export function getHeaderTabs(): ReadonlyArray<HeaderTab> {
   const draftTabsById = new Map<string, LandingDraftTab>(
     draftTabs.map((t) => [t.id, t]),
   );
-  const tracySource = selectTracySource(useTracySurfaceStore.getState());
   return stripOrder.flatMap((ref) =>
     resolveRef(ref, {
       epicTabsById,
       draftTabsById,
-      tracySource,
       systemTabs,
       structuralLockRevision: getTabStructuralLockRevision(),
       epicSessionHostRevision: getEpicSessionHostRevision(),

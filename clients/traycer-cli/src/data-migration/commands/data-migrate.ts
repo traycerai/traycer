@@ -7,20 +7,38 @@ import type {
 } from "@traycer/protocol/config/data-migration-contracts";
 import {
   DataRootError,
+  dataBootstrapDir,
   resolveDataRoot,
 } from "@traycer/protocol/config/data-root";
 import { parseSetupDataRootInput } from "@traycer/protocol/config/data-root-setup-input";
-import { CLI_ERROR_CODES, isErrnoException } from "../../runner/errors";
-import type { MigrationEngineDeps } from "../engine/engine-deps";
+import {
+  CLI_ERROR_CODES,
+  isErrnoException,
+  toCliError,
+} from "../../runner/errors";
+import { runCommand } from "../../service/process-runner";
+import { windowsWaitingCaller } from "../../host/windows-host-stop-handoff";
+import type {
+  WindowsHandoffOutcome,
+  WindowsHandoffRequest,
+} from "../../service/windows-handoff-record";
+import { probeWindowsJobProcess } from "../../service/windows-job-process";
+import {
+  productionMigrationEngineDeps,
+  type MigrationEngineDeps,
+} from "../engine/engine-deps";
 import type { EngineProgress, EngineResult } from "../engine/engine-types";
 import {
   inspectMigrationReadonly,
   presentImpact,
+  resumeHandedOffMigration,
   resumeMigration,
   rollbackMigration,
   startMigration,
   type MigrationAdvisory,
 } from "../engine/migration-engine";
+import { recordHandedOffMoveRefusal } from "../engine/move-reason";
+import { excludeImageUsers } from "../engine/root-user-census";
 import {
   dataRootOperationAvailable,
   unavailableMessage,
@@ -128,11 +146,11 @@ function advisoryLines(advisory: MigrationAdvisory): string[] {
 
 function whatMovesLines(sourceRoot: string, sourceBytes: number): string[] {
   return [
-    `Moves: everything in ${sourceRoot} - sign-ins and credentials, chat and agent history, Traycer-managed provider accounts, managed worktrees (uncommitted changes included), downloaded hosts, models and runtimes.`,
+    `Moves: everything in ${sourceRoot} - sign-ins and credentials, agent history, Traycer-managed provider accounts, managed worktrees (uncommitted changes included), downloaded hosts, models and runtimes.`,
     "Stays: the Traycer app, Desktop caches, the updater cache, system temp files, provider folders outside Traycer (such as ~/.claude) and ~/.traycer-bootstrap, which records the location.",
     "Before you continue, quit Traycer Desktop and finish any other traycer commands, and close shells or editors open in managed worktrees. The move stops Traycer hosts and their agents itself, then waits for every other Traycer process to exit.",
     `The old folder is kept unchanged as a backup (${formatBytes(sourceBytes)}) until you delete it with \`traycer data cleanup\`.`,
-    "Old chat history and tool output can still show the old paths.",
+    "Old conversation history and tool output can still show the old paths.",
   ];
 }
 
@@ -288,7 +306,38 @@ export async function settleMigrationRun(
 ): Promise<DataCommandOutcome> {
   let result = first;
   for (;;) {
-    if (result.kind === "done") return doneOutcome(result);
+    if (result.kind === "done") {
+      if (result.handoff === undefined) return doneOutcome(result);
+      if (result.handoff.wait === null) {
+        return ok({ migrationId: result.journal.id, handedOff: true }, [
+          "Traycer will move your data. This terminal will close, and Traycer will start again. Check the result with `traycer data status`.",
+        ]);
+      }
+      let outcome: WindowsHandoffOutcome;
+      try {
+        outcome = await result.handoff.wait();
+      } catch (error) {
+        const failure = toCliError(error);
+        return failed(
+          failure.code,
+          failure.message,
+          { migrationId: result.journal.id },
+          [],
+        );
+      }
+      const data =
+        typeof outcome.data === "object" && outcome.data !== null
+          ? { ...outcome.data }
+          : {};
+      return outcome.error === null
+        ? ok(data, outcome.text)
+        : failed(
+            outcome.error.code,
+            outcome.error.message,
+            outcome.error.details,
+            outcome.text,
+          );
+    }
     const journal = result.journal;
     if (
       result.reason === "acceptance-required" &&
@@ -344,6 +393,77 @@ export async function settleMigrationRun(
     }
     return stoppedOutcome(result, []);
   }
+}
+
+export async function runHandedOffDataMove(
+  request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+): Promise<WindowsHandoffOutcome> {
+  const waitingCaller = windowsWaitingCaller();
+  const signal = new AbortController().signal;
+  const production = productionMigrationEngineDeps({
+    signal,
+    progress: () => undefined,
+  });
+  const deps = {
+    ...production,
+    // The command waiting on this move runs the CLI image too, and that image
+    // can sit in the folder being moved. It is not counted while it is still
+    // the recorded incarnation, by the exact creation time on its handle.
+    census:
+      waitingCaller === null
+        ? production.census
+        : {
+            census: async (input: {
+              readonly root: string;
+              readonly signal: AbortSignal;
+            }) =>
+              excludeImageUsers(
+                await production.census.census(input),
+                async (pid) =>
+                  pid === waitingCaller.pid &&
+                  (await probeWindowsJobProcess(runCommand, pid).then(
+                    (caller) =>
+                      caller.startIdentity === waitingCaller.startIdentity,
+                    () => false,
+                  )),
+              ),
+          },
+    handoffMove: () => Promise.resolve(null),
+  };
+  const deadline = performance.now() + 10_000;
+  let result = await resumeHandedOffMigration(deps, request);
+  while (
+    result.kind === "stopped" &&
+    result.blockers[0]?.code === "coordinator-held" &&
+    performance.now() < deadline
+  ) {
+    await deps.waitForRetry(100);
+    result = await resumeHandedOffMigration(deps, request);
+  }
+  // The preconditions can refuse before the engine records a reason. The
+  // worker may record it only if it can still lock the same active revision.
+  const refusal = result.kind === "stopped" ? result.blockers[0] : undefined;
+  if (refusal?.code.startsWith("coordinator-") === true)
+    await recordHandedOffMoveRefusal(
+      dataBootstrapDir(deps.homeDir),
+      deps.probe,
+      request,
+      refusal.message,
+    ).catch(() => undefined);
+  const outcome =
+    result.kind === "done" ? doneOutcome(result) : stoppedOutcome(result, []);
+  return outcome.status === "ok"
+    ? { exitCode: 0, error: null, data: outcome.data, text: [...outcome.text] }
+    : {
+        exitCode: 1,
+        error: {
+          code: outcome.code,
+          message: outcome.message,
+          details: outcome.details,
+        },
+        data: outcome.details,
+        text: [...outcome.text],
+      };
 }
 
 /**

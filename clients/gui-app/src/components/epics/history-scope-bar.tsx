@@ -95,7 +95,7 @@ export function HistoryScopedResults(props: {
             {scope !== "tasks"
               ? countStatus(
                   messageCount,
-                  `chats with message matches on ${hostLabel}`,
+                  `agents with message matches on ${hostLabel}`,
                 )
               : null}
           </p>
@@ -141,7 +141,7 @@ function countStatus(count: HistoryCount, unit: string): string | null {
   if (count === "pending") return `Searching ${unit}…`;
   const label =
     count === "1"
-      ? unit.replace(/^(tasks|chats)\b/, (word) => word.slice(0, -1))
+      ? unit.replace(/^(tasks|agents)\b/, (word) => word.slice(0, -1))
       : unit;
   return `${count} ${label}`;
 }

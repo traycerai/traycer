@@ -1,3 +1,4 @@
+import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
@@ -14,6 +15,7 @@ import {
   listConfigurationMcpServers,
   listConfigurationPlans,
   putConfigurationItem,
+  type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
   readConfigurationItems,
   readConfigurationRevision,
@@ -81,7 +83,10 @@ export type EnvironmentCloudMethod =
   | EnvironmentCloudReadMethod
   | EnvironmentCloudWriteMethod;
 
-/** Authn's value writes answer no host-side pending-upload arm. */
+/**
+ * Authn's value writes answer no host-side pending-upload arm. A put's
+ * refusal also says which row it named, which a rename needs.
+ */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   ResponseOfMethod<HostRpcRegistry, Method> &
     (Method extends "environment.secrets.create"
@@ -89,6 +94,9 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
       : unknown) &
     (Method extends "environment.secrets.replaceValue"
       ? AuthnSecretsReplaceValueResponse
+      : unknown) &
+    (Method extends "environment.configuration.items.put"
+      ? ConfigurationItemPutRefusal
       : unknown);
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
@@ -109,8 +117,11 @@ const READ_CALLS: {
 } = {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
+  // Settings resolves a folded profile to the item its account record reads, as authn does.
   "environment.configuration.items": (cloud, request) =>
-    readConfigurationItems(cloud, request.environmentId),
+    readConfigurationItems(cloud, request.environmentId, [
+      MANAGED_PROFILE_IDENTITY_CAPABILITY,
+    ]),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>

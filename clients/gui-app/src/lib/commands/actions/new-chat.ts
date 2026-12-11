@@ -41,6 +41,7 @@ import type {
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
 import type { AnalyticsSource } from "@/lib/analytics";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 
 const CHAT_PROJECTION_WAIT_MS = 30_000;
 
@@ -298,14 +299,14 @@ function reportChatProjectionWaitExpired(intent: CreatedChatOpenIntent): void {
     "Your new agent hasn't shown up here yet.",
     {
       description:
-        "It was created - this device just hasn't received it yet. It should appear shortly; reopening the Epic re-reads the list.",
+        "It was created - this device just hasn't received it yet. It should appear shortly; reopening the task re-reads the list.",
       id: "chat-projection-wait-expired",
     },
     createReportIssueContext({
       title: "New agent never reached this device",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     }),
   );
 }
@@ -369,9 +370,9 @@ function openProjectedChat(
     instanceId: uuidv4(),
     type: "chat" as const,
     // Snapshot fallback label for the node: the raw title when present, else
-    // the "Untitled agent" render fallback (a durable Agent, addressed as such
-    // regardless of its Chat interface). Never the "New chat" placeholder.
-    name: displayTitle(chat.title, "agent"),
+    // the chat's kind's untitled name ("New bot", "New thread", "Untitled
+    // agent"). Never the "New chat" placeholder.
+    name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
     hostId: intent.hostId,
   };
   // `openTile` owns placement, focus, the route write AND the `chat_opened`

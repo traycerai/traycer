@@ -9,12 +9,6 @@ The composer is where you write the next message to an agent. Pick a [coding age
 
 Press **Enter** to send and **Shift+Enter** for a new line. While a turn is running, **Enter** queues the message and **⌘Enter / Ctrl+Enter** steers it into the running turn. The shortcut queues instead when **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux) is off in [General settings](/settings/general), and for a coding agent that can't steer it queues the message as **After turn**. See [Message queue](/panels/agents/message-queue).
 
-## Suggested Prompts
-
-When a suggested next prompt appears as the empty composer’s placeholder, press **→** to insert it. The key is the **Accept suggested reply** shortcut in [Keybindings](/settings/keybindings); rebind it to **Tab** if **→** is out of reach on your keyboard. On a touchscreen, **swipe right over the composer** to insert it; tapping only focuses the composer so you can type your own message.
-
-Accepting a suggestion fills the composer without sending. You can edit it before sending.
-
 ## Mention Context
 
 Type `@` to open the mention picker. Browse a category or type to search, then select a result to insert an inline mention and keep writing. One message can mention several kinds of context.
@@ -38,13 +32,15 @@ You can also drag a file or folder from the File Tree into the composer to inser
 
 ## Slash Commands And Skills
 
-Type `/` or `$` to open the command list. Both show the same list: the selected coding agent's own commands and skills, plus Traycer's side-chat commands.
+Type `/` or `$` to open the command list. Both show the same list: the selected coding agent's own commands and skills, plus Traycer's commands for side conversations.
 
 A coding agent's own commands work only at the start of a message. Further into a message they stay in the list but are greyed out, with "This command is only allowed at the start of the message".
 
-### Side Chats
+<a id="side-chats" />
 
-Type `/btw` or `/side` followed by a question to ask it in a forked copy of the conversation, without interrupting the agent. The side chat is titled "Side - " plus your question, and opens next to the chat you asked from. Change where it opens with **Side chats** in [Opening behavior](/settings/opening-behavior).
+### Side Conversations
+
+Type `/btw` or `/side` followed by a question to ask it in a forked copy of the conversation, without interrupting the agent. The side conversation is titled "Side - " plus your question, and opens next to the original conversation. Change where it opens with **Side conversations** in [Opening behavior](/settings/opening-behavior).
 
 ## Drafts
 
@@ -65,15 +61,15 @@ When you have none, the list reads "No drafts here yet".
 
 ### All Drafts
 
-Choose **Drafts** in the account menu or the command palette to see every draft in one dialog: start-page drafts, unsent chat messages, and unsent **Start a new agent** prompts. Search them, and filter by **This task** (inside a Task), **Other tasks**, and **Start pages**.
+Choose **Drafts** in the account menu or the command palette to see every draft in one dialog: start-page drafts, unsent messages to agents, and unsent **Start a new agent** prompts. Search them, and filter by **This task** (inside a Task), **Other tasks**, and **Start pages**.
 
-Opening a draft takes you back to where you wrote it. A start-page draft reopens as a tab, a chat draft opens its chat, and a new-agent draft reopens **Start a new agent** in its Task.
+Opening a draft takes you back to where you wrote it. A start-page draft reopens as a tab, a message draft opens its conversation, and a new-agent draft reopens **Start a new agent** in its Task.
 
-Start-page and new-agent drafts can follow you to your other devices while you are signed in. A draft of a chat message stays with the host where you wrote it.
+Start-page and new-agent drafts can follow you to your other devices while you are signed in. A draft of a message to an agent stays with the host where you wrote it.
 
 ## Quote A Reply
 
-Select text in an assistant reply and click **Quote**. The selection becomes a blockquote in the composer, with space below it for your follow-up. To turn the **Quote** button off, clear **Quote reply on text selection** in [General settings](/settings/general), under **Chat & composer**.
+Select text in an assistant reply and click **Quote**. The selection becomes a blockquote in the composer, with space below it for your follow-up. To turn the **Quote** button off, clear **Quote reply on text selection** in [General settings](/settings/general), under **Messages & composer**.
 
 In the mobile app on Android or iOS 16 and later, long-press text in an assistant reply, adjust the selection handles, then tap **Quote** in the text-selection menu.
 
@@ -104,8 +100,8 @@ The new-agent dialog, and editing an earlier message, don't expand this way.
 
 | Setting                                                               | What it changes                                                                                                                     |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [General](/settings/general) › **Chat & composer**                    | **Voice input**, **Quote reply on text selection**, and **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux).   |
+| [General](/settings/general) › **Messages & composer**                    | **Voice input**, **Quote reply on text selection**, and **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux).   |
 | [Layout](/settings/layout) › **Composer**                             | Fold the **Files changed**, **Active agents**, and **Background** panels into chips; hide the **Attach**, **Microphone**, and **Compact conversation** buttons; show **Access** (the permission picker) as an icon only; choose how the model chip shows thinking effort, and whether the model picker offers it as a slider or a list. |
-| [Layout](/settings/layout) › **Chat** › **Pin context breakdown**     | Keep the context breakdown visible, and choose which figures it shows.                                                               |
+| [Layout](/settings/layout) › **Agent** › **Pin context breakdown**     | Keep the context breakdown visible, and choose which figures it shows.                                                               |
 
 While an agent is running, use the [Message queue](/panels/agents/message-queue) to prepare follow-ups or steer the current turn.

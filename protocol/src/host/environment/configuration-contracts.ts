@@ -110,9 +110,23 @@ export const environmentConfigurationItemsV10 = defineRpcContract({
   responseSchema: environmentConfigurationItemsResponseSchema,
 });
 
+/** The row a rename replaces: its address and the revision the editor read. */
+export const environmentConfigurationItemRenameFromSchema = lazySchema(() =>
+  z.object({
+    key: itemKeySchema,
+    os: environmentOsSchema.nullable(),
+    revision: itemRevisionSchema,
+  }),
+);
+export type EnvironmentConfigurationItemRenameFrom = z.infer<
+  typeof environmentConfigurationItemRenameFromSchema
+>;
+
 /**
  * `environment.configuration.items.put@1.0`: one row, against the revision
- * the editor read; `revision` null creates.
+ * the editor read; `revision` null creates. `from`, null for a plain put,
+ * names the row a rename replaces in the same save: the new key is created,
+ * so `revision` is null and the editor's revision is `from.revision`.
  */
 export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
   z.object({
@@ -122,6 +136,7 @@ export const environmentConfigurationItemPutRequestSchema = lazySchema(() =>
     os: environmentOsSchema.nullable(),
     value: z.json(),
     revision: itemRevisionSchema.nullable(),
+    from: environmentConfigurationItemRenameFromSchema.nullable().default(null),
   }),
 );
 export type EnvironmentConfigurationItemPutRequest = z.infer<
@@ -1486,8 +1501,8 @@ export type EnvironmentHistoryEntry = z.infer<
 >;
 
 /**
- * A computer's Remote access switch. A computer with it off is named only in
- * the app running on that computer.
+ * A computer's Remote access. A current sign-in service reports every
+ * computer enabled; the field stays for released apps.
  */
 export const environmentHostRemoteAccessSchema = lazySchema(() =>
   z.object({ enabled: z.boolean() }),
@@ -1500,8 +1515,8 @@ export type EnvironmentHostRemoteAccess = z.infer<
  * How one host of the configuration stands on the subject: `state` an open
  * code with its `reason`, as of `at`, and when the host last reported. Both
  * times are null for a host that has not reported yet; neither is ever
- * filled in for it. `remoteAccess` is null for a sandbox, which has no
- * switch, and absent from an older sign-in service.
+ * filled in for it. `remoteAccess` is null for a sandbox, and absent from an
+ * older sign-in service.
  */
 export const environmentHistoryHostStateSchema = lazySchema(() =>
   z.object({

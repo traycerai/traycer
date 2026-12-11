@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
-import { useBotColumnLayoutStore } from "@/stores/bots/bot-column-layout-store";
-import { useBotPaneWidthsStore } from "@/stores/bots/bot-pane-widths-store";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -37,7 +34,6 @@ import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
-import { useHostAccessPromptsStore } from "@/stores/hosts/host-access-prompts-store";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
 
 // Call-site regression guard for the full persist-name chain:
@@ -49,8 +45,8 @@ import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-acc
 //
 // The scoped singletons (composer-run-settings, composer-harness-memory,
 // worktree-intent-memory, worktree-intent-staging, epic-canvas,
-// app-local-notifications, surface-host-selection, bot-box-drafts) are constructed
-// at module load in their initial `anon` bucket; the persist lifecycle bridges
+// app-local-notifications, surface-host-selection) are constructed at module
+// load in their initial `anon` bucket; the persist lifecycle bridges
 // retarget them at runtime. The construction-time name asserted here is
 // therefore the `anon` one.
 
@@ -168,11 +164,6 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   ["useLayoutStore", useLayoutStore, "traycer-gui-app:layout"],
   ["useWatchHostStore", useWatchHostStore, "traycer-gui-app:watch-host"],
   [
-    "useHostAccessPromptsStore",
-    useHostAccessPromptsStore,
-    "traycer-gui-app:host-access-prompts",
-  ],
-  [
     "useTerminalAccountMentionStore",
     useTerminalAccountMentionStore,
     "traycer-gui-app:terminal-account-mention",
@@ -213,21 +204,6 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
     "useSurfaceHostSelectionStore",
     useSurfaceHostSelectionStore,
     "traycer-gui-app:surface-host-selection:anon",
-  ],
-  [
-    "useBotDraftsStore",
-    useBotDraftsStore,
-    "traycer-gui-app:bot-box-drafts:anon",
-  ],
-  [
-    "useBotPaneWidthsStore",
-    useBotPaneWidthsStore,
-    "traycer-gui-app:bot-pane-widths",
-  ],
-  [
-    "useBotColumnLayoutStore",
-    useBotColumnLayoutStore,
-    "traycer-gui-app:bot-column-layout",
   ],
 ];
 

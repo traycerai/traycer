@@ -263,6 +263,7 @@ function statusResponse(): HostStatusResponse {
     sessions: null,
     updatesExternallyManaged: false,
     previousExit: null,
+    recordsHub: false,
   };
 }
 

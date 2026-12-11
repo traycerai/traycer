@@ -1,5 +1,7 @@
-import { localTeamAdmissionCliError } from "../internal/local-open-auth";
-import { hostTokenFailureCliError } from "../internal/host-door-words";
+import {
+  isNamedTeamMembershipRefusal,
+  localTeamAdmissionCliError,
+} from "../internal/local-open-auth";
 import {
   acquireCliSignIn,
   cliReleasedSignOn,
@@ -121,6 +123,10 @@ export type HostCredentialProvisionOutcome =
   // disappeared between its pre-flight and this probe (a concurrent sign-out
   // or an unreadable credentials file) - same remedy, same line.
   | { readonly kind: "unauthorized" }
+  // The computer is a team's and the stored sign-in is not a member of it:
+  // authn refused the host-only token for that reason, or the host's own door
+  // refused the session and named its reason.
+  | { readonly kind: "not-a-member" }
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
 
@@ -973,6 +979,8 @@ export async function provisionInstalledHostCredential(
             ) {
               return { kind: "host-update-required" };
             }
+            if (isNamedTeamMembershipRefusal(reason.details))
+              return { kind: "not-a-member" };
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };
@@ -1048,18 +1056,14 @@ export async function provisionInstalledHostCredential(
 }
 
 /**
- * A rejected or missing sign-in needs `traycer login`; a non-member reads the door's
- * membership refusal; anything else is a handoff that did not complete.
+ * A rejected or missing sign-in needs `traycer login`; a non-member is named as
+ * one; anything else is a handoff that did not complete.
  */
 function mintRefusalOutcome(
   failure: CliHostRefusal,
 ): HostCredentialProvisionOutcome {
   if (failure.kind === "no-sign-in") return { kind: "unauthorized" };
-  if (failure.kind === "not-a-member")
-    return {
-      kind: "error",
-      message: hostTokenFailureCliError(failure).message,
-    };
+  if (failure.kind === "not-a-member") return { kind: "not-a-member" };
   return { kind: "mint-unavailable" };
 }
 

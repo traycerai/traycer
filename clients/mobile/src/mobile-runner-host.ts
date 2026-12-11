@@ -154,6 +154,7 @@ import type {
   SignInSaveResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
@@ -178,38 +179,11 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
-  disconnectSlackAppViaHttp,
-  fetchSlackAppManifestViaHttp,
-  mintSlackAppInstallUrlViaHttp,
-  readSlackAppViaHttp,
-  setSlackAppDmsViaHttp,
-  registerSlackAppViaHttp,
-  type SlackAppInstallUrlResult,
-  type SlackAppManifestResult,
-  type SlackAppReadResult,
-  type SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import {
-  deleteBotViaHttp,
-  updateBotReplyModeViaHttp,
-  updateBotRunSettingsViaHttp,
-  type BotDeleteResult,
-  type BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
-import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -223,6 +197,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -276,6 +251,7 @@ import type {
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
+import { approveVisibleScreen } from "./sentry";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -502,7 +478,6 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly poolBaseUrl: string;
   readonly hasLocalHost = false;
   readonly secureStorage: ISecureStorage = buildSecureStorage();
-  readonly accountCaches = null;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
@@ -1258,6 +1233,18 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1332,6 +1319,10 @@ export class MobileRunnerHost implements IRunnerHost {
     // No menu-bar or notification-area item on the phone.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    approveVisibleScreen(screen);
   }
 
   createSandbox(
@@ -1429,117 +1420,6 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       null,
       target,
-    );
-  }
-
-  readSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppReadResult> {
-    return readSlackAppViaHttp(this.serverBaseUrl, bearerToken, null, botId);
-  }
-
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult> {
-    return fetchSlackAppManifestViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult> {
-    // The app's secrets ride in the body: through the native request that
-    // follows no redirect, not the patched `fetch`.
-    return registerSlackAppViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult> {
-    return mintSlackAppInstallUrlViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult> {
-    return disconnectSlackAppViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult> {
-    return setSlackAppDmsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      request,
-    );
-  }
-
-  // A bot's settings: through the native request that follows no redirect,
-  // as the environment list goes.
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult> {
-    return updateBotRunSettingsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult> {
-    return updateBotReplyModeViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult> {
-    return deleteBotViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
     );
   }
 

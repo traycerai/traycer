@@ -142,6 +142,11 @@ export interface CloudEpicTasksQueryResult {
   /** `query.error`, except while the cached page is shown in its place. */
   readonly firstPageError: Error | null;
   readonly fetchNextPage: () => void;
+  /**
+   * The cursor {@link fetchNextPage} requests. It stays the same after a page
+   * fails, so a caller that loads on its own can tell a retry from progress.
+   */
+  readonly nextCursor: string | null;
   /** Fetch every remaining cursor page for an explicit bulk-selection action. */
   readonly fetchAllPages: (
     signal: AbortSignal,
@@ -938,6 +943,7 @@ export function useCloudEpicTasksQueryForClient(
     firstPagePending,
     firstPageError,
     fetchNextPage,
+    nextCursor: lastNextCursor,
     fetchAllPages,
     hasNextPage,
     hasUnloadedItems: lastPage?.hasMore === true,

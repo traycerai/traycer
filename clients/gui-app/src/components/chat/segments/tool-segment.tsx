@@ -1,4 +1,5 @@
 import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import type { ReactNode } from "react";
@@ -7,11 +8,11 @@ import type {
   AgentMessageReceipt,
   AgentMessageSend,
   BackgroundTaskOutput,
-  BotSendReceipt,
   ImageGenerationResult,
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxCreated,
   ToolCallArtifactStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -38,9 +39,10 @@ import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { A2APeerPicture } from "./a2a-peer-picture";
 import { AgentHeaderLink } from "./agent-header-link";
-import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
 import { a2aSendRefusalSentence } from "./a2a-send-refusal";
 import { AgentMessageBody } from "./agent-message-body";
+import { AgentReferenceMarkdown } from "./agent-reference-markdown";
+import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
@@ -65,13 +67,13 @@ import { ElapsedTime } from "./segment-elapsed";
 import { ImageGenerationCard } from "./image-generation-card";
 import { ManagedCommandRestartSegment } from "./managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "./managed-command-start-segment";
+import { SandboxCreatedSegment } from "./sandbox-created-segment";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
-import { BotSendCard } from "@/components/bots/bot-send-card";
-import { paintedBotSendOf } from "@/lib/bots/bot-send-tool";
+import { genericToolRowName } from "./tool-row-display";
 
 interface ToolSegmentProps {
   id: string;
@@ -91,9 +93,6 @@ interface ToolSegmentProps {
   // Where a cross-host send stands. Non-null adds the offline note or turns
   // the card to not-delivered for the receiving host (`a2aSendDeliveryView`).
   agentMessageDelivery: AgentMessageDelivery | null;
-  // The post a bot's send wrote, stamped at completion. Non-null lets the
-  // send's card read the post's state.
-  botSendReceipt: BotSendReceipt | null;
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-call (else null): drives a neutral
   // "stopped"/"superseded" badge instead of a spinner.
@@ -119,6 +118,9 @@ interface ToolSegmentProps {
   // The feedback the call drafted (null otherwise). Routes the call to the
   // draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  // The sandbox of a block the host wrote for one (null otherwise). Routes
+  // the block to the sandbox card.
+  sandbox: ToolCallSandboxCreated | null;
   variant: "card" | "row";
   headerFindUnitId: string | null;
 }
@@ -181,6 +183,7 @@ function ToolBadge({ state, endState }: ToolBadgeProps) {
       <LivePulse
         size="xs"
         tone="active"
+        running
         ariaLabel="Tool running"
         className={undefined}
       />
@@ -294,17 +297,12 @@ export function ToolSegment(props: ToolSegmentProps) {
     );
   }
   if (props.agentMessageSend !== null) {
+    // A bot's message to the person reads as its own words in the Detailed
+    // view: plain text in the flow, with no card around it.
+    if (isMessageToPersonText(props.agentMessageSend, props.variant)) {
+      return <PersonMessageSegment {...props} send={props.agentMessageSend} />;
+    }
     return <A2ASendToolSegment {...props} send={props.agentMessageSend} />;
-  }
-  const botSend = props.variant === "card" ? paintedBotSendOf(props) : null;
-  if (botSend !== null) {
-    return (
-      <BotSendCard
-        id={props.id}
-        send={botSend}
-        findUnitId={props.headerFindUnitId}
-      />
-    );
   }
   if (props.feedbackDraft !== null) {
     return (
@@ -332,6 +330,18 @@ export function ToolSegment(props: ToolSegmentProps) {
       <ArtifactRow
         artifact={props.artifact}
         fallback={<GenericToolSegment {...props} headerFindUnitId={null} />}
+      />
+    );
+  }
+  // A sandbox outlives the turn that created it, and its state is read off
+  // the app's list for the rest of its life. Keyed off the stamp, which only
+  // the host's own block for a created sandbox carries: the agent's create
+  // call is the generic row.
+  if (props.sandbox !== null) {
+    return (
+      <SandboxCreatedSegment
+        sandbox={props.sandbox}
+        startedAt={props.startedAt}
       />
     );
   }
@@ -545,9 +555,8 @@ function renderToolCardBody(
 }
 
 function GenericToolHeader(props: GenericToolHeaderProps) {
-  const browser = isTraycerBrowserReplToolName(props.toolName);
-  const Icon = browser ? Globe2 : Wrench;
-  const label = browser ? "Browser" : props.toolName;
+  const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
+  const label = genericToolRowName(props.toolName);
   const status = (
     <span className="ml-auto flex shrink-0 items-center gap-1.5">
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />
@@ -750,9 +759,9 @@ function BackgroundOutputPanels(props: {
 
 /**
  * The send's receiver in the card's header, named and linked as the open
- * epic resolves it. A turn read outside an open epic - a bot's session, in
- * the bot's rail - has no epic to resolve the receiver in or open it into:
- * the card names it by its id, with nothing to open.
+ * epic resolves it. A turn read outside an open epic has no epic to resolve
+ * the receiver in or open it into: the card names it by its id, with nothing
+ * to open.
  */
 function A2ASendReceiverLink(props: {
   readonly send: AgentMessageSend;
@@ -764,7 +773,7 @@ function A2ASendReceiverLink(props: {
   if (useMaybeOpenEpicHandle() === null) {
     return (
       <>
-        <A2APeerPicture botId={null} glyphClassName={glyphClassName} />
+        <A2APeerPicture glyphClassName={glyphClassName} />
         <AgentHeaderLink
           name={shortAgentName(send.receiverAgentId)}
           onOpen={null}
@@ -786,12 +795,11 @@ function EpicA2ASendReceiverLink(props: {
   readonly receipt: AgentMessageReceipt | null;
   readonly glyphClassName: string;
 }): ReactNode {
-  const { name, botId, onOpen } = useA2ASendReceiver(props.send, props.receipt);
-  const shownName = useStandaloneBotName(botId, name);
+  const { name, onOpen } = useA2ASendReceiver(props.send, props.receipt);
   return (
     <>
-      <A2APeerPicture botId={botId} glyphClassName={props.glyphClassName} />
-      <AgentHeaderLink name={shownName} onOpen={onOpen} />
+      <A2APeerPicture glyphClassName={props.glyphClassName} />
+      <AgentHeaderLink name={name} onOpen={onOpen} />
     </>
   );
 }
@@ -805,8 +813,6 @@ function useA2ASendReceiver(
   receipt: AgentMessageReceipt | null,
 ): {
   readonly name: string;
-  /** The receiver's bot, where it is a bot's session; `null` for an agent. */
-  readonly botId: string | null;
   readonly onOpen: (() => void) | null;
 } {
   const receiver = useA2AMessagePeer(
@@ -824,12 +830,10 @@ function useA2ASendReceiver(
     // it is already mounted or is being opened by the call above. The receipt
     // is the receiver's own transcript message id, so this lands on the exact
     // row the message was delivered as. A send without one (a terminal receiver, or
-    // a block persisted before the host carried receipts) just opens the tile,
-    // and a bot's session opens the bot's channel, which lands no jump.
+    // a block persisted before the host carried receipts) just opens the tile.
     if (
       receipt === null ||
       receiver.surface !== "gui" ||
-      receiver.bot !== null ||
       receipt.receiverAgentId !== receiver.agentId
     ) {
       return;
@@ -842,8 +846,8 @@ function useA2ASendReceiver(
 
   return {
     name: receiverName,
-    botId: receiver?.bot?.botId ?? null,
-    onOpen: receiver === null ? null : openReceiverTab,
+    // A bot's session belongs to no task, so it has nothing to open.
+    onOpen: receiver === null || receiver.bot !== null ? null : openReceiverTab,
   };
 }
 
@@ -895,19 +899,25 @@ function A2ASendToolSegment(
   // The header is one row and the receiver name is the only element allowed
   // to shrink, so every fixed-width neighbour costs name characters on a
   // phone card or a narrow desktop tile. "Sent message" is spoken, not
-  // painted: "to" already says it, and the picture after it says whether the
-  // receiver is a bot or an agent. The reply-expected marker is
-  // an icon for the same reason (see `ReplyExpectedIcon`).
+  // painted: "to" already says it. The reply-expected marker is an icon for
+  // the same reason (see `ReplyExpectedIcon`). A bot's message to the person
+  // is not addressed to an agent, so it names no receiver.
   const header = (
     <>
       <span className="sr-only">{delivery.srLabel}</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
-        <span className="shrink-0 text-muted-foreground">to</span>
-        <A2ASendReceiverLink
-          send={send}
-          receipt={receipt}
-          glyphClassName={delivery.iconClassName}
-        />
+        {send.receiverAgentId === COURIER_PERSON_RECIPIENT ? (
+          <span className="min-w-0 truncate">Message to you</span>
+        ) : (
+          <>
+            <span className="shrink-0 text-muted-foreground">to</span>
+            <A2ASendReceiverLink
+              send={send}
+              receipt={receipt}
+              glyphClassName={delivery.iconClassName}
+            />
+          </>
+        )}
         {send.expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       {delivery.badge}
@@ -1000,6 +1010,115 @@ function A2ASendToolSegment(
       bodyFindUnitId={null}
       className={undefined}
     />
+  );
+}
+
+/** A message to the person outside an activity group's rows. */
+function isMessageToPersonText(
+  send: AgentMessageSend,
+  variant: ToolSegmentProps["variant"],
+): boolean {
+  return send.receiverAgentId === COURIER_PERSON_RECIPIENT && variant !== "row";
+}
+
+/**
+ * A bot's message to the person in the Detailed view: what the send card
+ * knew about its state, drawn as plain text (`PersonMessageText`) instead.
+ */
+function PersonMessageSegment(
+  props: ToolSegmentProps & { readonly send: AgentMessageSend },
+): ReactNode {
+  const { id, error, isStreaming, endState, send } = props;
+  const hasError = error !== null && error.length > 0;
+  const refusal = a2aSendRefusalSentence(error);
+  const showsFault = hasError && refusal === null;
+  const badgeState = resolveToolBadgeState({
+    hasError: showsFault,
+    isBackgroundComplete: false,
+    isStreaming,
+    isStopped: false,
+  });
+  const delivery = useA2ASendDeliveryPresentation(
+    props.agentMessageDelivery,
+    showsFault,
+  );
+  const settled = badgeState === "end-state" && endState === null;
+  return (
+    <PersonMessageText
+      message={send.message}
+      bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
+      isStreaming={isStreaming}
+      expectReply={send.expectReply}
+      srLabel={delivery.srLabel}
+      status={
+        settled ? null : <ToolBadge state={badgeState} endState={endState} />
+      }
+      deliveryBadge={delivery.badge}
+      deliveryNote={delivery.note}
+      refusalLine={
+        refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
+      }
+      fault={showsFault ? error : null}
+    />
+  );
+}
+
+/**
+ * A bot's message to the person, drawn as the assistant's own text is: the
+ * message in the same prose, quotable and read aloud with the turn, with no
+ * border, header or chevron. Below it, only when there is something to say,
+ * the small lines the card carried: still sending, failed or not delivered,
+ * refused, the error, and that a reply is expected.
+ */
+function PersonMessageText(props: {
+  readonly message: string;
+  readonly bodyFindUnitId: string;
+  readonly isStreaming: boolean;
+  readonly expectReply: boolean;
+  /** What the card told a screen reader: that this text was sent, and how it fared. */
+  readonly srLabel: string;
+  readonly status: ReactNode;
+  readonly deliveryBadge: ReactNode;
+  readonly deliveryNote: ReactNode;
+  readonly refusalLine: ReactNode;
+  readonly fault: string | null;
+}): ReactNode {
+  const statusLine =
+    props.status === null && props.deliveryBadge === null ? null : (
+      <div className="flex items-center gap-1.5">
+        {props.deliveryBadge}
+        {props.status}
+      </div>
+    );
+  return (
+    <div data-testid="person-message-text" className="flex flex-col gap-1">
+      <span className="sr-only">{props.srLabel}</span>
+      <div
+        data-chat-find-unit={props.bodyFindUnitId}
+        {...{ [SPOKEN_TEXT_ATTR]: "" }}
+        className="text-ui leading-7 text-foreground"
+      >
+        <AgentReferenceMarkdown
+          isStreaming={props.isStreaming}
+          markdown={props.message}
+          proseSize="normal"
+          quotable
+          components={null}
+        />
+      </div>
+      {statusLine}
+      {props.deliveryNote}
+      {props.refusalLine}
+      {props.fault === null ? null : (
+        <p
+          data-testid="person-message-error"
+          className="m-0 text-ui-xs leading-5 whitespace-pre-wrap text-destructive"
+        >
+          {props.fault}
+        </p>
+      )}
+      {props.expectReply ? <ReplyExpectedNote /> : null}
+    </div>
   );
 }
 

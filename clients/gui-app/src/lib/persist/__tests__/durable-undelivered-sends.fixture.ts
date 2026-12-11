@@ -1,8 +1,6 @@
 /// <reference types="node" />
-import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
-import { z } from "zod";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   nodeUndeliveredSendsFs,
@@ -203,6 +201,7 @@ export function handoffFor(
     settings: PICKED_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: `message-${action}`,
     clientActionId: action,
     createdAt: 1,
@@ -251,6 +250,7 @@ export function stored(
 export class SwitchableFs implements UndeliveredSendsFs {
   failWrites = false;
   failRead = false;
+  readonly rejectedWriteData: string[] = [];
 
   readFile(path: string): string {
     if (this.failRead) throw Object.assign(new Error("EIO"), { code: "EIO" });
@@ -258,7 +258,10 @@ export class SwitchableFs implements UndeliveredSendsFs {
   }
 
   writeFile(path: string, data: string): void {
-    if (this.failWrites) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    if (this.failWrites) {
+      this.rejectedWriteData.push(data);
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    }
     nodeUndeliveredSendsFs.writeFile(path, data);
   }
 
@@ -287,7 +290,7 @@ export class SwitchableFs implements UndeliveredSendsFs {
   }
 }
 
-export const mains: UndeliveredSendsTestMain[] = [];
+const mains: UndeliveredSendsTestMain[] = [];
 
 export function prepareLegacyImportRetry() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -337,21 +340,6 @@ afterEach(async () => {
     await rm(folder, { recursive: true, force: true });
   }
 });
-
-export async function tombstonesOnDisk(
-  main: UndeliveredSendsTestMain,
-  name: string,
-): Promise<number> {
-  const file: unknown = JSON.parse(
-    await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
-  );
-  const entries = z
-    .object({ body: z.object({ entries: z.record(z.string(), z.string()) }) })
-    .parse(file).body.entries;
-  return Object.entries(entries).filter(
-    ([key, value]) => key.startsWith(`${name}:records:`) && value === "null",
-  ).length;
-}
 
 /** The preference bridge a window opens, on the same service as the sends. */
 export function connect(

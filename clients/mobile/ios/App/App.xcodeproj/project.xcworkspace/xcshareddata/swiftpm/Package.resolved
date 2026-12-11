@@ -1,5 +1,5 @@
 {
-  "originHash" : "35e7811c4932e71232e9b8d4a488711d85ce8b4abc4d16fddf580cd2bf40d993",
+  "originHash" : "576418c81bb6b9fc52fe9af7a0976119431b76d49563ae2668bcc3dfaa6acce8",
   "pins" : [
     {
       "identity" : "capacitor-swift-pm",
@@ -26,6 +26,15 @@
       "state" : {
         "revision" : "c97a837b5faaca004b28c03c309a1578f2bd6c21",
         "version" : "3.0.0"
+      }
+    },
+    {
+      "identity" : "sentry-cocoa",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/getsentry/sentry-cocoa",
+      "state" : {
+        "revision" : "344d969872e431ccb9c5b4fc1d02fe6933436e9f",
+        "version" : "9.36.1"
       }
     },
     {

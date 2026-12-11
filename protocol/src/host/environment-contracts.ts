@@ -302,47 +302,6 @@ export const environmentStatusUpgradeV12ToV13 = defineUpgradePath<
   }),
 });
 
-/** `host.remoteAccess.set@1.0`: On and Off, through the host. */
-export const hostRemoteAccessSetV10 = defineRpcContract({
-  method: "host.remoteAccess.set",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: schemas.hostRemoteAccessSetRequestSchema,
-  responseSchema: schemas.hostRemoteAccessSetResponseSchema,
-});
-
-/**
- * `host.remoteAccess.set@2.0`, Off only; `@1.0` stays registered beside it.
- * Not an agent capability.
- */
-export const hostRemoteAccessSetV20 = defineRpcContract({
-  method: "host.remoteAccess.set",
-  schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: schemas.hostRemoteAccessSetRequestSchemaV20,
-  responseSchema: schemas.hostRemoteAccessSetResponseSchemaV20,
-});
-
-/**
- * Never run: `@2.0` has no downgrade, so a host refuses a `@1.0` caller and an app
- * meets a `@1.0`-only host as unsupported.
- */
-export const hostRemoteAccessSetUpgradeV10ToV20 = defineUpgradePath<
-  typeof hostRemoteAccessSetV10,
-  typeof hostRemoteAccessSetV20
->({
-  from: hostRemoteAccessSetV10.schemaVersion,
-  to: hostRemoteAccessSetV20.schemaVersion,
-  upgradeRequest: () => {
-    throw new Error(
-      "host.remoteAccess.set v1.0 requests cannot be upgraded to v2.0: v2.0 only turns remote access off",
-    );
-  },
-  upgradeResponse: () => {
-    throw new Error(
-      "host.remoteAccess.set v1.0 responses cannot be upgraded to v2.0: v1.0's state is not v2.0's off",
-    );
-  },
-});
-
 /**
  * Reads this computer's own row now and answers once that read ends, with no result
  * and no refusals. Any admitted person may call it. Off the released floor with
@@ -507,51 +466,6 @@ export const environmentSecretsConsentUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const environmentAgentDefinitionsPutV10 = defineRpcContract({
-  method: "environment.agentDefinitions.put",
-  schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
-  responseSchema: schemas.environmentWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsPutV11 = defineRpcContract({
-  method: "environment.agentDefinitions.put",
-  schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
-  responseSchema: schemas.environmentLocalWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsPutUpgradeV10ToV11 = defineUpgradePath<
-  typeof environmentAgentDefinitionsPutV10,
-  typeof environmentAgentDefinitionsPutV11
->({
-  from: environmentAgentDefinitionsPutV10.schemaVersion,
-  to: environmentAgentDefinitionsPutV11.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-export const environmentAgentDefinitionsDeleteV10 = defineRpcContract({
-  method: "environment.agentDefinitions.delete",
-  schemaVersion: { major: 1, minor: 0 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
-  responseSchema: schemas.environmentWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsDeleteV11 = defineRpcContract({
-  method: "environment.agentDefinitions.delete",
-  schemaVersion: { major: 1, minor: 1 },
-  requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
-  responseSchema: schemas.environmentLocalWriteOutcomeSchema,
-});
-export const environmentAgentDefinitionsDeleteUpgradeV10ToV11 =
-  defineUpgradePath<
-    typeof environmentAgentDefinitionsDeleteV10,
-    typeof environmentAgentDefinitionsDeleteV11
-  >({
-    from: environmentAgentDefinitionsDeleteV10.schemaVersion,
-    to: environmentAgentDefinitionsDeleteV11.schemaVersion,
-    upgradeRequest: (request) => request,
-    upgradeResponse: (response) => response,
-  });
-
 export const environmentSetupPutV10 = defineRpcContract({
   method: "environment.setup.put",
   schemaVersion: { major: 1, minor: 0 },
@@ -575,60 +489,6 @@ export const environmentSetupPutUpgradeV10ToV11 = defineUpgradePath<
 });
 
 export const ENVIRONMENT_RPC_METHODS = {
-  "config.env.localOverride.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "config.env.localOverride.set",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.configEnvLocalOverrideSetRequestSchema,
-            responseSchema: schemas.configEnvLocalOverrideResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "config.env.localOverride.clear": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "config.env.localOverride.clear",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.configEnvLocalOverrideClearRequestSchema,
-            responseSchema: schemas.configEnvLocalOverrideResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.localOverrides": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "environment.localOverrides",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentLocalOverridesRequestSchema,
-            responseSchema: schemas.environmentLocalOverridesResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "environment.proposals": {
     degrade: { kind: "unsupported" },
     1: {
@@ -798,63 +658,6 @@ export const ENVIRONMENT_RPC_METHODS = {
         1: {
           contract: environmentSecretsConsentV11,
           upgradeFromPreviousVersion: environmentSecretsConsentUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineRpcContract({
-            method: "environment.agentDefinitions.list",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
-            responseSchema:
-              schemas.environmentAgentDefinitionsListResponseSchema,
-          }),
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.put": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentAgentDefinitionsPutV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentAgentDefinitionsPutV11,
-          upgradeFromPreviousVersion:
-            environmentAgentDefinitionsPutUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.agentDefinitions.delete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: environmentAgentDefinitionsDeleteV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: environmentAgentDefinitionsDeleteV11,
-          upgradeFromPreviousVersion:
-            environmentAgentDefinitionsDeleteUpgradeV10ToV11,
-          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -1049,29 +852,6 @@ export const ENVIRONMENT_RPC_METHODS = {
         2: {
           contract: environmentReviewV12,
           upgradeFromPreviousVersion: environmentReviewUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "host.remoteAccess.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostRemoteAccessSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostRemoteAccessSetV20,
-          upgradeFromPreviousVersion: hostRemoteAccessSetUpgradeV10ToV20,
         },
       },
       downgradePathsFromLatest: {},

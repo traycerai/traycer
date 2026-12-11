@@ -281,6 +281,7 @@ describe("the Memory act: finishing", () => {
           os: null,
           value: { enabled: true },
           revision: 4,
+          from: null,
         },
       ]),
     );
@@ -309,6 +310,7 @@ describe("the Memory act: finishing", () => {
           os: null,
           value: { enabled: true },
           revision: 4,
+          from: null,
         },
       ]),
     );
@@ -343,6 +345,7 @@ describe("the Memory act: finishing", () => {
         os: null,
         value: { enabled: true },
         revision: 4,
+        from: null,
       },
     ]);
     expect(paramsOf("config.agentMemories.set")).toEqual([]);

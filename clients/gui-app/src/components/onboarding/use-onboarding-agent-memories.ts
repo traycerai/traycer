@@ -306,6 +306,7 @@ export function useOnboardingAgentMemories(input: {
         os: null,
         value: { enabled: true },
         revision: row?.revision ?? null,
+        from: null,
       });
       outcome =
         answer.outcome === "saved"

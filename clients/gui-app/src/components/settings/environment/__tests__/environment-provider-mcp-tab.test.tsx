@@ -212,6 +212,7 @@ describe("A provider's MCP tab on Personal or a team", () => {
             offFor: ["codex", CLAUDE],
           },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -258,6 +259,7 @@ describe("A provider's MCP tab on Personal or a team", () => {
       os: null,
       value: { mcpServerId: "srv-1", toolToggles: {} },
       revision: 4,
+      from: null,
     });
   });
 
@@ -292,6 +294,7 @@ describe("A provider's MCP tab on Personal or a team", () => {
             toolToggles: { [CLAUDE]: { search: false } },
           },
           revision: 4,
+          from: null,
         },
       ]);
     });

@@ -125,7 +125,7 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return { useEffectiveHostId: () => support.HOST_ID };
 });
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return {
     useEnvironmentListQuery: () => ({
@@ -234,7 +234,7 @@ async function waitForCloudChatList(mounted: Mounted): Promise<void> {
 
 function expectReadOnlyWithoutParking(): void {
   expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-  expect(screen.getByRole("button", { name: "Clone agent" })).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   putInComposer(FIRST_TEXT);
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();

@@ -19,7 +19,12 @@ export type AppLogValue =
 
 export type AppLogFields = Readonly<Record<string, AppLogValue>>;
 
-const STRUCTURED_LOG_PREFIX = "[traycer-gui]";
+/**
+ * Starts every line the logger writes, before its record as JSON. The
+ * phone's crash reporting reads it to keep a record's labels and drop its
+ * fields (`clients/mobile/src/report-egress.ts`).
+ */
+export const STRUCTURED_LOG_PREFIX = "[traycer-gui]";
 const MAX_LOG_STRING_LENGTH = 1_000;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_ARRAY_ITEMS = 20;

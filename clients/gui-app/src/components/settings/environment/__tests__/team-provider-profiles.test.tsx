@@ -23,6 +23,7 @@ import {
   teamProfileRecordsBody,
   teamProfileRecordHttpBoundary,
   teamProfileRecordReadCount,
+  type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
 import {
   negotiateMethods,
@@ -338,6 +339,114 @@ describe("TeamProviders profiles", () => {
     });
   });
 
+  it("keeps a team's picker on the account it first showed when an account arrives ahead of it, and forgets it once an answered read has none", async () => {
+    const record = (profileId: string, name: string) =>
+      teamProfileRecord({
+        profileId,
+        harnessId: "claude",
+        name,
+        readerLabel: "live",
+        kind: "oauth_code",
+      });
+    const company = record("7e7f75f1-8360-43ac-80e3-37369fb74b15", "Company");
+    const pranshu = record("89b17a8a-58b7-4554-9dfc-d14a997ac7b6", "Pranshu");
+    const arrival = record("04d1acb2-97d2-442f-9ef6-260f1ddbe0f1", "Arrival");
+    const listRecords = (records: readonly TeamProfileRecordWireRow[]) => {
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody(records),
+      };
+    };
+    listRecords([company, pranshu]);
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Claude Code profile: Company" });
+
+    listRecords([arrival, company, pranshu]);
+    await harness.queryClient.invalidateQueries();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Claude Code profile: Company" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: /^Arrival/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Claude Code profile: Company" }),
+    ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+
+    listRecords([]);
+    await harness.queryClient.invalidateQueries();
+    expect(await screen.findByText("No profiles yet")).toBeTruthy();
+    listRecords([arrival, company]);
+    await harness.queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", {
+        name: "Claude Code profile: Arrival",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps Personal's picker on the account it first showed when an account arrives ahead of it in the list, until that account is gone", async () => {
+    const personalProfile = (key: string, name: string) =>
+      teamProfile({
+        key,
+        name,
+        revision: 1,
+        enabled: true,
+        accountIdentity: null,
+      });
+    const company = personalProfile("claude:7e7f75f1", "Company");
+    const pranshu = personalProfile("claude:89b17a8a", "Pranshu");
+    const arrival = personalProfile("claude:04d1acb2", "Arrival");
+    let current = [company, pranshu];
+    const harness = mountPersonalProvidersThroughBoundary({
+      ...handlers(() => current),
+    });
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    expect(
+      await screen.findByRole("button", {
+        name: profileTriggerName("Company", false),
+      }),
+    ).toBeTruthy();
+
+    current = [arrival, company, pranshu];
+    await harness.queryClient.invalidateQueries();
+    openProfileMenu(profileTriggerName("Company", false));
+    expect(
+      await screen.findByRole("menuitem", { name: /^Arrival/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: profileTriggerName("Company", false),
+      }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    current = [arrival, pranshu];
+    await harness.queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", {
+        name: profileTriggerName("Arrival", false),
+      }),
+    ).toBeTruthy();
+  });
+
   it("shows the existing write-refusal line for an admin colour change through the real boundary", async () => {
     teamProfileRecordHttpBoundary.list = {
       status: 200,
@@ -413,6 +522,86 @@ describe("TeamProviders profiles", () => {
           ) && call.method === "PUT",
       ),
     ).toBe(true);
+  });
+
+  it("hands an admin switch press and colour change over to the computer", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: "team-color-profile",
+          harnessId: "claude",
+          name: "Team color profile",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+      ]),
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: {
+        items: [
+          {
+            kind: "managed_profile",
+            key: "claude:team-color-profile",
+            value: {
+              name: "Team color profile",
+              color: null,
+              harnessId: "claude",
+              accountIdentity: null,
+              needsLink: false,
+              enabled: true,
+            },
+            revision: 1,
+          },
+        ],
+      },
+    };
+    teamProfileRecordHttpBoundary.itemWriteStatus = 204;
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      },
+      "providers",
+    );
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    admitCurrentUserToTeamWindow();
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("button", {
+      name: "Claude Code profile: Team color profile",
+    });
+    await userEvent.click(
+      screen.getByRole("switch", {
+        name: "Allow agents to use Team color profile",
+      }),
+    );
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toEqual([
+        { environmentId: "env-a" },
+      ]),
+    );
+
+    const editor = await openProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Use color #3b82f6" }),
+    );
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toEqual([
+        { environmentId: "env-a" },
+        { environmentId: "env-a" },
+      ]),
+    );
   });
 
   it.each([
@@ -765,7 +954,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Shared identity",
       needsLink: false,
       enabled: true,
-      mergedInto: "canonical-shared-work",
     };
     teamProfileRecordHttpBoundary.list = {
       status: 200,
@@ -852,7 +1040,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Work label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-work",
     };
     const homeValue = {
       name: "Home",
@@ -861,7 +1048,6 @@ describe("TeamProviders profiles", () => {
       accountIdentity: "Home label",
       needsLink: false,
       enabled: true,
-      mergedInto: "kept-home",
     };
     const work = configurationItem({
       kind: "managed_profile",
@@ -916,6 +1102,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
       ]);
     });
@@ -929,6 +1116,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...homeValue, enabled: false },
           revision: 9,
+          from: null,
         },
         {
           environmentId: "env-a",
@@ -937,6 +1125,7 @@ describe("TeamProviders profiles", () => {
           os: null,
           value: { ...workValue, enabled: false },
           revision: 4,
+          from: null,
         },
       ]);
     });
@@ -948,7 +1137,6 @@ describe("TeamProviders profiles", () => {
       name: "Work",
       revision: 4,
       enabled: true,
-      mergedInto: "kept-work",
       accountIdentity: null,
     });
     const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
@@ -959,7 +1147,6 @@ describe("TeamProviders profiles", () => {
           name: "Work",
           revision: 5,
           enabled: false,
-          mergedInto: "kept-work",
           accountIdentity: null,
         });
         return {
@@ -990,9 +1177,9 @@ describe("TeamProviders profiles", () => {
           accountIdentity: null,
           needsLink: false,
           enabled: false,
-          mergedInto: "kept-work",
         },
         revision: 4,
+        from: null,
       },
     ]);
     expect(
@@ -1056,7 +1243,6 @@ describe("TeamProviders profiles", () => {
           name: "Work",
           revision: 4,
           enabled: true,
-          mergedInto: "kept-work",
           accountIdentity: "Work label",
         }),
         teamProfile({
@@ -1064,7 +1250,6 @@ describe("TeamProviders profiles", () => {
           name: "Home",
           revision: 8,
           enabled: false,
-          mergedInto: "kept-home",
           accountIdentity: "Home label",
         }),
       ]),
@@ -1119,611 +1304,5 @@ describe("TeamProviders profiles", () => {
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add a profile" })).toBeNull();
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
-  });
-
-  it("renames the selected profile through Manage and keeps the stored record", async () => {
-    const work = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 4,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 5,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    expect(within(dialog).getByText("Update how Work appears.")).toBeTruthy();
-    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
-      target: { value: "Desk" },
-    });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: {
-            name: "Desk",
-            color: null,
-            harnessId: "claude",
-            accountIdentity: "Work label",
-            needsLink: false,
-            enabled: true,
-            mergedInto: "kept-work",
-          },
-          revision: 4,
-        },
-      ]);
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Edit profile" })).toBeNull();
-    });
-  });
-
-  it("recolors the selected profile through Manage and warns when another profile uses that color", async () => {
-    const sharedColor = "#3b82f6";
-    const work = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 6,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const home = teamProfile({
-      key: "claude:home",
-      name: "Home",
-      revision: 2,
-      enabled: true,
-      mergedInto: "kept-home",
-      accountIdentity: "Home label",
-      color: sharedColor,
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work, home]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 7,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    expect(within(dialog).queryByText(/already uses this color/)).toBeNull();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: `Use color ${sharedColor}` }),
-    );
-    expect(
-      within(dialog).getByText(/Home already uses this color/),
-    ).toBeTruthy();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: {
-            name: "Work",
-            color: sharedColor,
-            harnessId: "claude",
-            accountIdentity: "Work label",
-            needsLink: false,
-            enabled: true,
-            mergedInto: "kept-work",
-          },
-          revision: 6,
-        },
-      ]);
-    });
-  });
-
-  it("removes the selected profile through Manage at its revision", async () => {
-    const work = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 11,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.delete": () => ({
-        outcome: "saved",
-        revision: null,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Remove profile" }),
-    );
-    const confirm = await screen.findByRole("dialog", {
-      name: "Remove Work?",
-    });
-    expect(
-      within(confirm).getByText("Remove this profile from the team."),
-    ).toBeTruthy();
-    await userEvent.click(
-      within(confirm).getByRole("button", { name: "Remove" }),
-    );
-
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items.delete"),
-      ).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          revision: 11,
-        },
-      ]);
-    });
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
-  });
-
-  it("refuses a blank profile name and a name past 64 characters, and saves a name at the limit", async () => {
-    const work = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 3,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const limit = "a".repeat(64);
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 4,
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    const nameField = within(dialog).getByLabelText("Profile name");
-    expect(nameField).toHaveProperty("maxLength", 64);
-    fireEvent.change(nameField, { target: { value: "   " } });
-    expect(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    ).toHaveProperty("disabled", true);
-    fireEvent.change(nameField, { target: { value: "a".repeat(65) } });
-    expect(nameField).toHaveProperty("value", "a".repeat(65));
-    expect(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    ).toHaveProperty("disabled", true);
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
-    fireEvent.change(nameField, { target: { value: limit } });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: {
-            name: limit,
-            color: null,
-            harnessId: "claude",
-            accountIdentity: "Work label",
-            needsLink: false,
-            enabled: true,
-            mergedInto: "kept-work",
-          },
-          revision: 3,
-        },
-      ]);
-    });
-  });
-
-  it("leaves the edit dialog open when a rename conflicts", async () => {
-    const work = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 4,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [work]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
-      target: { value: "Desk" },
-    });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    expect(
-      await screen.findByText("Changed by Nora a moment ago"),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Edit profile" })).toBeTruthy();
-    expect(screen.getByLabelText("Profile name")).toHaveProperty(
-      "value",
-      "Desk",
-    );
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "managed_profile",
-        key: "claude:work",
-        os: null,
-        value: {
-          name: "Desk",
-          color: null,
-          harnessId: "claude",
-          accountIdentity: "Work label",
-          needsLink: false,
-          enabled: true,
-          mergedInto: "kept-work",
-        },
-        revision: 4,
-      },
-    ]);
-    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
-      [],
-    );
-  });
-
-  it("drops a typed name when a conflicting reread shows a teammate renamed the profile", async () => {
-    const stored = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 4,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const renamed = teamProfile({
-      key: "claude:work",
-      name: "Teammate name",
-      revision: 5,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    let current = stored;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
-      target: { value: "Desk" },
-    });
-    current = renamed;
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    expect(
-      await screen.findByText("Changed by Nora a moment ago"),
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Profile name")).toHaveProperty(
-      "value",
-      "Teammate name",
-    );
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "managed_profile",
-        key: "claude:work",
-        os: null,
-        value: {
-          name: "Desk",
-          color: null,
-          harnessId: "claude",
-          accountIdentity: "Work label",
-          needsLink: false,
-          enabled: true,
-          mergedInto: "kept-work",
-        },
-        revision: 4,
-      },
-    ]);
-    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
-      [],
-    );
-  });
-
-  it("keeps a typed name when a conflicting reread changes only the profile color", async () => {
-    const stored = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 4,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-    });
-    const recolored = teamProfile({
-      key: "claude:work",
-      name: "Work",
-      revision: 5,
-      enabled: true,
-      mergedInto: "kept-work",
-      accountIdentity: "Work label",
-      color: "#3b82f6",
-    });
-    let current = stored;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-      }),
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
-      target: { value: "Desk" },
-    });
-    current = recolored;
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-
-    expect(
-      await screen.findByText("Changed by Nora a moment ago"),
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Profile name")).toHaveProperty(
-      "value",
-      "Desk",
-    );
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "managed_profile",
-        key: "claude:work",
-        os: null,
-        value: {
-          name: "Desk",
-          color: null,
-          harnessId: "claude",
-          accountIdentity: "Work label",
-          needsLink: false,
-          enabled: true,
-          mergedInto: "kept-work",
-        },
-        revision: 4,
-      },
-    ]);
-    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual(
-      [],
-    );
-  });
-
-  it("retries a rename after a conflict with the colour from the re-read", async () => {
-    const stored = {
-      name: "Work",
-      color: null,
-      harnessId: "claude",
-      accountIdentity: "Work label",
-      needsLink: false,
-      enabled: true,
-      mergedInto: "kept-work",
-    };
-    const teammateColor = "#3b82f6";
-    const reread = { ...stored, color: teammateColor };
-    let current = teamProfile({
-      key: "claude:work",
-      name: stored.name,
-      revision: 4,
-      enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
-      accountIdentity: stored.accountIdentity,
-      color: stored.color,
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => {
-        if (current.revision === 4) {
-          current = teamProfile({
-            key: "claude:work",
-            name: reread.name,
-            revision: 5,
-            enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
-            accountIdentity: reread.accountIdentity,
-            color: reread.color,
-          });
-          return {
-            outcome: "conflict",
-            current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-          };
-        }
-        return { outcome: "saved", revision: 6 };
-      },
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    const reads = harness.paramsOf("environment.configuration.items").length;
-    fireEvent.change(within(dialog).getByLabelText("Profile name"), {
-      target: { value: "Desk" },
-    });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-    expect(
-      await screen.findByText("Changed by Nora a moment ago"),
-    ).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items").length,
-      ).toBeGreaterThan(reads);
-    });
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: { ...stored, name: "Desk" },
-          revision: 4,
-        },
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: { ...reread, name: "Desk" },
-          revision: 5,
-        },
-      ]);
-    });
-  });
-
-  it("retries a recolor after a conflict with the name from the re-read", async () => {
-    const stored = {
-      name: "Work",
-      color: null,
-      harnessId: "claude",
-      accountIdentity: "Work label",
-      needsLink: false,
-      enabled: true,
-      mergedInto: "kept-work",
-    };
-    const pickedColor = "#ef4444";
-    const reread = { ...stored, name: "Home" };
-    let current = teamProfile({
-      key: "claude:work",
-      name: stored.name,
-      revision: 4,
-      enabled: stored.enabled,
-      mergedInto: stored.mergedInto,
-      accountIdentity: stored.accountIdentity,
-      color: stored.color,
-    });
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      ...handlers(() => [current]),
-      "environment.configuration.items.put": () => {
-        if (current.revision === 4) {
-          current = teamProfile({
-            key: "claude:work",
-            name: reread.name,
-            revision: 5,
-            enabled: reread.enabled,
-            mergedInto: reread.mergedInto,
-            accountIdentity: reread.accountIdentity,
-            color: reread.color,
-          });
-          return {
-            outcome: "conflict",
-            current: { revision: 5, changedBy: "Nora", changedAt: 2 },
-          };
-        }
-        return { outcome: "saved", revision: 6 };
-      },
-    });
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-
-    await screen.findByRole("button", {
-      name: profileTriggerName("Work", false),
-    });
-    const dialog = await openProfileEditor();
-    const reads = harness.paramsOf("environment.configuration.items").length;
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: `Use color ${pickedColor}` }),
-    );
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Save changes" }),
-    );
-    expect(
-      await screen.findByText("Changed by Nora a moment ago"),
-    ).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items").length,
-      ).toBeGreaterThan(reads);
-    });
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: { ...stored, color: pickedColor },
-          revision: 4,
-        },
-        {
-          environmentId: "env-a",
-          kind: "managed_profile",
-          key: "claude:work",
-          os: null,
-          value: { ...reread, color: pickedColor },
-          revision: 5,
-        },
-      ]);
-    });
   });
 });

@@ -251,6 +251,8 @@ function undoBlockedTooltip(
   if (restore.accessRole !== "owner") {
     return "Only the agent owner can restore files.";
   }
+  const readOnlyNotice = restore.readOnlyNotice ?? null;
+  if (readOnlyNotice !== null) return readOnlyNotice;
   if (restore.activeHostId !== manifest.capturingHostId) {
     return "Undo unavailable on this device.";
   }

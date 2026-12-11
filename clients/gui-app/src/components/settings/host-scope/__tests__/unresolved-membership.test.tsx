@@ -11,7 +11,6 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -76,7 +75,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "",
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: facts.failedEnvironment
       ? undefined
@@ -188,9 +187,8 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
       [],
     ),
   });
-  queryClient.setQueryData(
-    membershipQuery.queryKey,
-    new ConfigurationHostAnswer([
+  queryClient.setQueryData(membershipQuery.queryKey, {
+    hosts: [
       {
         hostId: "member",
         hostLabel: "Member",
@@ -202,10 +200,9 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
         lastReportedAt: 1,
         applied: [],
         hasLocalRow: false,
-        remoteAccess: null,
       },
-    ]),
-  );
+    ],
+  });
   const wrapper = ({ children }: { readonly children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );

@@ -93,9 +93,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "artifact-version-history-panel",
     null,
   ),
-  device("traycer-gui-app:bot-pane-widths", "bot-pane-widths", null),
-  device("traycer-gui-app:bot-column-layout", "bot-column-layout", null),
-  device("traycer-gui-app:bot-search-recents", "bot-search-recents", null),
   device("traycer-gui-app:command-palette", "command-palette", null),
   device("traycer-gui-app:history-search", "history-search", null),
   device("traycer-gui-app:rate-limit-popover", "rate-limit-popover", null),
@@ -151,7 +148,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "session-import-unseen",
     null,
   ),
-  device("traycer-gui-app:host-access-prompts", "host-access-prompts", null),
   device("traycer-gui-app:host-update-banner", "host-update-banner", null),
   device(
     "traycer-gui-app:terminal-account-mention",

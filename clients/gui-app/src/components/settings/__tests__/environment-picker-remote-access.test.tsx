@@ -9,16 +9,11 @@ const app = vi.hoisted(
     directory: HostDirectoryService | null;
     /** The `hosts` array authn's `GET /environments/:id/hosts` answers. */
     hostRows: unknown[];
-    /** How many times the hosts route was asked. */
-    hostRequests: number;
-    /** The computers this window reads firsthand, with their statuses. */
-    scopeHosts: HostScopeOption[];
+    /** The statuses of the computers this window reads firsthand. */
     statuses: Map<string, EnvironmentStatusResponseV11 | null>;
   } => ({
     directory: null,
     hostRows: [],
-    hostRequests: 0,
-    scopeHosts: [],
     statuses: new Map(),
   }),
 );
@@ -50,7 +45,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
           ) {
             return Promise.resolve({ status: 404, text: "{}" });
           }
-          app.hostRequests += 1;
           return Promise.resolve({
             status: 200,
             text: JSON.stringify({ hosts: app.hostRows }),
@@ -69,7 +63,7 @@ vi.mock(
       ...(await importOriginal<
         typeof import("@/components/settings/host-scope/use-host-scope")
       >()),
-      useHostScopeFor: () => hostScopeFixture({ hosts: app.scopeHosts }),
+      useHostScopeFor: () => hostScopeFixture({ hosts: [] }),
     };
   },
 );
@@ -88,7 +82,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     error: null,
     data: {
@@ -105,7 +99,6 @@ vi.mock("@/hooks/bots/use-environment-list-query", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -120,8 +113,6 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -226,8 +217,6 @@ beforeEach(async () => {
   });
   await app.directory.startSeeded();
   app.hostRows = [];
-  app.hostRequests = 0;
-  app.scopeHosts = [];
   app.statuses = new Map();
   useAuthStore.setState({ status: "signed-in" });
   useSettingsEnvironmentPickStore.setState({
@@ -243,24 +232,24 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out" });
 });
 
-describe("<EnvironmentPicker /> and a computer with Remote access off", () => {
-  it("does not name it under Personal on another computer", async () => {
+describe("<EnvironmentPicker /> and a computer whose row says Remote access is off", () => {
+  it("names it under Personal like any other computer", async () => {
     announceLocalHost(WINDOW_HOST_ID);
-    app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac",
-    );
-  });
-
-  it("names it under Personal on that computer itself", async () => {
-    announceLocalHost(C.hostId);
     app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
     expect(await namedPersonalRow()).toBe(
       "Personalyour settings · on Studio Mac, Garage PC",
     );
   });
 
-  it("still names a sandbox and a computer whose row carries no Remote access", async () => {
+  it("names it when it is the only computer running Personal", async () => {
+    announceLocalHost(WINDOW_HOST_ID);
+    app.hostRows = [authnRow(C, remoteOff)];
+    expect(await namedPersonalRow()).toBe(
+      "Personalyour settings · on Garage PC",
+    );
+  });
+
+  it("names a sandbox and a computer whose row carries no Remote access beside it", async () => {
     announceLocalHost(WINDOW_HOST_ID);
     app.hostRows = [
       authnRow(A, { remoteAccess: undefined }),
@@ -271,57 +260,7 @@ describe("<EnvironmentPicker /> and a computer with Remote access off", () => {
       authnRow(C, remoteOff),
     ];
     expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac, Build sandbox",
+      "Personalyour settings · on Studio Mac, Build sandbox and 1 more",
     );
-  });
-
-  it("does not add it back from a stale account list and status that still say it runs Personal", async () => {
-    announceLocalHost(WINDOW_HOST_ID);
-    app.scopeHosts = [
-      hostScopeOptionFixture({
-        hostId: C.hostId,
-        name: C.hostName,
-        isLocalMachine: false,
-      }),
-    ];
-    app.statuses = new Map([
-      [C.hostId, environmentStatusFixture({ principal: { kind: "personal" } })],
-    ]);
-    app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac",
-    );
-  });
-
-  it("is named once this app's computer is known to be it, with no new request to authn", async () => {
-    // The list answers while this app's computer is not yet known.
-    app.hostRows = [authnRow(A, remoteOn), authnRow(C, remoteOff)];
-    expect(await namedPersonalRow()).toBe(
-      "Personalyour settings · on Studio Mac",
-    );
-    const requestsBefore = app.hostRequests;
-
-    act(() => announceLocalHost(C.hostId));
-
-    await waitFor(() => {
-      expect(personalRow()).toBe(
-        "Personalyour settings · on Studio Mac, Garage PC",
-      );
-    });
-    expect(app.hostRequests).toBe(requestsBefore);
-  });
-
-  it("claims nothing about where Personal runs while only a computer it may not name runs it", async () => {
-    announceLocalHost(WINDOW_HOST_ID);
-    app.hostRows = [authnRow(C, remoteOff)];
-
-    const queryClient = renderPicker();
-    await waitFor(() => {
-      expect(app.hostRequests).toBeGreaterThan(0);
-      expect(queryClient.isFetching()).toBe(0);
-    });
-
-    expect(personalRow()).toBe("Personalyour settings");
   });
 });

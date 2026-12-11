@@ -53,8 +53,10 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxCreated,
   ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
+  ToolCallQuotedPersonMessage,
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -178,6 +180,9 @@ export interface ToolSegment {
   // (Tracy Bots T94). Null for every other tool call and for sends persisted
   // before the host carried this.
   botSendReceipt: BotSendReceipt | null;
+  // The block's own status. Only this tells a completed call from an errored
+  // one whose `error` is null; `isStreaming` and `endState` derive from it.
+  status: Extract<OpenContentBlock, { type: "tool_call" }>["status"];
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-flight (else null). See SegmentEndState.
   endState: SegmentEndState;
@@ -216,6 +221,14 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // A sandbox the agent created, on the block the host writes for it beside
+  // the agent's own call. Routes the block to the sandbox card. Absent for
+  // every call the agent made.
+  readonly sandbox?: ToolCallSandboxCreated;
+  // The person's message a send to them answers, as the host read it from the
+  // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
+  // every other call and from an older host.
+  quotedPersonMessage?: ToolCallQuotedPersonMessage;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -574,23 +587,6 @@ export type MessageSegment =
        */
       marker: AutoJudgeNoticeMarker;
       message: string;
-    }
-  | {
-      id: string;
-      kind: "bot-exchanges";
-      /**
-       * A run of a bot's messages with other bots, drawn as one line between
-       * a bot channel's rows (Tracy Bots, decision 174). Synthesized by
-       * `createBotExchangeLineCollator` from the bot's Communication Graph feed, never
-       * persisted: one entry per other bot, in the order the run first
-       * reached it, with how many messages of the run it took part in.
-       */
-      pairs: ReadonlyArray<{
-        readonly peerBotId: string;
-        readonly count: number;
-      }>;
-      /** When the run's last message was sent. */
-      lastAt: number;
     }
   | {
       id: string;

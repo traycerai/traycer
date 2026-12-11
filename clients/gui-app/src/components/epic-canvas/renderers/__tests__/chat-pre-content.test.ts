@@ -111,6 +111,7 @@ function input(overrides: Partial<ChatPreContentInput>): ChatPreContentInput {
     hostBehindClient: false,
     hasReadySession: false,
     elapsed: "early",
+    chatKind: "chat",
     ...overrides,
   };
 }
@@ -214,6 +215,7 @@ function everyInput(): ChatPreContentInput[] {
                   hostBehindClient,
                   hasReadySession,
                   elapsed,
+                  chatKind: "chat",
                 })),
               ),
             ),
@@ -1155,6 +1157,69 @@ describe("arm 6: loading", () => {
   });
 });
 
+describe("the headline names the chat by its kind", () => {
+  const nouns = [
+    ["bot", "bot"],
+    ["thread", "thread"],
+    ["agent", "agent"],
+    ["chat", "agent"],
+  ] as const;
+
+  it.each(nouns)(
+    "says %s as %s in each arm that names the chat",
+    (chatKind, noun) => {
+      const failedClose: ChatTileFatalDetails = VERDICT;
+      expect(
+        describeChatPreContent(
+          input({
+            chatKind,
+            session: { ...stream("closed", 0), fatalClose: failedClose },
+          }),
+        ).headline,
+      ).toBe(`This ${noun} could not be opened.`);
+      expect(
+        describeChatPreContent(input({ chatKind, elapsed: "overdue" }))
+          .headline,
+      ).toBe(`This ${noun} hasn't loaded yet.`);
+      expect(describeChatPreContent(input({ chatKind })).headline).toBe(
+        `Loading this ${noun} from "${LABEL}"…`,
+      );
+      expect(
+        describeChatPreContent(
+          input({
+            chatKind,
+            reachabilityStatus: "host-starting",
+            lease: lease("restarting-expected"),
+            hostKind: "remote",
+          }),
+        ).headline,
+      ).toBe(`This ${noun} will open once "${LABEL}" is ready.`);
+      expect(
+        describeChatPreContent(
+          input({
+            chatKind,
+            reachabilityStatus: "unreachable",
+            lease: lease("connecting"),
+            hostKind: "local",
+          }),
+        ).headline,
+      ).toBe(`This ${noun} will open once "${LABEL}" is available.`);
+    },
+  );
+
+  it("does not move the report title or message with the kind", () => {
+    const bot = chatPreContentReport(
+      input({ chatKind: "bot", elapsed: "overdue" }),
+      12_345,
+    );
+    const agent = chatPreContentReport(
+      input({ chatKind: "agent", elapsed: "overdue" }),
+      12_345,
+    );
+    expect(bot).toEqual(agent);
+  });
+});
+
 describe("negative controls over every input", () => {
   const inputs = everyInput();
 
@@ -1210,7 +1275,7 @@ describe("negative controls over every input", () => {
         expect(text).not.toContain("Waiting for the host to start");
       }
       // The strip's own sentence leads with the clone action.
-      expect(text).not.toContain("Clone this agent");
+      expect(text).not.toMatch(/Clone this (agent|bot|thread)/);
     }
   });
 
@@ -1266,7 +1331,7 @@ describe("chatPreContentReport", () => {
       message:
         "stage=taking-too-long evidence=refused attempts=3 elapsedS=12 stream=reconnecting lease=ready strip=none",
       code: "SESSION_NOT_READY",
-      source: "Chat",
+      source: "Agent",
     });
   });
 
@@ -1314,7 +1379,7 @@ describe("chatPreContentReport", () => {
       title: "This agent could not be opened",
       message: "The agent could not be opened.",
       code: "CHAT_INVALID",
-      source: "Chat",
+      source: "Agent",
     });
   });
 
@@ -1340,7 +1405,7 @@ describe("chatPreContentReport", () => {
       title,
       message: "The agent could not be opened.",
       code,
-      source: "Chat",
+      source: "Agent",
     });
   });
 

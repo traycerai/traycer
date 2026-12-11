@@ -72,24 +72,17 @@ function TeamSecretsSettingsPanel(): ReactNode {
   const scope = useTeamViewingHost();
   const teamDescription = teamSecretsDescription(name);
   return (
-    // No Read-only tag: what the reader's role can do is said once, as the
-    // page's own standing line, not as a tag over the list.
-    <SecretsListPanelShell
+    <SecretsListPanel
       client={client}
+      hostId={client.getActiveHostId()}
       description={personal ? SECRETS.page.description : teamDescription}
-      headerAction={undefined}
-    >
-      <SecretsPage
-        client={client}
-        hostId={client.getActiveHostId()}
-        emptyText={personal ? SECRETS_EMPTY_TEXT : teamDescription}
-        hostName={(hostId) =>
-          environmentReadData(scope.hosts)?.hosts.find(
-            (host) => host.hostId === hostId,
-          )?.hostLabel ?? "a host"
-        }
-      />
-    </SecretsListPanelShell>
+      emptyText={personal ? SECRETS_EMPTY_TEXT : teamDescription}
+      hostName={(hostId) =>
+        environmentReadData(scope.hosts)?.hosts.find(
+          (host) => host.hostId === hostId,
+        )?.hostLabel ?? "a host"
+      }
+    />
   );
 }
 
@@ -98,11 +91,12 @@ function TeamSecretsSettingsPanel(): ReactNode {
  * empty: that empty state says the same sentence, and a reader who cannot
  * edit reads "No secrets." instead, so the subtitle stays here for them.
  */
-function SecretsListPanelShell(props: {
+function SecretsListPanel(props: {
   readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string | null;
   readonly description: string;
-  readonly headerAction: ReactNode;
-  readonly children: ReactNode;
+  readonly emptyText: string;
+  readonly hostName: (hostId: string) => string;
 }): ReactNode {
   // The read pools the client itself, so the header and the page share one key.
   const list = useEnvironmentSecretsQuery(props.client);
@@ -118,10 +112,14 @@ function SecretsListPanelShell(props: {
     <SettingsPanelShell
       title={SECRETS.page.label}
       description={empty ? undefined : props.description}
-      headerAction={props.headerAction}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      {props.children}
+      <SecretsPage
+        client={props.client}
+        hostId={props.hostId}
+        emptyText={props.emptyText}
+        hostName={props.hostName}
+      />
     </SettingsPanelShell>
   );
 }
@@ -140,21 +138,16 @@ function HostSecretsSettingsPanel(): ReactNode {
   const served = readsPersonalSecrets(pick, status.data) ? true : supported;
   if (teamName === null && served === true && scope.client !== null) {
     return (
-      <SecretsListPanelShell
+      <SecretsListPanel
         client={scope.client}
+        hostId={scope.hostId}
         description={SECRETS.page.description}
-        headerAction={undefined}
-      >
-        <SecretsPage
-          client={scope.client}
-          hostId={scope.hostId}
-          emptyText={SECRETS_EMPTY_TEXT}
-          hostName={(hostId) =>
-            scope.hosts.find((host) => host.hostId === hostId)?.name ??
-            "a sandbox"
-          }
-        />
-      </SecretsListPanelShell>
+        emptyText={SECRETS_EMPTY_TEXT}
+        hostName={(hostId) =>
+          scope.hosts.find((host) => host.hostId === hostId)?.name ??
+          "a sandbox"
+        }
+      />
     );
   }
   return (

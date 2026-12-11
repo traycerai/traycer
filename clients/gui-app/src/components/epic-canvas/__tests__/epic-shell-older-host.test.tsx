@@ -59,6 +59,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicConnectionStatusReader } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { HostReadinessControllerContext } from "@/components/layout/host-readiness-controller-context";
@@ -241,6 +245,7 @@ const directory = vi.hoisted(() => ({
 }));
 
 const testAuth = vi.hoisted(() => ({
+  environmentCloud: () => ({ onOriginSignIn: () => true }),
   updateHostVersionPolicy: seams.updateHostVersionPolicy,
   listSandboxes: () =>
     Promise.resolve({ kind: "ok", response: { sandboxes: [] } }),
@@ -517,6 +522,28 @@ function SessionRequestClientProbe(): ReactNode {
   );
 }
 
+/**
+ * The task's link status as the task panel's More menu reads it: the shell's
+ * status row moved there, and the panel is mounted around the shell, not in
+ * it. Mounted, as the panel is, once the task's session is open.
+ */
+function TaskLinkStatusProbe(): ReactNode {
+  return useMaybeOpenEpicHandle() === null ? null : <TaskLinkStatusLine />;
+}
+
+function TaskLinkStatusLine(): ReactNode {
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const durability = useEpicDurabilityPlane();
+  return (
+    <EpicConnectionStatusReader
+      epicId={EPIC_ID}
+      durability={snapshotLoaded ? durability : null}
+    >
+      {(status) => <span data-testid="task-link-status">{status.text}</span>}
+    </EpicConnectionStatusReader>
+  );
+}
+
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 let routedTaskHostClient: HostClient<HostRpcRegistry> | null = null;
 let originalTaskRemoteSession: RemoteSession<
@@ -728,6 +755,7 @@ const READY_CONTROLLER: HostReadinessController = {
   readinessFor: () => ({ kind: "ready" }),
   defaultHostPresentation: EMPTY_PRESENTATION,
   hasBeenDefaultHostReady: true,
+  startPageAwaitingHost: false,
 };
 
 function renderTabOnTheWindowsComputer(): void {
@@ -796,6 +824,7 @@ function renderFollowingTab(queryClient: QueryClient): {
             {seams.showRequestClientProbe ? (
               <SessionRequestClientProbe />
             ) : null}
+            {seams.showRealConnectionPill ? <TaskLinkStatusProbe /> : null}
           </>
         </TestEpicSessionTab>
       </TooltipProvider>
@@ -816,6 +845,11 @@ function renderFollowingTab(queryClient: QueryClient): {
       });
     },
   };
+}
+
+/** The task's link status as {@link TaskLinkStatusProbe} reads it. */
+function taskLinkStatus(): string {
+  return screen.getByTestId("task-link-status").textContent;
 }
 
 async function waitForTaskShown(): Promise<void> {
@@ -1262,7 +1296,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
   });
 
   it.each(["fresh", "held"] as const)(
-    "shows the pool timeout over a mounted pane only when one was already loaded (%s open)",
+    "preserves pool timeout recovery for a %s open",
     async (kind) => {
       const endpoint = new FakePoolEndpoint(
         "wss://pool.test/task-before-snapshot",
@@ -1335,6 +1369,84 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       await act(async () => {
         await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
       });
+      if (kind === "held") {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation,
+        ).toMatchObject({
+          kind: "failed",
+          targetHostId: POOL_HOST_ID,
+          originalHostId: WINDOW_HOST_ID,
+          successorPending: true,
+          retryAtCapacity: true,
+        });
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(
+          screen.getByText(/two attempts are still connecting/i),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name: "Retry" })
+            .disabled,
+        ).toBe(true);
+        expect(
+          screen.getByRole("button", { name: "Open on original host" }),
+        ).toBeTruthy();
+        expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
+        const pane = screen.getByTestId("tile-canvas-stub");
+        const paneGate = pane.parentElement;
+        assertTestFixture(paneGate, "expected the task pane gate");
+        expect(paneGate.getAttribute("data-epic-repoint-read-only")).toBe(
+          "true",
+        );
+        expect(paneGate.hasAttribute("inert")).toBe(false);
+        const draft = screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Pane draft",
+        });
+        expect(draft.value).toBe("keep this pane draft");
+        expect(screen.getByTestId("current-session-host").textContent).toBe(
+          WINDOW_HOST_ID,
+        );
+        expect(
+          screen.getByTestId("current-session-client-host").textContent,
+        ).toBe(WINDOW_HOST_ID);
+        expect(observedSessionClients.at(-1)).toBe(outgoingRequestClient);
+        const candidates = endpoint.sockets.filter(
+          (socket) =>
+            !socket.serverClosed &&
+            !socket.clientSocketClosed &&
+            socket.subscriptions.some(
+              ({ method }) => method === "epic.status.subscribe",
+            ) &&
+            socket.subscriptions.some(
+              ({ method }) => method === "epic.state.subscribe",
+            ),
+        );
+        expect(candidates).toHaveLength(1);
+        sendPoolTaskSnapshots(
+          candidates[0],
+          "successor-authority",
+          "Successor task",
+        );
+        await waitFor(() => {
+          const currentHandle = registry.peek(EPIC_ID);
+          expect(currentHandle).not.toBeNull();
+          expect(currentHandle).not.toBe(outgoingHandle);
+          expect(
+            controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
+          ).toBe("ready");
+        });
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.getByTestId("tile-canvas-stub")).toBe(pane);
+        expect(screen.getByRole("textbox", { name: "Pane draft" })).toBe(draft);
+        expect(draft.value).toBe("keep this pane draft");
+        expect(screen.getByTestId("current-session-host").textContent).toBe(
+          POOL_HOST_ID,
+        );
+        expect(
+          screen.getByTestId("current-session-client-host").textContent,
+        ).toBe(POOL_HOST_ID);
+        expect(observedSessionClients.at(-1)).not.toBe(outgoingRequestClient);
+        return;
+      }
       const card = await screen.findByTestId("epic-repoint-failure");
       expect(
         within(card).getByText("Couldn't load this task from Traycer cloud."),
@@ -1343,41 +1455,8 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         within(card)
           .getAllByRole("button")
           .map((button) => button.textContent),
-      ).toEqual(
-        kind === "held" ? ["Retry", "Open on original host"] : ["Retry"],
-      );
-
-      if (kind === "fresh") {
-        expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
-      } else {
-        expect(outgoingHandle).not.toBeNull();
-        expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
-        const pane = screen.getByTestId("tile-canvas-stub");
-        const paneGate = pane.parentElement;
-        assertTestFixture(paneGate, "expected the task pane gate");
-        expect(paneGate.getAttribute("data-epic-repoint-read-only")).toBe(
-          "true",
-        );
-        expect(paneGate.hasAttribute("inert")).toBe(true);
-        expect(
-          (paneGate.compareDocumentPosition(card) &
-            Node.DOCUMENT_POSITION_FOLLOWING) !==
-            0,
-        ).toBe(true);
-        expect(card.parentElement?.classList.contains("z-50")).toBe(true);
-        expect(
-          screen.getByRole<HTMLTextAreaElement>("textbox", {
-            name: "Pane draft",
-          }).value,
-        ).toBe("keep this pane draft");
-        expect(screen.getByTestId("current-session-host").textContent).toBe(
-          WINDOW_HOST_ID,
-        );
-        expect(
-          screen.getByTestId("current-session-client-host").textContent,
-        ).toBe(WINDOW_HOST_ID);
-        expect(observedSessionClients.at(-1)).toBe(outgoingRequestClient);
-      }
+      ).toEqual(["Retry"]);
+      expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
 
       const subscriptionsAtFailure = endpoint.sockets.reduce(
         (count, socket) => count + socket.subscriptions.length,
@@ -1405,22 +1484,12 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       await waitFor(() => {
         const currentHandle = registry.peek(EPIC_ID);
         expect(currentHandle).not.toBeNull();
-        if (kind === "held") {
-          expect(currentHandle).not.toBe(outgoingHandle);
-        }
         expect(
           controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
         ).toBe("ready");
       });
       expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
       expect(screen.getByTestId("tile-canvas-stub")).toBeTruthy();
-      if (kind === "held") {
-        expect(
-          screen.getByRole<HTMLTextAreaElement>("textbox", {
-            name: "Pane draft",
-          }).value,
-        ).toBe("keep this pane draft");
-      }
       expect(screen.getByTestId("current-session-host").textContent).toBe(
         POOL_HOST_ID,
       );
@@ -1476,9 +1545,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       });
       streams.deliverSnapshot(streams.currentIndex());
       await waitFor(() => {
-        expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-          "Connected",
-        );
+        expect(taskLinkStatus()).toBe("Connected");
       });
 
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
@@ -1507,9 +1574,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).sessionHostId).toBe(
         WINDOW_HOST_ID,
       );
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-        "Connected",
-      );
+      expect(taskLinkStatus()).toBe("Connected");
 
       act(() => streams.setStatus(streams.currentIndex(), "reconnecting"));
       const epicHandle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -1521,9 +1586,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         );
       });
       await waitFor(() => {
-        expect(
-          screen.getByTestId("epic-connection-pill").textContent,
-        ).toContain("Connecting…");
+        expect(taskLinkStatus()).toContain("Connecting…");
       });
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
@@ -1532,9 +1595,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
       act(() => streams.setStatus(streams.currentIndex(), "closed"));
       await waitFor(() => {
-        expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-          "Offline",
-        );
+        expect(taskLinkStatus()).toBe("Offline");
       });
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,

@@ -130,8 +130,8 @@ function closedWith(notice: string) {
   };
 }
 
-const DELETED_BY_NAME = `Epic "${TAB_NAME}" was deleted by Synthetic Deleter`;
-const DELETED = `Epic "${TAB_NAME}" was deleted`;
+const DELETED_BY_NAME = `Task "${TAB_NAME}" was deleted by Synthetic Deleter`;
+const DELETED = `Task "${TAB_NAME}" was deleted`;
 const ACCESS_LOST = `You no longer have access to "${TAB_NAME}"`;
 
 describe("a pool task ended because its root room was deleted, with who deleted it", () => {
@@ -365,17 +365,13 @@ describe("a pool task ended because its root room was deleted, with who deleted 
     const presented = recordPresentations(controller, TAB, stopObserving);
     turns.begin();
 
-    // A new authority epoch on a ready pool session fences it and opens a
-    // replacement, whose own lanes then open on the deleted snapshot.
     reconnectOnDeleted(mounted, NEXT_EPOCH);
-    await waitFor(() => expect(spy.sessions).toHaveLength(2));
-    const replacement = spy.sessions.at(1);
-    reconnectOnDeleted(replacement, NEXT_EPOCH);
-    closeDenied(replacement, "status");
-    closeDenied(replacement, "state");
+    closeDenied(mounted, "status");
+    closeDenied(mounted, "state");
     await settled(presented, TAB_ID);
     await turns.idle();
 
+    expect(spy.sessions).toHaveLength(1);
     expect(outcome(presented)).toEqual(closedWith(DELETED_BY_NAME));
   });
 

@@ -113,7 +113,6 @@ vi.mock(
       hosts: [],
       state: "ready",
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -130,9 +129,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
     >();
   return { ...actual, useCloudChatViewerId: () => "viewer-test" };
 });
-vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
-  useHostCredentialRefusal: () => null,
-}));
 vi.mock("@/hooks/ui/use-small-viewport", () => ({
   useIsSmallViewport: () => false,
 }));

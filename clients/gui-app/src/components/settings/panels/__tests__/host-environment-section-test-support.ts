@@ -76,7 +76,6 @@ export function ownershipResult(
           hostId: "host-a",
           owner,
           kind: "personal",
-          remoteAccess: false,
           sharingGeneration: null,
           environmentId: null,
         },

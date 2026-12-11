@@ -158,6 +158,8 @@ export interface ScreencastSession {
   readonly composing: boolean;
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
+  /** See {@link ScreencastController.afterPressReachesHost}. */
+  readonly afterPressReachesHost: ScreencastController["afterPressReachesHost"];
   readonly hasTextFocusSupport: ScreencastController["hasTextFocusSupport"];
   readonly releaseForwardedPageKeys: () => void;
   readonly respondToDialog: ScreencastController["respondToDialog"];
@@ -1348,6 +1350,7 @@ export function useScreencastSession(
     composing,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
+    afterPressReachesHost: controller.afterPressReachesHost,
     hasTextFocusSupport: controller.hasTextFocusSupport,
     releaseForwardedPageKeys: controller.releaseForwardedPageKeys,
     respondToDialog: controller.respondToDialog,

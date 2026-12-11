@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory } from "@tanstack/react-router";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import {
   dispatchAction,
   findActionForChord,
@@ -34,6 +35,16 @@ import type {
   NavigateNestedFocus,
   PrepareNestedFocusTarget,
 } from "@/lib/epic-nested-focus-navigation";
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: vi.fn(),
+  }),
+);
 
 interface NavigateCall {
   readonly kind: "home" | "settings" | "epic" | "section" | "back" | "forward";
@@ -135,9 +146,6 @@ function buildRouter(initialPath: string): MockRouter {
       } else if (intent.kind === "sample-workspace") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/sample-workspace";
-      } else if (intent.kind === "tracy") {
-        calls.push({ kind: "home", epicId: null, sectionId: null });
-        pathname = intent.botId === null ? "/bot" : `/bot/${intent.botId}`;
       } else {
         calls.push({
           kind: "section",
@@ -201,11 +209,12 @@ describe("dispatchAction", () => {
     });
   });
 
-  it("epic.new navigates home", () => {
+  it("epic.new starts a new task, as the task list's New task does", () => {
     const { router, calls } = buildRouter("/epics/e1");
     const fired = dispatchAction("epic.new", router);
     expect(fired).toBe(true);
-    expect(calls[0].kind).toBe("home");
+    expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({ replace: false });
+    expect(calls).toHaveLength(0);
   });
 
   it("app.settings.open navigates to settings", () => {
@@ -1066,57 +1075,4 @@ describe("<KeybindingProvider /> and AltGr (Ctrl+Alt presented as AltGraph)", ()
     });
     expect(useEpicCanvasStore.getState().activeTabId).toBe(secondTabId);
   });
-});
-
-// The suggested-reply accept key is matched by the chat composer's own editor
-// (`isExternallyHandled`), never reserved here: reserved, a person's rebind to
-// Tab would be swallowed in every field of the app, and the default → in
-// every text input.
-describe("<KeybindingProvider /> and the suggested-reply accept key", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-    useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    __resetTabNavigationControllerForTesting();
-    seedEpicTabs();
-  });
-
-  afterEach(() => {
-    cleanup();
-    document.body.innerHTML = "";
-    useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    useTabsStore.setState({
-      stripOrder: [],
-      systemTabs: { history: null, settings: null },
-    });
-  });
-
-  it.each([
-    { binding: "arrowright", init: { key: "ArrowRight", code: "ArrowRight" } },
-    { binding: "tab", init: { key: "Tab", code: "Tab" } },
-  ])(
-    "leaves a $binding binding to the field that has focus",
-    ({ binding, init }) => {
-      useKeybindingStore
-        .getState()
-        .setBinding("composer.suggestion.accept", binding);
-      render(
-        createElement(KeybindingProvider, {
-          router: buildProviderRouterSource("/epics/e1"),
-          children: null,
-        }),
-      );
-      const field = document.createElement("input");
-      document.body.append(field);
-      field.focus();
-
-      let event: KeyboardEvent | undefined;
-      act(() => {
-        event = fireKeyDownOn(field, init);
-      });
-
-      expect(event?.defaultPrevented).toBe(false);
-    },
-  );
 });

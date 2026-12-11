@@ -144,7 +144,6 @@ function startCard(): ReactNode {
       }}
       agentMessageReceipt={null}
       agentMessageDelivery={null}
-      botSendReceipt={null}
       isStreaming={false}
       endState={null}
       stopped={false}
@@ -157,6 +156,7 @@ function startCard(): ReactNode {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
+      sandbox={null}
       variant="card"
       headerFindUnitId={null}
     />
@@ -186,7 +186,6 @@ function restartCard(): ReactNode {
       }}
       agentMessageReceipt={null}
       agentMessageDelivery={null}
-      botSendReceipt={null}
       isStreaming={false}
       endState={null}
       stopped={false}
@@ -199,6 +198,7 @@ function restartCard(): ReactNode {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
+      sandbox={null}
       variant="card"
       headerFindUnitId={null}
     />

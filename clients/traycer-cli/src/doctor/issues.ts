@@ -50,6 +50,11 @@ export const DOCTOR_ISSUE_CODES = {
   HOST_RPC_UNAUTHORIZED: "HOST_RPC_UNAUTHORIZED",
   HOST_RPC_INCOMPATIBLE: "HOST_RPC_INCOMPATIBLE",
   HOST_RPC_UNVERIFIED: "HOST_RPC_UNVERIFIED",
+  // The computer belongs to a team and the stored sign-in is not a member of
+  // it, so the computer carries out no work for that account. Warning, not
+  // error: the refusal is about the account and names no fault on the
+  // computer, and the remedy is the sign-in.
+  TEAM_MEMBERSHIP_REQUIRED: "TEAM_MEMBERSHIP_REQUIRED",
   // Older doctors reported an unanswered RPC probe with this code.
   HOST_RPC_UNRESPONSIVE: "HOST_RPC_UNRESPONSIVE",
   HOST_CRASHED_AT_STARTUP: "HOST_CRASHED_AT_STARTUP",

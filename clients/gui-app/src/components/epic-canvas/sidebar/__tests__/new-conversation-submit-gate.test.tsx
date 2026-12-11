@@ -410,7 +410,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
   // `stubHostClient`, so closing over it would read a TDZ binding.
   const target = {
     resolvedHostId: "host-1",
-    client: { getActiveHostId: () => "host-1" },
+    client: {
+      getRequestContextUserId: () =>
+        useAuthStore.getState().profile?.userId ?? null,
+      getActiveHostId: () => "host-1",
+    },
     hostLabel: "Local",
     isPinned: false,
     namedHostDead: false,
@@ -448,7 +452,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
   latestCreatedConversationOwner: () => null,
 }));
 
@@ -596,7 +600,6 @@ vi.mock("@/stores/epics/canvas/store", () => ({
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
-  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -1207,7 +1210,7 @@ describe("NewConversationModalBody mirror line", () => {
     const slot = screen.getByTestId("composer-host-notice");
     expect(slot.getAttribute("data-notice-kind")).toBe("mirror");
     expect(slot.textContent).toContain(
-      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and chats.",
+      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and agents.",
     );
     expect(
       composerMirrorLineSeen(
@@ -1257,6 +1260,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

@@ -11,11 +11,13 @@ import type {
 import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
+import { z } from "zod";
 import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
+const FRESH_VISIT_WORLD = "traycerFreshVisit";
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
 
@@ -320,8 +322,7 @@ export class BrowserDebugSession {
             // guest's own contents reload it, from whichever frame route the
             // command took.
             if (command.kind === "cdpReload") {
-              if (command.ignoreCache) this.webContents.reloadIgnoringCache();
-              else this.webContents.reload();
+              await this.reloadGuest(command.ignoreCache);
               return {};
             }
             const issued =
@@ -415,6 +416,72 @@ export class BrowserDebugSession {
       { identifier },
       undefined,
     );
+  }
+
+  /**
+   * The guest's reload, for every trigger that reloads it. A page reached by a
+   * form opens fresh instead, as a plain visit to its address without the
+   * fragment: Electron cancels a reload that would send the form again, so
+   * that reload does nothing. The visit replaces the current entry, so the
+   * back stack does not grow, and the page opens at its top; a hard reload
+   * there does not bypass the cache. When the attachment cannot be had, or
+   * the read or the visit fails, it reloads as it would without them. Settles
+   * once the visit or the reload has started.
+   */
+  async reloadGuest(ignoreCache: boolean): Promise<void> {
+    if (await this.visitFormPageFresh()) return;
+    if (ignoreCache) this.webContents.reloadIgnoringCache();
+    else this.webContents.reload();
+  }
+
+  /**
+   * The fresh visit, under a bare lease, when a form reached the page:
+   * `location.replace` from an isolated world of the main frame, over CDP,
+   * which does not wait for a page still loading. A navigate to the same
+   * address would be a fragment navigation when it has one, and a navigate to
+   * another adds an entry. True once the visit has started.
+   */
+  private async visitFormPageFresh(): Promise<boolean> {
+    let lease: BrowserDebugLease | null = null;
+    try {
+      lease = this.acquireBare();
+      await lease.ready();
+      const send = (method: string, params: Record<string, unknown>) =>
+        this.raceWithAttachmentEnd(
+          this.webContents.debugger.sendCommand(method, params, undefined),
+          "Browser debugger detached during command",
+        );
+      const url = formPageAddress(await send("Page.getNavigationHistory", {}));
+      if (url === null) return false;
+      const frameId = recordValue(
+        recordValue(
+          recordValue(await send("Page.getFrameTree", {}))?.["frameTree"],
+        )?.["frame"],
+      )?.["id"];
+      if (typeof frameId !== "string") return false;
+      const contextId = recordValue(
+        await send("Page.createIsolatedWorld", {
+          frameId,
+          worldName: FRESH_VISIT_WORLD,
+          grantUniversalAccess: false,
+        }),
+      )?.["executionContextId"];
+      if (typeof contextId !== "number") return false;
+      const evaluated = recordValue(
+        await send("Runtime.evaluate", {
+          contextId,
+          expression: `location.replace(${JSON.stringify(url)})`,
+        }),
+      );
+      return evaluated !== null && evaluated["exceptionDetails"] === undefined;
+    } catch (err) {
+      log.warn("[browser-view] reload could not open the page fresh", {
+        error: describeLogError(err),
+      });
+      return false;
+    } finally {
+      lease?.release();
+    }
   }
 
   /**
@@ -795,6 +862,46 @@ type BrowserDebugWebContents = Pick<
   BrowserViewWebContents,
   "id" | "debugger" | "isDestroyed" | "reload" | "reloadIgnoringCache"
 >;
+
+/** `Page.getNavigationHistory`, read for how its entries were made. */
+const navigationHistorySchema = z.object({
+  currentIndex: z.number().int(),
+  entries: z.array(z.object({ url: z.string(), transitionType: z.string() })),
+});
+
+/**
+ * The current entry's address without its fragment when a form reached its
+ * page: the entry, or the run of in-page anchor moves just before it, reads
+ * `form_submit`. An anchor move leaves a `#` in the newer entry's address; an
+ * entry at the same address without one is a document of its own and ends the
+ * run. Null otherwise.
+ *
+ * Mirrors `formPageAddress` in the host's hidden-page reload; keep the two
+ * identical.
+ */
+function formPageAddress(history: unknown): string | null {
+  const parsed = navigationHistorySchema.safeParse(history);
+  if (!parsed.success) return null;
+  const { entries, currentIndex } = parsed.data;
+  const current = entries[currentIndex];
+  const page = current === undefined ? null : withoutFragment(current.url);
+  if (page === null) return null;
+  for (let at = currentIndex; at >= 0; at -= 1) {
+    const entry = entries[at];
+    if (entry === undefined || withoutFragment(entry.url) !== page) return null;
+    if (entry.transitionType === "form_submit") return page;
+    if (!entry.url.includes("#")) return null;
+  }
+  return null;
+}
+
+/** An address without its fragment; null when it does not parse. */
+function withoutFragment(url: string): string | null {
+  if (!URL.canParse(url)) return null;
+  const parsed = new URL(url);
+  parsed.hash = "";
+  return parsed.href;
+}
 
 function cdpFailure(
   command: BrowserCdpCommand,

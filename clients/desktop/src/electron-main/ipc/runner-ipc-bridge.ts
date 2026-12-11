@@ -29,7 +29,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { canRecordSoundtrack, config } from "../../config";
-import { log } from "../app/logger";
+import { describeLogError, log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
 import {
@@ -156,8 +156,6 @@ import {
 } from "./soundtrack-recording-ipc";
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
-import type { AccountCacheIo } from "./account-cache-ipc";
-import { electronAccountCacheIo } from "../account-caches/electron-account-cache-io";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
 import {
@@ -179,7 +177,10 @@ import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
 import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
-import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import {
+  FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
+  type BrowserSessionsRegistry,
+} from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
 import { registerMenuIpc } from "./menu-ipc";
@@ -876,10 +877,6 @@ export class RunnerIpcBridge {
   readonly zoomController: IpcZoomController;
   readonly quitState: IpcShellQuitState;
   readonly disposeFns: Array<() => void> = [];
-  /** Read by `registerDesktopStateIpc`: the saved identity's folder and sealer. */
-  get accountCacheIo(): AccountCacheIo {
-    return electronAccountCacheIo(app.getPath("userData"));
-  }
   private readonly syncListeners: Array<{
     channel: string;
     listener: (event: IpcMainEvent, ...args: unknown[]) => void;
@@ -986,6 +983,7 @@ export class RunnerIpcBridge {
   private browserViewManager: BrowserViewManager | null = null;
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
+  private flushRemotePartitions: (() => Promise<void>) | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
   private endLandingPickCopy: (() => Promise<void>) | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
@@ -1120,6 +1118,7 @@ export class RunnerIpcBridge {
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
+    this.flushRemotePartitions = browserView.flushRemotePartitions;
     registerPipCaptureIpc(this, browserView.manager);
     registerMenuIpc(this);
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
@@ -1288,6 +1287,14 @@ export class RunnerIpcBridge {
     this.deliverToOwnedOrMru(epicId, RunnerHostEvent.trayEpicSelected, epicId);
   }
 
+  /** The menu's reload of a page shown as a browser tab; false for any other. */
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean {
+    return (
+      this.browserViewManager?.reloadBrowserTab(webContentsId, ignoreCache) ??
+      false
+    );
+  }
+
   dispatchMenuCommand(command: MenuCommandId): boolean {
     const target = this.resolveRendererHostedCommandTarget(command);
     if (target === null) {
@@ -1414,7 +1421,56 @@ export class RunnerIpcBridge {
    * process that was being torn down.
    */
   async captureFinalBrowserState(): Promise<void> {
-    await this.browserSessions?.captureFinalPrimaryProfiles(null);
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(null),
+      this.flushRemotePartitionsBeforeTeardown(),
+    ]);
+  }
+
+  /**
+   * The remote partitions' last flush before a window close or quit, under
+   * the same bound as the primary capture beside it. It waits on cookie reads
+   * and index writes, so a stalled one must not hold the close or quit. A
+   * flush that finishes inside the bound is awaited in full, and its failure
+   * still reaches the caller.
+   */
+  private async flushRemotePartitionsBeforeTeardown(): Promise<void> {
+    const flush = this.flushRemotePartitions?.();
+    if (flush === undefined) return;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => {
+        resolve("late");
+      }, FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([
+        flush.then(() => "flushed" as const),
+        deadline,
+      ]);
+      if (outcome === "late") {
+        log.warn(
+          "[desktop] final remote partition flush passed its deadline - continuing",
+          { deadlineMs: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS },
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Flushes pending remote-partition cookie observer windows when the host OS
+   * announces suspend or screen lock (best effort before process freeze).
+   */
+  async flushBrowserStateForSleep(): Promise<void> {
+    try {
+      await this.flushRemotePartitions?.();
+    } catch (error) {
+      log.warn("[desktop] flushing remote partition cookies for sleep failed", {
+        error: describeLogError(error),
+      });
+    }
   }
 
   /**
@@ -1454,7 +1510,10 @@ export class RunnerIpcBridge {
 
   /** The window's own last capture. Its close can still be called off after. */
   async captureFinalBrowserStateForWindow(windowId: string): Promise<void> {
-    await this.browserSessions?.captureFinalPrimaryProfiles(windowId);
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(windowId),
+      this.flushRemotePartitionsBeforeTeardown(),
+    ]);
   }
 
   /**

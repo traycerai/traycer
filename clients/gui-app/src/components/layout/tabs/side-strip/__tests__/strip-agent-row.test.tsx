@@ -21,6 +21,7 @@ function runningAgent(since: number): StripAgent {
   return {
     id: "a1",
     title: "Runs",
+    titleKind: "agent",
     status: "turn",
     kind: "running",
     since,

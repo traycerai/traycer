@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import { DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -12,6 +13,7 @@ import {
 } from "@traycer-clients/shared/host-client/previous-account-words";
 
 const REMOVE_TITLE = "Remove the previous account's settings?";
+const REMOVE_FAILED = "Couldn't remove the previous account's settings.";
 
 type PreviousAccountPresentation =
   | { readonly kind: "overview"; readonly hostName: string }
@@ -32,7 +34,18 @@ export function PreviousAccountRemoval(props: {
   const cancel = () => setSnapshot(null);
   const confirm = () => {
     if (snapshot === null || remove.isPending) return;
-    remove.mutate({ planRef: snapshot.planRef }, { onSettled: cancel });
+    remove.mutate(
+      { planRef: snapshot.planRef },
+      {
+        // A lost answer stays silent, and the next read decides the prompt: a
+        // removal that succeeded clears it. A failed one leaves it, so Remove
+        // can be pressed again.
+        onSuccess: (result) => {
+          if (result.outcome === "failed") toast.error(REMOVE_FAILED);
+        },
+        onSettled: cancel,
+      },
+    );
   };
   const asking = snapshot !== null;
   const inlineConfirm = asking && presentation.kind === "window";

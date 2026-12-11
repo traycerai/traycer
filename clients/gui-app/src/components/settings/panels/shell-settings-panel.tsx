@@ -967,9 +967,8 @@ function HostEnvironmentGroup(props: {
   const configurationKey = useConfigurationKey();
   // A variable's only note is Pending: no computer keeps its own value.
   const rowNotes = new Map<string, ReactNode>();
-  for (const [key, note] of usePersonalRowNotes(VARIABLE_NOTES)) {
-    if (note.kind === "pending") rowNotes.set(key, "Pending");
-  }
+  for (const [key] of usePersonalRowNotes(VARIABLE_NOTES))
+    rowNotes.set(key, "Pending");
   const personal = useEnvironmentPick().kind === "personal";
   return (
     <SettingsGroup

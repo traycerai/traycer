@@ -92,7 +92,7 @@ export function impactLines(presentation: SessionImpactPresentation): string[] {
     `  ${String(continuing.length)} expected to continue (${String(withFallback.length)} of them fall back to a new provider session if continuing fails)`,
     `  ${String(fresh.length)} continue in a new provider session rebuilt from their visible history`,
     `  ${String(unknown.length)} are held at first use until you start a new agent for them`,
-    "A new provider session keeps the chat history Traycer shows but loses provider-only state (todos, permissions, background tasks). Provider files are copied unchanged.",
+    "A new provider session keeps the conversation history Traycer shows but loses provider-only state (todos, permissions, background tasks). Provider files are copied unchanged.",
   ];
   const affected = sessions.filter(
     (session) =>

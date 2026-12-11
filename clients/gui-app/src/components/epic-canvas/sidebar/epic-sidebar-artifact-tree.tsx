@@ -1,15 +1,10 @@
-import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 /**
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
  * their child artifacts with full tree navigation and management.
  */
 import { useDraggable } from "@dnd-kit/core";
 import { v4 as uuidv4 } from "uuid";
-import {
-  useEpicCreateArtifact,
-  useEpicDeleteArtifact,
-  useEpicRenameArtifact,
-} from "@/hooks/epic/use-epic-node-mutations";
+import { useEpicCreateArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import {
   DEFAULT_EPIC_NODE_NAMES,
   EPIC_NODE_ICONS,
@@ -25,27 +20,17 @@ import {
   resolveDisabledPresentation,
 } from "@/lib/disabled-presentation";
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
-import {
-  describeTreeDeleteDisclosure,
-  type TreeDeleteDisclosure,
-} from "@/lib/epic-tree-cascade";
+import type { TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  readWriteFieldBusy,
-  useWriteFieldBusy,
-} from "@/hooks/epic/use-write-field-busy";
+import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
-import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   modifiersFromMouseEvent,
   tileIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
-import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
 import { cn } from "@/lib/utils";
-import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { ArtifactPanelSearchShell } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-search";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -68,7 +53,6 @@ import {
   type NodeComparator,
 } from "@/lib/epic-sort";
 import {
-  findOpenArtifactInTab,
   useActiveEpicArtifactId,
   useEpicCanvasStore,
   useIsActiveEpicArtifact,
@@ -102,15 +86,7 @@ import {
 } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  Check,
-  FileDown,
-  FileText,
-  Pencil,
-  Plus,
-  Trash2,
-  type LucideIcon,
-} from "lucide-react";
+import { Check, FileText, Plus, type LucideIcon } from "lucide-react";
 import {
   memo,
   startTransition,
@@ -164,7 +140,6 @@ import {
 } from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
@@ -186,6 +161,8 @@ import {
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount";
+import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
+import { useArtifactRowMenuEntries } from "@/components/epic-canvas/sidebar/use-artifact-row-menu-entries";
 
 interface ArtifactTreePanelBodyProps {
   readonly epicId: string;
@@ -727,7 +704,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
     );
   } else {
     panelContent = (
-      <ul role="tree" aria-label="Epic artifacts tree" className="space-y-0.5">
+      <ul role="tree" aria-label="Task artifacts tree" className="space-y-0.5">
         {localRootPending !== null && (
           <PendingCreateRow depth={0} name={localRootPending.name} />
         )}
@@ -839,23 +816,10 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const { expandedIds, toggleExpanded, ensureExpanded } = expansion;
   const node = useArtifactRowNode(nodeId);
   const childIds = useFilteredPanelChildIds(nodeId, treeFilter);
-  const navigateNested = useEpicNestedFocusNavigation();
   const { openTile } = useEpicTileNavigation();
-  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
-    (s) => s.prepareCloseCanvasTabFocusTarget,
-  );
-  const markArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.markArtifactSelfDeleted,
-  );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
-  );
   const epicHandle = useOpenEpicHandle();
 
   const createArtifact = useEpicCreateArtifact();
-  const deleteArtifact = useEpicDeleteArtifact(nodeId);
-  const renameArtifact = useEpicRenameArtifact(nodeId, true);
-  const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
 
   const [pendingChildName, setPendingChildName] = useState<string | null>(null);
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
@@ -874,25 +838,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   // `memo` on this component is not a defence and never was - it blocks a
   // re-render pushed down by a parent, not one this component's own
   // subscription triggers. So the reads below subscribe to their ANSWERS.
-  //
-  // `useShallow` is required, not decorative: a deriving selector returns a
-  // fresh object each call, so without it `useSyncExternalStore` sees a change
-  // on every notification and loops. See `epic-sidebar-filter.ts`.
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const sessionHostId = useEpicSessionHostId();
-  const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
-  const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) => ({
-      ...describeTreeDeleteDisclosure({
-        tree: state.tree,
-        kind: "artifact",
-        nodeIds: [nodeId],
-        restoreAvailable,
-      }),
-      confirmedArtifacts: confirmDeleteOpen ? state.artifacts : null,
-    })),
-  );
-  const { confirmedArtifacts } = deleteDisclosure;
   const statusValue = useEpicArtifactStatus(nodeId);
   const isFileLayout = useEpicStore(
     (state) => state.artifacts.byId[nodeId]?.layout === "file",
@@ -911,6 +856,23 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const showChildren = hasChildren && expanded;
   const artifactType = node?.type ?? "spec";
   const nodeName = node?.title ?? "";
+  const {
+    isRenaming,
+    renameValue,
+    setRenameValue,
+    renameInputRef,
+    startRename,
+    commitRename,
+    handleRenameKeyDown,
+    performDelete,
+    confirmDelete,
+    confirmDeleteOpen,
+    renderDeleteDialog,
+    changeConfirmDeleteOpen,
+    deleteDisclosure,
+    deletePending,
+    renameBusy,
+  } = useArtifactRenameDelete({ epicId, tabId, nodeId, nodeName, canMutate });
   const openableType: OpenableEpicNodeKind | null = isOpenableEpicNodeKind(
     artifactType,
   )
@@ -946,34 +908,13 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const iconStyle =
     artifactIconColorMode === "byType" ? { color: iconColor } : undefined;
 
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
-
-  // Mount the delete dialog on FIRST open and keep it mounted thereafter,
-  // rather than rendering it for every row unconditionally.
-  //
-  // Radix already keeps the dialog CONTENT unmounted while closed, but
-  // `ConfirmDestructiveDialog` itself still ran on every row render - forty
-  // rows' worth, during bursts nobody clicked, and ~105ms of self time in the
-  // burst profile. The latch is what makes gating safe: unmounting the moment
-  // `open` goes false would tear the dialog out from under Radix's exit
-  // transition. Rows never asked to delete anything - all of them, during a
-  // burst or a cold open - never pay for it.
-  const [deleteDialogEverOpened, setDeleteDialogEverOpened] = useState(false);
-  const changeConfirmDeleteOpen = useCallback((open: boolean) => {
-    if (open) setDeleteDialogEverOpened(true);
-    setConfirmDeleteOpen(open);
-  }, []);
-  const deletePending = deleteArtifact.isPending;
-
   // The Epic SESSION's host, not the app-wide pointer: this tree projects the
   // session's artifacts, and the refs built below stamp a tile with this id
   // for life (`hostId` on the ref) and name the fallback host a created child
   // is opened against. Read app-wide, an A-bound Epic that stays rendered
   // through an A→B re-point (establishing, or failed) opened A's artifacts
   // against B. `null` only outside a session, where this row never renders.
-  const activeHostId = sessionHostId ?? "unknown-host";
+  const activeHostId = useEpicSessionHostId() ?? "unknown-host";
 
   const openProjectedChildInTab = useCallback(
     (
@@ -1112,116 +1053,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     ],
   );
 
-  const startRename = useCallback(() => {
-    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
-    setRenameValue(nodeName);
-    setIsRenaming(true);
-    setTimeout(() => {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
-    }, 0);
-  }, [canMutate, epicHandle, nodeId, nodeName]);
-
-  const commitRename = useCallback(() => {
-    if (readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
-    const trimmed = renameValue.trim();
-    if (trimmed.length === 0) {
-      setIsRenaming(false);
-      return;
-    }
-    if (trimmed === nodeName) {
-      setIsRenaming(false);
-      return;
-    }
-    // Settle the editor on COMMIT, not on the ack. The overlay stamped below
-    // IS the feedback, and `useInlineRename` — the shared state machine both
-    // tab strips rename through — already calls `setIsEditing(false)` before
-    // its `onCommit`. Holding the input open for the round trip made this row
-    // the one surface where a rename did not feel instant: every other surface
-    // bound to the node repainted from the overlay while the row the cursor
-    // was in sat there for the whole RPC (~1.2 s against a local host, and
-    // unbounded against a slow one).
-    //
-    // Failure is not silent: the mutation hook toasts (`Couldn't rename
-    // artifact.`) and `retire("failed")` rolls the overlay back to the old
-    // title, so the row reverts under a toast rather than never leaving edit
-    // mode. Deliberately NOT re-opening the editor on failure — that would
-    // steal focus seconds later, wherever the user had moved on to.
-    setIsRenaming(false);
-    // The command queue owns the optimistic overlay and its terminal record.
-    void renameArtifact
-      .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
-      .then(
-        (result) => {
-          if (result.updated) renameArtifactInTab(tabId, nodeId, trimmed, null);
-        },
-        () => {},
-      );
-  }, [
-    epicHandle,
-    epicId,
-    nodeName,
-    nodeId,
-    renameArtifactInTab,
-    renameArtifact,
-    renameValue,
-    tabId,
-  ]);
-
-  const handleRenameKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        commitRename();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        setIsRenaming(false);
-      }
-    },
-    [commitRename],
-  );
-
-  const performDelete = () => {
-    if (!canMutate) return;
-    changeConfirmDeleteOpen(true);
-  };
-
-  const confirmDelete = () => {
-    markArtifactSelfDeleted(nodeId);
-    const handleDeleteSuccess = () => {
-      changeConfirmDeleteOpen(false);
-      const found = findOpenArtifactInTab(tabId, nodeId);
-      if (found !== null) {
-        navigateNested(
-          epicId,
-          tabId,
-          () =>
-            prepareCloseCanvasTabFocusTarget(
-              tabId,
-              found.paneId,
-              found.instanceId,
-            ),
-          "user",
-        );
-      }
-    };
-    const handleDeleteError = () => {
-      unmarkArtifactSelfDeleted(nodeId);
-    };
-    deleteArtifact.mutate(
-      {
-        epicId,
-        artifactId: nodeId,
-        ...captureDeleteConfirmation({
-          taskId: epicId,
-          artifactId: nodeId,
-          artifacts: confirmedArtifacts,
-        }),
-      },
-      { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
-    );
-  };
-
   if (node === null) return null;
   if (!treeFilter(node.type)) return null;
 
@@ -1258,7 +1089,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       isActive={isActive}
       canEdit={canEdit}
       canMutate={canMutate}
-      renameBusy={renameArtifact.isPending}
+      renameBusy={renameBusy}
       isDisconnected={isDisconnected}
       showAdd={showAdd}
       openableType={openableType}
@@ -1284,7 +1115,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       onPerformDelete={performDelete}
       pendingChildName={pendingChildName}
       confirmDeleteOpen={confirmDeleteOpen}
-      renderDeleteDialog={confirmDeleteOpen || deleteDialogEverOpened}
+      renderDeleteDialog={renderDeleteDialog}
       onConfirmDeleteOpenChange={changeConfirmDeleteOpen}
       deleteDisclosure={deleteDisclosure}
       deletePending={deletePending}
@@ -1953,174 +1784,6 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       {trigger}
     </AddNodeDropdown>
   );
-}
-
-interface ArtifactRowMenuEntriesProps {
-  readonly nodeId: string;
-  readonly nodeName: string;
-  readonly canMutate: boolean;
-  readonly renameBusy: boolean;
-  readonly onStartRename: () => void;
-  readonly onPerformDelete: () => void;
-}
-
-function useArtifactRowMenuEntries(
-  props: ArtifactRowMenuEntriesProps,
-): ReadonlyArray<SidebarRowMenuEntry> {
-  const exportArtifacts = useEpicExportArtifacts();
-  const markdown = useEpicStore((state) =>
-    isMarkdownArtifactKind(state.artifacts.byId[props.nodeId]?.kind),
-  );
-  const nested = useEpicStore(
-    (state) => markdown && hasNestedMarkdownArtifacts(state, props.nodeId),
-  );
-  const {
-    canMutate,
-    renameBusy,
-    nodeId,
-    nodeName,
-    onPerformDelete,
-    onStartRename,
-  } = props;
-  const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
-  const exportPending = exportArtifacts.isPending;
-  const exportMutate = exportArtifacts.mutate;
-  // Built once per input change rather than on every row render. This runs for
-  // every row and allocates six entry objects plus their icons and closures;
-  // it was ~74ms of self time in a burst profile back when a stamp re-rendered
-  // all forty rows. Nothing downstream is memoized, so a stable array skips no
-  // render on its own - this is purely the allocation, and it is why this
-  // lands as hygiene rather than as part of the churn fix.
-  return useMemo(() => {
-    const exportOne = (format: "markdown" | "pdf"): void => {
-      exportMutate({
-        artifacts: [{ id: nodeId, title: nodeName }],
-        format,
-        archive: false,
-        archiveTitle: null,
-        includeNested: false,
-      });
-    };
-    const exportNested = (format: "markdown" | "pdf"): void => {
-      exportMutate({
-        artifacts: [{ id: nodeId, title: nodeName }],
-        format,
-        archive: true,
-        archiveTitle: nodeName,
-        includeNested: true,
-      });
-    };
-    const exportIcon = exportPending ? (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    ) : (
-      <FileDown className="size-3.5" />
-    );
-    const entries: SidebarRowMenuEntry[] = [
-      {
-        kind: "item",
-        id: "export-markdown",
-        label: "Export as Markdown",
-        icon: exportIcon,
-        disabled: exportPending,
-        disabledTooltip: null,
-        variant: "default",
-        testIds: {
-          dropdown: `epic-sidebar-export-markdown-${nodeId}`,
-          context: `epic-sidebar-context-export-markdown-${nodeId}`,
-        },
-        onSelect: () => exportOne("markdown"),
-      },
-      {
-        kind: "item",
-        id: "export-pdf",
-        label: "Export as PDF",
-        icon: exportIcon,
-        disabled: exportPending,
-        disabledTooltip: null,
-        variant: "default",
-        testIds: {
-          dropdown: `epic-sidebar-export-pdf-${nodeId}`,
-          context: `epic-sidebar-context-export-pdf-${nodeId}`,
-        },
-        onSelect: () => exportOne("pdf"),
-      },
-      ...(nested
-        ? (["markdown", "pdf"] as const).map((format): SidebarRowMenuEntry => ({
-            kind: "item",
-            id: `export-nested-${format}`,
-            label:
-              format === "markdown"
-                ? "Export with nested artifacts as Markdown ZIP"
-                : "Export with nested artifacts as PDF ZIP",
-            icon: exportIcon,
-            disabled: exportPending,
-            disabledTooltip: null,
-            variant: "default",
-            testIds: {
-              dropdown: `epic-sidebar-export-nested-${format}-${nodeId}`,
-              context: `epic-sidebar-context-export-nested-${format}-${nodeId}`,
-            },
-            onSelect: () => exportNested(format),
-          }))
-        : []),
-      { kind: "separator", id: "after-export" },
-      {
-        kind: "item",
-        id: "rename",
-        label: "Rename",
-        icon: <Pencil className="size-3.5" />,
-        disabled: !canMutate || renameBusy,
-        disabledTooltip: null,
-        variant: "default",
-        testIds: {
-          dropdown: `epic-sidebar-rename-${nodeId}`,
-          context: `epic-sidebar-context-rename-${nodeId}`,
-        },
-        onSelect: onStartRename,
-      },
-      copyIdEntry,
-      { kind: "separator", id: "before-delete" },
-      {
-        kind: "item",
-        id: "delete",
-        label: "Delete",
-        icon: <Trash2 className="size-3.5" />,
-        disabled: !canMutate,
-        disabledTooltip: null,
-        variant: "destructive",
-        testIds: {
-          dropdown: `epic-sidebar-delete-${nodeId}`,
-          context: `epic-sidebar-context-delete-${nodeId}`,
-        },
-        onSelect: onPerformDelete,
-      },
-    ];
-    // Markdown/PDF exports require a Markdown body.
-    return markdown
-      ? entries
-      : entries.filter(
-          (entry) =>
-            !["export-markdown", "export-pdf", "after-export"].includes(
-              entry.id,
-            ),
-        );
-  }, [
-    markdown,
-    nested,
-    canMutate,
-    copyIdEntry,
-    exportMutate,
-    exportPending,
-    nodeId,
-    nodeName,
-    onPerformDelete,
-    onStartRename,
-    renameBusy,
-  ]);
 }
 
 function ArtifactMoreMenu(props: {

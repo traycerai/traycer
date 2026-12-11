@@ -16,15 +16,17 @@ import {
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
-import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import type {
+  EnvironmentHostListResponseV12,
+  EnvironmentListResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
@@ -100,16 +102,13 @@ function readPlacements(
       viewerId,
       [],
     );
-    const list = queryClient.getQueryState<ConfigurationHostAnswer>(queryKey);
-    if (
-      list?.status !== "success" ||
-      !(list.data instanceof ConfigurationHostAnswer)
-    ) {
+    const list =
+      queryClient.getQueryState<EnvironmentHostListResponseV12>(queryKey);
+    if (list?.status !== "success" || list.data === undefined) {
       complete = false;
       continue;
     }
-    const { hosts, hidden } = list.data.shown(null);
-    for (const host of [...hosts, ...hidden]) {
+    for (const host of list.data.hosts) {
       byHost.set(host.hostId, environmentId);
     }
   }

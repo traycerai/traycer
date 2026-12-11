@@ -1,3 +1,10 @@
+import { useEpicTabDisplayTitle } from "@/lib/epic-selectors";
+import {
+  chatRecordRefsForNewViewer,
+  chatRecordRefsFromSnapshot,
+  EMPTY_CHAT_RECORD_REFS,
+} from "@/stores/epics/open-epic/chat-record-refs";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 vi.mock(
   "@/hooks/notifications/use-host-notification-indicators-query",
   async (importOriginal) => ({
@@ -33,7 +40,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { LandingTerminalTabStrip } from "@/components/home/terminal-panel/landing-terminal-tab-strip";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -158,14 +165,22 @@ const liveTitlesById = vi.hoisted((): Map<string, string> => new Map());
 
 vi.mock("@/lib/epic-selectors", () => {
   return {
-    useEpicTabDisplayTitle: (node: EpicCanvasTileRef) =>
-      liveTitlesById.get(node.id) ?? node.name,
+    useEpicTabDisplayTitle: vi.fn<typeof useEpicTabDisplayTitle>((node) => {
+      const title = liveTitlesById.get(node.id) ?? node.name;
+      return { display: title, saveable: title };
+    }),
     useEpicLiveArtifactTitleGenerating: () => false,
     useRegisteredEpicNodeArchived: () => false,
     useRegisteredEpicFileArtifactViewer: () => null,
     useRegisteredEpicActiveAgentIds: () => new Set<string>(),
   };
 });
+
+// A thread's tab reads its name from the task's records; these tests render
+// outside an Epic session and open no thread.
+vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
+  useThreadTabTitle: () => null,
+}));
 
 // TabItem resolves the tab's bound-host client for terminal renames; these
 // tests render outside a <HostRuntimeProvider>, so stub the host seam.
@@ -249,7 +264,7 @@ const terminalDirectory = new Map<
   string,
   { readonly displayName: string; readonly avatarUrl: string | null }
 >();
-const terminalDirectoryResolver: BotMemberResolver = (userId) =>
+const terminalDirectoryResolver: MemberResolver = (userId) =>
   terminalDirectory.get(userId) ?? null;
 
 const CHAT_TAB: EpicNodeRef = {
@@ -274,6 +289,13 @@ function browserSessionsState(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items,
     viewports: {},
@@ -666,6 +688,101 @@ describe("<TabStrip />", () => {
     ).toBe("Side - what is design language");
   });
 
+  it.each(["removal", "viewer change"])(
+    "keeps the tab's saved title when the namesake ref leaves before the projection on %s",
+    async (cause) => {
+      const session = await openOccupiedArtifactTabSession();
+      const node = { ...CHAT_TAB, ownerUserId: "env_team" };
+      const title = "Namesake title";
+      const sibling = {
+        ...CHAT_TAB,
+        instanceId: "namesake-strip-instance",
+        ownerUserId: "other-owner",
+        name: "Namesake opening label",
+      };
+      const namesake: ChatProjection = {
+        id: node.id,
+        title,
+        parentId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        userId: "other-owner",
+        hostId: node.hostId,
+        ownedByViewer: false,
+        isTitleEditedByUser: true,
+        docResident: false,
+        pendingMove: false,
+        archivedAt: null,
+        settings: null,
+      };
+      const refs = chatRecordRefsFromSnapshot(
+        EMPTY_CHAT_RECORD_REFS,
+        [
+          {
+            chatId: node.id,
+            ownerUserId: "other-owner",
+            originHostId: node.hostId,
+            title,
+            pendingMove: false,
+          },
+        ],
+        null,
+        false,
+      );
+      session.store.setState({
+        chatRecordRefs: refs,
+        chats: { allIds: [node.id], byId: { [node.id]: namesake } },
+      });
+      const actual = await vi.importActual<
+        typeof import("@/lib/epic-selectors")
+      >("@/lib/epic-selectors");
+      try {
+        vi.mocked(useEpicTabDisplayTitle).withImplementation(
+          actual.useEpicTabDisplayTitle,
+          () => {
+            renderTabStripWithSession(
+              node,
+              {
+                onClose: () => undefined,
+                onPromotePreview: () => undefined,
+                onOpenBlankTab: () => undefined,
+                onSplit: undefined,
+              },
+              { browserSessions: [], session, additionalTabs: [sibling] },
+            );
+            const shown = () =>
+              screen.getByTestId(`tab-title-${node.instanceId}`).textContent;
+            const saved = () =>
+              useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+                ?.tilesByInstanceId[node.instanceId]?.name;
+            expect(shown()).toBe(node.name);
+            expect(saved()).toBe(node.name);
+            expect(
+              useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+                ?.tilesByInstanceId[sibling.instanceId]?.name,
+            ).toBe(title);
+            act(() =>
+              session.store.setState({
+                chatRecordRefs:
+                  cause === "viewer change"
+                    ? chatRecordRefsForNewViewer(refs)
+                    : EMPTY_CHAT_RECORD_REFS,
+              }),
+            );
+            expect(shown()).toBe(title);
+            act(() =>
+              session.store.setState({ chats: { allIds: [], byId: {} } }),
+            );
+            expect(saved()).toBe(node.name);
+            cleanup();
+          },
+        );
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
   it("holds the snapshot write while a rename of the tile is in flight, and writes once it settles", () => {
     const openedUntitled: EpicNodeRef = { ...CHAT_TAB, name: "Untitled agent" };
     // The optimistic overlay: the strip resolves the requested title before
@@ -765,7 +882,7 @@ describe("<TabStrip />", () => {
     expect(frame.style.opacity).toBe("0.36");
   });
 
-  it("uses the live browser tab title, URL, and favicon", () => {
+  it("uses the live browser tab title and URL with a local icon", () => {
     const browserTab: EpicCanvasTileRef = {
       id: "browser-session:session-1:browser-tab-1",
       instanceId: "browser-instance-1",
@@ -809,9 +926,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("uses the browser tab's host inventory for cross-host presentation", () => {
@@ -859,9 +975,8 @@ describe("<TabStrip />", () => {
     expect(
       tooltipTextFor(screen.getByTestId("tab-title-browser-instance-1")),
     ).toContain("https://thepier5.com/");
-    expect(tab.querySelector("img")?.getAttribute("src")).toBe(
-      "https://thepier5.com/favicon.ico",
-    );
+    expect(tab.querySelector("img")).toBeNull();
+    expect(tab.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("renders preview tabs with an overlaid close button that does not reserve flex space", () => {

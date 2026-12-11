@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import {
   parseKnownHostNotificationPayloadForKind,
-  type HostNotificationCloudEntryV28,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationCloudEntryV29,
+  type HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   useRegisteredEpicLiveAgents,
@@ -16,7 +16,7 @@ import {
 } from "@/stores/notifications/merged-notifications";
 
 /** What an agent is waiting on the person for. */
-export type NeedsYouReason = "approval" | "reply";
+export type NeedsYouReason = "approval" | "reply" | "secret";
 
 /**
  * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its
@@ -35,13 +35,15 @@ export interface NeedsYouItem {
 const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
   approval: "Approval requested",
   reply: "Question waiting",
+  secret: "Secret requested",
 };
 
 /**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
- * approval or interview whose prompt is not yet resolved, read or not - the
- * host's indicator SQL and `indicatorContribution` key on resolution alone.
- * Browser prompts belong to their browser tab and are not agent asks.
+ * approval, interview or secret grant request whose prompt is not yet
+ * resolved, read or not - the host's indicator SQL and
+ * `indicatorContribution` key on resolution alone. Browser prompts belong to
+ * their browser tab and are not agent asks.
  *
  * An approval an auto-judge is still reviewing never reaches here: the host
  * files no notification until the judge escalates it.
@@ -52,16 +54,22 @@ export function needsYouReasonOf(
   if (row.resolvedAt !== null) return null;
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
+  if (row.hostKind === "secret.grant.requested") return "secret";
   return null;
 }
 
 /**
  * The task a prompt belongs to: the epic its notification payload names, or
- * `null` when the payload names none (an approval may carry no epic).
+ * `null` when the payload names none (an approval may carry no epic). A
+ * secret grant request's payload is the asking agent's chat.
  */
 export function needsYouItemEpicId(item: NeedsYouItem): string | null {
   const payload = item.row.payload;
-  if (payload?.kind === "approval" || payload?.kind === "interview") {
+  if (
+    payload?.kind === "approval" ||
+    payload?.kind === "interview" ||
+    payload?.kind === "chat"
+  ) {
     return payload.epicId ?? null;
   }
   return null;
@@ -70,7 +78,11 @@ export function needsYouItemEpicId(item: NeedsYouItem): string | null {
 /** The chat a prompt belongs to, or `null` when its payload names none. */
 export function needsYouItemChatId(item: NeedsYouItem): string | null {
   const payload = item.row.payload;
-  if (payload?.kind === "approval" || payload?.kind === "interview") {
+  if (
+    payload?.kind === "approval" ||
+    payload?.kind === "interview" ||
+    payload?.kind === "chat"
+  ) {
     return payload.chatId ?? null;
   }
   return null;
@@ -97,7 +109,7 @@ export function groupNeedsYouByEpic(
 
 /** The chat title a prompt entry carries, for the item's "task · agent" line. */
 function agentTitleOfEntry(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): string | null {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -109,7 +121,7 @@ function agentTitleOfEntry(
 }
 
 function cloudAgentTitle(
-  row: HostNotificationsCloudFeedRowV18 | undefined,
+  row: HostNotificationsCloudFeedRowV19 | undefined,
 ): string | null {
   if (row === undefined) return null;
   const title = row.presentation.chatTitle;

@@ -156,10 +156,10 @@ describe("verbatim landing lines", () => {
 
   it("states the first-chat line with no trailing period", () => {
     expect(teamFirstChatLine("acme")).toBe(
-      "Chats here are visible to everyone in acme",
+      "Agents here are visible to everyone in acme",
     );
     expect(teamFirstChatLine("platform-crew")).toBe(
-      "Chats here are visible to everyone in platform-crew",
+      "Agents here are visible to everyone in platform-crew",
     );
   });
 });

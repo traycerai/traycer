@@ -23,6 +23,7 @@ import {
   FORK_REQUEST,
   SEND_BY_KIND,
   SEEDED,
+  START_TARGET,
   seed,
   mount,
   mountInTileBoundToWithBillingRuntime,
@@ -77,7 +78,10 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 
-import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCreateFetchResult,
+  SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
@@ -1925,7 +1929,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     // The first message is sent from the composer, which empties its draft.
     const handed = sendFromTaskComposer(taskSurface);
     act(() => {
-      useNewConversationModalStore.getState().clearDraft("epic-1");
+      useNewConversationModalStore.getState().clearDraft("epic-1", null);
     });
 
     // The sent message comes back to the same composer, on the same sandbox.
@@ -3095,12 +3099,12 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   /** Retry on an uncertain claim whose sandbox rests: the owner starts one wake we hold open. */
   async function startClaimedWake(kind: Kind): Promise<{
     readonly input: PendingSandboxSendDispatch["input"];
-    readonly wake: Deferred<{ readonly kind: "awake" } | null>;
+    readonly wake: Deferred<SandboxWakeOutcome | null>;
   }> {
     const input = await seedClaim(kind, "uncertain", SANDBOX_ID);
     answerSandboxRows([rowIn("suspended")], FRESH);
     answerHost(SANDBOX_HOST, CODEX_READY);
-    const wake = deferred<{ readonly kind: "awake" } | null>();
+    const wake = deferred<SandboxWakeOutcome | null>();
     mocks.wake.mockReturnValue(wake.promise);
     mount();
     fireEvent.click(
@@ -3213,6 +3217,248 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       expect(mocks.wake).toHaveBeenCalledTimes(2);
     },
   );
+
+  const NO_ROOM =
+    "No room to start this sandbox right now. Try again in a few minutes.";
+  const NOT_SENT = "Couldn't resume this sandbox.";
+
+  /**
+   * Retry wakes the resting sandbox of an uncertain claim, and that wake
+   * fails; answers the dispatch line once the wake remedy is latched.
+   */
+  async function failClaimedWake(
+    row: SandboxSummary,
+    failureCode: string | undefined,
+  ): Promise<HTMLElement> {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    answerSandboxRows([row], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mocks.wake.mockResolvedValue({
+      kind: "failed",
+      detail: "the wake failed",
+      ...(failureCode === undefined ? {} : { failureCode }),
+    });
+    mount();
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
+      ).toMatchObject({ blocker: "wake" });
+    });
+    return screen.getByTestId("pending-sandbox-dispatch");
+  }
+
+  it.each([
+    ["stopped", "start:firecracker-node-slot-unavailable"],
+    ["suspended", "resume:firecracker-node-slot-unavailable"],
+  ] as const)(
+    "says there is no room when the claim's own wake of a %s sandbox is refused with %s",
+    async (state, code) => {
+      const line = await failClaimedWake(
+        { ...rowIn(state), failureCode: code },
+        code,
+      );
+
+      expect(within(line).getByText(NO_ROOM)).toBeTruthy();
+      expect(within(line).queryByText(NOT_SENT)).toBeNull();
+    },
+  );
+
+  it.each(["start:provider-error", undefined])(
+    "keeps Couldn't resume when the claim's own wake fails with failure code %s",
+    async (code) => {
+      const line = await failClaimedWake(
+        { ...rowIn("stopped"), failureCode: code ?? null },
+        code,
+      );
+
+      expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+      expect(within(line).queryByText(NO_ROOM)).toBeNull();
+    },
+  );
+
+  it("keeps Couldn't resume when only the row still carries an earlier no-room code", async () => {
+    const line = await failClaimedWake(
+      {
+        ...rowIn("stopped"),
+        failureCode: "start:firecracker-node-slot-unavailable",
+      },
+      undefined,
+    );
+
+    expect(within(line).getByText(NOT_SENT)).toBeTruthy();
+    expect(within(line).queryByText(NO_ROOM)).toBeNull();
+  });
+
+  const NO_ROOM_CODE = "start:firecracker-node-slot-unavailable";
+
+  it("keeps the no-room sentence on a staged send's line when another window writes its stage", async () => {
+    // The staged run wakes the stopped sandbox itself; the refusal reaches the
+    // stage through its own wake outcome.
+    seed({
+      ...SEEDED,
+      target: START_TARGET,
+      phase: "creating",
+      created: false,
+    });
+    mocks.wake.mockResolvedValue({
+      kind: "failed",
+      detail: "the wake failed",
+      failureCode: NO_ROOM_CODE,
+    });
+    answerSandboxRows(
+      [{ ...rowIn("stopped"), failureCode: NO_ROOM_CODE }],
+      FRESH,
+    );
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+        kind: "failed",
+        code: "wake",
+      });
+    });
+    expect(mocks.wake).toHaveBeenCalledWith(SANDBOX_HOST, "send");
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line")).getByText(
+        NO_ROOM,
+      ),
+    ).toBeTruthy();
+    const before = readStagedSandbox(SURFACE)?.failure;
+
+    // Another window's write to the stage's record reaches this window as a
+    // `storage` event, which rehydrates the store.
+    const prefix = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      "",
+    );
+    const recordKey = Object.keys(localStorage).find((key) =>
+      key.startsWith(prefix),
+    );
+    if (recordKey === undefined) throw new Error("the stage was not persisted");
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: recordKey,
+          newValue: localStorage.getItem(recordKey),
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(readStagedSandbox(SURFACE)?.failure).not.toBe(before);
+    });
+    expect(readStagedSandbox(SURFACE)?.failure).toEqual(before);
+    expect(
+      within(screen.getByTestId("sandbox-setup-line")).getByText(NO_ROOM),
+    ).toBeTruthy();
+  });
+
+  it("says there is no room from the stored claim alone, as a reload or a second window reads it", async () => {
+    await seedClaim("chat", "uncertain", SANDBOX_ID);
+    usePendingSandboxSendStore.setState((state) => {
+      const send = state.sends[SEND_ID];
+      const claim = send.dispatch ?? null;
+      if (claim === null) throw new Error("the claim was not saved");
+      return {
+        sends: {
+          ...state.sends,
+          [SEND_ID]: {
+            ...send,
+            dispatch: {
+              ...claim,
+              blocker: "wake",
+              wakeFailureCode: NO_ROOM_CODE,
+            },
+          },
+        },
+      };
+    });
+    await reloadPendingSandboxStores();
+    answerSandboxRows(
+      [{ ...rowIn("stopped"), failureCode: NO_ROOM_CODE }],
+      FRESH,
+    );
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    const line = await screen.findByTestId("pending-sandbox-dispatch");
+    expect(within(line).getByText(NO_ROOM)).toBeTruthy();
+    expect(within(line).queryByText(NOT_SENT)).toBeNull();
+    expect(mocks.wake).not.toHaveBeenCalled();
+  });
+
+  const storedClaim = () =>
+    usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch;
+
+  it("records the wake's failure code with the wake blocker, and a later failure without one removes it", async () => {
+    await failClaimedWake(
+      { ...rowIn("stopped"), failureCode: NO_ROOM_CODE },
+      NO_ROOM_CODE,
+    );
+    expect(storedClaim()).toMatchObject({
+      blocker: "wake",
+      wakeFailureCode: NO_ROOM_CODE,
+    });
+
+    mocks.wake.mockResolvedValue({ kind: "failed", detail: "the wake failed" });
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+
+    await waitFor(() => {
+      expect(mocks.wake).toHaveBeenCalledTimes(2);
+      expect(storedClaim()).toMatchObject({ blocker: "wake" });
+      expect(storedClaim()).not.toHaveProperty("wakeFailureCode");
+    });
+  });
+
+  it("drops the recorded failure code once the blocker is no longer wake", async () => {
+    await failClaimedWake(
+      { ...rowIn("stopped"), failureCode: NO_ROOM_CODE },
+      NO_ROOM_CODE,
+    );
+    expect(storedClaim()).toMatchObject({ wakeFailureCode: NO_ROOM_CODE });
+
+    // Retry starts a wake that stays open, so the blocker leaves `wake`.
+    mocks.wake.mockReturnValue(deferred<SandboxWakeOutcome | null>().promise);
+    fireEvent.click(
+      await screen.findByTestId("pending-sandbox-dispatch-retry"),
+    );
+
+    await waitFor(() => {
+      expect(mocks.wake).toHaveBeenCalledTimes(2);
+      expect(storedClaim()).not.toMatchObject({ blocker: "wake" });
+    });
+    expect(storedClaim()).not.toHaveProperty("wakeFailureCode");
+  });
+
+  it("records no failure code for a wake failure whose request a later one superseded", async () => {
+    const { wake } = await startClaimedWake("chat");
+    usePendingSandboxSendStore.setState((state) => ({
+      sends: {
+        ...state.sends,
+        [SEND_ID]: {
+          ...state.sends[SEND_ID],
+          observationRequestedAt: Date.now() + 60_000,
+        },
+      },
+    }));
+
+    await act(async () => {
+      wake.resolve({
+        kind: "failed",
+        detail: "the wake failed",
+        failureCode: NO_ROOM_CODE,
+      });
+      await wake.promise;
+    });
+
+    expect(storedClaim()).not.toHaveProperty("wakeFailureCode");
+    expect(storedClaim()).not.toMatchObject({ blocker: "wake" });
+  });
 
   /** A different claim now holds the record; the captured one belongs to an older request. */
   async function seedCurrentClaimOther(kind: Kind): Promise<{
@@ -4810,7 +5056,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       await screen.findByTestId(LINE);
 
       act(() => {
-        useNewConversationModalStore.getState().clearDraft("epic-1");
+        useNewConversationModalStore.getState().clearDraft("epic-1", null);
       });
 
       await waitFor(() => {

@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { sentryUploadOptionsFromEnv } from "../scripts/sentry-upload";
+import {
+  mobileSentryReleaseFromEnv,
+  sentryUploadOptionsFromEnv,
+  sentryWorkerPluginOptions,
+} from "../scripts/sentry-upload";
 
 const WEB_OUT = "/build/mobile/dist/web";
 
@@ -10,6 +14,20 @@ const CREDENTIALS = {
   SENTRY_AUTH_TOKEN: "sntrys_token",
   VITE_APP_VERSION: "1.5.7",
 };
+
+describe("mobileSentryReleaseFromEnv", () => {
+  it("names the release from VITE_APP_VERSION", () => {
+    expect(mobileSentryReleaseFromEnv({ VITE_APP_VERSION: "1.2.3" })).toBe(
+      "traycer-mobile@1.2.3",
+    );
+  });
+
+  it("is empty when the version is unset or blank", () => {
+    expect(mobileSentryReleaseFromEnv({})).toBe("");
+    expect(mobileSentryReleaseFromEnv({ VITE_APP_VERSION: "" })).toBe("");
+    expect(mobileSentryReleaseFromEnv({ VITE_APP_VERSION: "   " })).toBe("");
+  });
+});
 
 describe("sentryUploadOptionsFromEnv", () => {
   it("returns null when any credential is missing or blank", () => {
@@ -77,5 +95,21 @@ describe("sentryUploadOptionsFromEnv", () => {
         WEB_OUT,
       ),
     ).toThrow(/VITE_APP_VERSION is required/);
+  });
+});
+
+describe("sentryWorkerPluginOptions", () => {
+  it("stamps a worker build without uploading, releasing, or deleting maps", () => {
+    const pageBuild = sentryUploadOptionsFromEnv(CREDENTIALS, WEB_OUT);
+    expect(pageBuild).not.toBeNull();
+    if (pageBuild === null) return;
+    expect(sentryWorkerPluginOptions(pageBuild)).toEqual({
+      org: "traycer",
+      project: "traycer-mobile",
+      authToken: "sntrys_token",
+      telemetry: false,
+      release: { inject: false, create: false, finalize: false },
+      sourcemaps: { assets: [] },
+    });
   });
 });

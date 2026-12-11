@@ -19,6 +19,8 @@ import { EpicSessionProvider } from "@/providers/epic-session-provider";
 import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip";
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/simulator-catalog-provider";
+import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { FactoryOfferDialogMount } from "@/components/task-bots/factory-offer-dialog";
 
 interface EpicSurfaceProps {
   readonly epicId: string;
@@ -100,6 +102,7 @@ export function EpicSurface(props: EpicSurfaceProps) {
                     active={Boolean(activity.focused && routeMatches)}
                     focusedAt={activeSearch?.focusedAt}
                     focusArtifactId={activeSearch?.focusArtifactId}
+                    focusAgentPublicId={activeSearch?.focusAgentPublicId}
                     focusThreadId={activeSearch?.focusThreadId}
                     focusPaneId={activeSearch?.focusPaneId}
                     focusTileInstanceId={activeSearch?.focusTileInstanceId}
@@ -110,6 +113,8 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   viewTabId={props.tabId}
                   surfaceVisible={activity.visible}
                 />
+                <BotSettingsDialogMount epicId={props.epicId} />
+                <FactoryOfferDialogMount epicId={props.epicId} />
               </SimulatorCatalogProvider>
             </BrowserSessionsProvider>
           </EpicViewTabContext.Provider>

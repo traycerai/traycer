@@ -2,7 +2,15 @@ import { readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
+import {
+  readMigrationJournalSync,
+  readMigrationSelectorSync,
+  writeFileAtomic,
+} from "@traycer/protocol/config/data-bootstrap-records";
+import {
+  acquireMigrationCoordinatorLock,
+  type ProcessIncarnationProbe,
+} from "@traycer/protocol/config/data-migration-admission";
 import {
   sha256DigestSchema,
   type MigrationId,
@@ -71,5 +79,44 @@ export async function recordMoveReason(
         "Traycer could not save why this move stopped, so `traycer data status` won't show it.",
       ),
     ];
+  }
+}
+
+/** A pre-engine hand-off refusal belongs only to the revision the worker received. */
+export async function recordHandedOffMoveRefusal(
+  bootstrapDir: string,
+  probe: ProcessIncarnationProbe,
+  request: { readonly id: MigrationId; readonly revision: number },
+  message: string,
+): Promise<void> {
+  const acquired = await acquireMigrationCoordinatorLock({
+    bootstrapDir,
+    probe,
+  });
+  if (!acquired.acquired) return;
+  try {
+    const selector = readMigrationSelectorSync(bootstrapDir);
+    if (
+      selector.kind !== "valid" ||
+      selector.record.activeMigrationId !== request.id
+    )
+      return;
+    const journal = readMigrationJournalSync(bootstrapDir, request.id);
+    if (
+      journal.kind !== "valid" ||
+      journal.record.revision !== request.revision ||
+      (journal.record.phase !== "planned" &&
+        journal.record.phase !== "quiescing") ||
+      readMoveReason(bootstrapDir, request.id) !== null
+    )
+      return;
+    acquired.lock.assertHeld();
+    await recordMoveReason(
+      bootstrapDir,
+      request.id,
+      engineBlocker("move-handoff-refused", request.id, message),
+    );
+  } finally {
+    await acquired.lock.release();
   }
 }

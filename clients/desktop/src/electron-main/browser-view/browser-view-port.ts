@@ -28,7 +28,14 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * partition and never carries a seed.
    */
   readonly profile: BrowserSessionProfileKind;
-  readonly seedStorageState: BrowserStorageState | null;
+  /**
+   * True only when the `createElectronTab` frame arrived on a stream to a
+   * remote home computer. Decided by main from its own directory resolution,
+   * never from a host-sent field, and determines whether the guest lands in
+   * `rt-1`'s remote partition rather than local `primary`/`isolated`.
+   */
+  readonly remoteRoute: boolean;
+  readonly seedStorageState: BrowserViewSeed | null;
   /**
    * The live stream incarnation the `createElectronTab` frame arrived on - the
    * SAME provenance `primaryProfileObserved` carries, and for the same reason:
@@ -41,11 +48,82 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
 }
 
 /**
+ * A home's sign-ins for one tab, and the forget-ledger revision the
+ * connection it came on had acked when the `createElectronTab` frame
+ * arrived. The home built the seed before it pruned anything above that, so
+ * the seed lands nothing for a site forgotten above it, whatever that
+ * connection acks while the tab is being placed.
+ */
+export interface BrowserViewSeed extends BrowserStorageState {
+  readonly forgetLedgerAcked: number;
+  /** Held to when the seed is bound for this desktop's own jar. */
+  readonly primaryJar: BrowserViewPrimaryJarGate;
+  /** `null` for a seed bound anywhere but a personal home's partition. */
+  readonly homePartition: BrowserViewHomePartitionGate | null;
+}
+
+/**
+ * What this desktop had removed from its own jar as a home's write to it
+ * arrived: a tab's seed, or an observed sign-in. The home built the write
+ * from its copy of the jar, so it lands nothing for a site removed above
+ * this.
+ */
+export interface BrowserViewPrimaryJarGate {
+  /**
+   * The account the home's stream was opened for: the write lands only while
+   * this jar is that account's.
+   */
+  readonly userId: string | null;
+  /**
+   * The sites with a removal the home had not answered on this connection.
+   * `null` from a home below `browser.sessions@2.7`, which answers none.
+   */
+  readonly unansweredRemovalSites: readonly string[] | null;
+  /**
+   * The sites with a removal the jar had performed but not yet sent the
+   * home, which therefore cannot have heard it: held like an unanswered one.
+   */
+  readonly unsentRemovalSites: readonly string[];
+  /** The count of removals the jar had performed, so a later one is seen. */
+  readonly removalGeneration: number;
+}
+
+/**
+ * What this desktop had removed from a home's partition, as the create for a
+ * tab drawn in it arrived. The seed is what the home's slice held when it
+ * built the create, so it lands nothing for a site removed above this.
+ */
+export interface BrowserViewHomePartitionGate {
+  readonly userId: string;
+  /** A Remove all the home had not answered. */
+  readonly forgetUnanswered: boolean;
+  readonly forgetEpoch: number;
+  /**
+   * The sites with a removal the home had not answered on this connection.
+   * `null` from a home below `browser.sessions@2.7`, which answers none.
+   */
+  readonly unansweredRemovalSites: readonly string[] | null;
+  /**
+   * The sites with a removal from the partition not yet sent the home,
+   * which therefore cannot have heard it: held like an unanswered one.
+   */
+  readonly unsentRemovalSites: readonly string[];
+  /** The count of one-site removals, so a later one is seen. */
+  readonly removalGeneration: number;
+}
+
+/**
  * A release for a guest this stream holds no birth for: one a stream restart
  * forgot, or one a restarted host cannot name. `registrationId` is the exact
  * incarnation, or `null` for whichever guest holds the key, which spares a
  * guest born or restored on `connectionId`.
  */
+export interface BrowserSessionReleaseRequest {
+  readonly profile: BrowserSessionProfileKind;
+  readonly sessionId: string;
+  readonly partition: string;
+}
+
 export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
   readonly registrationId: string | null;
   readonly connectionId: string | null;

@@ -1,4 +1,5 @@
 import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect } from "vitest";
 import {
   act,
@@ -61,12 +62,15 @@ import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 
@@ -289,6 +293,24 @@ export function openStream(
   managedCommands: readonly ManagedCommand[] | undefined,
   ownerUserId: string,
 ): void {
+  openStreamInTurn(stream, access, {
+    managedCommands,
+    ownerUserId,
+    turn: "settled",
+  });
+}
+
+/** `openStream` whose snapshot says a turn is streaming, or idle. */
+export function openStreamInTurn(
+  stream: ChatStream,
+  access: ChatAccessFixture,
+  options: {
+    readonly managedCommands: readonly ManagedCommand[] | undefined;
+    readonly ownerUserId: string;
+    readonly turn: "streaming" | "settled";
+  },
+): void {
+  const { managedCommands, ownerUserId, turn } = options;
   if (
     access.role === "owner" &&
     (access.ownerUserId !== ownerUserId ||
@@ -297,7 +319,11 @@ export function openStream(
     throw new Error("expected live access for the saved creator");
   }
   act(() => {
-    stream.callbacks.onConnectionStatus("open", null, null, null);
+    // A streaming turn opens after its snapshot, so the session is never
+    // idle-and-open between the two, which a hidden tile would catch up on.
+    if (turn === "settled") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
     stream.callbacks.onSnapshot({
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -349,8 +375,9 @@ export function openStream(
           canAct: access.canAct,
         },
         queue: { status: "idle", items: [] },
-        runStatus: "idle",
+        runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
+        ...(turn === "streaming" ? { turnInProgress: true } : {}),
         pendingApprovals: [],
         pendingInterviews: [],
         worktreeBinding: {
@@ -380,6 +407,9 @@ export function openStream(
         portForwards: [],
       },
     });
+    if (turn === "streaming") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
   });
 }
 
@@ -520,12 +550,14 @@ function mountEvictedTile(source: ChatSourceFixture): Mounted {
                   )}
                 >
                   <TabHostProvider hostId={HOST_ID}>
-                    <ChatTile
-                      node={CHAT_ARTIFACT}
-                      viewTabId="tab-evicted-send"
-                      tileId="pane-evicted-send"
-                      isActive
-                    />
+                    <PaneVisibleHost>
+                      <ChatTile
+                        node={CHAT_ARTIFACT}
+                        viewTabId="tab-evicted-send"
+                        tileId="pane-evicted-send"
+                        isActive
+                      />
+                    </PaneVisibleHost>
                   </TabHostProvider>
                 </ListedEvicted>
               </TestEpicSessionWrapper>
@@ -629,8 +661,13 @@ export async function answerHydrate(index: number): Promise<void> {
   });
 }
 
+/**
+ * The marks of messages the host has not accepted yet: a transcript row whose
+ * header reads "<sender> - Sending" (its hidden announcement is not counted),
+ * and "Sending…" under a bubble in a bot's conversation.
+ */
 export function pendingRows(): HTMLElement[] {
-  return screen.queryAllByText(/\bPending\b/);
+  return screen.queryAllByText(/ - Sending$|^Sending…$/);
 }
 
 export function rowsWithText(text: string): HTMLElement[] {
@@ -651,8 +688,19 @@ export function settleEvictedSendHostTier(): void {
 }
 
 export function resetEvictedSendFixture(): void {
+  // The person made the fixture bot in this window, so it is open, and a
+  // conversation, before its host states a kind.
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
   installLegendListViewportMetrics();
   installLegendListTestClock();
+  // The chat is a bot's, which draws as a conversation (the Courier skin).
+  // That view's end-aligned list does not draw a row appended after mount
+  // under jsdom's layout. These files are about the parked send's delivery,
+  // so they read it in the Detailed view, which draws the same rows. The
+  // conversation's hand-off of the parked row is read at the renderer by
+  // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
+  // `browser-tests/chat-send-courier-pending.spec.ts`.
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
   publishEnvironmentArmScope(null, false);
   window.localStorage.clear();
   useAuthStore.setState({
@@ -684,6 +732,7 @@ export function resetEvictedSendFixture(): void {
   resetFocusedComposerControlsForTests();
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
+  resetEvictedTilePaneVisible();
   streams.length = 0;
   hydrates.length = 0;
   installChatStreams();

@@ -1,3 +1,5 @@
+import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -51,8 +53,7 @@ import {
   idleRuleLine,
   SANDBOX_READY,
   SANDBOX_AWAKE,
-  agentNotOfferedOnSandboxesLine,
-  agentsCantRunOnSandboxLine,
+  sandboxAgentUnavailableLine,
   traycerOffOnSandboxLine,
   stepApplyingSettings,
   takingLongerDetail,
@@ -64,8 +65,6 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import { sandboxAgentDisplayName } from "@/lib/sandboxes/sandbox-agent-refusal";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
@@ -166,6 +165,7 @@ export interface SandboxSetupLineActions {
    * refusal. `null` until the host can open one, or where the surface cannot.
    */
   readonly onOpenTerminal: (() => void) | null;
+  /** Omit to open the active picker. `null` hides the action. */
   readonly onChooseModel?: (() => void) | null;
 }
 
@@ -179,8 +179,6 @@ export interface SandboxSetupLineFacts {
   readonly shapeLabel: string;
   /** A cheaper shape the balance covers exists. */
   readonly smallerShapeAffordable: boolean;
-  /** The agents sandboxes run, which Choose a model opens on; `null` unknown. */
-  readonly offeredAgents: ReadonlyArray<string> | null;
   /** Whether the stage's sandbox is awake now; `null` before its row is listed. */
   readonly sandboxAwake: boolean | null;
   /**
@@ -190,6 +188,8 @@ export interface SandboxSetupLineFacts {
   readonly sandboxStoppable: boolean;
   /** The stage's sandbox is listed suspended or stopped. */
   readonly sandboxResting: boolean;
+  /** Copy from the resting row for this send's wake refusal. */
+  readonly sandboxWakeRefusalMessage: string | null;
 }
 
 /**
@@ -209,6 +209,8 @@ export function SandboxSetupLine(props: {
   readonly actions: SandboxSetupLineActions;
   /** Only an undispatched send with exclusive ownership can be withdrawn. */
   readonly withdrawalAllowed?: boolean;
+  readonly harnessId?: GuiHarnessId;
+  readonly notSentMessage?: string | undefined;
 }): ReactNode {
   const { stage } = props;
   const actions =
@@ -234,6 +236,8 @@ export function SandboxSetupLine(props: {
         stage={stage}
         name={props.name}
         failure={failure}
+        notSentMessage={props.notSentMessage}
+        harnessId={props.harnessId}
         facts={props.facts}
         actions={actions}
       />
@@ -291,7 +295,6 @@ type RefusalFailure = Extract<
       | "refused"
       | "no-provider"
       | "traycer-off"
-      | "agent-not-offered"
       | "agent-setup-failed"
       | "not-sent";
   }
@@ -306,7 +309,6 @@ function isRefusal(failure: StagedSandboxFailure): failure is RefusalFailure {
     failure.kind === "refused" ||
     failure.kind === "no-provider" ||
     failure.kind === "traycer-off" ||
-    failure.kind === "agent-not-offered" ||
     failure.kind === "agent-setup-failed" ||
     failure.kind === "not-sent"
   );
@@ -316,6 +318,8 @@ function SandboxRefusalLine(props: {
   readonly stage: StagedSandbox;
   readonly name: string;
   readonly failure: RefusalFailure;
+  readonly notSentMessage: string | undefined;
+  readonly harnessId: GuiHarnessId | undefined;
   readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
@@ -395,19 +399,13 @@ function SandboxRefusalLine(props: {
       break;
     case "no-provider":
     case "traycer-off":
-    case "agent-not-offered":
     case "agent-setup-failed":
-      sentence = agentRefusalSentence(failure, props.name);
-      remedies = (
-        <SandboxAgentRefusalRemedies
-          actions={actions}
-          offeredAgents={props.facts.offeredAgents}
-        />
-      );
+      sentence = agentRefusalSentence(failure, props);
+      remedies = <SandboxAgentRefusalRemedies actions={actions} />;
       break;
     case "not-sent":
       // Kept: the draft is still there, and Retry hands it to the sandbox.
-      sentence = readyButNotSentLine(props.name);
+      sentence = props.notSentMessage ?? readyButNotSentLine(props.name);
       remedies = (
         <LineButton
           label={RETRY}
@@ -438,53 +436,48 @@ function SandboxRefusalLine(props: {
 type AgentRefusalFailure = Extract<
   RefusalFailure,
   {
-    readonly kind:
-      | "no-provider"
-      | "traycer-off"
-      | "agent-not-offered"
-      | "agent-setup-failed";
+    readonly kind: "no-provider" | "traycer-off" | "agent-setup-failed";
   }
 >;
 
 function agentRefusalSentence(
   failure: AgentRefusalFailure,
-  name: string,
+  destination: {
+    readonly harnessId: GuiHarnessId | undefined;
+    readonly stage: StagedSandbox;
+    readonly name: string;
+  },
 ): string {
+  const { name } = destination;
   switch (failure.kind) {
-    case "agent-not-offered":
-      return agentNotOfferedOnSandboxesLine(
-        sandboxAgentDisplayName(failure.harnessId),
-      );
     case "traycer-off":
       return traycerOffOnSandboxLine(name);
     case "no-provider":
-      return agentsCantRunOnSandboxLine(name);
+      return sandboxAgentUnavailableLine(
+        destination.harnessId ??
+          destination.stage.chatLaunch?.settings.harnessId ??
+          null,
+        name,
+      );
     case "agent-setup-failed":
       return failure.detail;
   }
 }
 
-/**
- * Remedies keep the sandbox and preserve the requested agent until the person
- * chooses: every agent refusal leads with Choose a model on what sandboxes
- * offer. Traycer Inference is that sandbox's own switch, and no Settings page
- * reaches it, so no refusal links a Providers page.
- */
 function SandboxAgentRefusalRemedies(props: {
   readonly actions: SandboxSetupLineActions;
-  readonly offeredAgents: ReadonlyArray<string> | null;
 }): ReactNode {
-  const { actions, offeredAgents } = props;
-  if (actions.onChooseModel === null) return null;
+  const { actions } = props;
   return (
     <LineButton
       label="Choose a model"
       testId="sandbox-refusal-choose-model"
       onClick={
-        actions.onChooseModel ??
-        (() => {
-          openActiveModelPickerForHarness("traycer", null, offeredAgents);
-        })
+        actions.onChooseModel === undefined
+          ? () => {
+              openActiveModelPickerForHarness("traycer", null);
+            }
+          : actions.onChooseModel
       }
     />
   );
@@ -587,6 +580,7 @@ function SandboxProgressLine(props: {
           name={name}
           elapsedSeconds={elapsedSeconds}
           now={now}
+          sandboxWakeRefusalMessage={props.facts.sandboxWakeRefusalMessage}
         />
       }
     >
@@ -659,6 +653,7 @@ function ProgressHead(props: {
   readonly name: string;
   readonly elapsedSeconds: number;
   readonly now: number;
+  readonly sandboxWakeRefusalMessage: string | null;
 }): ReactNode {
   const { failure } = props.view;
   const waiting = stillWaiting(failure);
@@ -682,7 +677,9 @@ function ProgressHead(props: {
         />
       )}
       <span className="text-foreground/85">
-        {progressTitle(props.view, props.name)}
+        {(failure?.kind === "failed" && failure.code === "wake"
+          ? props.sandboxWakeRefusalMessage
+          : null) ?? progressTitle(props.view, props.name)}
       </span>
       {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}

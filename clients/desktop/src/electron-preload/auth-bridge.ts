@@ -3,11 +3,6 @@ import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
-import type {
-  AccountCacheAuthority,
-  AccountCacheLeaseResult,
-  IdentityFence,
-} from "@traycer-clients/shared/auth/account-caches";
 import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
@@ -27,15 +22,6 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
 import {
@@ -55,16 +41,11 @@ import type {
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-  SlackAppWriteResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
@@ -241,6 +222,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -297,39 +282,6 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   getSandboxGrants(
     bearerToken: string,
     environmentId: string | null,
@@ -544,6 +496,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         sandboxId,
       ) as Promise<SandboxCostFetchResult>,
 
+    getSandbox: (bearerToken, sandboxId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.getSandbox,
+        bearerToken,
+        sandboxId,
+      ) as Promise<SandboxFetchResult>,
+
     getSandboxCatalogue: (bearerToken, context) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCatalogue,
@@ -650,69 +609,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         target,
       ) as Promise<SandboxAutomationOpenFetchResult>,
-
-    readSlackApp: (bearerToken, botId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.readSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppReadResult>,
-
-    getSlackAppManifest: (bearerToken, botId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.getSlackAppManifest,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppManifestResult>,
-
-    registerSlackApp: (bearerToken, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.registerSlackApp,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    mintSlackAppInstallUrl: (bearerToken, botId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.mintSlackAppInstallUrl,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppInstallUrlResult>,
-
-    disconnectSlackApp: (bearerToken, botId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.disconnectSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppWriteResult>,
-
-    setSlackAppDms: (bearerToken, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.setSlackAppDms,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    updateBotRunSettings: (bearerToken, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.updateBotRunSettings,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    updateBotReplyMode: (bearerToken, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.updateBotReplyMode,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    deleteBot: (bearerToken, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.deleteBot,
-        bearerToken,
-        request,
-      ) as Promise<BotDeleteResult>,
 
     getSandboxGrants: (bearerToken, environmentId, hostId) =>
       invokeRunnerHost(
@@ -966,82 +862,10 @@ export interface AuthSessionBridgeSurface {
   acknowledgeAccountRetirements(
     receipts: readonly RendererAccountRetirement[],
   ): Promise<void>;
-  readonly accountCaches: AccountCacheAuthority;
-}
-
-/**
- * This document's id, sent with every request that may take or keep a lease,
- * so main ends what a document it replaced still held.
- */
-function newDocumentId(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-function buildAccountCachesBridge(): AccountCacheAuthority {
-  const documentId = newDocumentId();
-  return {
-    lease: (request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesLease,
-        documentId,
-        request,
-      ) as Promise<AccountCacheLeaseResult>,
-    release: (leaseId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesRelease,
-        leaseId,
-      ) as Promise<void>,
-    retiredBuckets: (names) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesRetiredBuckets,
-        documentId,
-        names,
-      ) as Promise<readonly string[]>,
-    readIdentity: (leaseId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesReadIdentity,
-        leaseId,
-      ) as Promise<string | null>,
-    identityFence: () =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesIdentityFence,
-      ) as Promise<IdentityFence | null>,
-    writeIdentity: (fence, token, accountId, identity) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.accountCachesWriteIdentity,
-        fence,
-        token,
-        accountId,
-        identity,
-      ) as Promise<void>,
-    onRevoked: (listener) => {
-      const subscription = subscribe<string>(
-        RunnerHostEvent.accountCachesRevoked,
-        listener,
-      );
-      return () => {
-        subscription.dispose();
-      };
-    },
-    onAuthorityChanged: (listener) => {
-      const subscription = subscribe<null>(
-        RunnerHostEvent.accountCachesChanged,
-        () => {
-          listener();
-        },
-      );
-      return () => {
-        subscription.dispose();
-      };
-    },
-  };
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
   return {
-    accountCaches: buildAccountCachesBridge(),
     readAccountRetirements: () =>
       invokeRunnerHost<readonly RendererAccountRetirementStatus[] | null>(
         RunnerHostInvoke.authSessionReadAccountRetirements,

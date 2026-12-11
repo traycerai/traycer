@@ -11,6 +11,13 @@ import { computePosition } from "@floating-ui/dom";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-landing-guide";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
+import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  patchHistorySearch,
+  type HistorySearchState,
+} from "@/lib/history-search";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 // jsdom has no layout, so Floating UI is stubbed the same way the coachmark's
@@ -66,25 +73,25 @@ const TASKS: HistoryStub = {
 };
 
 const history = vi.hoisted(() => {
-  const state: { current: HistoryStub } = {
+  const state: {
+    current: HistoryStub;
+    searches: HistorySearchState[];
+  } = {
     current: {
       data: { items: [{ id: "epic-1" }], hostRequiresCloudToList: false },
       isPending: false,
       cloudPagePending: false,
       error: null,
     },
+    searches: [],
   };
   return state;
 });
 vi.mock("@/hooks/home/use-history-query", () => ({
-  useHistoryQuery: () => history.current,
-}));
-vi.mock("@/hooks/home/use-history-search-state", () => ({
-  useAmbientHistorySearchState: () => ({
-    search: {},
-    update: () => undefined,
-    clear: () => undefined,
-  }),
+  useHistoryQuery: (params: UseHistoryQueryParams) => {
+    history.searches.push(params.search);
+    return history.current;
+  },
 }));
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostPin: () => ({ resolvedHostId: null }),
@@ -135,6 +142,7 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
   const surface = document.createElement("div");
   for (const [name, value] of Object.entries(markup))
     surface.setAttribute(name, value);
+  surface.setAttribute("data-testid", "mobile-task-list");
   // The measured width of the real drawer on an iPhone 15 (three quarters of a
   // 393pt screen). jsdom measures nothing, so the card's width clamp has an
   // input only if this says so.
@@ -143,7 +151,8 @@ function mountDrawer(markup: Readonly<Record<string, string>>): {
     value: DRAWER_WIDTH_PX,
   });
   const row = document.createElement("button");
-  row.setAttribute("data-testid", "mobile-nav-task-row");
+  row.setAttribute("role", "tab");
+  row.setAttribute("data-tab-kind", "epic");
   const settings = document.createElement("button");
   settings.setAttribute("data-testid", "mobile-nav-settings");
   surface.append(makeVisible(row), makeVisible(settings));
@@ -179,6 +188,8 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
   beforeEach(() => {
     viewport.mobile = true;
     history.current = TASKS;
+    history.searches = [];
+    useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
     positioned.mockClear();
     useMobileNavStore.setState({ open: false });
     useFirstTaskGuideStore.getState().prepare();
@@ -192,7 +203,14 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     useFirstTaskGuideStore.getState().prepare();
   });
 
-  it("points at the hamburger when the account already has tasks", async () => {
+  it("points at the hamburger when the account already has tasks, ignoring All tasks filters", async () => {
+    useHistorySearchStore.setState({
+      search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+        query: "filtered-out",
+        sort: "oldest",
+        sortExplicit: true,
+      }),
+    });
     const trigger = mountTrigger();
     render(<Harness />);
     fireEvent(window, new Event("resize"));
@@ -202,6 +220,10 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     expect(
       screen.getByTestId("guide-coachmark-progress").getAttribute("aria-label"),
     ).toBe("Step 1 of 2");
+    expect(history.searches.length).toBeGreaterThan(0);
+    for (const search of history.searches) {
+      expect(search).toEqual(DEFAULT_HISTORY_SEARCH);
+    }
   });
 
   it("moves into the open drawer, and back out when it closes", async () => {
@@ -299,7 +321,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     await screen.findByTestId("guide-coachmark");
 
     const { row } = mountDrawer(OPEN_SHEET);
-    // What the real drawer's `openItem` does when a row is pressed.
+    // What the real drawer does when a task's row is pressed.
     const opened = vi.fn(() => {
       const guide = useFirstTaskGuideStore.getState();
       if (guide.status === "active") guide.dismiss();

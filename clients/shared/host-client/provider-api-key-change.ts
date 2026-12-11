@@ -182,6 +182,7 @@ const providerKeyProviderIdSchema = z.enum([
   "amp",
   "kiro",
   "droid",
+  "antigravity",
 ]);
 export type ProviderKeyProviderId = z.infer<typeof providerKeyProviderIdSchema>;
 
@@ -230,11 +231,13 @@ export function isProviderKeyProviderId(
 
 /**
  * Nothing is queued. The only retry is the one a `host_not_bound` refusal earns,
- * once, in the environment the computer is in now.
+ * once, in the environment the computer is in now, and only while
+ * `signInCurrent` says the sign-in `bearerToken` is from still sends.
  */
 export async function changeProviderKeyRecordViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  signInCurrent: () => boolean,
   environmentId: string,
   providerId: ProviderKeyProviderId,
   change: ProviderApiKeyChange,
@@ -245,8 +248,7 @@ export async function changeProviderKeyRecordViaHttp(
     return { kind: "refused", code: "RPC_ERROR" };
   }
   const answer = await writeForExpectedHost(
-    environmentId,
-    expectedHost,
+    { environmentId, expectedHost },
     (hostId) =>
       sendProviderKeyChange(
         authnBaseUrl,
@@ -258,6 +260,7 @@ export async function changeProviderKeyRecordViaHttp(
         callerSignal,
       ),
     (sent) => sent.kind === "host-not-bound",
+    signInCurrent,
   );
   return answer.kind === "host-not-bound"
     ? { kind: "refused", code: "RPC_ERROR" }

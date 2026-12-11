@@ -38,7 +38,7 @@ export function readAgentId(flag: string | null): string | null {
 export function resolveEpicId(flag: string | null): string {
   return requireValue(
     readEpicId(flag),
-    "traycer: epic id required - set TRAYCER_EPIC_ID.",
+    "traycer: task id required - set TRAYCER_EPIC_ID.",
   );
 }
 

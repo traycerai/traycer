@@ -37,7 +37,7 @@ export function TrayOpenEpicBridge(): null {
       navigate,
       openRequest.epicId,
       router.state.location.pathname,
-      { title: epic?.title, source: "system_tray", tracyOrigin: null },
+      { title: epic?.title, source: "system_tray" },
     );
   }, [openRequest, navigate, router, isEpicDeleteInFlight]);
 

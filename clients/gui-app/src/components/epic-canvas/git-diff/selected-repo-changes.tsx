@@ -38,7 +38,11 @@ import {
   filterGitChangedFiles,
 } from "@/lib/git/git-changed-file-search";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
-import { HoverCard, HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCard,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { Badge } from "@/components/ui/badge";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { cn } from "@/lib/utils";
@@ -762,7 +766,7 @@ function GitModuleGroupsView(props: {
           data-testid="git-module-groups"
         >
           {/* One list: moving header to header hands the card over. */}
-          <HoverCardGroup>
+          <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
             {visibleModules.map((module) => {
               const matchedByQuery =
                 queryActive && queryMatchByKey.get(module.key) === true;

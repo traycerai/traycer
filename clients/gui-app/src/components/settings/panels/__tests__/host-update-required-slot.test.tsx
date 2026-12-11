@@ -119,7 +119,6 @@ function renderSlot(state: HostHealthState): void {
           label: "irrelevant to the gate",
           detail: null,
           tone: "warn",
-          live: false,
         },
       })}
     />,

@@ -44,9 +44,12 @@ import {
   providerNoticeNormalizedMetadataSchema,
   providerNoticeToneSchema,
   toolCallManagedCommandSchema,
+  toolCallManagedCommandSchemaPreRemoteShell,
   toolCallSandboxSetupProposalStampSchema,
+  toolCallSandboxCreatedSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
+  toolCallQuotedPersonMessageSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -558,7 +561,9 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       // read as "nothing to say" rather than as "definitely not a shell", so a
       // re-completion cannot erase what a first one established. See
       // `toolCallManagedCommandSchema`.
-      managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+      managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+        .nullable()
+        .optional(),
       // Where a `traycer_send_message` call landed in the receiver's transcript.
       // Carried on COMPLETION for the same reason as `managedCommand`: the host
       // mints the receipt while serving the call, and the tool result is the only
@@ -596,9 +601,29 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** The completed event `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
+export const toolCallCompletedEventSchemaPreSandbox = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+/** Tool-call completion on `chat.subscribe@1.50`: the shell stamp before it named a host, and no quoted person message. */
+export const toolCallCompletedEventSchemaPreRemoteShell = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
+  }),
+);
+/** Tool-call completion on `chat.subscribe@1.51`: the shell stamp names its host, and no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallCompletedEventSchemaPreRemoteShell.extend({
+    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreQuotedPerson.extend({
+    // The person's message a send to them answers, host-stamped like
+    // `artifact` (`chat.subscribe@1.52`). Optional for the same reason.
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.
@@ -608,7 +633,9 @@ export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>
     type: z.literal("tool_call.completed"),
     toolName: z.string(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .optional(),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
     backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
     backgroundStartedAt: z.number().optional(),
@@ -632,7 +659,9 @@ export const toolCallCompletedEventSchemaPreBotSendReceipt = lazySchema(() =>
     type: z.literal("tool_call.completed"),
     toolName: z.string(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .optional(),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
     agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
     backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
@@ -654,7 +683,9 @@ export const toolCallCompletedEventSchemaPreDelivery = lazySchema(() =>
     type: z.literal("tool_call.completed"),
     toolName: z.string(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .optional(),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
     backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
     backgroundStartedAt: z.number().optional(),
@@ -674,7 +705,9 @@ export const toolCallCompletedEventSchemaPreMcpApp = lazySchema(() =>
     type: z.literal("tool_call.completed"),
     toolName: z.string(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .optional(),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
     backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
     backgroundStartedAt: z.number().optional(),
@@ -694,7 +727,9 @@ export const toolCallCompletedEventSchemaPreReceipt = lazySchema(() =>
     type: z.literal("tool_call.completed"),
     toolName: z.string(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .optional(),
     backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
     backgroundStartedAt: z.number().optional(),
     backgroundTask: z.boolean().optional(),

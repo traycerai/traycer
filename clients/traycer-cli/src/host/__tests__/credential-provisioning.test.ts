@@ -551,6 +551,15 @@ function probeSignal(): AbortSignal {
 }
 
 function fatalReason(reason: string, code: string): StreamCloseReason {
+  return doorFatalReason(reason, code, {});
+}
+
+/** A fatal close with what a host's door adds to it. */
+function doorFatalReason(
+  reason: string,
+  code: string,
+  door: Pick<FatalErrorDetails, "doorReason" | "retryable">,
+): StreamCloseReason {
   return {
     kind: "fatalError",
     signInVerdict: null,
@@ -559,6 +568,7 @@ function fatalReason(reason: string, code: string): StreamCloseReason {
       reason,
       incompatibleMethods: null,
       upgradeGuidance: null,
+      ...door,
     },
   };
 }
@@ -990,19 +1000,27 @@ describe("provisionInstalledHostCredential", () => {
     {
       name: "a version refusal",
       code: "INCOMPATIBLE",
+      door: {},
       expected: { kind: "unsupported" } as HostCredentialProvisionOutcome,
     },
     {
-      name: "a team admission refusal",
+      name: "a team admission refusal that names the door's reason, as a current host's does",
       code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: { doorReason: "membership_removed", retryable: false },
+      expected: { kind: "not-a-member" } as HostCredentialProvisionOutcome,
+    },
+    {
+      name: "a team admission refusal with no door reason, as an older host's is",
+      code: "TEAM_MEMBERSHIP_REQUIRED",
+      door: {},
       expected: {
         kind: "error",
         message: NOT_A_MEMBER_MESSAGE,
       } as HostCredentialProvisionOutcome,
     },
-  ])(
+  ] as const)(
     "reports $name ahead of a first host-token mint refused as not admitted",
-    async ({ code, expected }) => {
+    async ({ code, door, expected }) => {
       const ownershipReads: string[] = [];
       vi.stubGlobal(
         "fetch",
@@ -1044,7 +1062,7 @@ describe("provisionInstalledHostCredential", () => {
               // The sign-in's allowance is read once the mint is refused.
               session.emitStatus(
                 "closed",
-                fatalReason("the host named the cause", code),
+                doorFatalReason("the host named the cause", code, door),
                 null,
               );
             })();
@@ -3260,8 +3278,7 @@ describe("provisionInstalledHostCredential", () => {
     const outcome = await probe;
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "error",
-      message: NOT_A_MEMBER_MESSAGE,
+      kind: "not-a-member",
     });
     expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
     expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
@@ -3334,7 +3351,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(events).toContain("recovery-settled");
     expect(settled).toEqual({
       status: "resolved",
-      outcome: { kind: "error", message: NOT_A_MEMBER_MESSAGE },
+      outcome: { kind: "not-a-member" },
     });
     if (settled.status !== "resolved") {
       throw new Error("expected the probe to resolve");

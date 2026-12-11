@@ -231,7 +231,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ): T {
       return selector({ ...authStoreMock.state, shareableTeams: h.teams });
     },
-    { subscribe: authStoreMock.subscribe },
+    // The landing draft store reads and follows the account as it loads.
+    {
+      getState: () => ({ ...authStoreMock.state, shareableTeams: h.teams }),
+      subscribe: authStoreMock.subscribe,
+    },
   ),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -684,17 +688,7 @@ function sameTaskNamesBox(card: HTMLElement): HTMLElement {
   return box;
 }
 
-/** A host's Files open in File Tree, which the shipped layout leaves off. */
-function showFileTree(): void {
-  useLayoutStore.setState({
-    ...DEFAULT_LAYOUT_SNAPSHOT,
-    overrides: { railFileTree: { shown: "shown" } },
-  });
-}
-
 describe("AgentHoverTooltip host section", () => {
-  beforeEach(showFileTree);
-
   it("shows a growing sandbox's start and ceiling size in the sidebar hover", () => {
     h.sandboxes = [
       sandboxRow({
@@ -728,6 +722,41 @@ describe("AgentHoverTooltip host section", () => {
       "Sandbox · Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB",
     );
   });
+
+  it.each([
+    { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
+    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
+    {
+      sandbox: "a suspended agent's",
+      burst: true,
+      state: "suspended",
+      says: false,
+    },
+    {
+      sandbox: "a suspended kept",
+      burst: false,
+      state: "suspended",
+      says: true,
+    },
+  ] as const)(
+    "states $sandbox sandbox's idle policy only where it applies",
+    ({ burst, state, says }) => {
+      h.sandboxes = [sandboxRow({ burst, state })];
+      renderAgent({
+        hostId: "host-sbx",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+
+      const section = screen.getByTestId("worktree-host-section");
+      expect(section.textContent).toContain(hostSandboxStateWord(state));
+      expect(
+        within(section).queryByText(
+          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
+        ) !== null,
+      ).toBe(says);
+    },
+  );
 
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];
@@ -814,12 +843,12 @@ describe("AgentHoverTooltip host section", () => {
     expect(text).toContain("started by you");
   });
 
-  describe("with File Tree off", () => {
+  describe("with the layout's File Tree rail panel off", () => {
     beforeEach(() => {
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     });
 
-    it("leaves a sandbox host's Files button out, with the rest of its actions", () => {
+    it("keeps a sandbox host's Files button, which the task panel's Files serves", () => {
       h.sandboxes = [sandboxRow({})];
       renderAgent({
         hostId: "host-sbx",
@@ -827,8 +856,7 @@ describe("AgentHoverTooltip host section", () => {
         ownerHostUnreachable: false,
       });
 
-      expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
-      for (const name of ["Open terminal", "Details"]) {
+      for (const name of ["Open terminal", "Files", "Details"]) {
         expect(screen.getByRole("button", { name })).toBeDefined();
       }
     });
@@ -1331,7 +1359,7 @@ describe("AgentHoverTooltip host section", () => {
     const details = await screen.findByTestId("task-sandbox-end-details");
     expect(details.textContent).toContain("team-box");
     expect(details.textContent).toContain(
-      "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this chat stays readable.",
+      "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this conversation stays readable.",
     );
     // A destroyed host has no sandbox row to open: the viewer's sandbox
     // details are never asked for.

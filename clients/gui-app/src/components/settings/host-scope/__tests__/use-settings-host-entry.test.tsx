@@ -89,7 +89,6 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
-      hiddenRunning: false,
       readFailed: false,
     });
     return {
@@ -97,7 +96,6 @@ vi.mock(
         hosts: [],
         state: "ready" as const,
         thisComputerUnread: false,
-        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry: () => undefined,
@@ -128,7 +126,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: (hostIds: readonly string[]) => {
     harness.bindingRequests.push(...hostIds);
     return {
@@ -189,14 +187,42 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => entryClient,
 }));
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+// A case that drives a relay session's readiness on its own sets `driven`;
+// every other case reads the real session registry.
+const sessionReadiness = vi.hoisted(() => ({
+  driven: false,
+  ready: new Set<string>(),
+  listeners: new Set<() => void>(),
+  set(hostId: string, ready: boolean): void {
+    if (ready) this.ready.add(hostId);
+    else this.ready.delete(hostId);
+    for (const listener of [...this.listeners]) listener();
+  },
+}));
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
-    >()),
-    redialRemoteSessionsFor,
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+      >();
+    return {
+      ...actual,
+      redialRemoteSessionsFor,
+      hasReadyRemoteSession: (hostId: string) =>
+        sessionReadiness.driven
+          ? sessionReadiness.ready.has(hostId)
+          : actual.hasReadyRemoteSession(hostId),
+      subscribeRemoteSessionReadiness: (listener: () => void) => {
+        if (!sessionReadiness.driven)
+          return actual.subscribeRemoteSessionReadiness(listener);
+        sessionReadiness.listeners.add(listener);
+        return () => {
+          sessionReadiness.listeners.delete(listener);
+        };
+      },
+    };
+  },
 );
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({
@@ -211,7 +237,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,
@@ -400,6 +426,9 @@ async function neverReadOfflineOutcome(
 
 afterEach(() => {
   cleanup();
+  sessionReadiness.driven = false;
+  sessionReadiness.ready.clear();
+  sessionReadiness.listeners.clear();
   resetNegotiatedManifests();
   useSelectionAuthorityStore.getState().reset();
   useSettingsHostScopeStore.getState().reset();
@@ -1437,6 +1466,37 @@ describe("Settings entry host resolution", () => {
       });
 
       await waitFor(() => expect(entry.reads.count).toBe(3));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+    });
+
+    it("reads a status lost to a relay host detach again once when the session re-attaches while the lease stays ready", async () => {
+      sessionReadiness.driven = true;
+      sessionReadiness.ready.add("returning-computer");
+      const entry = await failedEntry(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "Remote host is detached from the relay",
+          requestId: "req-detached",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      const leaseStatus = (): string | undefined =>
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status;
+
+      act(() => sessionReadiness.set(entry.hostId, false));
+      expect(leaseStatus()).toBe("ready");
+      expect(entry.reads.count).toBe(1);
+
+      act(() => sessionReadiness.set(entry.hostId, true));
+      expect(leaseStatus()).toBe("ready");
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
       await waitFor(() =>
         expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
       );

@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import type { ReactNode } from "react";
+import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import { createElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -52,6 +53,28 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: hostBinding,
 }));
+
+// The directory's label for a computer a chat is aimed at, which a refusal
+// names: one row per host with a label set here, none for the rest.
+const directoryLabels = vi.hoisted(() => new Map<string, string>());
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) => {
+        const label = directoryLabels.get(hostId);
+        return label === undefined
+          ? actual.readHostDirectoryEntry(hostId)
+          : { ...mockLocalHostEntry, hostId, label };
+      },
+    };
+  },
+);
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-test",
@@ -110,7 +133,9 @@ const {
 });
 const { invalidateDraftBlobConfirmations, putDraftBlobs } = vi.hoisted(() => ({
   invalidateDraftBlobConfirmations: vi.fn(),
-  putDraftBlobs: vi.fn(() => Promise.resolve()),
+  putDraftBlobs: vi.fn<
+    (hostId: string, client: DraftBlobClient) => Promise<void>
+  >(() => Promise.resolve()),
 }));
 // The pending-creation registry is the open-epic store's seam
 // (`stores/epics/open-epic/pending-chat-creations.ts`), covered on its own
@@ -138,6 +163,8 @@ vi.mock("@/lib/registries/chat-session-registry", () => ({
   }),
 }));
 
+import type { WritePress } from "@/hooks/use-write-press";
+import { PressLegs } from "@/hooks/use-write-press";
 import type {
   ArchiveChatMutationInput,
   CreateChatMutationInput,
@@ -155,6 +182,7 @@ interface CapturedMutationArgs {
     response: CreateChatResponseV12,
     variables: CreateChatMutationInput,
     redispatch: () => Promise<CreateChatResponseV12>,
+    press: WritePress,
   ) => Promise<CreateChatResponseV12>;
 }
 
@@ -171,6 +199,19 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 import { toast } from "sonner";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
@@ -209,6 +250,11 @@ import {
   markEpicCreateSeedPending,
   readEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { chatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 
 function makeError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
@@ -329,29 +375,43 @@ function signInAs(userId: string): void {
     );
 }
 
+function contextForUser(userId: string) {
+  return createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: `pending-create-token-${userId}`,
+    identity: { userId, username: userId, providerHandle: null },
+  });
+}
+
+/** A pending sandbox send's dispatch host, whose request context is `userId`'s until `signInAs` moves it. */
 function makeChatMutationClient(
   hostId: string,
   queryClient: QueryClient,
-): HostClient<HostRpcRegistry> {
+  userId: string,
+): {
+  readonly requester: HostClient<HostRpcRegistry>;
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
+  readonly signInAs: (userId: string) => void;
+} {
   const entry = { ...mockLocalHostEntry, hostId };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-pending-create",
+    handlers: { "drafts.putBlob": () => ({ ok: true }) },
+  });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (requestedHostId) =>
       requestedHostId === hostId ? entry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "req-pending-create",
-      handlers: {},
-    }),
+    messenger,
   });
-  client.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "pending-create-token",
-    }),
-  );
-  return client.createRequester(entry);
+  client.setRequestContext(contextForUser(userId));
+  return {
+    messenger,
+    requester: client.createRequester(entry),
+    signInAs: (next) => client.setRequestContext(contextForUser(next)),
+  };
 }
 
 function hashOnlyAttachmentDoc(hash: string): JsonContent {
@@ -389,6 +449,89 @@ describe("useEpicCreateChatForHostClient", () => {
     vi.useRealTimers();
     clearEpicCreateSeedPending("e2", "c2");
     clearEpicCreateSeedPending("e-none", "c-none");
+  });
+
+  it("starts no chat on the task's own computer while it runs an older Traycer", () => {
+    warmEpic("e-older", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e-older");
+    if (handle === null) throw new Error("expected the task's session");
+    handleHostIds.set(handle, "host-older");
+    recordNegotiatedHostMethods("host-older", BASE_COMPUTER_METHODS);
+    try {
+      renderHook(() => useEpicCreateChatForHostClient(null), {
+        wrapper: makeWrapper(),
+      });
+      const mapVariables = getCapturedMutation("epic.createChat").mapVariables;
+      if (!isCreateChatMapper(mapVariables)) {
+        throw new Error("expected createChat mapVariables");
+      }
+
+      expect(() =>
+        mapVariables({
+          hostId: "host-older",
+          epicId: "e-older",
+          chatId: "c-older",
+          parentId: null,
+          title: "",
+        }),
+      ).toThrow(OLDER_TASK_COMPUTER_NOTICE);
+    } finally {
+      coolAllEpics();
+      resetNegotiatedManifests();
+    }
+  });
+
+  it("starts no chat on another computer that runs an older Traycer, and names it", () => {
+    warmEpic("e-other", []);
+    const handle = __getOpenEpicRegistryForTests().peek("e-other");
+    if (handle === null) throw new Error("expected the task's session");
+    handleHostIds.set(handle, "host-task");
+    recordNegotiatedHostMethods("host-task", BRANCH_COMPUTER_METHODS);
+    recordNegotiatedHostMethods("host-elsewhere", BASE_COMPUTER_METHODS);
+    directoryLabels.set("host-elsewhere", "Studio Mac");
+    try {
+      renderHook(() => useEpicCreateChatForHostClient(null), {
+        wrapper: makeWrapper(),
+      });
+      const mapVariables = getCapturedMutation("epic.createChat").mapVariables;
+      if (!isCreateChatMapper(mapVariables)) {
+        throw new Error("expected createChat mapVariables");
+      }
+
+      expect(() =>
+        mapVariables({
+          hostId: "host-elsewhere",
+          epicId: "e-other",
+          chatId: "c-other",
+          parentId: null,
+          title: "",
+        }),
+      ).toThrow(
+        "Studio Mac runs an older Traycer. Update Traycer there to use it from here.",
+      );
+      expect(epicSessionHostClient.request).not.toHaveBeenCalled();
+      expect(
+        namedHostClients.get("host-elsewhere").request,
+      ).not.toHaveBeenCalled();
+      expect(beginPendingChatCreation).not.toHaveBeenCalled();
+      expect(chatCreatedHere("c-other")).toBe(false);
+
+      // The task's own computer is still said for the whole task.
+      recordNegotiatedHostMethods("host-task", BASE_COMPUTER_METHODS);
+      expect(() =>
+        mapVariables({
+          hostId: "host-task",
+          epicId: "e-other",
+          chatId: "c-task",
+          parentId: null,
+          title: "",
+        }),
+      ).toThrow(OLDER_TASK_COMPUTER_NOTICE);
+    } finally {
+      directoryLabels.delete("host-elsewhere");
+      coolAllEpics();
+      resetNegotiatedManifests();
+    }
   });
 
   it("retains the created chat on success", () => {
@@ -546,14 +689,72 @@ describe("useEpicCreateChatForHostClient", () => {
   });
 });
 
+/** A press whose sign-in holds, or has ended. */
+function pressOf(current: boolean): WritePress {
+  return {
+    signIn: { isCurrent: () => current },
+    notice: { shows: () => true, hold: () => undefined },
+    legs: new PressLegs(),
+  };
+}
+
+function currentPress(): WritePress {
+  return pressOf(true);
+}
+
+function pendingCreateVariables(): CreateChatMutationInput {
+  return {
+    epicId: "epic-2",
+    hostId: "host-test",
+    parentId: null,
+    title: "",
+    chatId: "chat-2",
+    settings: {
+      ultracode: false,
+      harnessId: "codex",
+      model: "gpt-6.1-sol",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    },
+    initialMessage: {
+      messageId: "message-2",
+      clientActionId: "action-2",
+      content: hashOnlyAttachmentDoc("a".repeat(64)),
+      sender: { type: "user", userId: "user-1" },
+      settings: {
+        ultracode: false,
+        harnessId: "codex",
+        model: "gpt-6.1-sol",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      },
+      accountContext: { type: "PERSONAL" },
+      attachmentsByHash: true,
+      sentFromHostId: null,
+    },
+  };
+}
+
 describe("useEpicCreateChatForPendingSandbox", () => {
   it("fences mapping, attachment repair, and lifecycle effects to the captured account", async () => {
     signInAs("user-1");
     const { wrapper, queryClient } = makeWrapperWithClient();
-    const client = makeChatMutationClient("host-test", queryClient);
-    renderHook(() => useEpicCreateChatForPendingSandbox(client, "user-1"), {
-      wrapper,
-    });
+    const dispatchHost = makeChatMutationClient(
+      "host-test",
+      queryClient,
+      "user-1",
+    );
+    renderHook(
+      () =>
+        useEpicCreateChatForPendingSandbox(dispatchHost.requester, "user-1"),
+      { wrapper },
+    );
     const mutation = getCapturedMutation("epic.createChat");
     const mapVariables = mutation.mapVariables;
     if (!isCreateChatMapper(mapVariables)) {
@@ -573,42 +774,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
         variables: CreateChatMutationInput,
       ) => void;
     };
-    const variables: CreateChatMutationInput = {
-      epicId: "epic-2",
-      hostId: "host-test",
-      parentId: null,
-      title: "",
-      chatId: "chat-2",
-      settings: {
-        ultracode: false,
-        harnessId: "codex",
-        model: "gpt-6.1-sol",
-        permissionMode: "supervised",
-        reasoningEffort: "high",
-        serviceTier: null,
-        agentMode: "regular",
-        profileId: null,
-      },
-      initialMessage: {
-        messageId: "message-2",
-        clientActionId: "action-2",
-        content: hashOnlyAttachmentDoc("a".repeat(64)),
-        sender: { type: "user", userId: "user-1" },
-        settings: {
-          ultracode: false,
-          harnessId: "codex",
-          model: "gpt-6.1-sol",
-          permissionMode: "supervised",
-          reasoningEffort: "high",
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-        },
-        accountContext: { type: "PERSONAL" },
-        attachmentsByHash: true,
-        sentFromHostId: null,
-      },
-    };
+    const variables = pendingCreateVariables();
     const invalidation = vi.spyOn(queryClient, "invalidateQueries");
     const refusal = {
       chatId: "chat-2",
@@ -621,6 +787,10 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
 
     signInAs("user-2");
+    dispatchHost.signInAs("user-2");
+    // Moving the client's context invalidates its host scope; only what the
+    // lifecycle callbacks invalidate is asserted below.
+    invalidation.mockClear();
     expect(() => mapVariables(variables)).toThrow(HostRpcError);
     callbacks.onSuccess({ chatId: "chat-2" }, variables, {
       hostId: "host-test",
@@ -631,7 +801,12 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     if (resolveResponse === undefined) {
       throw new Error("expected createChat response repair");
     }
-    const result = await resolveResponse(refusal, variables, redispatch);
+    const result = await resolveResponse(
+      refusal,
+      variables,
+      redispatch,
+      currentPress(),
+    );
 
     expect(result).toEqual(refusal);
     expect(redispatch).not.toHaveBeenCalled();
@@ -643,12 +818,19 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(toast.error).not.toHaveBeenCalled();
 
     signInAs("user-1");
+    dispatchHost.signInAs("user-1");
     const upload = Promise.withResolvers<void>();
     putDraftBlobs.mockImplementationOnce(() => upload.promise);
-    const repair = resolveResponse(refusal, variables, redispatch);
+    const repair = resolveResponse(
+      refusal,
+      variables,
+      redispatch,
+      currentPress(),
+    );
     await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
 
     signInAs("user-2");
+    dispatchHost.signInAs("user-2");
     await act(async () => {
       upload.resolve();
       await repair;
@@ -658,6 +840,7 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(redispatch).not.toHaveBeenCalled();
     expect(invalidateDraftBlobConfirmations).toHaveBeenCalledTimes(1);
     expect(putDraftBlobs).toHaveBeenCalledTimes(1);
+    invalidation.mockClear();
     callbacks.onSuccess(refusal, variables, {
       hostId: "host-test",
       ownerUserId: "user-1",
@@ -667,6 +850,201 @@ describe("useEpicCreateChatForPendingSandbox", () => {
     expect(clearPendingChatCreation).not.toHaveBeenCalled();
     expect(invalidation).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+  });
+  function mountPendingCreate(owner: string, hostUser: string) {
+    signInAs(owner);
+    const { wrapper, queryClient } = makeWrapperWithClient();
+    const dispatchHost = makeChatMutationClient(
+      "host-test",
+      queryClient,
+      hostUser,
+    );
+    renderHook(
+      () => useEpicCreateChatForPendingSandbox(dispatchHost.requester, owner),
+      { wrapper },
+    );
+    const mutation = getCapturedMutation("epic.createChat");
+    const mapVariables = mutation.mapVariables;
+    const resolveResponse = mutation.resolveResponse;
+    if (!isCreateChatMapper(mapVariables) || resolveResponse === undefined) {
+      throw new Error("expected createChat mapVariables and response repair");
+    }
+    return { dispatchHost, mapVariables, resolveResponse };
+  }
+
+  const MISSING_BYTES = {
+    chatId: "chat-2",
+    refusal: {
+      kind: "missing-attachment-bytes" as const,
+      message: "The host could not find the image bytes.",
+      remedy: "Retry the upload.",
+    },
+  };
+
+  it("sends nothing while the dispatch host's context is another account's, though the owner is still the profile", () => {
+    const { mapVariables } = mountPendingCreate("user-1", "user-2");
+
+    expect(() => mapVariables(pendingCreateVariables())).toThrow(HostRpcError);
+  });
+
+  it("creates when the dispatch host's context is the owner's", async () => {
+    const { mapVariables, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
+
+    expect(() => mapVariables(pendingCreateVariables())).not.toThrow();
+    await resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      currentPress(),
+    );
+
+    expect(redispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report the terminal refusal after the requester leaves its queue owner while the viewer press remains live", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const upload = Promise.withResolvers<void>();
+    const redispatchStarted = Promise.withResolvers<void>();
+    const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
+    putDraftBlobs.mockImplementationOnce(() => upload.promise);
+    const redispatch = vi.fn(() => {
+      redispatchStarted.resolve();
+      return terminalResponse.promise;
+    });
+    const press = currentPress();
+    const repair = resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      press,
+    );
+
+    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalled();
+    upload.resolve();
+    await redispatchStarted.promise;
+
+    dispatchHost.signInAs("user-2");
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-2");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(press.signIn?.isCurrent()).toBe(true);
+    terminalResponse.resolve(MISSING_BYTES);
+
+    await expect(repair).resolves.toEqual(MISSING_BYTES);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("reports the terminal refusal when the requester remains its queue owner and the viewer press is live", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const upload = Promise.withResolvers<void>();
+    const redispatchStarted = Promise.withResolvers<void>();
+    const terminalResponse = Promise.withResolvers<CreateChatResponseV12>();
+    putDraftBlobs.mockImplementationOnce(() => upload.promise);
+    const redispatch = vi.fn(() => {
+      redispatchStarted.resolve();
+      return terminalResponse.promise;
+    });
+    const press = currentPress();
+    const repair = resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      press,
+    );
+
+    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalled();
+    upload.resolve();
+    await redispatchStarted.promise;
+
+    expect(dispatchHost.requester.getRequestContextUserId()).toBe("user-1");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    expect(press.signIn?.isCurrent()).toBe(true);
+    terminalResponse.resolve(MISSING_BYTES);
+
+    await expect(repair).resolves.toEqual(MISSING_BYTES);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(MISSING_BYTES.refusal.message, {
+      description: MISSING_BYTES.refusal.remedy,
+    });
+  });
+
+  it("does not resend after the upload when the host's context moved to another account meanwhile", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
+    const upload = Promise.withResolvers<void>();
+    putDraftBlobs.mockImplementationOnce(() => upload.promise);
+
+    const repair = resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      currentPress(),
+    );
+    await waitFor(() => expect(putDraftBlobs).toHaveBeenCalledTimes(1));
+    dispatchHost.signInAs("user-2");
+    upload.resolve();
+
+    await expect(repair).resolves.toEqual(MISSING_BYTES);
+    expect(redispatch).not.toHaveBeenCalled();
+  });
+
+  it("uploads the images only on the press's own sign-in", async () => {
+    const { dispatchHost, resolveResponse } = mountPendingCreate(
+      "user-1",
+      "user-1",
+    );
+    const uploads = () =>
+      dispatchHost.messenger.calls.filter(
+        (call) => call.method === "drafts.putBlob",
+      );
+    putDraftBlobs.mockImplementation(async (_hostId, blobClient) => {
+      await blobClient.requestWithOptions(
+        "drafts.putBlob",
+        { sha256: "a".repeat(64), bytesBase64: "" },
+        {
+          idempotencyKey: null,
+          responseTimeoutMs: null,
+          requiredHostMethodVersion: null,
+          signal: undefined,
+        },
+      );
+    });
+    const redispatch = vi.fn(() => Promise.resolve({ chatId: "chat-2" }));
+
+    await resolveResponse(
+      MISSING_BYTES,
+      pendingCreateVariables(),
+      redispatch,
+      currentPress(),
+    );
+    expect(uploads()).toHaveLength(1);
+    expect(redispatch).toHaveBeenCalledTimes(1);
+    redispatch.mockClear();
+
+    await expect(
+      resolveResponse(
+        MISSING_BYTES,
+        pendingCreateVariables(),
+        redispatch,
+        pressOf(false),
+      ),
+    ).resolves.toEqual(MISSING_BYTES);
+    expect(uploads()).toHaveLength(1);
+    expect(redispatch).not.toHaveBeenCalled();
   });
 });
 

@@ -299,7 +299,7 @@ describe("every new head is the registry's canonical line", () => {
 
   it("stream heads are the new minors, with the released minors still installed", () => {
     const chat = hostStreamRpcRegistry["chat.subscribe"][1];
-    expect(chat.latestMinor).toBe(49);
+    expect(chat.latestMinor).toBe(52);
     expect(chat.versions[22].contract).toBe(chatSubscribeV122);
     expect(chat.versions[23].contract).toBe(chatSubscribeV123);
     expect(chat.versions[21].contract).toBe(chatSubscribeV121);
@@ -535,7 +535,7 @@ describe("row-dropping bridges that keep non-row fields", () => {
         1,
         response,
       ),
-      "Listing fallback targets for this chat requires a newer Traycer client.",
+      "Listing fallback targets for this agent requires a newer Traycer client.",
     );
     // Positive control: the same response with a representable tuple passes.
     const ok = downgradeResponseAcrossMajors(
@@ -673,7 +673,7 @@ describe("parse-or-refuse bridges", () => {
     {
       label: "epic.getChatRunSettings 4 -> 3",
       message:
-        "Reading this chat's run settings requires a newer Traycer client.",
+        "Reading this agent's run settings requires a newer Traycer client.",
       run: (representable) =>
         downgradeResponseAcrossMajors(
           hostRpcRegistry["epic.getChatRunSettings"],

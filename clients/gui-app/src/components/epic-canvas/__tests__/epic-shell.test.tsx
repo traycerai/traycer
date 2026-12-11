@@ -14,6 +14,9 @@ import {
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setMobileApp } from "@/lib/mobile-app";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
   __getOpenEpicRegistryForTests,
@@ -94,10 +97,6 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
     data: undefined,
     variables: undefined,
   }),
-}));
-
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionPill: () => <div data-testid="epic-connection-pill" />,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
@@ -285,8 +284,8 @@ function buildPresentation(state: {
  * OUTSIDE `EpicSessionGate` - so it flips to `"true"` in the exact same
  * commit that the gate resolves to its children arm, regardless of which
  * component that arm goes on to render. That independence is deliberate:
- * `epic-connection-pill` (the readiness signal the pre-existing tests in this
- * file use) only renders from INSIDE `EpicShellSessionBody`, which is exactly
+ * `tile-canvas-stub` (the readiness signal the other tests in this file use)
+ * only renders from INSIDE `EpicShellSessionBody`, which is exactly
  * the component the `failed`-presentation defect swapped out - so gating on
  * the pill there would time out on the very regression this suite exists to
  * catch, never reaching the canvas-survival assertion at all.
@@ -365,12 +364,12 @@ describe("<EpicShell />", () => {
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
   });
 
-  it("draws no divider of its own: the canvas frame below it owns the border now (flush surface)", () => {
+  it("starts the canvas at the top of its column, with no row above it", () => {
     render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
 
-    const statusRow = screen.getByTestId("epic-shell-status-row");
-    expect(statusRow.className).not.toContain("border-b");
-    expect(statusRow.className).not.toContain("border-canvas-border/70");
+    expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
+    const frame = canvasFrame();
+    expect(frame.parentElement?.firstElementChild).toBe(frame);
   });
 
   it("is canvas-only: the sidebar is hoisted out of the keep-alive pane", () => {
@@ -406,7 +405,9 @@ describe("<EpicShell />", () => {
       );
 
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
+      ).toBe("true");
     });
     expect(screen.queryByTestId("epic-shell-title")).toBeNull();
     expect(screen.queryByText("Live Epic")).toBeNull();
@@ -414,7 +415,7 @@ describe("<EpicShell />", () => {
     queryClient.clear();
   });
 
-  it("keeps the connection pill visible without a snapshot while withholding title content", async () => {
+  it("renders the session body without a snapshot while withholding title content", async () => {
     installControlledFactory();
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -429,12 +430,12 @@ describe("<EpicShell />", () => {
     renderShell(queryClient);
 
     // The session handle publishes on a MICROTASK - `EpicSessionProvider` must
-    // not hand it to consumers inside the commit that acquired it - so the pill
-    // arrives one tick after render rather than synchronously. The title
+    // not hand it to consumers inside the commit that acquired it - so the
+    // body arrives one tick after render rather than synchronously. The title
     // content, gated on a snapshot that never comes, must never arrive at all;
-    // asserting its absence AFTER the pill settles is the stronger order.
+    // asserting its absence AFTER the body settles is the stronger order.
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(screen.getByTestId("tile-canvas-stub")).not.toBeNull();
     });
     expect(screen.queryByTestId("epic-shell-title-skeleton")).toBeNull();
     expect(screen.queryByText(EPIC_ID)).toBeNull();
@@ -506,7 +507,9 @@ describe("<EpicShell />", () => {
       );
 
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
+      ).toBe("true");
     });
     expect(screen.queryByTestId("epic-open-button")).toBeNull();
 
@@ -537,7 +540,9 @@ describe("<EpicShell />", () => {
         buildSnapshot("Hidden Epic"),
       );
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
+      ).toBe("true");
     });
 
     controlled.streams()[0].callbacks.onPermissionChanged(null);
@@ -546,7 +551,7 @@ describe("<EpicShell />", () => {
     // EpicAccessCoordinator (mounted app-level, not in this isolated test)
     // force-closes the tab instead. The body keeps rendering until then.
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(screen.getByTestId("tile-canvas-stub")).not.toBeNull();
     });
     expect(screen.queryByTestId("epic-access-lost")).toBeNull();
     expect(screen.queryByTestId("epic-access-lost-pill")).toBeNull();
@@ -767,5 +772,50 @@ describe("<EpicShell />", () => {
         }
       },
     );
+  });
+
+  it("closes only this task's real tabs in this window when EpicShell's task stops being editable", async () => {
+    const controlled = installControlledFactory();
+    const browserView = new FakeBrowserViewBridge({});
+    const closeSpy = vi.spyOn(browserView, "closeRealTabsOfTask");
+    const runnerHost = createFakeRunnerHost({ browserView });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostContext value={runnerHost}>
+          <TooltipProvider>
+            <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            </TestEpicSessionTab>
+          </TooltipProvider>
+        </RunnerHostContext>
+      </QueryClientProvider>,
+    );
+
+    controlled
+      .streams()[0]
+      .callbacks.onConnectionStatus("open", null, true, null);
+    controlled
+      .streams()[0]
+      .callbacks.onSnapshot(
+        buildMeta("Live Epic", "editor"),
+        buildSnapshot("Live Epic"),
+      );
+    await waitForSessionReady();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    controlled.streams()[0].callbacks.onPermissionChanged(null);
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(closeSpy).toHaveBeenCalledWith(EPIC_ID);
+
+    queryClient.clear();
   });
 });

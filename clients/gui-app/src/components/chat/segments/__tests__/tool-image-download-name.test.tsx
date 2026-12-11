@@ -143,12 +143,12 @@ function renderTool(
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
+        sandbox={null}
         error={null}
         agentMessageSend={null}
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}

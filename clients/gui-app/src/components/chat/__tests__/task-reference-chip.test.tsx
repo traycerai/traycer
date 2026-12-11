@@ -15,28 +15,28 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import {
   notifyManager,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type {
   GetTaskContextsResponse,
   ListTaskLight,
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { TracyTranscriptOriginScope } from "@/components/bots/tracy-transcript-origin-scope";
-import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import {
-  ChatBotPresentationContext,
-  type ChatBotPresentation,
-} from "@/components/chat/chat-bot-presentation-context";
-import { ChatMessage } from "@/components/chat/chat-message";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TabActivationIntent } from "@/lib/tab-navigation";
@@ -58,21 +58,59 @@ import {
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
-  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import type {
-  EpicStreamClientFactory,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { toast } from "sonner";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import {
+  __resetChatOpenExpectationsForTests,
+  readChatOpenExpectation,
+  installChatOpenExpectation,
+  chatPlacementAuthority,
+} from "@/lib/chats/chat-open-expectations";
+import * as chatOpenExpectations from "@/lib/chats/chat-open-expectations";
+import {
+  AGENT_ID,
+  HOST_ID,
+  LISTED_CHAT,
+  OPEN_TASK_ID,
+  OTHER_TASK_ID,
+  OWNER_KEY,
+  STORAGE_CHAT_ID,
+  USER_ID,
+  askedParams,
+  askedTexts,
+  chatProjection,
+  createReferenceHost,
+  disposeOpenEpicListings,
+  listTaskLight,
+  lookupAnswer,
+  noopStreamClientFactory,
+  openEpicListing,
+  referencedAgent,
+  resolveCalls,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
 
-const HOST_ID = "host-test";
-const USER_ID = "user-test";
 const SIBLING_HOST_ID = "host-sibling";
 const TASK_ID = "6f1c2a9e-4b7d-4e21-9c3a-1d2e3f4a5b6c";
-const AGENT_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 /** A task whose id shares its first 8 characters with `AGENT_ID`. */
 const TWIN_TASK_ID = `${AGENT_ID.slice(0, 8)}-1111-4222-8333-444455556666`;
 /** A second task whose id shares its first 8 characters with `TASK_ID`. */
@@ -108,6 +146,18 @@ const mocks = vi.hoisted(() => {
       requestWithSignal: request,
     },
     activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
+    navigateToTabIntent:
+      vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
+    openTile: vi.fn<(intent: unknown, source: unknown) => void>(),
+    // The attach attempt a click runs on the serving host when its line is
+    // not known yet: a test makes it record the host's handshake and end.
+    settleAttempt:
+      vi.fn<
+        (
+          hostId: string,
+          signal: AbortSignal,
+        ) => Promise<"settled" | "not-shared">
+      >(),
     openEpicInBackground:
       vi.fn<
         (epicId: string, title: string | undefined, source: string) => void
@@ -122,6 +172,10 @@ const mocks = vi.hoisted(() => {
     operations: [] as Array<Promise<unknown>>,
   };
 });
+
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useSharedSessionAttempt: () => mocks.settleAttempt,
+}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -168,6 +222,7 @@ vi.mock("@/lib/query/host-query-error-boundary", async (importOriginal) => {
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
   activateTabIntent: mocks.activateTabIntent,
+  navigateToTabIntent: mocks.navigateToTabIntent,
 }));
 
 vi.mock("@/lib/commands/actions/open-epic-in-background", () => ({
@@ -192,47 +247,23 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+  useEpicTileNavigation: () => ({
+    openTile: mocks.openTile,
+    // Placement is not under test here: the open is recorded, and it creates
+    // a tile, as one that places nothing takes back the expectation it filed.
+    openTileReportingPlacement: (intent: unknown, source: unknown) => {
+      mocks.openTile(intent, source);
+      return {
+        target: null,
+        placement: { kind: "created", instanceId: "instance-opened" },
+      };
+    },
+  }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: () => () => ({ id: "agent", type: "chat" }),
 }));
-
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
-function listTaskLight(id: string, title: string): ListTaskLight {
-  return {
-    epic: {
-      light: {
-        id,
-        title,
-        initialUserPrompt: "",
-        ticketCount: 0,
-        specCount: 0,
-        storyCount: 0,
-        reviewCount: 0,
-        status: "draft",
-        createdAt: 0,
-        updatedAt: 0,
-        createdBy: USER_ID,
-        version: "1.0.0",
-      },
-      permission: null,
-      repos: [],
-      workspaces: [],
-      roomInfo: null,
-    },
-    pinned: false,
-  };
-}
 
 /** The window's task list holds `tasks`, as History's first page would. */
 function holdTasksInList(tasks: ReadonlyArray<ListTaskLight>): void {
@@ -260,20 +291,6 @@ function answerLookups(titles: Readonly<Record<string, string>>): void {
     }
     return Promise.resolve(lookupAnswer(titles, params));
   });
-}
-
-function lookupAnswer(
-  titles: Readonly<Record<string, string>>,
-  params: unknown,
-): GetTaskContextsResponse {
-  const { taskIds } = params as { readonly taskIds: readonly string[] };
-  const tasks: GetTaskContextsResponse["tasks"] = {};
-  for (const id of taskIds) {
-    tasks[id] = Object.hasOwn(titles, id)
-      ? { status: "found", task: listTaskLight(id, titles[id]) }
-      : { status: "confirmed-absent" };
-  }
-  return { tasks };
 }
 
 function lookedUpIds(): ReadonlyArray<string> {
@@ -326,8 +343,11 @@ function renderMarkdown(markdown: string): HTMLElement {
 
 /** An open epic behind the markdown, whose agents are `mocks.records`. */
 function renderInOpenEpic(markdown: string): HTMLElement {
-  const handle = {} as OpenEpicStoreHandle;
-  handleHostIds.set(handle, HOST_ID);
+  const handle = openEpicListing({
+    chats: mocks.records.map((record) =>
+      chatProjection(record.id, record.name),
+    ),
+  });
   return render(
     <EpicSessionContext value={handle}>
       <TextSegment
@@ -347,6 +367,20 @@ beforeEach(() => {
   });
   mocks.records = [];
   mocks.operations.length = 0;
+  mocks.settleAttempt.mockReset();
+  // Unless a test says otherwise, the attempt reaches a host at the line.
+  mocks.settleAttempt.mockImplementation((hostId) => {
+    recordNegotiatedStreamMethodVersions(
+      hostId,
+      new Map([
+        [
+          "chat.subscribe",
+          { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+        ],
+      ]),
+    );
+    return Promise.resolve("settled");
+  });
   useTaskLossRegister.setState({ byUserId: {} });
   useAuthStore
     .getState()
@@ -359,6 +393,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();
   useAuthStore.getState().setSignedOut();
@@ -389,32 +424,6 @@ describe("a task id in a message", () => {
       kind: "open-epic",
       epicId: TASK_ID,
       name: "Ship the release",
-      tracyOrigin: null,
-    });
-  });
-
-  it("hands the controller the transcript's bot when the chip is drawn inside a Tracy transcript", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <TracyTranscriptOriginScope botId="bot-1">
-        <TextSegment
-          findUnitId={null}
-          markdown={`In flight: ${TASK_ID} today.`}
-          isStreaming={false}
-          nextStepActions={null}
-        />
-      </TracyTranscriptOriginScope>,
-      { wrapper: Providers },
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Ship the release" }),
-    );
-
-    expect(mocks.activateTabIntent.mock.calls[0]?.[1]).toMatchObject({
-      kind: "open-epic",
-      epicId: TASK_ID,
-      tracyOrigin: { botId: "bot-1" },
     });
   });
 
@@ -1153,86 +1162,689 @@ describe("a task id prefix in a message", () => {
   });
 });
 
-describe("a task id in a bot's row", () => {
-  const PRESENTATION: ChatBotPresentation = {
-    botTitle: "Tracy",
-    threadLine: null,
-    openThread: null,
-    openAnnouncementThread: null,
-    threadAnchorKinds: [],
-    chooseOption: null,
-    reply: null,
-    questions: null,
-    failedRequest: null,
-    failedRecovery: null,
-    replyReceipt: null,
-    requestReceipt: null,
-  };
+describe("a bare agent public id in a message", () => {
+  const STORED_PUBLIC_ID = AGENT_ID;
+  const BELOW_EXPECTATION_MINOR = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
+  const { reference, answerReference } = createReferenceHost(mocks.request);
 
-  function botRow(markdown: string): ChatMessageModel {
-    return {
-      ...makeMessage(1, "assistant"),
-      segments: [
-        { id: "message-1:text", kind: "text", markdown, isStreaming: false },
-      ],
-    };
+  /** The task lookup has answered and the chip has drawn what it will draw. */
+  async function settled(): Promise<void> {
+    await waitFor(() => {
+      expect(lookedUpIds()).toContain(AGENT_ID);
+    });
+    await lookupsCompleted();
   }
 
-  it("draws `**<id>** Title: detail` as the chip followed by the text, with no bold id", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${TASK_ID}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
-      { wrapper: Providers },
-    );
+  const toastError = vi.spyOn(toast, "error");
 
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = await within(row).findByRole("button", {
-      name: "Ship the release",
-    });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
-    );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(TASK_ID);
+  /** A notice says what happened to the click and never whose agent it was. */
+  function expectNoticesNameNoOwner(): void {
+    expect(toastError).toHaveBeenCalled();
+    expect(JSON.stringify(toastError.mock.calls)).not.toContain(OWNER_KEY);
+  }
+
+  beforeEach(() => {
+    recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+    toastError.mockClear();
+    mocks.openTile.mockClear();
+    __resetChatOpenExpectationsForTests();
   });
 
-  it("draws `**<prefix>** Title: detail` as the chip followed by the text, with no bold prefix", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    holdTasksInList([listTaskLight(TASK_ID, "Ship the release")]);
-    const prefix = TASK_ID.slice(0, 8);
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${prefix}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
+  afterEach(() => {
+    resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
+    __resetChatOpenExpectationsForTests();
+  });
+
+  function renderMarkdownInEpic(
+    handle: OpenEpicStoreHandle,
+    markdown: string,
+  ): HTMLElement {
+    return render(
+      <EpicSessionContext value={handle}>
+        <TextSegment
+          findUnitId={null}
+          markdown={markdown}
+          isStreaming={false}
+          nextStepActions={null}
+        />
+      </EpicSessionContext>,
       { wrapper: Providers },
+    ).container;
+  }
+
+  function renderInEpic(handle: OpenEpicStoreHandle): void {
+    renderMarkdownInEpic(handle, `Ask ${AGENT_ID} now.`);
+  }
+
+  /** The markdown in an open task that lists no agent. */
+  function renderAsked(markdown: string): HTMLElement {
+    return renderMarkdownInEpic(openEpicListing({ chats: [] }), markdown);
+  }
+
+  describe("drawn", () => {
+    it("is the located agent's chip when it names no task, asked in the open task", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+
+      await screen.findByRole("button", { name: "Fix the build" });
+
+      expect(container.textContent).toBe("Ask Fix the build now.");
+      expect(askedTexts(mocks.request)).toEqual([AGENT_ID]);
+      expect(askedParams(mocks.request)).toEqual([
+        { taskId: OPEN_TASK_ID, text: AGENT_ID },
+      ]);
+    });
+
+    it("shows no public id: its tooltip is its label and the page names none", async () => {
+      answerReference(referencedAgent({}), {});
+      renderAsked(`Ask ${AGENT_ID} now.`);
+
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      expect(chip.closest("[data-tooltip]")?.getAttribute("data-tooltip")).toBe(
+        "Fix the build",
+      );
+      expect(document.body.innerHTML).not.toContain(STORED_PUBLIC_ID);
+    });
+
+    it("stays as written, and the host is never asked, when the host has not advertised the method", async () => {
+      recordNegotiatedHostMethods(HOST_ID, []);
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+
+      await settled();
+
+      expect(askedTexts(mocks.request)).toEqual([]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    /** The host's agent answers the client still holds. */
+    function cachedAgentAnswers(): ReadonlyArray<string> {
+      return queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) =>
+          JSON.stringify(query.state.data ?? null).includes('"match":"agent"'),
+        )
+        .map((query) => query.state.status);
+    }
+
+    it("goes back to the text as written once the host no longer has the method, over the answer still cached", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, []);
+      });
+
+      expect(cachedAgentAnswers()).toEqual(["success"]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("goes back to the text as written once a later read fails, over the answer still cached", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+      reference.current = "unauthorized";
+
+      await act(() => queryClient.refetchQueries());
+
+      await waitFor(() => {
+        expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      });
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(cachedAgentAnswers()).toEqual(["error"]);
+    });
+
+    it("goes back to the text as written once the session loses its cloud verdict, over the answer still cached under the same viewer", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+
+      act(() => {
+        useAuthStore.setState({ status: "unverified" });
+      });
+
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(USER_ID);
+      expect(cachedAgentAnswers()).toEqual(["success"]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("stays as written when no agent holds the id", async () => {
+      answerReference("none", {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+
+      await waitFor(() => {
+        expect(askedTexts(mocks.request)).toEqual([AGENT_ID]);
+      });
+      await lookupsCompleted();
+
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it.each([
+      ["no title", null],
+      ["a blank title", "  "],
+    ])("is Untitled agent for a row with %s", async (_case, title) => {
+      answerReference(referencedAgent({ title }), {});
+      renderAsked(`Ask ${AGENT_ID} now.`);
+
+      expect(
+        await screen.findByRole("button", { name: "Untitled agent" }),
+      ).toBeTruthy();
+    });
+
+    it("stays the task's chip, and no lookup is sent, for an id that names a task", async () => {
+      answerReference(referencedAgent({}), { [TASK_ID]: "Ship the release" });
+      renderAsked(`In flight: ${TASK_ID}.`);
+
+      expect(
+        await screen.findByRole("button", { name: "Ship the release" }),
+      ).toBeTruthy();
+      await lookupsCompleted();
+      expect(askedTexts(mocks.request)).toEqual([]);
+    });
+
+    it("sends no lookup while the task lookup is pending, and stays as written", async () => {
+      mocks.request.mockImplementation(() => new Promise(() => undefined));
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+
+      await waitFor(() => {
+        expect(lookedUpIds()).toContain(AGENT_ID);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(askedTexts(mocks.request)).toEqual([]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+    });
+
+    describe("in a code span", () => {
+      it("is located and drawn as the agent's chip, with no task lookup", async () => {
+        answerReference(referencedAgent({}), {});
+        renderAsked(`Run \`${AGENT_ID}\`.`);
+
+        expect(
+          await screen.findByRole("button", { name: "Fix the build" }),
+        ).toBeTruthy();
+        expect(askedTexts(mocks.request)).toEqual([AGENT_ID]);
+        expect(lookedUpIds()).toEqual([]);
+      });
+
+      it("stays code when no agent holds the id", async () => {
+        answerReference("none", {});
+        renderAsked(`Run \`${AGENT_ID}\`.`);
+
+        await waitFor(() => {
+          expect(askedTexts(mocks.request)).toEqual([AGENT_ID]);
+        });
+        await lookupsCompleted();
+
+        expect(screen.getByText(AGENT_ID).tagName).toBe("CODE");
+        expect(screen.queryByRole("button")).toBeNull();
+      });
+    });
+  });
+
+  describe("clicked in another task", () => {
+    it("asks again, and navigates with the public id as typed: no chat id and no owner on the request", async () => {
+      answerReference(referencedAgent({}), {});
+      renderAsked(`Ask ${AGENT_ID} now.`);
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+      const askedBeforeClick = resolveCalls(mocks.request);
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.navigateToTabIntent).toHaveBeenCalledTimes(1);
+      });
+      expect(resolveCalls(mocks.request)).toBe(askedBeforeClick + 1);
+      const [, intent] = mocks.navigateToTabIntent.mock.calls[0] ?? [];
+      expect(intent).toMatchObject({
+        epicId: OTHER_TASK_ID,
+        focus: {
+          focusAgentPublicId: AGENT_ID,
+          focusArtifactId: undefined,
+        },
+      });
+      const sent = JSON.stringify(mocks.navigateToTabIntent.mock.calls[0]);
+      expect(sent).not.toContain(STORAGE_CHAT_ID);
+      expect(sent).not.toContain(OWNER_KEY);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("names the public id as the cloud stored it, never the text as typed", async () => {
+      const stored = AGENT_ID.toUpperCase();
+      answerReference(referencedAgent({ publicId: stored }), {});
+      renderAsked(`Ask ${AGENT_ID} now.`);
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.navigateToTabIntent).toHaveBeenCalledTimes(1);
+      });
+      const [, intent] = mocks.navigateToTabIntent.mock.calls[0] ?? [];
+      expect(intent).toMatchObject({ focus: { focusAgentPublicId: stored } });
+      expect(
+        JSON.stringify(mocks.navigateToTabIntent.mock.calls),
+      ).not.toContain(AGENT_ID);
+    });
+
+    it("opens nothing, and says the agent could not be identified, when the re-ask names another agent", async () => {
+      answerReference(referencedAgent({}), {});
+      renderAsked(`Ask ${AGENT_ID} now.`);
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+      reference.current = referencedAgent({ chatId: "another-chat" });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "No agent you can open matches this reference.",
+        );
+        expectNoticesNameNoOwner();
+      });
+      expect(mocks.navigateToTabIntent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("clicked in the task it lives in", () => {
+    const ADDRESS = {
+      epicId: OPEN_TASK_ID,
+      chatId: STORAGE_CHAT_ID,
+      hostId: HOST_ID,
+    };
+
+    /** The open tile's body is mounted showing the owner, under the entry held at the address. */
+    function mountOpenTileBody(): void {
+      mountLiveSurface({
+        epicId: ADDRESS.epicId,
+        chatId: ADDRESS.chatId,
+        hostId: ADDRESS.hostId,
+        instanceId: "inst-open",
+        ownerTag: undefined,
+        shownOwnerUserId: OWNER_KEY,
+        viewerUserId: "user-test",
+      });
+    }
+
+    async function clickChip(): Promise<void> {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Fix the build" }),
+      );
+    }
+
+    afterEach(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    it("opens the tile by its address ref and files the expectation: owner and stored public id", async () => {
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+      const askedBeforeClick = resolveCalls(mocks.request);
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(resolveCalls(mocks.request)).toBe(askedBeforeClick + 1);
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        node: { id: STORAGE_CHAT_ID, type: "chat", hostId: HOST_ID },
+        target: { epicId: OPEN_TASK_ID },
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+        askedText: AGENT_ID,
+      });
+      expect(mocks.navigateToTabIntent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a different chat", { chatId: "another-chat" }],
+      ["a different owner", { ownerUserId: "another-owner" }],
+    ])(
+      "opens nothing and says not identified when the re-ask names %s",
+      async (_name, changed) => {
+        answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+        renderInEpic(openEpicListing({ chats: [] }));
+        const chip = await screen.findByRole("button", {
+          name: "Fix the build",
+        });
+        reference.current = referencedAgent({
+          taskId: OPEN_TASK_ID,
+          ...changed,
+        });
+
+        fireEvent.click(chip);
+
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith(
+            "No agent you can open matches this reference.",
+          );
+          expectNoticesNameNoOwner();
+        });
+        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      },
     );
 
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = within(row).getByRole("button", { name: "Ship the release" });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
+    it("opens nothing and says it could not check when the re-ask raises AGENT_REFERENCE_UNCHECKED", async () => {
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+      reference.current = "unchecked";
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
+        expectNoticesNameNoOwner();
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it.each([
+      [
+        "a chat of another owner",
+        { chats: [{ ...LISTED_CHAT, userId: "another-owner" }] },
+      ],
+      [
+        "a chat served from another host",
+        { chats: [{ ...LISTED_CHAT, hostId: "host-sibling" }] },
+      ],
+    ])(
+      "opens nothing and says not identified when the open task lists %s under that id",
+      async (_name, listing) => {
+        answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+        renderInEpic(openEpicListing(listing));
+
+        await clickChip();
+
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith(
+            "No agent you can open matches this reference.",
+          );
+        });
+        expectNoticesNameNoOwner();
+        expect(mocks.openTile).not.toHaveBeenCalled();
+      },
     );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(prefix);
-    await lookupsCompleted();
-    expect(lookedUpIds()).toEqual([]);
+
+    it("focuses an agent the task lists with its tile already open as it is: nothing is filed", async () => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: STORAGE_CHAT_ID,
+          instanceId: "inst-open",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+      mountOpenTileBody();
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("leaves an expectation already held for an open tile exactly as it was: the same entry, the same token", async () => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      // The tile was placed under the entry's own token, as an open by reference places it.
+      const install = installChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+        "seeded-text",
+      );
+      if (install.kind !== "filed") throw new Error("nothing was filed");
+      openTileReportingPlacement(
+        {
+          ...tileIntent(
+            makeOpenableNodeRef({
+              id: STORAGE_CHAT_ID,
+              instanceId: "inst-open",
+              type: "chat",
+              name: "Fix the build",
+              hostId: HOST_ID,
+            }),
+            { tabId: "tab-open" },
+            "explicit",
+            "direct_ui",
+          ),
+          addressAuthority: chatPlacementAuthority({
+            address: ADDRESS,
+            token: install.token,
+            ownerUserId: OWNER_KEY,
+            focusOnly: false,
+            checkDestination: () => true,
+          }),
+        },
+        commitWithoutNavigation,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      mountOpenTileBody();
+      const held = readChatOpenExpectation(ADDRESS);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
+      const clickInstall = vi.spyOn(
+        chatOpenExpectations,
+        "installChatOpenExpectation",
+      );
+      onTestFinished(() => {
+        clickInstall.mockRestore();
+      });
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(clickInstall).not.toHaveBeenCalled();
+      expect(held).not.toBeNull();
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(held?.token);
+      expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
+    });
+
+    it("opens nothing and says not identified when the re-check loses the public id the chip was drawn with, for an agent the task lists at that address", async () => {
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+      reference.current = referencedAgent({
+        taskId: OPEN_TASK_ID,
+        publicId: null,
+      });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "No agent you can open matches this reference.",
+        );
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("opens an ordinary tile for an agent whose public id is null in both answers that the task lists at that address", async () => {
+      answerReference(
+        referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
+        {},
+      );
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("says it could not check an answer without a public id for an agent the task does not list", async () => {
+      answerReference(
+        referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
+        {},
+      );
+      renderInEpic(openEpicListing({ chats: [] }));
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
+        expectNoticesNameNoOwner();
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    });
+
+    // What a chat.subscribe on the serving host negotiates, from its stream
+    // handshake: the unary manifest never holds a stream method.
+    function servingChatSubscribe(minor: number): void {
+      recordNegotiatedStreamMethodVersions(
+        HOST_ID,
+        new Map([["chat.subscribe", { major: 1, minor }]]),
+      );
+    }
+
+    it("says it could not check when the serving host's chat.subscribe line is known below the expectation's", async () => {
+      servingChatSubscribe(BELOW_EXPECTATION_MINOR);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
+      });
+      expectNoticesNameNoOwner();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("runs one attempt on the serving host when its chat.subscribe is not known, and opens and files the expectation, unchecked, once it records the line", async () => {
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+        checked: false,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("says it could not check when the attempt records a line below the expectation's", async () => {
+      mocks.settleAttempt.mockImplementation(() => {
+        servingChatSubscribe(BELOW_EXPECTATION_MINOR);
+        return Promise.resolve("settled");
+      });
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("says it could not check when the attempt records no chat.subscribe line", async () => {
+      mocks.settleAttempt.mockResolvedValue("settled");
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "This agent isn’t in this task’s list yet.",
+        );
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    });
+
+    it("asks no attempt when the line is already known", async () => {
+      servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    });
+
+    it("opens and files the expectation when the serving host's chat.subscribe is negotiated at the expectation's line", async () => {
+      servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [] }));
+
+      await clickChip();
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    });
+  });
+
+  it("stays as written, and nothing is asked, outside an open task", async () => {
+    answerReference(referencedAgent({}), {});
+    const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
+
+    await settled();
+
+    expect(askedTexts(mocks.request)).toEqual([]);
+    expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

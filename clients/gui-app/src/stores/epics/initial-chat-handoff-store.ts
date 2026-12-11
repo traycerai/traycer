@@ -17,11 +17,7 @@ import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
-  markMintedUndeliveredSend,
-  takeMintedUndeliveredSend,
   readUndeliveredSend,
-  readUndeliveredSendAt,
-  takeStaleUndeliveredSendRefusal,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -65,6 +61,11 @@ export interface InitialChatHandoff {
    * palette pass `null`.
    */
   readonly placement: ExplicitTilePlacement | null;
+  /**
+   * Registered by a new task's draft, whose chat is the task's first: it
+   * opens as the task's bots pane. `false` for a chat added to a task.
+   */
+  readonly opensNewTask: boolean;
   readonly clientActionId: string | null;
   readonly messageId: string | null;
   readonly failureReason: string | null;
@@ -88,6 +89,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
+  readonly opensNewTask: boolean;
   // Pre-minted at submit so the same ids ride on `epic.createChat`'s
   // `initialMessage` (turn-overlap) and on any fallback `send`, letting the
   // host's idempotency gate dedupe.
@@ -209,6 +211,11 @@ function readPersistedPlacement(value: unknown): ExplicitTilePlacement | null {
   return null;
 }
 
+/** v4 -> v5: a handoff written before `opensNewTask` opens as it did then. */
+function readPersistedOpensNewTask(value: unknown): boolean {
+  return value === true;
+}
+
 // A total record rather than a literal list: adding an `EdgeDropPosition`
 // fails the build here instead of silently reading a persisted placement
 // carrying it back as `null`.
@@ -253,6 +260,7 @@ export function migrateInitialChatHandoffState(
       ...value,
       key,
       placement: readPersistedPlacement(value.placement),
+      opensNewTask: readPersistedOpensNewTask(value.opensNewTask),
     };
   }
   return { handoffs };
@@ -284,6 +292,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
+              opensNewTask: input.opensNewTask,
               clientActionId: input.clientActionId,
               messageId: input.messageId,
               failureReason: null,
@@ -411,10 +420,10 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       ...basePersistOptions(persistKey(STORE_KEYS.initialChatHandoff)),
       // v2 dropped the `hostId` segment from every persisted map key (see
       // `initialChatHandoffKey` for why); v3 re-reads `placement`, whose shape
-      // the tile-opening refactor changed; v4 is the base64 strip below.
-      // `migrateInitialChatHandoffState` handles all three, and is idempotent
-      // for a blob already at any of them.
-      version: 4,
+      // the tile-opening refactor changed; v4 is the base64 strip below; v5
+      // adds `opensNewTask`. `migrateInitialChatHandoffState` handles all
+      // four, and is idempotent for a blob already at any of them.
+      version: 5,
       // The desktop keeps one record per handoff in main, each written as a
       // compare-and-set, so a window's stale map never drops another's
       // handoff. The web and the phone keep the whole map in Local Storage.
@@ -477,9 +486,6 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
  * refuse the write (another window changed that record) without an error,
  * so the record is read back. The web and the phone keep Local Storage's
  * behaviour: a failed write throws, as it always has.
- *
- * One attempt. A person's first-message gesture registers through
- * `registerFirstMessageHandoff` instead.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
@@ -488,46 +494,6 @@ export function registerInitialChatHandoff(
     useInitialChatHandoffStore.getState().register(input);
     return true;
   }
-  return registerOnDesktop(input);
-}
-
-/**
- * `registerInitialChatHandoff` for a person sending a first message. When
- * main refuses it only because this window's list of the handoffs is older
- * than its floor, the window lists them again and decides once more, still
- * expecting no handoff for the epic: one another window saved meanwhile is
- * kept, and this gesture is refused. Not when a clear came between: the
- * gesture began in the lifetime it ended.
- */
-export function registerFirstMessageHandoff(
-  input: RegisterInitialChatHandoffInput,
-): boolean {
-  if (!desktopUndeliveredSends()) return registerInitialChatHandoff(input);
-  const name = persistKey(STORE_KEYS.initialChatHandoff);
-  const key = initialChatHandoffKey(input);
-  const recordKey = recordMapStorageKey(name, key);
-  let lifetime: number;
-  try {
-    lifetime = readUndeliveredSendAt(name).revision;
-  } catch {
-    return false;
-  }
-  takeStaleUndeliveredSendRefusal(recordKey);
-  if (registerOnDesktop(input)) return true;
-  if (!takeStaleUndeliveredSendRefusal(recordKey)) return false;
-  try {
-    // A synchronous storage hydrates in this call, listing the handoffs.
-    void useInitialChatHandoffStore.persist.rehydrate();
-    if (readUndeliveredSendAt(name).revision !== lifetime) return false;
-    if (Object.hasOwn(useInitialChatHandoffStore.getState().handoffs, key))
-      return false;
-  } catch {
-    return false;
-  }
-  return registerOnDesktop(input);
-}
-
-function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
   try {
     useInitialChatHandoffStore.getState().register(input);
   } catch {
@@ -537,23 +503,6 @@ function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
   if (handoffSaved(input)) return true;
   forgetUnsavedHandoff(input);
   return false;
-}
-
-/** Register a first message for an epic minted by this gesture. */
-export function registerMintedFirstMessageHandoff(
-  input: RegisterInitialChatHandoffInput,
-): boolean {
-  const recordKey = recordMapStorageKey(
-    persistKey(STORE_KEYS.initialChatHandoff),
-    initialChatHandoffKey(input),
-  );
-  markMintedUndeliveredSend(recordKey);
-  try {
-    return registerFirstMessageHandoff(input);
-  } finally {
-    // The preliminary read can fail before the write consumes the hint.
-    takeMintedUndeliveredSend(recordKey);
-  }
 }
 
 function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
@@ -663,6 +612,35 @@ function updateHandoff(
     };
   });
   return updated;
+}
+
+/** Fail only the still-pending handoff for a create that was never sent. */
+export function failPendingInitialChatHandoffByAction(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+  reason: string,
+): boolean {
+  return updateHandoff(
+    (update) => useInitialChatHandoffStore.setState(update),
+    scope,
+    (handoff) => {
+      if (
+        handoff.hostId !== scope.hostId ||
+        handoff.status !== "pending" ||
+        handoff.importedPending === true ||
+        handoff.chatId !== chatId ||
+        handoff.clientActionId !== clientActionId
+      )
+        return null;
+      return {
+        ...handoff,
+        status: "failed",
+        failureReason: reason,
+        updatedAt: Date.now(),
+      };
+    },
+  );
 }
 
 /**

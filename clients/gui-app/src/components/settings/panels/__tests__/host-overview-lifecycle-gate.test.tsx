@@ -56,7 +56,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -312,6 +312,7 @@ function statusWith(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
     ...extra,
   };
 }
@@ -363,7 +364,6 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
           label: "Restarting…",
           detail: "Expected restart — reconnecting.",
           tone: "idle",
-          live: false,
         },
       }),
     };
@@ -965,7 +965,6 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
             label: "Restarting…",
             detail: "Expected restart — reconnecting.",
             tone: "idle",
-            live: false,
           },
         }),
       };
@@ -1004,6 +1003,99 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
       vi.useRealTimers();
     }
   });
+});
+
+describe("HostOverviewPanel — the 1s tick runs only while time can change the record", () => {
+  it.each([
+    { record: "no attempt record", phase: null },
+    { record: "a retained failed record", phase: "failed" },
+    {
+      record: "a parked waiting-to-activate record",
+      phase: "waiting-to-activate",
+    },
+  ] as const)(
+    "does not re-render over time with $record",
+    async ({ phase }) => {
+      vi.useFakeTimers();
+      const localRecord =
+        phase === null
+          ? null
+          : localAttempt({
+              phase,
+              updatedAt: new Date(Date.now() - 60_000).toISOString(),
+            });
+      const getHostControllerStatus = vi.fn(() =>
+        Promise.resolve({
+          ...LOCAL_CONTROLLER_STATUS_BASE,
+          localAttempt: localRecord,
+        }),
+      );
+      const fixture = buildOverviewHostFixture({
+        hostId: "host-a",
+        isLocalMachine: true,
+        overrideHandlers: {
+          // The page re-asks every 2 s until the host answers this.
+          "host.previousAccount.read": () => ({ held: false }),
+        },
+      });
+      hostBindingMock.current = bindingWith(fixture.client);
+      // No client for the scope, so nothing polls the host and the record clock
+      // is the only thing left that could re-render the page.
+      scopeOverrides.current = {
+        ...scopeFrom("host-a", fixture),
+        status: "unreachable",
+        client: null,
+        // With any other health word the tab draws its offline notice in place
+        // of the update card.
+        host: hostScopeOptionFixture({
+          hostId: "host-a",
+          isLocalMachine: true,
+          connectable: true,
+          health: {
+            state: "restarting",
+            label: "Restarting…",
+            detail: "Expected restart — reconnecting.",
+            tone: "idle",
+          },
+        }),
+      };
+      let commits = 0;
+      render(
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false, gcTime: 0 } },
+            })
+          }
+        >
+          <RunnerHostProvider
+            runnerHost={makeRunnerHost(
+              buildOverviewManagement({ getHostControllerStatus }),
+            )}
+          >
+            <Profiler
+              id="overview"
+              onRender={() => {
+                commits += 1;
+              }}
+            >
+              <HostSettingsPanel />
+            </Profiler>
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(commits).toBeGreaterThan(0);
+      // The control: a record the page was given is on it.
+      expect(
+        screen.queryByTestId("host-overview-operation-phase") === null,
+      ).toBe(localRecord === null);
+
+      commits = 0;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(commits).toBe(0);
+    },
+  );
 });
 
 /**

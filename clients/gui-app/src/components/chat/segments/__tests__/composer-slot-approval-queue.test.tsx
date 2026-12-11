@@ -47,6 +47,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("shows a checking judge row with no Approve/Deny buttons", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval({ reviewing: "checking" })]}
         canAct
         onDecision={vi.fn()}
@@ -67,6 +68,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("shows a reviewing judge row with no Approve/Deny buttons", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval({ reviewing: "reviewing" })]}
         canAct
         onDecision={vi.fn()}
@@ -88,6 +90,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
     const onDecision = vi.fn();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval({ reviewing: null })]}
         canAct
         onDecision={onDecision}
@@ -108,6 +111,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("renders the judge reason's rule (in sentence case) and text on a reviewing row", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             reviewing: "reviewing",
@@ -134,6 +138,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("renders the judge reason's rule and text on an actionable (non-reviewing) row", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             reviewing: null,
@@ -176,6 +181,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
 
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[reviewing, actionableA, actionableB]}
         canAct
         onDecision={onDecision}
@@ -198,6 +204,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("heads the quiet card with the muted shield and the first judged row's stage, while every row is still with the judge", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({ approvalId: "reviewing-1", reviewing: "checking" }),
           approval({ approvalId: "reviewing-2", reviewing: "reviewing" }),
@@ -228,6 +235,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
   it("heads the card 'Approval needed' as soon as one row is answerable", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({ approvalId: "reviewing-1", reviewing: "checking" }),
           approval({ approvalId: "actionable-a", reviewing: null }),
@@ -247,9 +255,74 @@ describe("<ComposerSlotApprovalQueue />", () => {
     ).toBe("alert");
   });
 
+  it("Approve all skips a cautious and a judge-held row; Deny all takes the cautious one and skips the judge-held one", () => {
+    const onDecision = vi.fn();
+    const approvals = [
+      approval({ approvalId: "answerable-a" }),
+      approval({ approvalId: "answerable-b" }),
+      approval({ approvalId: "cautious", cautious: true }),
+      approval({ approvalId: "with-judge", reviewing: "reviewing" }),
+    ];
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={approvals}
+        canAct
+        onDecision={onDecision}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+    expect(onDecision.mock.calls).toEqual([
+      ["answerable-a", true],
+      ["answerable-b", true],
+    ]);
+
+    onDecision.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+    expect(onDecision.mock.calls).toEqual([
+      ["answerable-a", false],
+      ["answerable-b", false],
+      ["cautious", false],
+    ]);
+  });
+
+  it("disables every button for a person who cannot act, and a press decides nothing", () => {
+    const onDecision = vi.fn();
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({ approvalId: "answerable-a" }),
+          approval({ approvalId: "answerable-b" }),
+        ]}
+        canAct={false}
+        onDecision={onDecision}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const buttons = [
+      screen.getByRole("button", { name: /Approve all/ }),
+      screen.getByRole("button", { name: /Deny all/ }),
+      ...screen.getAllByRole("button", { name: "Approve" }),
+      ...screen.getAllByRole("button", { name: "Deny" }),
+    ];
+    expect(buttons).toHaveLength(6);
+    for (const button of buttons) {
+      expect(button).toHaveProperty("disabled", true);
+      fireEvent.click(button);
+    }
+    expect(onDecision).not.toHaveBeenCalled();
+  });
+
   it("hides the bulk actions when fewer than two rows are actionable", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({ approvalId: "reviewing-1", reviewing: "checking" }),
           approval({ approvalId: "actionable-a", reviewing: null }),
@@ -272,6 +345,7 @@ describe("ComposerSlotApprovalQueue navigation highlight", () => {
   it("flashes only the matching pending approval row", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({ approvalId: "approval-a" }),
           approval({ approvalId: "approval-b" }),
@@ -301,6 +375,7 @@ describe("ComposerSlotApprovalQueue navigation highlight", () => {
   it("stamps a new highlight generation on a repeated flash of the same row", () => {
     const { rerender } = render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval({ approvalId: "approval-a" })]}
         canAct
         onDecision={vi.fn()}
@@ -318,6 +393,7 @@ describe("ComposerSlotApprovalQueue navigation highlight", () => {
     ).toBe("1");
     rerender(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval({ approvalId: "approval-a" })]}
         canAct
         onDecision={vi.fn()}
@@ -340,6 +416,7 @@ describe("<ComposerSlotApprovalQueue /> approval text", () => {
   function renderOne(overrides: Partial<ChatApprovalState>) {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[approval(overrides)]}
         canAct
         onDecision={vi.fn()}
@@ -438,6 +515,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
   it.each(TIER_LINES)("renders the tier line for tier=%s", (tier, expected) => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             // An input that names the action: the fixture's bare `bash` tool
@@ -473,6 +551,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
   it("shows the 'Allow from now on…' link only for the soft tier", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             reason: {
@@ -495,8 +574,10 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
 
   it("opens a drafted 'allow' rule with the full narrowing template on click", () => {
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
+    const onDecision = vi.fn();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "bash",
@@ -509,7 +590,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
           }),
         ]}
         canAct
-        onDecision={vi.fn()}
+        onDecision={onDecision}
         highlightedApprovalId={null}
         ruleDraftWorkspace={{
           remote: "traycerai/traycer",
@@ -531,12 +612,16 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
         text: "In traycerai/traycer: Force push for `git push --force` on branch feature/x",
       },
     });
+    // Drafting the rule answers nothing: the request stays pending.
+    expect(onDecision).not.toHaveBeenCalled();
+    expect(screen.getByTestId("approval-row")).toBeTruthy();
   });
 
   it("drafts the minimal template when neither remote nor branch is known", () => {
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "bash",

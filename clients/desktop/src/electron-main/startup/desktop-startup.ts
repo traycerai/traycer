@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { initLogger, log } from "../app/logger";
+import { describeLogError, initLogger, log } from "../app/logger";
 import {
   DRAFT_IMAGES_DIRECTORY_NAME,
   DraftImageStore,
@@ -168,7 +168,6 @@ import {
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
 import {
   nodeUndeliveredSendsFs,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
 } from "../desktop-state/undelivered-sends-store";
 import { LandingSendStore } from "../desktop-state/landing-send-store";
@@ -221,6 +220,7 @@ import {
   trimUnusedChromiumFeatures,
 } from "../app/lifecycle";
 import {
+  acceptKeyringlessKeystore,
   browserSavedLoginsFilePath,
   initBrowserSavedLogins,
 } from "../browser-view/storage/browser-saved-logins";
@@ -228,7 +228,19 @@ import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
+import {
+  keepLegacyBrowserForgets,
+  retireLegacyBrowserJar,
+} from "../browser-view/storage/browser-legacy-jar";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
+import {
+  browserRemotePartitionsFilePath,
+  initRemotePartitionStore,
+} from "../browser-view/remote-network/remote-partition-store";
 import {
   installDesktopHostKeyPins,
   setHostKeyPinMismatchEmitter,
@@ -614,10 +626,14 @@ async function timed(
   } catch (err) {
     log.warn("[startup] step failed", { phase, step, err });
   } finally {
-    log.debug("[startup] step", {
+    // INFO: a packaged build's log is the only record of where its start
+    // went. One line per on-ready and deferred step, names and times only.
+    const end = performance.now();
+    log.info("[startup] step", {
       phase,
       step,
-      ms: Math.round(performance.now() - start),
+      ms: Math.round(end - start),
+      msSinceStart: Math.round(end),
     });
   }
 }
@@ -677,9 +693,17 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "user-agent", () => configureUserAgent()),
     timed("on-ready", "host-resolver-doh", () => configureHostResolverDoH()),
     timed("on-ready", "harden-session", () => hardenDefaultSession()),
+    // Before anything is wrapped: a Linux desktop with no keyring keeps keys
+    // under safeStorage's fixed key, as Chrome does there.
+    timed("on-ready", "browser-keystore", () => acceptKeyringlessKeystore()),
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
+    ),
+    // The index of real tabs' remote partitions, which a sign-out removes even
+    // when they were not opened in this run.
+    timed("on-ready", "browser-remote-partitions", () =>
+      initRemotePartitionStore(browserRemotePartitionsFilePath()),
     ),
     // The second: which logins the user has forgotten, and how far each host
     // has confirmed it pruned them (universal-sign-in ticket 04). It has to be
@@ -688,6 +712,28 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "browser-forget-ledger", () =>
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
+    // The sign-outs from this desktop's own jar each home has not answered:
+    // read before any host stream can attach, so each connection holds them.
+    timed("on-ready", "browser-primary-unanswered-removals", () =>
+      initBrowserPrimaryUnansweredRemovals(
+        browserPrimaryUnansweredRemovalsFilePath(),
+      ),
+    ),
+    // Once, on the first start where each account has its own jar: the jar
+    // every account shared, and its ledger, go. What that ledger still owes,
+    // and to which accounts, is kept first, and read on every start before
+    // any host stream can attach. The clear is not awaited: no account browses on
+    // that jar, so nothing waits for it to empty.
+    timed("on-ready", "browser-legacy-jar", async () => {
+      await keepLegacyBrowserForgets(state.config.environment);
+      void retireLegacyBrowserJar(state.config.environment).catch(
+        (error: unknown) => {
+          log.warn("[browser-view] retiring the shared browser jar failed", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }),
     timed("on-ready", "spell-check", () => enableSpellCheck()),
     timed("on-ready", "notification-handler", () =>
       installNotificationActivationHandler(),
@@ -761,7 +807,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     clock: systemDesktopStateClock,
     logger: log,
     ledger: desktopStateService,
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   // Every legacy family's destination takes its apply through the service's
   // one publication; a family a crash left staged is finished before any
@@ -1358,6 +1403,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     zoomController: createdZoomController,
     dispatchRendererCommand: (command) =>
       bridge.dispatchMenuCommand(command) ?? false,
+    reloadBrowserTab: (webContentsId, ignoreCache) =>
+      bridge.reloadBrowserTab(webContentsId, ignoreCache),
     checkForUpdates: () =>
       checkForUpdatesNow(config.isDev, "manual").then(() => undefined),
     localHostLanes: {
@@ -1564,9 +1611,12 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
         }
       },
       // The leave edge (suspend, screen lock): a live voice session ends so
-      // its microphone never outlives the person at the machine.
+      // its microphone never outlives the person at the machine, and pending
+      // remote partition cookie windows flush best-effort before sleep freezes
+      // the process.
       () => {
         state.bridge?.fanOut(RunnerHostEvent.systemSuspended, undefined);
+        void state.bridge?.flushBrowserStateForSleep();
       },
     ),
   );

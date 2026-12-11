@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  stripItemPinPropsEqual,
   stripRowsOf,
   taskPinReadOf,
+  type StripItemPinProps,
 } from "@/components/layout/tabs/tab-strip-rows";
 import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import type {
@@ -133,19 +135,25 @@ describe("stripRowsOf", () => {
   });
 });
 
+const epicTab: HeaderTab = {
+  kind: "epic",
+  id: "a",
+  epicId: "epic-a",
+  hostId: null,
+  route: "/epics/epic-a/a",
+  name: "Alpha",
+  icon: null,
+  canClose: true,
+  canDuplicate: true,
+  canOpenInNewWindow: true,
+};
+const pinned: TaskPinnedState = {
+  pinned: true,
+  home: undefined,
+  hostId: null,
+  pinnedKnown: true,
+};
 describe("taskPinReadOf", () => {
-  const epicTab: HeaderTab = {
-    kind: "epic",
-    id: "a",
-    epicId: "epic-a",
-    hostId: null,
-    route: "/epics/epic-a/a",
-    name: "Alpha",
-    icon: null,
-    canClose: true,
-    canDuplicate: true,
-    canOpenInNewWindow: true,
-  };
   const draftTab: HeaderTab = {
     kind: "draft",
     id: "d",
@@ -154,12 +162,6 @@ describe("taskPinReadOf", () => {
     icon: null,
     canDuplicate: true,
     canOpenInNewWindow: true,
-  };
-  const pinned: TaskPinnedState = {
-    pinned: true,
-    home: undefined,
-    hostId: null,
-    pinnedKnown: true,
   };
   const states: ReadonlyMap<string, TaskPinnedState> = new Map([
     ["epic-a", pinned],
@@ -181,5 +183,69 @@ describe("taskPinReadOf", () => {
       taskPinnedState: null,
       isTaskPinPending: false,
     });
+  });
+});
+
+describe("stripItemPinPropsEqual", () => {
+  const other: HeaderTab = { ...epicTab, id: "b", epicId: "epic-b" };
+  /** A split drawing both epics, as its `memo` boundary sees it. */
+  const splitEqual = stripItemPinPropsEqual<StripItemPinProps>(() => [
+    epicTab,
+    other,
+  ]);
+
+  function pins(
+    states: ReadonlyArray<readonly [string, TaskPinnedState]>,
+    pending: ReadonlyArray<string>,
+  ): StripItemPinProps {
+    return {
+      taskPinnedStates: new Map(states),
+      pendingSetPinnedEpicIds: new Set(pending),
+    };
+  }
+
+  const before = pins(
+    [
+      ["epic-a", pinned],
+      ["epic-b", pinned],
+    ],
+    [],
+  );
+
+  it("ignores a rebuilt batch and a task the item does not draw", () => {
+    const after = pins(
+      [
+        ["epic-a", { ...pinned }],
+        ["epic-b", { ...pinned }],
+        ["epic-c", pinned],
+      ],
+      ["epic-c"],
+    );
+    expect(splitEqual(before, after)).toBe(true);
+  });
+
+  it.each([
+    {
+      change: "reading",
+      after: pins(
+        [
+          ["epic-a", pinned],
+          ["epic-b", { ...pinned, pinned: false }],
+        ],
+        [],
+      ),
+    },
+    {
+      change: "pending write",
+      after: pins(
+        [
+          ["epic-a", pinned],
+          ["epic-b", pinned],
+        ],
+        ["epic-b"],
+      ),
+    },
+  ])("sees the second member's $change change", ({ after }) => {
+    expect(splitEqual(before, after)).toBe(false);
   });
 });

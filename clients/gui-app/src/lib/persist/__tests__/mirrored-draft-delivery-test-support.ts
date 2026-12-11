@@ -1,4 +1,7 @@
 import { afterEach, vi } from "vitest";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
@@ -23,6 +26,18 @@ export const address = { epicId: identity.epicId, chatId: identity.chatId };
 export const base = { hasBinaryPayload: false as const, ...address };
 export const target = { hostId: identity.hostId, accountId: identity.userId };
 
+export function composerDoc(text: string) {
+  return {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text }],
+      },
+    ],
+  };
+}
+
 export interface Renderer {
   readonly landingSends: LandingSendsBridge;
   readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
@@ -30,6 +45,7 @@ export interface Renderer {
   readonly port: typeof import("@/lib/persist/landing-sends-port");
   readonly composer: typeof import("@/stores/composer/composer-draft-store");
   readonly interview: typeof import("@/stores/composer/interview-draft-store");
+  readonly landingDrafts: typeof import("@/stores/home/landing-draft-store");
   readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
 }
 
@@ -112,6 +128,7 @@ export function createMirroredDraftDeliveryHarness() {
       port,
       composer: await import("@/stores/composer/composer-draft-store"),
       interview: await import("@/stores/composer/interview-draft-store"),
+      landingDrafts: await import("@/stores/home/landing-draft-store"),
       mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
     };
   }
@@ -149,12 +166,12 @@ export function dispatchCaptured(first: Renderer) {
   return dispatched.messageId;
 }
 
-export function parkComposerProjection(
+export function holdComposerProjections(
   main: DesktopStateTestMain,
   windowId: string,
 ) {
   const pending: Array<() => void> = [];
-  let parked = true;
+  let holding = false;
   const open = main.openWindow.bind(main);
   const spy = vi.spyOn(main, "openWindow").mockImplementation((id) => {
     const bridge = open(id);
@@ -162,18 +179,108 @@ export function parkComposerProjection(
     const receive = bridge.receive.bind(bridge);
     bridge.receive = (change) => {
       if (
-        parked &&
+        holding &&
         change.kind === "record" &&
         change.id.key === "traycer-gui-app:composer-drafts-by-task"
-      )
+      ) {
         pending.push(() => receive(change));
-      else receive(change);
+        return;
+      }
+      receive(change);
     };
     return bridge;
   });
-  return () => {
-    parked = false;
-    spy.mockRestore();
-    for (const apply of pending.splice(0)) apply();
+  return {
+    hold(): void {
+      holding = true;
+    },
+    count(): number {
+      return pending.length;
+    },
+    deliver(count: number): void {
+      for (const apply of pending.splice(0, count)) apply();
+    },
+    release(): void {
+      holding = false;
+      spy.mockRestore();
+      for (const apply of pending.splice(0)) apply();
+    },
   };
+}
+
+/**
+ * A host session for `hostId` on `renderer`'s mirror that lists nothing, echoes
+ * each upsert at one revision above the last it gave that id, and deletes. The
+ * returned `emitDelete` is the stream's delete frame.
+ */
+export function mountEchoHost(renderer: Renderer, hostId: string) {
+  const upserts: DraftWrite[] = [];
+  const revisions = new Map<string, number>();
+  const subscribed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => {
+    subscribed.resolve();
+  });
+  const session = renderer.mirror.acquireDraftMirrorSession({
+    hostId,
+    client: withDraftTestRequestMethods({
+      request: (method: string, params: unknown) => {
+        if (method === "drafts.list")
+          return Promise.resolve({
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 0,
+            scopeId: null,
+          });
+        if (method === "drafts.upsert") {
+          const write = (params as { draft: DraftWrite }).draft;
+          upserts.push(write);
+          const revision = (revisions.get(write.draftId) ?? 0) + 1;
+          revisions.set(write.draftId, revision);
+          const document: DraftDocument = {
+            ...write,
+            ownerHostId: hostId,
+            origin: "own",
+            adoption: { state: "adopted", hostId },
+            publication: {
+              status: "unpublished",
+              lastPublishedAt: null,
+              publishedRevision: null,
+              halted: null,
+            },
+            revision,
+          };
+          return Promise.resolve({ draft: document });
+        }
+        if (method === "drafts.delete")
+          return Promise.resolve({ deleted: true });
+        return Promise.reject(new Error(`unexpected ${String(method)}`));
+      },
+    }) as never,
+    streamClient: stream.client,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  return {
+    session,
+    upserts,
+    subscribed: subscribed.promise,
+    emitDelete: (draftId: string, revision: number) => {
+      revisions.set(draftId, revision);
+      stream.emitFrame({
+        kind: "delete",
+        hasBinaryPayload: false,
+        storeSeq: revision + 10,
+        draftId,
+        revision,
+      });
+    },
+  };
+}
+
+export function parkComposerProjection(
+  main: DesktopStateTestMain,
+  windowId: string,
+) {
+  const held = holdComposerProjections(main, windowId);
+  held.hold();
+  return () => held.release();
 }

@@ -21,6 +21,7 @@ import type {
   ToolbarRegionId,
 } from "@/lib/layout/region-id";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
+import { providerOrderRank } from "@/lib/provider-ordering";
 
 /**
  * Where every region LIVES: order, side and host, and the per-provider picks
@@ -43,8 +44,8 @@ export type EdgeSide = "left" | "right";
 
 /**
  * Where the header task tabs draw: horizontal at the top, or a vertical strip
- * at either edge. A new install starts with the strip at the left edge, and
- * the task sidebar on the other side of the canvas.
+ * at either edge. A new install starts with the strip at the left edge and
+ * the task panel docked beside it, between the strip and the canvas.
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
@@ -242,7 +243,8 @@ export interface LayoutArrangement {
   readonly tabStripPlacement: TabStripPlacement;
   /**
    * Which side of the epic canvas the per-epic sidebar draws on, independent
-   * of the tab strip's own placement.
+   * of the tab strip's own placement. Shipped on the left. Every record names
+   * it, so a side a stored record holds is kept whatever the default says.
    */
   readonly sidebarSide: EdgeSide;
   /**
@@ -279,9 +281,11 @@ export interface LayoutArrangement {
   readonly wideReadingWidthPx: number;
 }
 
-/** Every provider that reports account rate limits, in the strip's own order. */
+/** Every provider that reports account rate limits, in canonical order. */
 export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
-  rateLimitCapableProviderIdSchema.options;
+  rateLimitCapableProviderIdSchema.options.toSorted(
+    (left, right) => providerOrderRank(left) - providerOrderRank(right),
+  );
 
 /**
  * Today's dock order, top to bottom.
@@ -296,13 +300,16 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * `mergeOrder` reads this as the canonical sequence. Todo has no canonical
  * predecessor, so a dock order written before it existed rehydrates with it
  * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
- * does not know and is dropped.
+ * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
+ * written before it existed rehydrates with it directly after Background,
+ * wherever Background was put.
  */
 export const DEFAULT_DOCK_ORDER: ReadonlyArray<DockRegionId> = [
   "todo",
   "changedFiles",
   "runningAgents",
   "background",
+  "sandboxes",
 ];
 
 /**
@@ -385,7 +392,7 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   mobileFooter: false,
   dividerSeq: DEFAULT_RAIL_DIVIDER_SEQ,
   tabStripPlacement: "left",
-  sidebarSide: "right",
+  sidebarSide: "left",
   sidebarStartCollapsed: false,
   sideStripView: "activity",
   taskTabLayout: "scroll",
@@ -648,16 +655,6 @@ export function liveAgentsInStrip(
   view: SideStripView,
 ): boolean {
   return placement !== "top" && !stripCollapsed && view === "activity";
-}
-
-/**
- * The palette's "Toggle vertical tabs" command: `top` becomes `left`,
- * the shipped side for a vertical strip; either side becomes `top`.
- */
-export function toggleVerticalTabs(
-  placement: TabStripPlacement,
-): TabStripPlacement {
-  return placement === "top" ? "left" : "top";
 }
 
 // ── Reordering ──────────────────────────────────────────────────────────────

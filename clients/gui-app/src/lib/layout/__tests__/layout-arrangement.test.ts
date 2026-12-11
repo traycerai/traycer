@@ -27,6 +27,7 @@ import {
   stackRailPanelWithBelow,
   unstackRail,
   unstackRailPanel,
+  USAGE_PROVIDER_IDS,
   TOOLBAR_REGION_IDS,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
@@ -606,6 +607,7 @@ describe("a canvas drop written back into the full order (4.7)", () => {
       "runningAgents",
       "changedFiles",
       "background",
+      "sandboxes",
     ]);
     expect(next.toolbarLeft).toBe(arrangement.toolbarLeft);
     expect(next.rail).toBe(arrangement.rail);
@@ -687,6 +689,7 @@ describe("normalizeArrangement", () => {
       "changedFiles",
       "runningAgents",
       "background",
+      "sandboxes",
     ]);
   });
 
@@ -890,6 +893,21 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.dock).toEqual([
       "todo",
       "background",
+      "sandboxes",
+      "changedFiles",
+      "runningAgents",
+    ]);
+  });
+
+  it("puts Sandboxes directly after Background in a person's own dock order", () => {
+    const arrangement = resolvePersistedArrangement({
+      dock: ["background", "todo", "changedFiles", "runningAgents"],
+    });
+
+    expect(arrangement.dock).toEqual([
+      "background",
+      "sandboxes",
+      "todo",
       "changedFiles",
       "runningAgents",
     ]);
@@ -995,6 +1013,16 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.shownProfiles).toEqual({
       "host-1": { codex: ["profile-1", null] },
     });
+  });
+
+  it("places Codex, Claude Code, Antigravity ahead of OpenCode in default USAGE_PROVIDER_IDS", () => {
+    expect(USAGE_PROVIDER_IDS.slice(0, 4)).toEqual([
+      "codex",
+      "claude-code",
+      "antigravity",
+      "opencode",
+    ]);
+    expect(DEFAULT_ARRANGEMENT.usageProviders).toEqual(USAGE_PROVIDER_IDS);
   });
 
   it("reads a stored rail and re-inserts what this build added to it", () => {
@@ -2192,9 +2220,9 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
     },
     {
       field: "sidebarSide",
-      fallback: "right",
-      valid: ["left"],
-      junk: [0, "RIGHT", null, "top"],
+      fallback: "left",
+      valid: ["right"],
+      junk: [0, "LEFT", null, "top"],
     },
     {
       field: "readingWidth",

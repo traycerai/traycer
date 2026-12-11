@@ -35,7 +35,7 @@ Traycer supports 22 coding agents. The first table shows what each one can do; t
 | **Oh My Pi**          | No              | No       | Yes            | All                   |
 | **Hugging Face**      | No              | No       | Yes            | All                   |
 | **Reasonix**          | No              | No       | Yes            | All                   |
-| **Antigravity**       | No              | Yes      | No             | All                   |
+| **Antigravity**       | No              | Yes      | Yes (Antigravity CLI) | All                   |
 | **Command Code**      | No              | No       | No             | All                   |
 
 <Info>
@@ -51,7 +51,7 @@ Traycer supports 22 coding agents. The first table shows what each one can do; t
 | **Codex**             | By default            | Managed by Traycer                       | Sign-in code                                                         | Profiles & Limits, MCP, Plugins, Skills             |
 | **OpenCode**          | After credential check | Managed by Traycer                       | Sign in from a terminal, or connect providers in **Model Providers** | Usage limits, Model Providers, MCP, Plugins, Skills |
 | **Traycer Inference** | By you only           | Managed by Traycer                       | Your Traycer account; uses Traycer credits                           | Usage limits, MCP, Plugins, Skills                  |
-| **Cursor**            | After credential check | Not needed for chat                      | Cursor API key                                                       | Account, Usage limits, MCP, Plugins, Skills         |
+| **Cursor**            | After credential check | Not needed for the Message interface                      | Cursor API key                                                       | Account, Usage limits, MCP, Plugins, Skills         |
 | **Grok**              | After credential check | Managed by Traycer                       | Sign-in code, or `XAI_API_KEY`                                       | Profiles & Limits, MCP, Plugins, Skills             |
 | **Qwen Code**         | After credential check | Managed by Traycer                       | Sign in from a terminal (type `/auth`)                               | MCP, Plugins, Skills                                |
 | **Kiro**              | After credential check | Managed by Traycer                       | Sign in from a terminal, or an API key                               | Account, MCP, Skills                                |
@@ -67,10 +67,10 @@ Traycer supports 22 coding agents. The first table shows what each one can do; t
 | **Oh My Pi**          | After credential check | Managed by Traycer                       | Sign in from a terminal (type `login <provider>`)                    | MCP                                                 |
 | **Hugging Face**      | After credential check | Managed by Traycer                       | Hugging Face token                                                   | Account, Usage limits, MCP, Plugins, Skills         |
 | **Reasonix**          | After credential check | Managed by Traycer                       | **Set up in terminal** (runs `reasonix setup`)                       | None                                                |
-| **Antigravity**       | After credential check | Managed by Traycer                       | Google account sign-in, or a Gemini API key                          | Profiles                                            |
+| **Antigravity**       | By default            | Managed by Traycer                       | Google account sign-in, or a Gemini API key                          | Profiles                                            |
 | **Command Code**      | After credential check | You install it                           | Sign in from a terminal (runs `cmd login`)                           | None                                                |
 
-- **Turned on.** Claude Code and Codex start enabled; Traycer Inference is opt-in. Other providers can turn on at host startup after credential verification, unless you have already chosen their setting. See [Turn A Provider On Or Off](/settings/providers#turn-a-provider-on-or-off).
+- **Turned on.** Claude Code, Codex, and Antigravity start enabled; Traycer Inference is opt-in. Other providers can turn on at host startup after credential verification, unless you have already chosen their setting. See [Turn A Provider On Or Off](/settings/providers#turn-a-provider-on-or-off).
 - **CLI.** Traycer downloads and updates the CLIs it manages; see [CLI Binary](/settings/providers#cli-binary). Install the Amp, Hermes Agent, and Command Code CLIs yourself. Command Code installs with `npm i -g command-code`; its command is `cmd`, or `cmdc` on Windows. On Macs, Antigravity needs macOS 14 or later.
 - **Settings tabs.** Every provider also has **CLI & Args**, **Env**, and **Permissions**. What each tab holds is in [Provider Tabs](/settings/providers#provider-tabs).
 
@@ -105,7 +105,7 @@ When a coding agent hits a usage limit, Traycer can offer another profile or swi
 
 Configure credentials, environment variables, CLI binaries, and profiles in [Settings > Providers](/settings/providers).
 
-For OpenCode 2, choose **Managed 2.x** in **CLI & Args**. This also changes existing chats from their next message when they can switch safely. See [OpenCode versions](/settings/providers#opencode-versions).
+For OpenCode 2, choose **Managed 2.x** in **CLI & Args**. This also changes existing agents from their next message when they can switch safely. See [OpenCode versions](/settings/providers#opencode-versions).
 
 Claude Code, Codex, Grok, and Antigravity support multiple managed profiles. What a profile shares with your default login, and how Grok keeps its profiles separate, is in [Managed Profiles](/settings/providers#managed-profiles).
 

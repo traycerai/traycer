@@ -24,6 +24,8 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
+import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
+import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -43,6 +45,7 @@ import {
   NOISE_PROLOGUE,
   QosClass,
   SESSION_CAPABILITY_RESUME,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
   SESSION_CONTROL_STREAM_ID,
   sessionOpenPayloadSchema,
   type ResumePayload,
@@ -62,6 +65,7 @@ import type {
   IStreamSession,
   StreamConnectionStatus,
   StreamContinuity,
+  StreamFrameEnvelope,
 } from "../../stream-session";
 import type {
   WebSocketCloseEvent,
@@ -92,6 +96,12 @@ import {
   mayHaveReachedHost,
 } from "../rpc-types";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
+import {
+  openHostTunnel,
+  type HostTunnel,
+  type HostTunnelResetReason,
+} from "../tunnel-client";
+import { TunnelStreamEndpoint } from "../tunnel-stream";
 import { countWebCrypto, settleNoise } from "./web-crypto-completion-fixture";
 
 /**
@@ -159,6 +169,12 @@ const streamRegistry: VersionedStreamRpcRegistry =
             }),
           },
         },
+      },
+    },
+    "loopbackTunnel.openForSession": {
+      1: {
+        latestMinor: 0,
+        versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
       },
     },
   });
@@ -265,6 +281,70 @@ interface PendingRequest {
   readonly requestId: string;
 }
 
+/**
+ * The accepting host's end of one tunnel: the real `TunnelStreamEndpoint`, so
+ * the window, credits and framing are the protocol's own. Its frames go out
+ * through the host's ring like every host frame, so a resume replays them.
+ */
+class HostTunnelEnd {
+  /** Every slice the client sent, in the order the host read it. */
+  readonly received: Uint8Array[] = [];
+  readonly faults: string[] = [];
+  private readonly endpoint: TunnelStreamEndpoint;
+
+  constructor(
+    readonly session: HostSession,
+    readonly streamId: number,
+    send: (envelope: StreamFrameEnvelope, binary: Uint8Array | null) => void,
+  ) {
+    this.endpoint = new TunnelStreamEndpoint({
+      role: "acceptor",
+      sendFrame: send,
+      // Written at once: nothing waits in a scheduler on this side.
+      outboundDebtBytes: () => 0,
+      onData: (bytes) => {
+        this.received.push(bytes.slice());
+        queueMicrotask(() => {
+          this.endpoint.ackConsumed(1);
+        });
+      },
+      onEnd: () => undefined,
+      onAccept: () => undefined,
+      onFinished: () => undefined,
+      onDrain: () => undefined,
+      onFault: (reason) => {
+        this.faults.push(reason);
+      },
+    });
+  }
+
+  accept(): void {
+    this.endpoint.accept();
+  }
+
+  write(bytes: Uint8Array): void {
+    this.endpoint.write(bytes);
+  }
+
+  handleFrame(
+    json: Record<string, unknown> | null,
+    binary: Uint8Array | null,
+  ): void {
+    if (
+      json === null ||
+      typeof json.kind !== "string" ||
+      typeof json.hasBinaryPayload !== "boolean"
+    ) {
+      this.faults.push("not a stream envelope");
+      return;
+    }
+    this.endpoint.handleFrame(
+      { ...json, kind: json.kind, hasBinaryPayload: json.hasBinaryPayload },
+      binary,
+    );
+  }
+}
+
 class FakeRelay {
   private readonly keys: NoiseKeyPair = generateStaticKeyPair();
   readonly legs: Leg[] = [];
@@ -289,6 +369,10 @@ class FakeRelay {
   answerPings = true;
   holdUnary = false;
   autoTick = true;
+  /** Tunnel streams wait for their end's `accept()` instead of being accepted on SUBSCRIBE. */
+  holdTunnelAccept = false;
+  /** The host's end of every tunnel stream, in SUBSCRIBE order. */
+  readonly tunnels: HostTunnelEnd[] = [];
   /** Runs in the tick right after a fresh (non-claim) ack. */
   onFreshAck: ((leg: Leg) => void) | null = null;
 
@@ -588,7 +672,10 @@ class FakeRelay {
               SERVES_EVERY_INSTALLED_MAJOR,
             ),
           },
-          capabilities: [SESSION_CAPABILITY_RESUME],
+          capabilities: [
+            SESSION_CAPABILITY_RESUME,
+            SESSION_CAPABILITY_TUNNEL_STREAMS,
+          ],
         },
         binary: null,
       });
@@ -597,9 +684,36 @@ class FakeRelay {
     if (message.type === MuxFrameType.SUBSCRIBE) {
       session.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
+      if (
+        typeof json.method === "string" &&
+        streamMethodIsTunnel(json.method)
+      ) {
+        const streamId = message.streamId;
+        const tunnel = new HostTunnelEnd(
+          session,
+          streamId,
+          (envelope, binary) => {
+            this.sendTunnelFrame(session, streamId, envelope, binary);
+          },
+        );
+        this.tunnels.push(tunnel);
+        if (!this.holdTunnelAccept) {
+          tunnel.accept();
+        }
+        return;
+      }
       if (this.autoTick) {
         await this.tick(0);
       }
+      return;
+    }
+    if (message.type === MuxFrameType.STREAM_FRAME) {
+      this.tunnels
+        .find(
+          (tunnel) =>
+            tunnel.session === session && tunnel.streamId === message.streamId,
+        )
+        ?.handleFrame(message.json, message.binary);
       return;
     }
     if (message.type === MuxFrameType.REQUEST) {
@@ -614,6 +728,24 @@ class FakeRelay {
         await this.respondTo(request);
       }
     }
+  }
+
+  /** A host tunnel frame, sent in order behind everything the host is already doing. */
+  private sendTunnelFrame(
+    session: HostSession,
+    streamId: number,
+    envelope: StreamFrameEnvelope,
+    binary: Uint8Array | null,
+  ): void {
+    session.queue = session.queue.then(() =>
+      this.sendMux(session, {
+        type: MuxFrameType.STREAM_FRAME,
+        streamId,
+        qos: QosClass.BULK,
+        json: { ...envelope },
+        binary,
+      }),
+    );
   }
 
   private async sendMux(
@@ -1002,6 +1134,71 @@ const OK_GRANT: AttachGrantProvision = {
   kind: "ok",
   grant: { grant: "late-grant-jws", expiresInSeconds: 300 },
 };
+
+/** A real tab's connection as the desktop opens it: a loopback tunnel on the session. */
+class ClientTunnel {
+  /** Every slice the host sent, in delivery order. */
+  readonly received: Uint8Array[] = [];
+  readonly resets: HostTunnelResetReason[] = [];
+  opens = 0;
+  private readonly tunnel: HostTunnel;
+
+  constructor(session: Session) {
+    this.tunnel = openHostTunnel(
+      session.subscribe("loopbackTunnel.openForSession", {
+        port: 5173,
+        address: "127.0.0.1",
+      }),
+      {
+        onOpen: () => {
+          this.opens += 1;
+        },
+        onData: (bytes) => {
+          this.received.push(bytes.slice());
+          queueMicrotask(() => {
+            this.tunnel.ackConsumed(1);
+          });
+        },
+        onEnd: () => undefined,
+        onDrain: () => undefined,
+        onFinished: () => undefined,
+        onReset: (reason) => {
+          this.resets.push(reason);
+        },
+      },
+    );
+  }
+
+  write(bytes: Uint8Array): void {
+    this.tunnel.write(bytes);
+  }
+}
+
+function bytesOf(length: number, seed: number): Uint8Array {
+  return Uint8Array.from({ length }, (_, index) => (index * 31 + seed) & 0xff);
+}
+
+function byteLength(chunks: readonly Uint8Array[]): number {
+  return chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+}
+
+function joined(chunks: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(byteLength(chunks));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function onlyTunnel(relay: FakeRelay): HostTunnelEnd {
+  const [tunnel, ...others] = relay.tunnels;
+  if (tunnel === undefined || others.length > 0) {
+    throw new Error(`expected one host tunnel, found ${relay.tunnels.length}`);
+  }
+  return tunnel;
+}
 
 describe("RemoteSession relink on an own-leg loss", () => {
   it("immediately replaces each suspended current leg for a held observer and parks while the host is away", async () => {
@@ -1416,7 +1613,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(fixture.ticks).toEqual([0]);
     });
 
-    it("publishes a failed claim mint's retry cause to a stream that has not opened", async () => {
+    it("publishes a failed claim mint's retry cause to a stream that has not opened, which is still held", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay, grants, session } = fixture;
       relay.autoTick = false;
@@ -1458,9 +1655,12 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(fixture.statuses).toEqual([HELD]);
       expect(unopenedEvents).toContainEqual({
         status: "reconnecting",
-        continuity: null,
+        continuity: "held",
         retryCause,
       });
+      expect(unopenedEvents.map((event) => event.continuity)).not.toContain(
+        null,
+      );
       retryGrant.resolve(OK_GRANT);
       await untilResumed(fixture, 1);
 
@@ -1522,6 +1722,124 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.subscribedStreams).toHaveLength(1);
       expect(fixture.statuses).toEqual([]);
       expect(session.isReady()).toBe(true);
+    });
+  });
+
+  describe("a stream that has not opened, across a relink", () => {
+    function subscribeUnopened(fixture: Fixture): {
+      readonly stream: IStreamSession;
+      readonly events: StatusEvent[];
+    } {
+      fixture.relay.autoTick = false;
+      const stream = fixture.session.subscribe(STREAM_METHOD, { cursor: null });
+      const events: StatusEvent[] = [];
+      stream.onStatusChange((status, _reason, _retryCause, continuity) => {
+        events.push({ status, continuity });
+      });
+      return { stream, events };
+    }
+
+    it("turns it with a plain reconnecting once the relink outlasts the opening budget, and leaves the open stream held", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      grants.mockImplementation(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_HOLD_MS - 1_000);
+      expect(unopened.events.length).toBeGreaterThan(0);
+      expect(
+        unopened.events.every((event) => event.continuity === "held"),
+      ).toBe(true);
+
+      await step(2_000);
+      expect(unopened.events.at(-1)).toEqual(REBUILDING);
+      // A later failed mint of the same relink does not hold it again.
+      const atBudget = unopened.events.length;
+      await advanceUntil(() => unopened.events.length > atBudget, 60_000);
+      expect(
+        unopened.events.slice(atBudget).map((event) => event.continuity),
+      ).not.toContain("held");
+      expect(fixture.statuses).toEqual([HELD]);
+    });
+
+    it("opens it on its first frame when the relink resumes after the budget turned it", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      grants.mockImplementation(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_HOLD_MS + 1_000);
+      expect(unopened.events.at(-1)).toEqual(REBUILDING);
+      grants.mockImplementation(() => Promise.resolve(OK_GRANT));
+      await untilResumed(fixture, 1);
+
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const frames: number[] = [];
+      unopened.stream.onServerFrame((envelope) => {
+        frames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => frames.length === 1);
+      expect(frames).toEqual([7]);
+      expect(unopened.events.at(-1)).toEqual(OPENED);
+    });
+
+    it("keeps it waiting through a short relink that resumes, past the budget too, until its first frame opens it", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const unopened = subscribeUnopened(fixture);
+      await until(() => relay.subscribedStreams.length === 2);
+      const retryGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+      grants.mockImplementationOnce(() => retryGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => grants.mock.calls.length >= 3, 5_000);
+      retryGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+      await step(RESUME_HOLD_MS + 1_000);
+
+      expect(unopened.events.map((event) => event.continuity)).not.toContain(
+        null,
+      );
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const frames: number[] = [];
+      unopened.stream.onServerFrame((envelope) => {
+        frames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => frames.length === 1);
+      expect(frames).toEqual([7]);
+      expect(unopened.events.at(-1)).toEqual(OPENED);
     });
   });
 
@@ -2906,6 +3224,213 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(session.terminalFatal()?.doorReason).toBe("host_claimed");
       expect(relay.openPayloads).toHaveLength(1);
       expect(relay.legs).toHaveLength(1);
+    });
+  });
+
+  describe("a tunnel open when the leg drops", () => {
+    const MEMBERSHIP_UNAVAILABLE: FatalErrorDetails = {
+      code: "TEAM_MEMBERSHIP_UNAVAILABLE",
+      reason: "Team membership could not be checked",
+      retryable: true,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    };
+
+    /** Appends `bytes` to what one side is owed, and returns them to write. */
+    function owe(owed: Uint8Array[], bytes: Uint8Array): Uint8Array {
+      owed.push(bytes);
+      return bytes;
+    }
+
+    /** A tunnel that is open and has carried bytes both ways. */
+    async function liveTunnel(fixture: Fixture): Promise<{
+      readonly client: ClientTunnel;
+      readonly host: HostTunnelEnd;
+      readonly toHost: Uint8Array[];
+      readonly toClient: Uint8Array[];
+    }> {
+      const { relay, session } = fixture;
+      const client = new ClientTunnel(session);
+      await advanceUntil(() => client.opens === 1, 5_000);
+      const host = onlyTunnel(relay);
+      const toHost: Uint8Array[] = [];
+      const toClient: Uint8Array[] = [];
+      client.write(owe(toHost, bytesOf(1_000, 1)));
+      host.write(owe(toClient, bytesOf(1_000, 2)));
+      await advanceUntil(
+        () =>
+          byteLength(host.received) === 1_000 &&
+          byteLength(client.received) === 1_000,
+        5_000,
+      );
+      return { client, host, toHost, toClient };
+    }
+
+    it("is held through a drop past the resume mask and continues byte for byte both ways on the claimed session", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const held = relay.host();
+      const { client, host, toHost, toClient } = await liveTunnel(fixture);
+      const claimGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() => claimGrant.promise);
+
+      // One write the scheduler is taking as the leg goes, one queued behind
+      // the drop, and host bytes lost on the wire and kept in the host's ring.
+      client.write(owe(toHost, bytesOf(2_000, 3)));
+      relay.dropLeg(1006, "net");
+      await step(0);
+      host.write(owe(toClient, bytesOf(1_500, 4)));
+      client.write(owe(toHost, bytesOf(700, 5)));
+      await held.queue;
+
+      await step(RESUME_MASK_MS);
+      expect(fixture.statuses).toEqual([HELD]);
+      expect(client.resets).toEqual([]);
+      host.write(owe(toClient, bytesOf(900, 6)));
+      await step(10_000);
+      expect(client.resets).toEqual([]);
+
+      claimGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+      client.write(owe(toHost, bytesOf(1_200, 7)));
+      host.write(owe(toClient, bytesOf(800, 8)));
+      await advanceUntil(
+        () =>
+          byteLength(host.received) === byteLength(toHost) &&
+          byteLength(client.received) === byteLength(toClient),
+        5_000,
+      );
+
+      expect(joined(host.received)).toEqual(joined(toHost));
+      expect(joined(client.received)).toEqual(joined(toClient));
+      expect(client.resets).toEqual([]);
+      expect(client.opens).toBe(1);
+      expect(host.faults).toEqual([]);
+      // The same session, claimed back: no handshake, no second SUBSCRIBE.
+      expect(relay.legs[1]?.claim).toBe(claimOf(held));
+      expect(relay.handshakes).toBe(1);
+      expect(relay.resumes).toHaveLength(1);
+      expect(relay.tunnels).toHaveLength(1);
+      expect(relay.subscribedStreams).toHaveLength(2);
+    });
+
+    it("holds a tunnel still opening through a failed claim mint, and opens it on the resume", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants, session } = fixture;
+      relay.holdTunnelAccept = true;
+      const client = new ClientTunnel(session);
+      await advanceUntil(() => relay.tunnels.length === 1, 5_000);
+      const host = onlyTunnel(relay);
+      const retryGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "team membership lookup temporarily unavailable",
+          context: "",
+          retryCause: MEMBERSHIP_UNAVAILABLE,
+        }),
+      );
+      grants.mockImplementationOnce(() => retryGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => grants.mock.calls.length >= 3, 5_000);
+      await step(RESUME_MASK_MS);
+      expect(client.resets).toEqual([]);
+      expect(client.opens).toBe(0);
+
+      // The host accepts while the leg is away: the accept and the first
+      // bytes wait in its ring for the resume.
+      const toClient: Uint8Array[] = [];
+      host.accept();
+      host.write(owe(toClient, bytesOf(600, 9)));
+      retryGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+      await advanceUntil(
+        () => client.opens === 1 && byteLength(client.received) === 600,
+        5_000,
+      );
+      const toHost: Uint8Array[] = [];
+      client.write(owe(toHost, bytesOf(800, 10)));
+      await advanceUntil(() => byteLength(host.received) === 800, 5_000);
+
+      expect(joined(client.received)).toEqual(joined(toClient));
+      expect(joined(host.received)).toEqual(joined(toHost));
+      expect(client.resets).toEqual([]);
+      expect(host.faults).toEqual([]);
+      expect(relay.handshakes).toBe(1);
+      expect(relay.tunnels).toHaveLength(1);
+    });
+
+    it("resets once when the session ends for good while it is held, not at the mask", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants, session } = fixture;
+      const { client } = await liveTunnel(fixture);
+      const claimGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() => claimGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_MASK_MS + 1_000);
+      expect(client.resets).toEqual([]);
+
+      const revoked: FatalErrorDetails = {
+        code: "TEAM_MEMBERSHIP_REVOKED",
+        reason: "No longer a member of this team",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      claimGrant.resolve({
+        kind: "refused",
+        detail: "membership revoked",
+        context: "",
+        fatal: revoked,
+      });
+      await step(0);
+
+      expect(session.isClosed()).toBe(true);
+      expect(client.resets).toEqual([{ kind: "fatal", details: revoked }]);
+    });
+
+    it("resets once when the host no longer has the session to resume, not at the mask, and is never re-subscribed", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const { client } = await liveTunnel(fixture);
+      const claimGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() => claimGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await step(RESUME_MASK_MS + 1_000);
+      expect(client.resets).toEqual([]);
+
+      relay.expireRows = true;
+      claimGrant.resolve(OK_GRANT);
+      await advanceUntil(() => relay.handshakes === 2, 30_000);
+      await until(() => fixture.ticks.length === 2);
+
+      expect(fixture.statuses).toEqual([HELD, REBUILDING, OPENED]);
+      expect(client.resets).toEqual([{ kind: "link-dropped" }]);
+      expect(relay.resumes).toEqual([]);
+      expect(relay.tunnels).toHaveLength(1);
+      // The cursor stream is subscribed again on the fresh session; the tunnel is not.
+      expect(relay.subscribedStreams).toHaveLength(3);
+    });
+
+    it("resets once when the host stays away past the hold, and not before", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const { client } = await liveTunnel(fixture);
+
+      relay.hostDetach();
+      await step(RESUME_MASK_MS + 1_000);
+      expect(fixture.statuses).toEqual([HELD]);
+      expect(client.resets).toEqual([]);
+
+      await step(RESUME_HOLD_MS - RESUME_MASK_MS - 2_000);
+      expect(client.resets).toEqual([]);
+      await step(1_000);
+
+      expect(fixture.statuses).toEqual([HELD, REBUILDING]);
+      expect(client.resets).toEqual([{ kind: "link-dropped" }]);
     });
   });
 

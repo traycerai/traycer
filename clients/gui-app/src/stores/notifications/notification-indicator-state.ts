@@ -1,12 +1,13 @@
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
-  type HostNotificationCloudEntryV28,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationCloudEntryV29,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsEntityRef,
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  notificationEntityFromPayload,
   notificationPayloadBelongsToEntity,
   notificationPayloadBelongsToEpic,
 } from "@/lib/notifications";
@@ -16,7 +17,7 @@ import type { AppLocalNotificationsState } from "@/stores/notifications/app-loca
 /** The fields the cloud indicator projection reads from a row: a cloud feed
  * row, or a host row filed under the host that served it. */
 export type CloudIndicatorRow = Pick<
-  HostNotificationsCloudFeedRowV18,
+  HostNotificationsCloudFeedRowV19,
   "entryId" | "originHostId" | "entry"
 >;
 
@@ -172,6 +173,67 @@ const LOCAL_FAILURES_BOTH: UnreadLocalFailures = {
   terminal: true,
   nonTerminal: true,
 };
+
+/**
+ * One chat on the host it is served from, as a key: two hosts can serve a
+ * chat of the same id, and each has its own failures.
+ */
+export function chatFailureKey(originHostId: string, chatId: string): string {
+  return JSON.stringify([originHostId, chatId]);
+}
+
+/** A chat of a task, read under the host that serves it. */
+export interface HostChatEntity {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly originHostId: string;
+}
+
+/**
+ * {@link selectUnreadLocalFailures} for each of `entities`, from one pass over
+ * the notices rather than one per chat: each unread notice from a host is
+ * filed under that host and the chat its payload names, and each chat reads
+ * its own. Equal answers are the same objects, as there.
+ */
+export function selectUnreadLocalChatFailures(
+  state: Pick<AppLocalNotificationsState, "byId">,
+  entities: ReadonlyArray<HostChatEntity>,
+): ReadonlyArray<UnreadLocalFailures> {
+  const byChat = new Map<string, { terminal: boolean; nonTerminal: boolean }>();
+  for (const entry of Object.values(state.byId)) {
+    if (entry.readAt !== null) continue;
+    const originHostId = entry.originHostId;
+    if (originHostId === null || originHostId === undefined) continue;
+    const entity = notificationEntityFromPayload(entry.payload);
+    if (entity === null || entity.chatId === undefined) continue;
+    const key = hostChatKey(originHostId, entity.epicId, entity.chatId);
+    const filed = byChat.get(key) ?? { terminal: false, nonTerminal: false };
+    if (entry.kind === "terminal.closed" || entry.kind === "terminal.crashed") {
+      filed.terminal = true;
+    } else {
+      filed.nonTerminal = true;
+    }
+    byChat.set(key, filed);
+  }
+  return entities.map((entity) => {
+    const filed = byChat.get(
+      hostChatKey(entity.originHostId, entity.epicId, entity.chatId),
+    );
+    if (filed === undefined) return LOCAL_FAILURES_NONE;
+    if (filed.terminal) {
+      return filed.nonTerminal ? LOCAL_FAILURES_BOTH : LOCAL_FAILURES_TERMINAL;
+    }
+    return LOCAL_FAILURES_NON_TERMINAL;
+  });
+}
+
+function hostChatKey(
+  originHostId: string,
+  epicId: string,
+  chatId: string,
+): string {
+  return JSON.stringify([originHostId, epicId, chatId]);
+}
 
 /**
  * An entity's unread app-local failures. Equal answers are the same object,
@@ -375,7 +437,7 @@ interface CloudIndicatorAccumulator {
 /** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
-  readonly entry: HostNotificationCloudEntryV28;
+  readonly entry: HostNotificationCloudEntryV29;
 };
 
 type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
@@ -387,7 +449,9 @@ function collectCloudIndicatorEntry(
   const { entry, originHostId } = row;
   const contribution = mergeOptionalIndicatorFlags(
     indicatorContribution(entry),
-    entry.kind !== "feedback.drafted" && countsTowardEntityUnread(entry)
+    entry.kind !== "feedback.drafted" &&
+      entry.kind !== "collab.invited" &&
+      countsTowardEntityUnread(entry)
       ? UNREAD_ROW_CONTRIBUTION
       : null,
   );
@@ -451,7 +515,7 @@ function mergeOptionalIndicatorFlags(
  * drafts to the bell; neither decorates the requesting task or chat.
  */
 function indicatorContribution(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationsIndicatorState | null {
   if (
     entry.kind === "feedback.drafted" ||
@@ -489,7 +553,7 @@ function retainLatestTerminal(input: {
   readonly entityId: string;
   readonly originHostId: string;
   readonly entryId: string;
-  readonly candidate: HostNotificationCloudEntryV28;
+  readonly candidate: HostNotificationCloudEntryV29;
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
@@ -525,7 +589,7 @@ function terminalCandidateSupersedes(
 }
 
 function isAutomaticRecoveryEntry(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): boolean {
   return (
     entry.kind === "agent.stopped" &&
@@ -536,19 +600,19 @@ function isAutomaticRecoveryEntry(
 
 function terminalEntriesForEpic(
   winners: CloudTerminalWinners,
-): ReadonlyArray<HostNotificationCloudEntryV28> {
+): ReadonlyArray<HostNotificationCloudEntryV29> {
   return [...winners.values()].flatMap(terminalEntriesForOrigins);
 }
 
 function terminalEntriesForOrigins(
   winners: Map<string, CloudTerminalCandidate>,
-): ReadonlyArray<HostNotificationCloudEntryV28> {
+): ReadonlyArray<HostNotificationCloudEntryV29> {
   return [...winners.values()].map((candidate) => candidate.entry);
 }
 
 function mergeTerminalContributions(
   current: HostNotificationsIndicatorState | undefined,
-  entries: ReadonlyArray<HostNotificationCloudEntryV28>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
 ): HostNotificationsIndicatorState | undefined {
   return entries.reduce<HostNotificationsIndicatorState | undefined>(
     (merged, entry) => {
@@ -572,7 +636,7 @@ function terminalWinnersForEntity(
   return created;
 }
 
-function isTerminalEntry(entry: HostNotificationCloudEntryV28): boolean {
+function isTerminalEntry(entry: HostNotificationCloudEntryV29): boolean {
   return entry.severity === "failure" || entry.severity === "done";
 }
 
@@ -591,7 +655,7 @@ function terminalEntryIsNewer(
 }
 
 function terminalIndicatorContribution(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
   return {

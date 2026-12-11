@@ -81,7 +81,6 @@ import {
 // masquerade as the job's plist path.
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import {
-  forceStopHostProcess,
   forceStopHostProcessReporting,
   ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown,
@@ -2287,7 +2286,9 @@ async function restartDesktopManagedHost(
   agent: DesktopAgentOwnership,
   run: ProcessRunner,
 ): Promise<void> {
-  const stop = await standDownDesktopManagedHost(label, agent, false);
+  const stop = await standDownDesktopManagedHost(label, agent, {
+    force: false,
+  });
   await kickstartDesktopAgent(agent, stop.forcedRecycle, run);
 }
 
@@ -2299,20 +2300,32 @@ async function restartDesktopManagedHost(
 async function standDownDesktopManagedHost(
   label: ServiceLabel,
   agent: DesktopAgentOwnership,
-  force: boolean,
+  options: StopServiceOptions,
 ): Promise<RestartStop> {
-  if (force) {
-    // Every force outcome relaunches by RECYCLING the job: the child was
-    // killed (or could not be found, or could not be verified as ours), the
-    // supervisor may still be winding down, and `kickstart -k` is correct in
-    // every one of those states where a plain kickstart can silently no-op.
-    // A `hung`/`no-metadata`/`identity-unverified` outcome is not terminal
-    // here for the same reason the cooperative path's unreachable outcome is
-    // not: the caller is about to recycle the job either way, and the
-    // recycle kills the JOB's own process as launchd tracks it - never a
-    // pid.json pid - so it is safe even when pid.json is stale.
-    await forceStopHostProcess(label.environment, "restart");
-    return { forcedRecycle: true };
+  const onHostAddressed = options.onHostAddressed ?? null;
+  if (options.force) {
+    const outcome = await forceStopHostProcessReporting(
+      label.environment,
+      "restart",
+      onHostAddressed,
+    );
+    // A managed update whose addressed child exited has already armed
+    // launchd. A plain kickstart leaves its successor alone. Explicit repair
+    // restarts still recycle a job whose child could not be identified.
+    // Keep a degraded install on the non-destructive start route.
+    if (
+      options.restartForUpdate &&
+      outcome.kind !== "stopped" &&
+      outcome.kind !== "no-host"
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message: `Could not confirm the managed host stopped for the update (${outcome.kind}).`,
+        details: { label: label.id },
+        exitCode: 1,
+      });
+    }
+    return { forcedRecycle: options.restartForUpdate !== true };
   }
   // The stop half of a restart: this caller relaunches the job immediately
   // afterwards, so the host may publish its restart tombstone and spare every
@@ -2321,7 +2334,7 @@ async function standDownDesktopManagedHost(
     label.environment,
     "restart",
     "restart",
-    null,
+    onHostAddressed,
   );
   if (outcome.kind === "busy") {
     throw cliError({
@@ -3269,7 +3282,7 @@ async function stopServiceForRestart(
     };
   }
   if (desktopAgent !== null) {
-    return await standDownDesktopManagedHost(label, desktopAgent, force);
+    return await standDownDesktopManagedHost(label, desktopAgent, options);
   }
   // CLI-owned. This used to report no recycle, on the reasoning that
   // "`stopService` signals and then waits for the process to really exit, so a

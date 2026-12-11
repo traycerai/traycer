@@ -183,7 +183,7 @@ describe("describeDesktopJsHeapIsolate", () => {
     ).toBe("This window");
   });
 
-  it("labels an epic-runtime-worker chunk as Epic runtime worker", () => {
+  it("labels an epic-runtime-worker chunk as Task runtime worker", () => {
     expect(
       describeDesktopJsHeapIsolate(
         isolate(
@@ -191,7 +191,7 @@ describe("describeDesktopJsHeapIsolate", () => {
           "app://renderer/assets/epic-runtime-worker-entry-BKyjY2bC.js",
         ),
       ),
-    ).toBe("Epic runtime worker");
+    ).toBe("Task runtime worker");
   });
 
   it("labels a pdf.worker chunk as PDF worker", () => {

@@ -6,8 +6,7 @@ export const settingsDetailsQueryKeys = {
     hostId: string | null,
     subject: DetailsSubject,
     viewerUserId: string,
-    ownHostId: string | null,
-  ) => ["settings-details", hostId, subject, viewerUserId, ownHostId] as const,
+  ) => ["settings-details", hostId, subject, viewerUserId] as const,
   export: (subject: DetailsSubject) =>
     ["settings-details-export", subject] as const,
 };

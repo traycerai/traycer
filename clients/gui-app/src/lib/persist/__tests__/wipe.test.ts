@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -1681,7 +1682,10 @@ describe("clearAllPersistedStores — preference files", () => {
     const w1Images = await import("@/lib/composer/landing-image-store");
     await w1Images.awaitLandingImageSizes();
     const siblingPaste = imageBytes("pasted in the sibling before the clear");
-    const siblingHash = await w1Images.startImageWrite().put(siblingPaste);
+    const siblingHash = await putAndEnd(
+      w1Images.startImageWrite(),
+      siblingPaste,
+    );
     const pausedJob = w1Images.startImageWrite();
     // An earlier build's partition the sibling still holds open.
     await rawPut(
@@ -1709,7 +1713,7 @@ describe("clearAllPersistedStores — preference files", () => {
       pausedJob.put(imageBytes("resumed after the clear")),
     ).rejects.toBeInstanceOf(w1Images.LandingImageWriteSuperseded);
     const afterPaste = imageBytes("pasted in the sibling after the clear");
-    const afterHash = await w1Images.startImageWrite().put(afterPaste);
+    const afterHash = await putAndEnd(w1Images.startImageWrite(), afterPaste);
 
     // W0 reloads while the partition is still there: nothing is imported.
     vi.resetModules();
@@ -2022,13 +2026,9 @@ describe("clearAllPersistedStores — preference files", () => {
     await service.flush();
 
     const runtime = await import("@/lib/workspace/file-edit-runtime-registry");
-    const botDrafts = await import("@/lib/bots/bot-box-draft-storage");
     const teardown = vi
       .spyOn(runtime.fileEditRuntimeRegistry, "teardown")
       .mockResolvedValue(undefined);
-    const stopDrafts = vi
-      .spyOn(botDrafts, "stopBotBoxDraftWrites")
-      .mockImplementation(() => undefined);
 
     await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
@@ -2036,7 +2036,6 @@ describe("clearAllPersistedStores — preference files", () => {
     );
 
     expect(teardown).not.toHaveBeenCalled();
-    expect(stopDrafts).not.toHaveBeenCalled();
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),

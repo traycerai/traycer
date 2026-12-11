@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -43,6 +44,17 @@ vi.mock("sonner", () => ({
     error: vi.fn(),
     success: vi.fn(),
     dismiss: vi.fn(),
+  }),
+}));
+
+const hostSpine = vi.hoisted(() => ({
+  contextUserId: null as string | null,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostClient: { getRequestContextUserId: () => hostSpine.contextUserId },
   }),
 }));
 
@@ -245,6 +257,7 @@ function registerWaitingChatHandoff(content: JsonContent): void {
     settings: SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: "msg-1",
     clientActionId: "cai-1",
     createdAt: 1,
@@ -317,6 +330,7 @@ beforeEach(() => {
   // confirms nothing, which would make every by-hash assertion below pass
   // vacuously by inlining.
   signedInAs(USER_ID);
+  hostSpine.contextUserId = USER_ID;
 });
 
 afterEach(() => {
@@ -361,6 +375,26 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
   });
 });
 
+describe("initial-chat-handoff driver: a handoff finishes only as the account that registered it", () => {
+  it("does not send while the host's context is another account's, and sends as the owner under its own", () => {
+    registerWaitingChatHandoff(textDoc("hello"));
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+
+    hostSpine.contextUserId = "user-other";
+    mountDriver(handle, () => false);
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+
+    hostSpine.contextUserId = USER_ID;
+    cleanup();
+    mountDriver(handle, () => false);
+    expect(
+      handle.store.getState().pendingUserMessages.map((m) => m.sender),
+    ).toEqual([{ type: "user", userId: USER_ID }]);
+  });
+});
+
 /**
  * The resend's OWN gate. It is no longer a negotiated minor this hook reads for
  * itself: `chat.subscribe@1.12` moved the capability onto the live stream
@@ -376,7 +410,7 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
  */
 describe("initial-chat-handoff driver: hash-first resend", () => {
   it("ships the resend HASH-ONLY when the bridge is supported and the digest is host-held", async () => {
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -406,7 +440,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // The positive control for the case above, differing in ONE input. Without
     // it, "hash-only when supported" could be satisfied by a driver that never
     // inlines anything.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -436,7 +470,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // case: the handoff records the fully hash-only document, so it also names
     // images the CREATE inlined - digests the host was never given. Shipping one
     // of those bare because the stream could have carried it is a dangling hash.
-    const hash = await startImageWrite().put(pngBytes());
+    const hash = await putAndEnd(startImageWrite(), pngBytes());
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
     const handle = buildHandle(true);

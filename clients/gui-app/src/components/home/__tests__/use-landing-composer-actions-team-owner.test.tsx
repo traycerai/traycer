@@ -1,17 +1,16 @@
 /**
- * The landing submit's team-owner and team-sandbox refusals, decided before any
- * frame.
+ * The landing submit's team-owner checks, decided before any frame.
  *
  * A team owner is refused, with no `epic.create` request and no navigation,
  * when the resolved host is below `epic.create@1.3` or the session holds no
  * cloud authorization; a signed-in create on a `@1.3` host carries
- * `owner: { kind: "team", teamId }`, and Personal carries `owner: null`. A
- * harness a team sandbox does not offer is refused on the chat submit.
+ * `owner: { kind: "team", teamId }`, and Personal carries `owner: null`.
  *
  * The negotiated `epic.create` version is recorded in the shared
  * negotiated-manifest registry, which both the placement admission and the
  * owner refusal's `readNegotiatedMethodVersion` read, so the two agree.
  */
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
@@ -29,12 +28,16 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -118,6 +121,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => landingMocks.getHostBinding(),
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     directory: { getLocalHostId: landingMocks.getLocalHostId },
@@ -174,6 +178,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
@@ -193,7 +198,6 @@ const ACME_OWNER = { teamId: "t1", slug: "acme" } as const;
 
 const HOST_TOO_OLD = "This host can't create team tasks yet. Update the host.";
 const SIGN_IN_FOR_ACME = "Sign in to create a task for acme.";
-const NOT_ON_TEAM_SANDBOXES = "Not available on team sandboxes.";
 const STAGED_TEAM_ENVIRONMENT = landingTeamEnvironment("t2");
 const LOCAL_OWNERSHIP_ERA: AuthEra = {
   identity: "user-landing",
@@ -209,6 +213,9 @@ interface LandingAuthBinding {
   };
   readonly auth: {
     currentAuthEra(): AuthEra;
+    chosenSignIn(): ChosenSignIn;
+    signInCurrent(chosen: ChosenSignIn): boolean;
+    isIdentityCurrent(generation: number): boolean;
     environmentCloud(): EnvironmentCloud;
     readHostOwnership(
       hostId: string,
@@ -258,6 +265,14 @@ function createPendingLocalOwnership(): PendingLocalOwnership {
     },
     auth: {
       currentAuthEra: () => LOCAL_OWNERSHIP_ERA,
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "user-a",
+      }),
+      signInCurrent: () => true,
+      isIdentityCurrent: () => true,
       environmentCloud: () => ({
         authnBaseUrl: "https://authn.traycer.invalid",
         bearer: {
@@ -305,7 +320,6 @@ function ownerResult(owner: HostOwnerPrincipal): HostOwnershipResult {
       hostId: TEST_HOST_ID,
       owner,
       kind: "machine",
-      remoteAccess: false,
       sharingGeneration: null,
       environmentId: null,
     },
@@ -345,6 +359,31 @@ function ownerFromCreatePayload(payload: unknown): unknown {
   if (typeof payload !== "object" || payload === null) return "absent";
   if (!("owner" in payload)) return "absent";
   return payload.owner;
+}
+
+function chatIdFromCreatePayload(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("chat" in payload)) return null;
+  const chat = payload.chat;
+  if (typeof chat !== "object" || chat === null) return null;
+  if (!("chatId" in chat)) return null;
+  return typeof chat.chatId === "string" ? chat.chatId : null;
+}
+
+/** The titles the create carries for the epic and its first chat. */
+function titlesFromCreatePayload(payload: unknown): {
+  readonly epic: unknown;
+  readonly chat: unknown;
+} {
+  const read = (value: unknown): unknown =>
+    typeof value === "object" && value !== null && "title" in value
+      ? value.title
+      : "absent";
+  const record = typeof payload === "object" && payload !== null ? payload : {};
+  return {
+    epic: read("epic" in record ? record.epic : null),
+    chat: read("chat" in record ? record.chat : null),
+  };
 }
 
 /** Lets every pending microtask and the next macrotask run. */
@@ -501,7 +540,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
     expect(result.current.owner).toBeNull();
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     let refusal: { readonly message: string } | null = null;
     act(() => {
@@ -510,7 +552,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -530,10 +571,89 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       kind: "team",
       teamId: "t1",
     });
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(ownership.reads).toEqual([
       { hostId: TEST_HOST_ID, era: LOCAL_OWNERSHIP_ERA },
     ]);
+    queryClient.clear();
+  });
+
+  it("creates and lands a marked draft under its names and marker at the send when the marker changes while the owner read is pending", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 3 },
+    });
+    const taskIntro: LandingDraftIntro = {
+      kind: "task",
+      environment: {
+        id: `local:${TEST_HOST_ID}`,
+        bucket: "local",
+        ownerId: null,
+        hostId: TEST_HOST_ID,
+      },
+      badgeColor: null,
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    };
+    const factoryIntro: LandingDraftIntro = {
+      ...taskIntro,
+      kind: "factory",
+      badgeColor: "green",
+      openedAt: 9,
+    };
+    // A choice of the task script: named under it, and under no other.
+    const prompt = "Fix a bug";
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-marked-pending", null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, jsonContentForPrompt(prompt), null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, taskIntro);
+    const ownership = createPendingLocalOwnership();
+    landingMocks.getHostBinding.mockReturnValue({
+      auth: ownership.auth,
+      directory: ownership.directory,
+    });
+    installOwnerDirectoryEntry(localOwnerDirectoryEntry());
+    const queryClient = newQueryClient();
+    const { result } = renderHook(() => useActionsWithResolvedOwner(), {
+      wrapper: queryClientWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(ownership.reads).toHaveLength(1));
+    act(() => {
+      result.current.actions.submit({
+        draftId,
+        editor: editorHandleForPrompt(prompt),
+        slashCatalog: null,
+        owner: result.current.owner,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    expect(hasEpicCreateRequest()).toBe(false);
+    act(() => {
+      useLandingDraftStore.getState().setDraftIntro(draftId, factoryIntro);
+    });
+    ownership.resolve({ kind: "user", id: "user-landing" });
+    await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+
+    const payload = epicCreatePayload();
+    const chatId = chatIdFromCreatePayload(payload);
+    if (chatId === null) throw new Error("expected a chat id");
+    expect(titlesFromCreatePayload(payload)).toEqual({
+      epic: "Fix a bug",
+      chat: "Bugfix",
+    });
+    await waitFor(() => {
+      expect(readChatGreeting(chatId)?.script).toBe("task");
+    });
+    // Marked anew since the send, so it stays a draft under its newer marker.
+    const kept = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    expect(kept?.intro).toEqual(factoryIntro);
     queryClient.clear();
   });
 
@@ -553,7 +673,10 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     });
 
     await waitFor(() => expect(ownership.reads).toHaveLength(1));
-    const pendingUi = result.current.actions.isPending;
+    const pendingUi = {
+      isPending: result.current.actions.isPending,
+      ownerReadPending: result.current.actions.ownerReadPending,
+    };
     vi.useFakeTimers();
     act(() => {
       result.current.actions.submit({
@@ -561,7 +684,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -574,7 +696,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     vi.useRealTimers();
     await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
 
-    expect(pendingUi).toBe(true);
+    expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(createdBeforeOwnershipResolved).toBe(false);
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
     queryClient.clear();
@@ -624,7 +746,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -711,7 +832,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -792,7 +912,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -833,7 +952,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -886,7 +1004,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -935,7 +1052,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: result.current.owner,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1260,7 +1376,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1299,7 +1414,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1331,7 +1445,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: ACME_OWNER,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1361,7 +1474,6 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1374,12 +1486,18 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     queryClient.clear();
   });
 
-  it("refuses a chat submit whose harness a team sandbox does not offer, and sends nothing", async () => {
+  it("refuses a new task on a computer that runs an older Traycer, naming it, with nothing sent and the draft kept", async () => {
+    recordNegotiatedHostMethods(TEST_HOST_ID, BASE_COMPUTER_METHODS);
+    installOwnerDirectoryEntry({
+      ...localOwnerDirectoryEntry(),
+      label: "Studio Mac",
+    });
     const queryClient = newQueryClient();
     const { result } = renderHook(
       () => useLandingComposerActions(useTestPlacementTarget()),
       { wrapper: queryClientWrapper(queryClient) },
     );
+    const settled = vi.fn();
 
     let refusal: { readonly message: string } | null = null;
     act(() => {
@@ -1388,16 +1506,20 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: true,
-        settled: null,
+        settled,
         toolbar: defaultToolbar(),
       });
     });
 
-    expect(refusal).toEqual({ message: NOT_ON_TEAM_SANDBOXES });
+    expect(refusal).toEqual({
+      message:
+        "Studio Mac runs an older Traycer. Update Traycer there to use it from here.",
+    });
     await flushPending();
     expect(hasEpicCreateRequest()).toBe(false);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
+    // The send was never begun, so nothing was cleared or settled.
+    expect(settled).not.toHaveBeenCalled();
     queryClient.clear();
   });
 });
@@ -1444,6 +1566,7 @@ function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

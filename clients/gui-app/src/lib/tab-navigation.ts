@@ -1,3 +1,4 @@
+import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
 import {
   desktopLandingDraftPresentation,
@@ -9,9 +10,6 @@ import type {
 } from "@tanstack/react-router";
 import {
   readDraftIdFromPath,
-  isTracyPath,
-  readBotIdFromPath,
-  tracyPathname,
   readActiveEpicIdFromPath,
   readActiveEpicTabIdFromPath,
 } from "@/lib/routes";
@@ -39,7 +37,6 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
-import { activeHostIdOrNull } from "@/lib/host/runtime";
 import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
@@ -52,13 +49,6 @@ import {
 import { tabRouteOptions } from "@/stores/tabs/registry";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { HOME_TAB_REF, isHomePath } from "@/stores/tabs/kinds/home";
-import { isTracySurfaceOpen, TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
-import {
-  retireTracyLandings,
-  tracyLandingsRetired,
-  tracySurfaceHostId,
-  useTracySurfaceStore,
-} from "@/stores/bots/tracy-surface-store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   tabCommandCoordinator,
@@ -73,14 +63,7 @@ import {
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import type { TabRef } from "@/stores/tabs/types";
-import {
-  recordMobileTabOrigin,
-  spendMobileTabOriginUnlessInFront,
-  stampTracyOrigin,
-  type StampedTracyOrigin,
-} from "@/stores/epics/mobile-tab-origin-store";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
@@ -167,8 +150,6 @@ interface PreparedDraftSwap {
   readonly epicId: string;
   readonly epicTabId: string;
   readonly epicName: string | undefined;
-  /** The opening's transcript origin, landed with the swap. */
-  readonly tracyOrigin: StampedTracyOrigin | null;
 }
 
 interface PreparedPairRestore {
@@ -192,58 +173,12 @@ interface PendingNavigation {
   readonly correctionAttempt: 0 | 1;
   readonly correctionKey: string | null;
   placementCommitted: boolean;
-  /** A gesture putting a task tab in front, landed with the navigation. */
-  readonly taskOpening: TaskOpening | null;
-}
-
-/**
- * A gesture's activation of task tab `tabId`, and the Tracy transcript link
- * that made it, if one did: what the task's way back to Tracy is once the
- * navigation lands.
- */
-interface TaskOpening {
-  readonly tabId: string;
-  readonly tracyOrigin: StampedTracyOrigin | null;
 }
 
 interface QueuedActivation {
   readonly navigate: NavigateFn;
   readonly intent: TabActivationIntent;
   readonly options: TabNavigationOptions | undefined;
-  readonly tracyOrigin: StampedTracyOrigin | null;
-  readonly tracyAsk: TracyAsk | null;
-}
-
-/**
- * What an opening of the Tracy surface was asked under while the tabs were
- * hydrating. It runs once they are ready only if both still stand; otherwise
- * it was asked of something the app no longer shows. The count moves each
- * time the surface withdraws its landings (another account signs in, it
- * moves to another host, it closes), so the surface coming back to the same
- * host does not bring an opening's landing back. The host covers the writes
- * that move the surface without withdrawing anything (`tracyLandingsRetired`
- * names them).
- */
-interface TracyAsk {
-  readonly landingsRetired: number;
-  readonly surfaceHostId: string | null;
-}
-
-function tracyAskOf(intent: TabActivationIntent): TracyAsk | null {
-  return intent.kind === "tracy"
-    ? {
-        landingsRetired: tracyLandingsRetired(),
-        surfaceHostId: tracySurfaceHostId(),
-      }
-    : null;
-}
-
-function tracyAskStands(ask: TracyAsk | null): boolean {
-  return (
-    ask === null ||
-    (ask.landingsRetired === tracyLandingsRetired() &&
-      ask.surfaceHostId === tracySurfaceHostId())
-  );
 }
 
 interface QueuedExternal {
@@ -356,8 +291,6 @@ function intentRef(intent: TabNavigationIntent): TabRef {
       return { kind: "epic", id: intent.tabId };
     case "draft":
       return { kind: "draft", id: intent.draftId };
-    case "tracy":
-      return TRACY_TAB_REF;
     case "history":
       return { kind: "history", id: "history" };
     case "settings":
@@ -426,37 +359,6 @@ function focusedRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
   return side.kind === "tab" ? side.ref : null;
 }
 
-function taskOpeningOf(
-  ref: TabRef,
-  tracyOrigin: StampedTracyOrigin | null,
-): TaskOpening | null {
-  return ref.kind === "epic" ? { tabId: ref.id, tracyOrigin } : null;
-}
-
-/**
- * A transcript link's origin, stamped when its opening is asked for: before
- * any hydration queue, so a bot or surface that goes while the opening is in
- * flight is seen when it lands.
- */
-function stampedTracyOriginOf(
-  intent: TabActivationIntent,
-): StampedTracyOrigin | null {
-  return intent.kind === "open-epic" && intent.tracyOrigin !== null
-    ? stampTracyOrigin(intent.tracyOrigin)
-    : null;
-}
-
-/**
- * A gesture's activation of a task tab has landed: its way back to Tracy is
- * the transcript link's channel when a link made it and the tab is still in
- * front, and is spent otherwise.
- */
-function landTaskOpening(opening: TaskOpening): void {
-  const focused = selectHostFocusedRef(useTabsStore.getState());
-  const inFront = focused?.kind === "epic" && focused.id === opening.tabId;
-  recordMobileTabOrigin(opening.tabId, inFront ? opening.tracyOrigin : null);
-}
-
 function activeItemContainsRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
@@ -521,7 +423,6 @@ function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (draftId !== null) {
     return { ref: { kind: "draft", id: draftId }, epicId: null };
   }
-  if (isTracyPath(pathname)) return { ref: TRACY_TAB_REF, epicId: null };
   if (isSettingsPath(pathname)) {
     return { ref: { kind: "settings", id: "settings" }, epicId: null };
   }
@@ -559,6 +460,7 @@ function intentForRef(
       focus: {
         focusedAt: normalizedSearch.focusedAt,
         focusArtifactId: normalizedSearch.focusArtifactId,
+        focusAgentPublicId: normalizedSearch.focusAgentPublicId,
         focusThreadId: normalizedSearch.focusThreadId,
         migrationSource: normalizedSearch.migrationSource,
       },
@@ -567,11 +469,6 @@ function intentForRef(
   }
   if (ref.kind === "draft") {
     return isOpenLandingDraftId(ref.id) ? draftTabIntent(ref.id) : null;
-  }
-  if (ref.kind === "tracy") {
-    return isTracySurfaceOpen()
-      ? { kind: "tracy", botId: readBotIdFromPath(pathname) }
-      : null;
   }
   if (ref.kind === "history") return historyTabIntent();
   if (ref.kind === "sample-workspace") return { kind: "sample-workspace" };
@@ -582,15 +479,11 @@ function intentForRef(
 /**
  * The pathname `intentForRef` should read when deriving an intent from the REF
  * alone - the tab's own route, never whatever the caller happens to be looking
- * at. Settings and the Tracy surface keep view state in their paths (the
- * section; the selected channel), and the strip and the surface store
- * remember it; every other kind derives its intent from the ref and its source
- * store, so the pathname it is handed is inert.
+ * at. Settings keeps view state in its path (the section), and the strip
+ * remembers it; every other kind derives its intent from the ref and its
+ * source store, so the pathname it is handed is inert.
  */
 function refOwnPathname(ref: TabRef): string {
-  if (ref.kind === "tracy") {
-    return tracyPathname(useTracySurfaceStore.getState().botId);
-  }
   if (ref.kind !== "settings") return "/";
   const tab = useTabsStore.getState().systemTabs.settings;
   const lastPath = tab === null ? null : tab.lastPath;
@@ -601,37 +494,8 @@ function refOwnPathname(ref: TabRef): string {
     : SETTINGS_PATH_PREFIX;
 }
 
-/**
- * The key a tab destination is told apart by: the ref's, and for the Tracy
- * surface its channel too, so a switch between two channels of the one ref is
- * a move to another destination - it pushes history and Back returns to the
- * previous channel - while re-activating the channel shown is not.
- */
-function tabDestinationKey(ref: TabRef, tracyBotId: string | null): string {
-  return ref.kind === "tracy"
-    ? `${tabRefKey(ref)}/${tracyBotId ?? ""}`
-    : tabRefKey(ref);
-}
-
-function destinationForRef(
-  ref: TabRef,
-  intent: TabNavigationIntent,
-): TabNavigationDestination {
-  return {
-    kind: "tab",
-    refKey: tabDestinationKey(
-      ref,
-      intent.kind === "tracy" ? intent.botId : null,
-    ),
-  };
-}
-
-/** The destination key of what `pathname` routes to. */
-function routedDestinationKey(
-  target: RoutedTabTarget,
-  pathname: string,
-): string {
-  return tabDestinationKey(target.ref, readBotIdFromPath(pathname));
+function destinationForRef(ref: TabRef): TabNavigationDestination {
+  return { kind: "tab", refKey: tabRefKey(ref) };
 }
 
 function destinationKey(destination: TabNavigationDestination): string {
@@ -648,10 +512,7 @@ function destinationMatches(
     return location.pathname === destination.pathname;
   }
   const target = routedTabTarget(location.pathname);
-  if (
-    target === null ||
-    routedDestinationKey(target, location.pathname) !== destination.refKey
-  ) {
+  if (target === null || tabRefKey(target.ref) !== destination.refKey) {
     return false;
   }
   if (target.ref.kind !== "epic") return true;
@@ -666,7 +527,6 @@ function refIsMaterialized(ref: TabRef): boolean {
   if (ref.kind === "draft") {
     return isOpenLandingDraftId(ref.id);
   }
-  if (ref.kind === "tracy") return isTracySurfaceOpen();
   // Home has no source record to materialize: the flag is the whole condition.
   if (ref.kind === "sample-workspace")
     return findStripItemForRef(currentLayout(), ref) !== null;
@@ -687,11 +547,7 @@ function pendingDestinationMatches(
 function currentBackingMatches(destination: TabNavigationDestination): boolean {
   if (destination.kind === "route") return isLandingPath(destination.pathname);
   const ref = backingRefOfLayout(currentLayout());
-  return (
-    ref !== null &&
-    tabDestinationKey(ref, useTracySurfaceStore.getState().botId) ===
-      destination.refKey
-  );
+  return ref !== null && tabRefKey(ref) === destination.refKey;
 }
 
 function applyEnvelope(
@@ -721,14 +577,6 @@ function sameQueuedLocation(
   return queued.location.pathname === current.pathname;
 }
 
-/** Whether `intent` asks the Tracy surface for a channel other than its own. */
-function switchesTracyChannel(intent: TabNavigationIntent): boolean {
-  return (
-    intent.kind === "tracy" &&
-    intent.botId !== useTracySurfaceStore.getState().botId
-  );
-}
-
 function systemActivationTarget(
   intent: Extract<TabNavigationIntent, { kind: "history" | "settings" }>,
 ): CoordinatedTabActivationTarget {
@@ -755,35 +603,6 @@ export function openOrFocusEpicIntent(input: {
   return openEpicTabIntent(input);
 }
 
-/**
- * The navigations in flight, by envelope token, announcing every change so a
- * surface can wait on its own navigation (`subscribePending`): one leaves
- * when it is acknowledged, refused or superseded.
- */
-class PendingNavigations extends Map<string, PendingNavigation> {
-  constructor(private readonly onChange: () => void) {
-    super();
-  }
-
-  override set(token: string, pending: PendingNavigation): this {
-    super.set(token, pending);
-    this.onChange();
-    return this;
-  }
-
-  override delete(token: string): boolean {
-    const deleted = super.delete(token);
-    if (deleted) this.onChange();
-    return deleted;
-  }
-
-  override clear(): void {
-    const had = this.size > 0;
-    super.clear();
-    if (had) this.onChange();
-  }
-}
-
 export class TabNavigationController {
   private sessionId = uuidv4();
   private clock = 0;
@@ -797,10 +616,7 @@ export class TabNavigationController {
   private queuedActivation: QueuedActivation | null = null;
   private queuedExternal: QueuedExternal | null = null;
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
-  private readonly pendingListeners = new Set<() => void>();
-  private readonly pending = new PendingNavigations(() =>
-    this.notifyPendingListeners(),
-  );
+  private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
   private readonly correctionKeys = new Set<string>();
   private readonly failureListeners = new Set<() => void>();
@@ -811,28 +627,15 @@ export class TabNavigationController {
     options: TabNavigationOptions | undefined,
   ): boolean {
     this.navigator = navigate;
-    const tracyOrigin = stampedTracyOriginOf(intent);
     if (!this.hydrationReady) {
       const superseded = this.queuedActivation;
-      this.queuedActivation = {
-        navigate,
-        intent,
-        options,
-        tracyOrigin,
-        tracyAsk: tracyAskOf(intent),
-      };
-      this.notifyPendingListeners();
+      this.queuedActivation = { navigate, intent, options };
       superseded?.options?.onRejected?.(
         new Error("Another task was opened before this task could open."),
       );
       return true;
     }
-    const accepted = this.executeActivation(
-      navigate,
-      intent,
-      options,
-      tracyOrigin,
-    );
+    const accepted = this.executeActivation(navigate, intent, options);
     if (!accepted) {
       options?.onRejected?.(
         new Error("The task could not be opened. Try again."),
@@ -886,7 +689,7 @@ export class TabNavigationController {
     );
     this.supersedeAll();
     const envelope = this.createAuthorityEnvelope(
-      destinationForRef(focusedRef, canonical),
+      destinationForRef(focusedRef),
       replace ? "focus-replace" : "activate-push",
     );
     const routeOptions = {
@@ -913,7 +716,6 @@ export class TabNavigationController {
       correctionAttempt: 0,
       correctionKey: null,
       placementCommitted: true,
-      taskOpening: taskOpeningOf(focusedRef, null),
     };
     this.issueUserNavigation(navigate, pending);
     return true;
@@ -1055,20 +857,11 @@ export class TabNavigationController {
     const queuedActivation = this.queuedActivation;
     this.queuedActivation = null;
     if (queuedActivation !== null) {
-      this.notifyPendingListeners();
-      const stands = tracyAskStands(queuedActivation.tracyAsk);
-      // An opening that no longer stands takes its landing with it: the
-      // surface may still show that channel, which would spend it. Only one
-      // opening is ever held, so the count this raises refuses no other.
-      if (!stands) retireTracyLandings();
-      const accepted =
-        stands &&
-        this.executeActivation(
-          queuedActivation.navigate,
-          queuedActivation.intent,
-          queuedActivation.options,
-          queuedActivation.tracyOrigin,
-        );
+      const accepted = this.executeActivation(
+        queuedActivation.navigate,
+        queuedActivation.intent,
+        queuedActivation.options,
+      );
       if (!accepted) {
         queuedActivation.options?.onRejected?.(
           new Error("The task could not be opened. Try again."),
@@ -1098,29 +891,6 @@ export class TabNavigationController {
   subscribeResolutionFailure(listener: () => void): () => void {
     this.failureListeners.add(listener);
     return () => this.failureListeners.delete(listener);
-  }
-
-  subscribePending(listener: () => void): () => void {
-    this.pendingListeners.add(listener);
-    return () => this.pendingListeners.delete(listener);
-  }
-
-  /**
-   * Whether a navigation to the Tracy surface is in flight or queued, on
-   * `botId`'s channel when it is a string, on any channel or none when it is
-   * `null`.
-   */
-  hasPendingTracyNavigation(botId: string | null): boolean {
-    const intents: Array<TabActivationIntent | null> = [
-      ...this.pending.values(),
-    ].map((pending) => pending.intent);
-    if (this.queuedActivation !== null) {
-      intents.push(this.queuedActivation.intent);
-    }
-    return intents.some(
-      (intent) =>
-        intent?.kind === "tracy" && (botId === null || intent.botId === botId),
-    );
   }
 
   hasResolutionFailure(state: unknown): boolean {
@@ -1169,15 +939,10 @@ export class TabNavigationController {
     navigate: NavigateFn,
     requestedIntent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
-    tracyOrigin: StampedTracyOrigin | null,
   ): boolean {
     const layoutBefore = currentLayout();
     if (requestedIntent.kind === "open-epic") {
-      const prepared = this.prepareDraftSwap(
-        requestedIntent,
-        layoutBefore,
-        tracyOrigin,
-      );
+      const prepared = this.prepareDraftSwap(requestedIntent, layoutBefore);
       if (prepared !== null) {
         this.issuePreparedSwap(navigate, requestedIntent, prepared, options);
         return true;
@@ -1201,12 +966,10 @@ export class TabNavigationController {
       tabCommandCoordinator.restoreTabActivation(activation);
       return false;
     }
-    // Re-activating what the active item shows replaces the entry; another
-    // channel of the Tracy surface is a move, and pushes one.
+    // Re-activating what the active item shows replaces the entry.
     const replace =
       options?.replace === true ||
-      (activeItemContainsRef(layoutBefore, activation.ref) &&
-        !switchesTracyChannel(intent));
+      activeItemContainsRef(layoutBefore, activation.ref);
     const search = this.activationSearch(
       intent,
       activation.ref,
@@ -1214,7 +977,7 @@ export class TabNavigationController {
     );
     this.supersedeAll();
     const envelope = this.createAuthorityEnvelope(
-      destinationForRef(activation.ref, intent),
+      destinationForRef(activation.ref),
       replace ? "focus-replace" : "activate-push",
     );
     const routeOptions = {
@@ -1235,11 +998,6 @@ export class TabNavigationController {
       correctionAttempt: 0,
       correctionKey: null,
       placementCommitted: true,
-      // Every gesture that puts a task in front passes here or through the
-      // draft swap (`issuePreparedSwap`): a tab tap, a list row, a
-      // notification, a transcript link. Only the last carries a Tracy
-      // origin, stamped when it was asked for.
-      taskOpening: taskOpeningOf(activation.ref, tracyOrigin),
     };
     this.issueUserNavigation(navigate, pending);
     return true;
@@ -1327,6 +1085,7 @@ export class TabNavigationController {
         focus: requested.focus ?? {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
         },
@@ -1396,7 +1155,6 @@ export class TabNavigationController {
   private prepareDraftSwap(
     intent: Extract<TabActivationIntent, { kind: "open-epic" }>,
     layout: PersistedTabStripLayout,
-    tracyOrigin: StampedTracyOrigin | null,
   ): PreparedDraftSwap | null {
     const draftId = intent.replaceEmptyDraftId;
     if (draftId === null) return null;
@@ -1415,7 +1173,6 @@ export class TabNavigationController {
       epicId: intent.epicId,
       epicTabId: existingId ?? uuidv4(),
       epicName: intent.name,
-      tracyOrigin,
     };
   }
 
@@ -1433,7 +1190,7 @@ export class TabNavigationController {
     this.supersedeAll();
     const ref: TabRef = { kind: "epic", id: swap.epicTabId };
     const envelope = this.createAuthorityEnvelope(
-      destinationForRef(ref, intent),
+      destinationForRef(ref),
       "focus-replace",
     );
     const routeOptions = {
@@ -1454,7 +1211,6 @@ export class TabNavigationController {
       correctionAttempt: 0,
       correctionKey: null,
       placementCommitted: false,
-      taskOpening: { tabId: swap.epicTabId, tracyOrigin: swap.tracyOrigin },
     };
     this.issueUserNavigation(navigate, pending);
   }
@@ -1557,10 +1313,6 @@ export class TabNavigationController {
         return;
       }
     }
-    // Landed here, not at activation: an opening that is refused or
-    // superseded leaves the way back as it was, and one that lands names the
-    // tab it resolved to, once the swap above has placed it.
-    if (pending.taskOpening !== null) landTaskOpening(pending.taskOpening);
     this.rememberAcknowledgedRoute(pending, location);
     // Once the exact entry is acknowledged, rollback and one-shot placement
     // are complete. The session+serial envelope classifies any later delivery,
@@ -1705,7 +1457,7 @@ export class TabNavigationController {
         ? { ...base, search: route.committedSearch, replace: true }
         : { ...base, replace: true };
     return {
-      destination: destinationForRef(ref, intent),
+      destination: destinationForRef(ref),
       intent,
       ref,
       options,
@@ -1761,8 +1513,6 @@ export class TabNavigationController {
       correctionAttempt: attempt,
       correctionKey,
       placementCommitted: true,
-      // A correction restores a route; no gesture put a task in front.
-      taskOpening: null,
     };
     this.pending.set(envelope.token, pending);
     if (kind === "repair-replace") this.repairCount += 1;
@@ -1860,9 +1610,6 @@ export class TabNavigationController {
         return;
       case "draft":
         this.resolveExternalDraft(location, ref.id, navigate);
-        return;
-      case "tracy":
-        this.resolveExternalTracy(location, navigate);
         return;
       case "history":
       case "settings":
@@ -2000,6 +1747,7 @@ export class TabNavigationController {
       focus: {
         focusedAt: search.focusedAt,
         focusArtifactId: search.focusArtifactId,
+        focusAgentPublicId: search.focusAgentPublicId,
         focusThreadId: search.focusThreadId,
         migrationSource: search.migrationSource,
       },
@@ -2010,7 +1758,7 @@ export class TabNavigationController {
     }
     this.issueCorrection(navigate, {
       navigation: {
-        destination: destinationForRef(activation.ref, intent),
+        destination: destinationForRef(activation.ref),
         intent,
         ref: activation.ref,
         options: {
@@ -2044,51 +1792,6 @@ export class TabNavigationController {
     const activation = this.activateExternalTarget({ kind: "ref", ref });
     if (activation === null) this.issueLandingCorrection(location, navigate);
     else this.rememberRoute(ref, draftTabIntent(draftId), location.search);
-  }
-
-  /**
-   * `/bot` or `/bot/{botId}` arrived from outside this controller: a pasted
-   * link, a restored location, Back or Forward. The Tracy surface opens on
-   * this window's host when it is closed, comes to the front, and selects the
-   * path's channel. Only a window with no host to bind it to corrects away.
-   */
-  private resolveExternalTracy(
-    location: TabNavigationLocation,
-    navigate: NavigateFn,
-  ): void {
-    const intent: TabNavigationIntent = {
-      kind: "tracy",
-      botId: readBotIdFromPath(location.pathname),
-    };
-    // The surface already holds the focus, so there is nothing to activate:
-    // this is the surface committing its own place, or a step between two of
-    // its entries. As for a task's tab (`resolveExternalEpic`), taking it
-    // through the command coordinator would refuse it while a transaction is
-    // open and correct the URL away from a good route.
-    if (
-      isTracySurfaceOpen() &&
-      refsEqual(focusedRefOfLayout(currentLayout()), TRACY_TAB_REF)
-    ) {
-      this.rememberRoute(TRACY_TAB_REF, intent, location.search);
-      return;
-    }
-    if (!isTracySurfaceOpen()) {
-      const hostId = activeHostIdOrNull();
-      if (hostId === null) {
-        this.issueLandingCorrection(location, navigate);
-        return;
-      }
-      useTracySurfaceStore.getState().openSurface(hostId);
-    }
-    const activation = this.activateExternalTarget({
-      kind: "ref",
-      ref: TRACY_TAB_REF,
-    });
-    if (activation === null) {
-      this.issueLandingCorrection(location, navigate);
-      return;
-    }
-    this.rememberRoute(TRACY_TAB_REF, intent, location.search);
   }
 
   private resolveExternalSystem(
@@ -2152,7 +1855,7 @@ export class TabNavigationController {
       this.rememberRoute(HOME_TAB_REF, intent, location.search);
       this.issueCorrection(navigate, {
         navigation: {
-          destination: destinationForRef(HOME_TAB_REF, intent),
+          destination: destinationForRef(HOME_TAB_REF),
           intent,
           ref: HOME_TAB_REF,
           options: { ...tabRouteOptions(intent), replace: true },
@@ -2194,10 +1897,13 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
+    // A window opening on a new draft opens on a new task, whose bot speaks
+    // first, as every New task control opens one.
+    noteNewDraftOpened(activation.ref.id);
     const intent = draftTabIntent(activation.ref.id);
     this.issueCorrection(navigate, {
       navigation: {
-        destination: destinationForRef(activation.ref, intent),
+        destination: destinationForRef(activation.ref),
         intent,
         ref: activation.ref,
         options: { ...tabRouteOptions(intent), replace: true },
@@ -2248,10 +1954,7 @@ export class TabNavigationController {
   ): void {
     if (destination.kind !== "tab") return;
     const routed = routedTabTarget(location.pathname);
-    if (
-      routed === null ||
-      routedDestinationKey(routed, location.pathname) !== destination.refKey
-    ) {
+    if (routed === null || tabRefKey(routed.ref) !== destination.refKey) {
       return;
     }
     const intent = intentForRef(routed.ref, location.pathname, location.search);
@@ -2261,9 +1964,7 @@ export class TabNavigationController {
 
   /**
    * Records the route `ref` shows now: on an acknowledged navigation, and on
-   * an arrival from outside. The Tracy surface's channel is committed here
-   * and nowhere earlier, so a switch that is refused or rejected leaves the
-   * previous channel selected, under its own URL.
+   * an arrival from outside.
    */
   private rememberRoute(
     ref: TabRef,
@@ -2271,9 +1972,6 @@ export class TabNavigationController {
     committedSearch: Readonly<Record<string, unknown>> | undefined,
   ): void {
     this.latestRouteByRef.set(tabRefKey(ref), { intent, committedSearch });
-    if (intent.kind === "tracy") {
-      useTracySurfaceStore.getState().selectChannel(intent.botId);
-    }
   }
 
   private currentLocationOrLanding(): TabNavigationLocation {
@@ -2309,20 +2007,9 @@ export class TabNavigationController {
   private notifyFailureListeners(): void {
     this.failureListeners.forEach((listener) => listener());
   }
-
-  private notifyPendingListeners(): void {
-    this.pendingListeners.forEach((listener) => listener());
-  }
 }
 
 export const tabNavigationController = new TabNavigationController();
-
-// The way back to Tracy belongs to the visit its transcript link started: the
-// task leaving the front by any route (another tab, Back, a closed tab, a
-// split's other side) spends it, so a later return shows none.
-useTabsStore.subscribe((state) => {
-  spendMobileTabOriginUnlessInFront(selectHostFocusedRef(state));
-});
 
 export function activateTabIntent(
   navigate: NavigateFn,
@@ -2371,23 +2058,6 @@ export function subscribeTabNavigationResolutionFailure(
   listener: () => void,
 ): () => void {
   return tabNavigationController.subscribeResolutionFailure(listener);
-}
-
-/** Announces every change to the navigations in flight or queued. */
-export function subscribeTabNavigationPending(
-  listener: () => void,
-): () => void {
-  return tabNavigationController.subscribePending(listener);
-}
-
-/** Whether a navigation to the Tracy surface, on any channel, is in flight. */
-export function tracyNavigationPending(): boolean {
-  return tabNavigationController.hasPendingTracyNavigation(null);
-}
-
-/** Whether a navigation to `botId`'s Tracy channel is in flight. */
-export function tracyChannelNavigationPending(botId: string): boolean {
-  return tabNavigationController.hasPendingTracyNavigation(botId);
 }
 
 export function tabNavigationResolutionFailed(state: unknown): boolean {

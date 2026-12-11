@@ -3,12 +3,14 @@ import type {
   RateLimitChatCredential,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProviderRateLimitQueryState } from "@/components/settings/panels/provider-rate-limit-views";
 import {
   envelopeDegradedReason,
   resolveRetainedProviderRateLimits,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { ownValue } from "@/lib/own-value";
+import { providerDisplayName } from "@/lib/provider-ordering";
 
 /** The provider snapshot arms that actually carry usage detail. */
 type AvailableProviderRateLimits = Extract<
@@ -162,16 +164,20 @@ const CLOUD_PROVIDER_NAMES: Readonly<Record<string, string>> = {
   foundry: "Microsoft Foundry",
 };
 
-const NO_PLAN_LIMITS =
-  ", not your Claude plan, so there are no plan limits to show.";
+/** The plan a provider's chats bill when nothing else is configured. */
+function planName(provider: ProviderId): string {
+  return provider === "claude-code" ? "Claude" : providerDisplayName(provider);
+}
 
 /**
  * What every surface says, in place of "Usage limits unavailable", when the
- * host reports that chats on this account use a credential other than the
- * plan. Parts rather than a string so a surface that can style the variable
- * name does; `chatCredentialNoticeText` joins them for the ones that cannot.
+ * host reports that chats on `provider`'s account use a credential other than
+ * the plan. Parts rather than a string so a surface that can style the
+ * variable name does; `chatCredentialNoticeText` joins them for the ones that
+ * cannot.
  */
 export function formatChatCredentialNotice(
+  provider: ProviderId,
   credential: RateLimitChatCredential,
 ): ReadonlyArray<ChatCredentialNoticePart> {
   const text = (value: string): ChatCredentialNoticePart => ({
@@ -182,46 +188,49 @@ export function formatChatCredentialNotice(
     text: value,
     code: true,
   });
+  const plan = planName(provider);
+  const noPlanLimits = `, not your ${plan} plan, so there are no plan limits to show.`;
   switch (credential.kind) {
     case "api-key":
       if (credential.source === "apiKeyHelper") {
         return [
-          text("Chats here are billed to the key from your "),
+          text("Agents here are billed to the key from your "),
           code("apiKeyHelper"),
-          text(NO_PLAN_LIMITS),
+          text(noPlanLimits),
         ];
       }
       if (credential.source === "/login managed key") {
         return [
           text(
-            `Chats here are billed to your Anthropic Console key${NO_PLAN_LIMITS}`,
+            `Agents here are billed to your Anthropic Console key${noPlanLimits}`,
           ),
         ];
       }
       return [
-        text("Chats here are billed to "),
+        text("Agents here are billed to "),
         code(credential.source),
-        text(NO_PLAN_LIMITS),
+        text(noPlanLimits),
       ];
     case "token":
       return [
-        text("Chats here sign in with "),
+        text("Agents here sign in with "),
         code(credential.source),
-        text(" instead of your Claude login."),
+        text(` instead of your ${plan} login.`),
       ];
     case "cloud-provider":
       return [
         text(
-          `Chats here run on ${ownValue(CLOUD_PROVIDER_NAMES, credential.source) ?? credential.source}, so there are no plan limits to show.`,
+          `Agents here run on ${ownValue(CLOUD_PROVIDER_NAMES, credential.source) ?? credential.source}, so there are no plan limits to show.`,
         ),
       ];
   }
 }
 
 export function chatCredentialNoticeText(
+  provider: ProviderId,
   credential: RateLimitChatCredential,
 ): string {
-  return formatChatCredentialNotice(credential)
+  return formatChatCredentialNotice(provider, credential)
     .map((part) => part.text)
     .join("");
 }

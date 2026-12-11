@@ -28,6 +28,11 @@ import { withHostMutationLifecycleBoundary } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useSaveNotice } from "@/hooks/environment/use-save-notice";
+import {
+  SettingsSaveSignInEndedError,
+  type SaveNotice,
+} from "@/lib/environment/settings-save-follow";
 import { refreshConnectedAccountSettings } from "@/lib/host/refresh-connected-account-settings";
 import {
   StreamRuntimeContext,
@@ -62,6 +67,8 @@ type SetAutoPolicyContext = {
    * write-through onto whoever is signed in when the response lands.
    */
   readonly viewerUserId: string;
+  /** Where a save refused because its sign-in ended may say so. */
+  readonly notice: SaveNotice;
 };
 
 /**
@@ -103,21 +110,24 @@ interface SignInSave {
   readonly stream: StreamRuntimeBinding | null;
 }
 
+/** A save not sent: the sign-in it was pressed on has ended. Nothing is said to whoever is signed in now. */
+function pressSignInEnded(): HostRequestAbortedError {
+  return new HostRequestAbortedError({
+    message: "The account changed before the save was sent",
+    requestId: crypto.randomUUID(),
+    method: METHOD,
+    mayHaveDispatched: false,
+  });
+}
+
 // Every refresh has answered before this does, so the policy read that follows is the saved one.
 async function saveOnSignIn(
   { binding, client, hostId, viewerId, stream }: SignInSave,
   save: AutoPolicySave,
 ): Promise<AutoPolicySetResponse> {
   const { onOriginSignIn } = save.operation;
-  // Checked before the bearer is read; nothing is said to whoever is signed in now.
-  if (!onOriginSignIn()) {
-    throw new HostRequestAbortedError({
-      message: "The account changed before the save was sent",
-      requestId: crypto.randomUUID(),
-      method: METHOD,
-      mayHaveDispatched: false,
-    });
-  }
+  // Checked before the bearer is read.
+  if (!onOriginSignIn()) throw pressSignInEnded();
   const result = await binding.auth.saveAutoPolicy(save.request.body);
   if (result.kind !== "ok") throw saveFailure(result.kind);
   const saved = { updatedAt: isoFromEpochMs(result.updatedAt) };
@@ -174,6 +184,7 @@ export function useAutoPolicySetMutation(): UseMutationResult<
   const stream = use(StreamRuntimeContext);
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
+  const notice = useSaveNotice();
   return useMutation<
     AutoPolicySetResponse,
     HostRpcError,
@@ -194,6 +205,7 @@ export function useAutoPolicySetMutation(): UseMutationResult<
           null,
         ),
         viewerUserId,
+        notice: notice(),
       }),
       // CANCEL, then write - see `use-auto-judge-set-mutation.ts` for the
       // measurement. The policy read has an opening-read lock, but that covers
@@ -273,8 +285,14 @@ export function useAutoPolicySetMutation(): UseMutationResult<
           }
         }
       },
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't save the Auto mode policy."),
+      onError: (error, variables, ctx) =>
+        toastFromHostError(
+          // Failed, sent or not, once its sign-in ended: said only where its press's notice shows.
+          ctx !== undefined && !variables.operation.onOriginSignIn()
+            ? new SettingsSaveSignInEndedError(METHOD, ctx.notice, null, null)
+            : error,
+          "Couldn't save the Auto mode policy.",
+        ),
     }),
     mutationFn: (variables) =>
       withHostMutationErrorBoundary(METHOD, () => {
@@ -293,6 +311,8 @@ export function useAutoPolicySetMutation(): UseMutationResult<
             hostAccountSettingsRefreshV10.method,
           ) === null
         ) {
+          // The host saves as whoever is signed in when it is asked: checked first.
+          if (!variables.operation.onOriginSignIn()) throw pressSignInEnded();
           return client.request(METHOD, variables.request);
         }
         return saveOnSignIn(
