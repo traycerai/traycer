@@ -342,6 +342,33 @@ describe("a bot's bubble Message details", () => {
     expect(within(card).getByText("Provider")).toBeTruthy();
   });
 
+  it("draws no Turn heading over a turn card that would state nothing", async () => {
+    mountBubble({ meta: null, completedAt: null, runState: null });
+    const card = await openCard();
+
+    expect(within(card).queryByText("Turn")).toBeNull();
+    expect(within(card).getByText("Message")).toBeTruthy();
+    expect(valueOf(card, "Sent")).toBe(formatFullTimestamp(SENT_AT));
+  });
+
+  it("keeps the Turn heading for a turn that states only why it stopped", async () => {
+    mountBubble({
+      meta: null,
+      completedAt: null,
+      runState: null,
+      stopped: {
+        stoppedAt: TURN_COMPLETED_AT,
+        reason: "Stopped by the person",
+        turnHadOutput: true,
+        turnReplySegments: [],
+      },
+    });
+    const card = await openCard();
+
+    expect(within(card).getByText("Turn")).toBeTruthy();
+    expect(valueOf(card, "Reason")).toBe("Stopped by the person");
+  });
+
   it("shows a running turn as started and not finished", async () => {
     mountBubble({ completedAt: null, runState: "running" });
     const card = await openCard();
