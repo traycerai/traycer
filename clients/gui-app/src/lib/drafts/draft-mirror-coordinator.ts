@@ -58,7 +58,7 @@ import {
 import { draftKindIsHostBound } from "./draft-portability";
 import { cloudDraftIdentityKey } from "./cloud-draft-identity";
 import {
-  cancelAllQueuedCloudDraftReads,
+  endCloudDraftReadScope,
   cancelQueuedCloudDraftHeads,
   resetCloudDraftReadAdmissionForTests,
   setCloudDraftActiveDraftReader,
@@ -2361,7 +2361,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
-  cancelAllQueuedCloudDraftReads();
+  endCloudDraftReadScope();
   if (!landingDraftsUseDesktopProjection()) return;
   // Preserve reading claims until their own effect cleans up. Expiring
   // them here would let an old cleanup abandon a fresh reader of that head.

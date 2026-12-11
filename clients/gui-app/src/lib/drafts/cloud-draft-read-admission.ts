@@ -146,17 +146,22 @@ export function cancelQueuedCloudDraftHeads(input: {
   queue.push(...kept);
 }
 
-/** Drop every queued read. Used when the account scope ends. */
-export function cancelAllQueuedCloudDraftReads(): void {
+/**
+ * The account scope ended. Queued reads are dropped, and reads still in
+ * flight stop counting against the limit: they belong to the account that
+ * left, their results are refused where they are applied, and the next
+ * account's reads must not wait behind a call that never answers. A slot
+ * held from before this point releases nothing.
+ */
+export function endCloudDraftReadScope(): void {
+  epoch += 1;
+  inFlight = 0;
   const queued = queue.splice(0);
   for (const job of queued) job.resolve({ status: "cancelled" });
 }
 
 export function resetCloudDraftReadAdmissionForTests(): void {
-  epoch += 1;
-  inFlight = 0;
-  const queued = queue.splice(0);
-  for (const job of queued) job.resolve({ status: "cancelled" });
+  endCloudDraftReadScope();
   foregroundChatIds.clear();
   foregroundHashes.clear();
 }
