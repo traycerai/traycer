@@ -7,7 +7,7 @@ import {
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
@@ -56,8 +56,9 @@ export function TaskPanelThreadsTab(props: {
 }): ReactNode {
   const filter = useTaskThreadFilter(props.tabId);
   const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
-  // A touch screen has no hover: there a message is tapped for its actions.
-  const touch = useCoarsePointer();
+  // The phone layout opens a message's actions on a tap, not a hover, as
+  // `CourierBubbleLine` does.
+  const tap = useIsMobileViewport();
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();
@@ -112,7 +113,7 @@ export function TaskPanelThreadsTab(props: {
               props.bots.some((bot) => bot.threads.length > 0) ||
               teammateThreads
                 ? "You don't follow any threads in this task. All threads shows the rest."
-                : `No threads yet. Start one with + Thread on a bot, or ${touch ? "tap" : "hover"} a message and choose Create thread.`
+                : `No threads yet. Start one with + Thread on a bot, or ${tap ? "tap" : "hover"} a message and choose Create thread.`
             }
             action={null}
           />

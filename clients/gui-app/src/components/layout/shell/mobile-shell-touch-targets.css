@@ -6,10 +6,10 @@
  * drawer / notifications-sheet close buttons (Button icon-sm ~28px) - sit
  * below the 44px touch-target guideline. These rules extend each control's
  * *hit area* to >=44px via an invisible pseudo-element; visual size and layout
- * are unchanged on every device, and the scope attribute (set on the mobile
- * header, the nav drawer, the notifications sheet, and the switcher sheet)
- * keeps the rest of the app untouched. The mobile shell only renders below md,
- * so desktop never carries the scope.
+ * are unchanged on every device, and the scope attribute, set on each surface
+ * that opts in, keeps the rest of the app untouched. Some scoped surfaces render
+ * at desktop width too (the bots' chat lines and cards, the usage dialogs), so
+ * the rules hold only under `pointer: coarse`: a mouse never meets the slop.
  *
  * Controls are addressed by `data-slot`, so a control that is not a `ui/button`
  * earns the slop by declaring a slot of its own. A button a tooltip or a
