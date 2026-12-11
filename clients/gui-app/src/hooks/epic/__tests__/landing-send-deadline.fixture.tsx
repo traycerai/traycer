@@ -10,7 +10,12 @@ import { expect, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
-import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import {
+  HELD_LANDING_SEND_DEADLINE_MS,
+  type LandingSendSettlement,
+  type LandingSendStamp,
+  type LandingSendsView,
+} from "@traycer-clients/shared/landing-send-operations";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
@@ -29,7 +34,10 @@ import {
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
-import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  installDesktopLandingSends,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -45,8 +53,9 @@ const USER_ID = "user-deadline";
 const DEADLINE_IN_MS = 5_000;
 
 export interface CapturedCreateDeadline {
-  readonly signal: AbortSignal;
+  readonly signal: AbortSignal | undefined;
   readonly pastDeadline: () => boolean;
+  readonly canDispatch: () => boolean;
 }
 
 export interface DeadlineWindow {
@@ -55,6 +64,23 @@ export interface DeadlineWindow {
    * deadline for it, {@link DEADLINE_IN_MS} from now.
    */
   readonly stamp: (epicId: string) => Promise<void>;
+  /** Settle synchronously while main answers the origin's stamp IPC. */
+  readonly stampAndSettleDuringStamp: (
+    epicId: string,
+    duringStamp: (stamp: LandingSendStamp) => void,
+  ) => Promise<void>;
+  /** Settle through a second real main-process window. */
+  readonly settleFromSibling: (
+    draftId: string,
+    stamp: LandingSendStamp,
+    outcome: LandingSendSettlement,
+  ) => void;
+  /** Clear the main ledger through its desktop state service. */
+  readonly clear: () => Promise<void>;
+  /** Publish main's real `fresh-only` view while retirement evidence is held. */
+  readonly holdCompleteEvidence: () => void;
+  readonly currentView: () => LandingSendsView | null;
+  readonly authoritativeView: () => LandingSendsView;
   /** Run the clock to the deadline of the Send stamped for `epicId`. */
   readonly passDeadline: (epicId: string) => Promise<void>;
   readonly deadlineAt: (epicId: string) => number | null;
@@ -74,7 +100,22 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
     );
   const main = await LandingSendsTestMain.start(null);
   const sends = new Map<string, LandingSend>();
-  const preload = main.openWindow("w1");
+  const sibling = main.openWindow("w2");
+  const origin = main.openWindow("w1");
+  const originalCall = origin.landingSends.call;
+  let duringStamp: ((stamp: LandingSendStamp) => void) | undefined;
+  const preload = {
+    ...origin,
+    landingSends: {
+      ...origin.landingSends,
+      call: (request: Parameters<typeof originalCall>[0]) => {
+        const answer = originalCall(request);
+        if (request.kind === "stamp" && answer.kind === "stamped")
+          duringStamp?.(request.stamp);
+        return answer;
+      },
+    },
+  };
   installDesktopLandingSends(preload.landingSends);
   setLandingDraftDesktopProjectionBridge(
     createDesktopPerWindowProjectionBridge({
@@ -83,25 +124,54 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
   );
   applyLandingDraftDesktopProjection(preload.firstSnapshot());
   preload.onSnapshot(applyLandingDraftDesktopProjection);
-  const window: DeadlineWindow = {
-    stamp: async (epicId) => {
-      const draftId = `draft-${epicId}`;
-      useLandingDraftStore.getState().createDraftWithId(draftId, null);
-      const projected = flushLandingDraftProjection();
-      await main.disk.flush();
-      await projected;
-      const started = beginLandingSend({
+  const stamp = async (
+    epicId: string,
+    atStamp: ((stamp: LandingSendStamp) => void) | undefined,
+  ): Promise<void> => {
+    const draftId = `draft-${epicId}`;
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const projected = flushLandingDraftProjection();
+    await main.disk.flush();
+    await projected;
+    duringStamp = atStamp;
+    let started: ReturnType<typeof beginLandingSend>;
+    try {
+      started = beginLandingSend({
         draftId,
         epicId,
         hostId: mockLocalHostEntry.hostId,
         accountId: USER_ID,
         sentAt: Date.now() - HELD_LANDING_SEND_DEADLINE_MS + DEADLINE_IN_MS,
       });
-      if (started.kind !== "send")
-        throw new Error("expected the landing Send to be stamped");
-      sends.set(epicId, started.send);
-      expect(landingSendDeadlineSignal(epicId)?.aborted).toBe(false);
+    } finally {
+      duringStamp = undefined;
+    }
+    if (started.kind !== "send")
+      throw new Error("expected the landing Send to be stamped");
+    sends.set(epicId, started.send);
+  };
+  const window: DeadlineWindow = {
+    stamp: (epicId) => stamp(epicId, undefined),
+    stampAndSettleDuringStamp: (epicId, callback) => stamp(epicId, callback),
+    settleFromSibling: (draftId, stamp, outcome) => {
+      const answer = sibling.landingSends.call({
+        kind: "settle",
+        draftId,
+        epicId: stamp.epicId,
+        sentAt: stamp.sentAt,
+        outcome,
+      });
+      expect(answer.kind).toBe("settled");
     },
+    clear: async () => {
+      await main.service.clear({ requestId: "deadline-test-clear" });
+    },
+    holdCompleteEvidence: () => {
+      main.store.setAccountRetirementEvidence(() => false);
+      main.store.accountRetirementEvidenceChanged();
+    },
+    currentView: () => useLandingSendStamps.getState().view,
+    authoritativeView: () => main.view(),
     passDeadline: async (epicId) => {
       const signal = landingSendDeadlineSignal(epicId);
       await vi.advanceTimersByTimeAsync(DEADLINE_IN_MS);
@@ -113,11 +183,13 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
       return send.stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS;
     },
     captureDeadline: (epicId) => {
-      const signal = landingSendDeadlineSignal(epicId);
       const send = sends.get(epicId);
-      return signal === undefined || send === undefined
-        ? null
-        : { signal, pastDeadline: () => send.pastDeadline() };
+      if (send === undefined) return null;
+      return {
+        signal: landingSendDeadlineSignal(epicId),
+        pastDeadline: () => send.pastDeadline(),
+        canDispatch: () => send.canDispatch(),
+      };
     },
     close: async () => {
       vi.useRealTimers();
