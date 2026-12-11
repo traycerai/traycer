@@ -2705,12 +2705,13 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       is just the two-member case.
       The rail draws a stack as ONE view group the way VS Code draws a view
       container (G3, `left-panel-rail-stack.tsx`): the top member's icon,
-      named and tooltipped for every member ("Agents · Artifacts"), lit while
+      named and tooltipped for every member ("Bots · Artifacts"), lit while
       any member is showing, with no card or separator, and a member count
       only while the editor customizes the rail. Clicking it opens the stack
       on its top panel (or puts back a collapsed member section), and clicking
       it while the stack shows collapses the column.
-      The shipped rail carries exactly one, Agents with Artifacts.
+      The shipped rail carries three: Bots with Artifacts, Terminals with
+      Browsers and Simulators, and Git Diff with Pull Requests.
       `normalizeRail` keeps each stack as the runs of its members that still
       stand side by side, in any order and re-minted for that order: members
       trading places keeps the stack, a member taken away leaves it (a pair

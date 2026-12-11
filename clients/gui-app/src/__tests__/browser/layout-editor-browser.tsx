@@ -122,7 +122,7 @@ const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
   timestamps:
     "the stamp lives in a transcript row's sender overline, which only the canvas phase's sample scene mounts",
   railArtifacts:
-    "the shipped rail stacks Artifacts under Agents, and a stack draws only its top panel's icon (G3), so Artifacts has no live leaf of its own; the driver's groups phase covers the pair on the real rail",
+    "the shipped rail stacks Artifacts under Bots, and a stack draws only its top panel's icon (G3), so Artifacts has no live leaf of its own; the driver's groups phase covers the pair on the real rail",
 };
 
 declare global {
