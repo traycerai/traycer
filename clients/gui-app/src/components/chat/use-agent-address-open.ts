@@ -17,6 +17,7 @@ import type {
   ResolveAgentReferenceResponse,
 } from "@traycer/protocol/host/agent/reference";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -30,6 +31,7 @@ import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query"
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -67,6 +69,7 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE,
   AGENT_LOOKUP_UNAVAILABLE_NOTICE,
   AGENT_LOOKUP_UNSUPPORTED_NOTICE,
   AGENT_MATCH_UNAVAILABLE_NOTICE,
@@ -271,6 +274,10 @@ export function useAgentAddressOpen(args: {
   // taking the unpinned exception. The open task's own host link stands for
   // the connection when it is this same host.
   const support = useHostMethodSupport(readiness.hostId, METHOD);
+  // Traycer cloud refusing the lookup is not an old computer: a computer can
+  // look the agent up, and the notice offers one.
+  const lookupPeerIsPool = readiness.hostId === POOL_HOST_ID;
+  const openConnectComputer = useOpenConnectComputer();
   const watchedLink =
     handle !== null &&
     canvasHostId !== null &&
@@ -385,8 +392,20 @@ export function useAgentAddressOpen(args: {
           );
           return AGENT_NOT_LISTED_NOTICE;
         }
-        if (support === false) return AGENT_LOOKUP_UNSUPPORTED_NOTICE;
+        if (support === false)
+          return lookupPeerIsPool
+            ? AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE
+            : AGENT_LOOKUP_UNSUPPORTED_NOTICE;
         return fallback;
+      };
+      const raiseNotice = (notice: string): void => {
+        if (notice !== AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE) {
+          toast.error(notice);
+          return;
+        }
+        toast.error(notice, {
+          action: { label: "Connect a computer", onClick: openConnectComputer },
+        });
       };
       const openHere = (
         verdict: Extract<AgentOpenVerdict, { kind: "open-here" }>,
@@ -514,7 +533,7 @@ export function useAgentAddressOpen(args: {
             return;
           case "not-checked":
             if (!joinWhileConnecting())
-              toast.error(noticeAndRefreshMissingList(unavailableOpenNotice));
+              raiseNotice(noticeAndRefreshMissingList(unavailableOpenNotice));
             return;
           case "open-here":
             openHere(verdict, false);
@@ -541,7 +560,7 @@ export function useAgentAddressOpen(args: {
       };
       if (askClient === null && !offline) {
         if (!joinWhileConnecting())
-          toast.error(noticeAndRefreshMissingList(unavailableOpenNotice));
+          raiseNotice(noticeAndRefreshMissingList(unavailableOpenNotice));
         return;
       }
       // `null` while the open task's list cannot be read against a host not
@@ -602,6 +621,12 @@ export function useAgentAddressOpen(args: {
         )
           return;
         if (lookup.kind === "fault") {
+          if (lookupPeerIsPool && isUnservedMethodCode(lookup.error.code)) {
+            raiseNotice(
+              noticeAndRefreshMissingList(AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE),
+            );
+            return;
+          }
           toastFromHostError(
             lookup.error,
             noticeAndRefreshMissingList(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
@@ -609,7 +634,7 @@ export function useAgentAddressOpen(args: {
           return;
         }
         if (lookup.kind === "unchecked") {
-          toast.error(
+          raiseNotice(
             noticeAndRefreshMissingList(AGENT_LOOKUP_UNAVAILABLE_NOTICE),
           );
           return;
@@ -788,6 +813,8 @@ export function useAgentAddressOpen(args: {
       offline,
       reachable,
       support,
+      lookupPeerIsPool,
+      openConnectComputer,
       handle,
       canvasHostId,
       queryClient,

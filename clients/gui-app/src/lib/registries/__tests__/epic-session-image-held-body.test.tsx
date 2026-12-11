@@ -5,6 +5,8 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   artifactImageFinishResponseFixtures,
@@ -15,12 +17,23 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import { prepareHeldBodyReleaseWorld } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
+import {
+  prepareHeldBodyReleaseWorld,
+  makeBodyFromUpdate,
+} from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import {
   openFocusRig,
   type FocusRig,
 } from "@/lib/registries/test-support/epic-session-focus-at-switch-rig";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostClients,
+} from "@/lib/registries/epic-session-registry";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type {
   BodyEditorBinding,
   OpenEpicStoreHandle,
@@ -171,16 +184,21 @@ interface Transport {
   }>;
 }
 
+/** The account `openFocusRig` signs in when it is given none. */
+const RIG_ACCOUNT = "synthetic-user";
+
 /** The real image operations over a scripted host transport. */
-function scriptedTransport(): Transport {
+function scriptedTransport(hostId: string): Transport {
+  const entry = { ...mockLocalHostEntry, hostId };
   const prepares: PrepareArtifactImageRequest[] = [];
   const finishes: Transport["finishes"] = [];
   const queryClient = createAppQueryClient();
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (candidate) => (candidate === hostId ? entry : null),
+    // The owner's Prepare asks for the extended response budget.
+    schedulingPolicy: hostRpcSchedulingPolicy,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `image-request-${String(prepares.length)}`,
@@ -209,17 +227,35 @@ function scriptedTransport(): Transport {
       },
     }),
   });
+  // Requests as the account the rig signs in, as a session's client does: an
+  // owed image is sent only as the account that pasted it.
   client.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
       bearerToken: "synthetic",
+      identity: {
+        userId: RIG_ACCOUNT,
+        username: RIG_ACCOUNT,
+        providerHandle: null,
+      },
     }),
   );
   return {
-    client: client.createRequester(mockLocalHostEntry),
+    client: client.createRequester(entry),
     prepares,
     finishes,
   };
+}
+
+/** The server's refusal of the picture: this account may no longer edit the task. */
+function imageRefusal(): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    { code: "FORBIDDEN", message: "This account may not edit this artifact." },
+    "finish-image-refused",
+    "epic.finishArtifactImage",
+  );
+  markTargetAnswer(error);
+  return error;
 }
 
 function imageCount(fragment: Y.XmlFragment): number {
@@ -280,7 +316,7 @@ async function openImageRig(): Promise<{
   const name = `image-handoff-${String(serial)}`;
   recordNegotiatedHostMethods("pool", IMAGE_METHODS);
   recordNegotiatedHostMethods("host-a", IMAGE_METHODS);
-  const transport = scriptedTransport();
+  const transport = scriptedTransport(mockLocalHostEntry.hostId);
   const rig = await openFocusRig({
     name,
     paragraphs: [BASE],
@@ -303,7 +339,73 @@ function pasteInto(testId: string, transfer: ClipboardTransfer): boolean {
 }
 
 describe("an image pasted in one editor while the window moves", () => {
-  it("keeps the move waiting for the surviving editor until the failed Finish rolls back", async () => {
+  it("moves a held paste to the successor after its last pane closes while the outgoing server is live", async () => {
+    const pool = scriptedTransport("pool");
+    const computer = scriptedTransport("host-a");
+    recordNegotiatedHostMethods("pool", IMAGE_METHODS);
+    recordNegotiatedHostMethods("host-a", IMAGE_METHODS);
+    const rig = await openFocusRig({
+      name: "closed-image-move",
+      paragraphs: [BASE],
+      minors: CURRENT_MINORS,
+      staysOnComputer: false,
+      startsOnPool: true,
+      useRealProvider: true,
+      hostClient: pool.client,
+      resolveHostClient: (host) =>
+        host === "pool" ? pool.client : computer.client,
+    });
+
+    await rig.clickInto(0, BASE.length);
+    pasteInto("focus-tile", clipboard({}, [pngFile("shot.png")]));
+    await waitFor(() => expect(pool.finishes).toHaveLength(1));
+    expect(rig.editorRoot()?.querySelectorAll(".node-image")).toHaveLength(1);
+    await rig.servers.send();
+    await rig.servers.poolAnswers(71, undefined);
+    const savedDocument = rig.servers.poolSavedUpdate();
+    rig.closePane();
+    expect(rig.editorRoot()).toBeNull();
+
+    const readOnly = HostRpcError.fromWireEnvelope(
+      { code: "E_EPIC_READ_ONLY", message: "This copy is read-only." },
+      "outgoing-read-only",
+      "epic.finishArtifactImage",
+    );
+    markTargetAnswer(readOnly);
+    pool.finishes[0].settle(readOnly);
+    await waitFor(() =>
+      expect(pool.finishes.some((finish) => !finish.commit)).toBe(true),
+    );
+
+    // The original pool connection is still up. The selected computer now
+    // serves the document, including its image node, but needs its bytes.
+    await rig.servers.computerSeeds({
+      paragraphs: [BASE],
+      position: 72,
+      makeBody: makeBodyFromUpdate(savedDocument),
+    });
+    await waitFor(async () => {
+      await rig.servers.drive();
+      expect(computer.finishes.map((finish) => finish.commit)).toEqual([true]);
+    });
+    expect(computer.prepares.map((req) => req.source)).toEqual(
+      pool.prepares.map((req) => req.source),
+    );
+    await act(async () => {
+      computer.finishes[0].settle("commit");
+      await Promise.resolve();
+    });
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, rig.servers.computerSavedUpdate());
+    expect(
+      imageCount(
+        doc.getXmlFragment(artifactBodyFragmentName(rig.servers.artifactId)),
+      ),
+    ).toBe(1);
+    doc.destroy();
+  });
+
+  it("keeps the move waiting for the surviving editor while the closed tile's Finish is parked, then the owner commits the image on the successor", async () => {
     const { rig, transport, epicId } = await openImageRig();
     const { artifactId } = rig.servers;
     const registry = __getOpenEpicRegistryForTests();
@@ -348,45 +450,65 @@ describe("an image pasted in one editor while the window moves", () => {
     expect(rig.servers.snapshot().computerWrites).toBe(0);
 
     await act(async () => {
-      transport.finishes[0].settle(new Error("synthetic Finish failure"));
+      transport.finishes[0].settle(imageRefusal());
       await Promise.resolve();
     });
     await waitFor(async () => {
       await rig.servers.drive();
       expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
     });
+    // The closed tile handed its image to the owner: its own answer only
+    // aborts its operation, and nothing rolls the node back.
     expect(rig.siblingEditorRoot()).toBe(survivor);
     expect(rig.siblingText().at(0)).toBe(BASE);
+    expect(transport.finishes.map((finish) => finish.commit)).toEqual([
+      true,
+      false,
+    ]);
     const successor = bodyBinding(registry.peek(epicId), artifactId);
     if (successor === null) throw new Error("expected the successor body");
-    expect(imageCount(successor.fragment)).toBe(0);
+    expect(imageCount(successor.fragment)).toBe(1);
     expect(handoffsOwning(registry.peek(epicId), successor)).toHaveLength(1);
-    // The window's outbound frames on the computer's body lane: the rollback
-    // leaves a write, and no struct in its bytes is an image element.
-    const outbound = rig.servers.computerWriteUpdates();
-    expect(outbound.length).toBeGreaterThan(0);
-    const writtenNodes = outbound.flatMap((update) =>
-      Y.decodeUpdate(update).structs.flatMap((struct) =>
-        struct instanceof Y.Item && struct.content instanceof Y.ContentType
-          ? [
-              struct.content.type instanceof Y.XmlElement
-                ? struct.content.type.nodeName
-                : "other",
-            ]
-          : [],
-      ),
-    );
-    expect(writtenNodes).toEqual(["paragraph"]);
+    expect(transport.prepares).toHaveLength(1);
+    // No rollback write: nothing the window wrote to the computer removes a node.
+    const deletions = rig.servers.computerWriteUpdates().flatMap((update) => {
+      const decoded = Y.decodeUpdate(update);
+      return decoded.ds.clients.size > 0 ? ["delete"] : [];
+    });
+    expect(deletions).toEqual([]);
+
+    // The owner commits it on the successor: the session serves it.
+    const served = registry.peek(epicId);
+    if (served === null) throw new Error("expected the successor session");
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: () => transport.client,
+    });
+    handleHostClients.set(served, transport.client);
+    act(() => served.store.setState({ permissionRole: "editor" }));
+    await waitFor(async () => {
+      await rig.servers.drive();
+      expect(transport.finishes).toHaveLength(3);
+    });
+    expect(transport.prepares).toHaveLength(2);
+    expect(transport.finishes[2].commit).toBe(true);
+    await act(async () => {
+      transport.finishes[2].settle("commit");
+      await Promise.resolve();
+    });
+    await rig.servers.drive();
+    expect(transport.finishes).toHaveLength(3);
+    expect(imageCount(successor.fragment)).toBe(1);
     const computer = new Y.Doc();
     Y.applyUpdate(computer, rig.servers.computerSavedUpdate());
     const computerBody = computer.getXmlFragment(
       artifactBodyFragmentName(artifactId),
     );
-    expect(imageCount(computerBody)).toBe(0);
+    expect(imageCount(computerBody)).toBe(1);
     expect(computerBody.toJSON()).toContain(BASE);
   }, 30_000);
 
-  it("keeps the formatted text of an HTML paste with a file and sends nothing to Prepare while held", async () => {
+  it("an HTML paste with an image file while held behaves as a writable paste: the image waits for the move, its HTML is not inserted, and nothing is sent to Prepare while held", async () => {
     const { rig, transport, epicId } = await openImageRig();
     const { artifactId } = rig.servers;
     const registry = __getOpenEpicRegistryForTests();
@@ -403,38 +525,34 @@ describe("an image pasted in one editor while the window moves", () => {
     await rig.servers.drive();
     expect(registry.heldArtifactBody(epicId, artifactId)?.source).toBe(source);
 
+    const shown = (): string[] => {
+      const root = rig.editorRoot();
+      if (root === null) throw new Error("expected the held editor");
+      return Array.from(root.children).map(
+        (child) => `${child.tagName}:${child.textContent}`,
+      );
+    };
+    const before = shown();
     const html =
       '<p>lead <strong>bold</strong></p><ul><li><p>one</p></li><li><p>two</p></li></ul><img src="https://example.test/x.png">';
-    const notPrevented = pasteInto(
+    pasteInto(
       "focus-tile",
       clipboard({ "text/html": html }, [pngFile("held.png")]),
     );
-    // The handler has completed once the editor shows the paste and the
-    // servers are idle; only then is "no further Prepare" meaningful.
+    // The handler has completed once the servers are idle; only then is "no
+    // further Prepare" meaningful.
     await act(async () => {
       await Promise.resolve();
     });
     await rig.servers.drive();
 
-    expect(notPrevented).toBe(false);
+    // The held paste changed nothing: the file goes to the image hook, which
+    // waits for the move, and the HTML is not inserted.
+    expect(shown()).toEqual(before);
     const root = rig.editorRoot();
     if (root === null) throw new Error("expected the held editor");
-    expect(
-      Array.from(root.children).map(
-        (child) => `${child.tagName}:${child.textContent}`,
-      ),
-    ).toEqual([
-      "P:published wordslead bold",
-      "UL:onetwo",
-      "DIV:Waiting for image sync",
-      "P:",
-    ]);
-    expect(root.querySelector("p > strong")?.textContent).toBe("bold");
-    expect(
-      Array.from(root.querySelectorAll("ul > li > p")).map(
-        (item) => item.textContent,
-      ),
-    ).toEqual(["one", "two"]);
+    expect(root.querySelector("p > strong")).toBeNull();
+    expect(root.querySelectorAll("ul")).toHaveLength(0);
     // Only the writable control's image is in the body: the held paste added none.
     expect(root.querySelectorAll(".node-image")).toHaveLength(1);
     expect(transport.prepares).toHaveLength(1);
@@ -442,6 +560,26 @@ describe("an image pasted in one editor while the window moves", () => {
 
     await act(async () => {
       transport.finishes[0].settle("commit");
+      await Promise.resolve();
+    });
+
+    // The control paste finishes on the new server. The held paste adds the second node.
+    await waitFor(async () => {
+      await rig.servers.drive();
+      expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
+    });
+    await waitFor(() =>
+      expect(transport.finishes.map((finish) => finish.commit)).toEqual([
+        true,
+        true,
+        true,
+      ]),
+    );
+    expect(transport.prepares).toHaveLength(3);
+    expect(rig.editorRoot()?.querySelectorAll(".node-image")).toHaveLength(2);
+    await act(async () => {
+      transport.finishes[1].settle("commit");
+      transport.finishes[2].settle("commit");
       await Promise.resolve();
     });
   }, 30_000);

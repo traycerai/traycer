@@ -652,7 +652,11 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
 // below); stub it so the hook does not require a <HostRuntimeProvider>.
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
-    directory: { refresh: spies.refreshHostDirectory },
+    directory: {
+      refresh: spies.refreshHostDirectory,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   }),
   useHostClient: () => ({
     request: () => new Promise(() => {}),

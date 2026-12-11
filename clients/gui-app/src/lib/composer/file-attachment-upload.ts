@@ -46,6 +46,7 @@ import {
   type ComposerFileAttachmentAttrs,
   type FileNodeSettlement,
 } from "./file-attachments";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** The `drafts.putBlob` minor that accepts `kind: "file"`. */
 const DRAFTS_PUT_BLOB_FILE_MINOR = 2;
@@ -398,7 +399,7 @@ async function putFile(input: {
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
-      (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED")
+      (error instanceof HostRpcError && isUnservedMethodCode(error.code))
     ) {
       return "host-outdated";
     }

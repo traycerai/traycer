@@ -225,7 +225,15 @@ export type WindowNarrationVariant =
       readonly hostId: string;
       readonly isTargetHost: boolean;
       readonly requirement: ClientCompatibilityRequirement;
-    };
+    }
+  /**
+   * THIS APP is the outdated leg, and Traycer cloud said so: its handshake
+   * refused this app's version and named the app as the side to update.
+   *
+   * Not `update-client`: the pool states no compatibility generation, so there
+   * is no requirement to print, and it is not a host this window may choose.
+   */
+  | { readonly kind: "update-client-for-pool" };
 
 export type WindowNarrationState =
   | { readonly kind: "silent" }
@@ -255,6 +263,12 @@ export interface WindowNarrationInput {
    * always have.
    */
   readonly noPeerPresentation?: NoPeerPresentation | null;
+  /**
+   * Whether Traycer cloud refused this app's version at its handshake and has
+   * not admitted it since (`PoolSessionPresence.refusesAppVersion`). Read only
+   * once the no-peer wait has run out. Absent in a build with no pool address.
+   */
+  readonly poolRefusesThisApp?: boolean;
   /**
    * Whether this window's selection kernel has published a snapshot.
    *
@@ -625,8 +639,8 @@ function poolBuildNarration(
 /**
  * A pool build's window that neither peer can serve. A version fix the fleet
  * scan names keeps today's precedence; otherwise the existing connecting card,
- * then the existing offline card at the authority's deadline, while both peers
- * keep retrying behind it.
+ * then at the authority's deadline the app update Traycer cloud asked for, or
+ * the existing offline card, while both peers keep retrying behind it.
  */
 function noPeerNarration(
   input: WindowNarrationInput,
@@ -646,7 +660,10 @@ function noPeerNarration(
     : {
         kind: "narrating",
         cause: "no-usable-host",
-        variant: verdictVariant(scanned, input.discoveryFailed),
+        variant:
+          input.poolRefusesThisApp === true
+            ? { kind: "update-client-for-pool" }
+            : verdictVariant(scanned, input.discoveryFailed),
       };
 }
 

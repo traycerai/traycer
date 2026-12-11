@@ -289,9 +289,9 @@ describe("Remove's preview", () => {
 describe("Remove's preview names the MCP servers that use the secret", () => {
   const added = `Added by you on ${dayMonth(ADDED)}. Version 1.`;
   const TAIL_ONE =
-    "without a credential; if the server needs one, it stops working until you pick another secret on MCP servers.";
+    "without a credential; if the server needs one, it stops working until you pick another secret on Connectors.";
   const TAIL_MANY =
-    "without a credential; any that need one stop working until you pick another secret on MCP servers.";
+    "without a credential; any that need one stop working until you pick another secret on Connectors.";
 
   async function usedByLine(): Promise<string> {
     fireEvent.click(await screen.findByTestId("secret-row-remove"));
@@ -311,7 +311,7 @@ describe("Remove's preview names the MCP servers that use the secret", () => {
     expect(text.indexOf("Used by github.")).toBeLessThan(
       text.indexOf("Added by you"),
     );
-    expect(text).toContain(`MCP servers.${added}`);
+    expect(text).toContain(`Connectors.${added}`);
     expect(reads.listed).toEqual([{ environmentId: "env-personal" }]);
   });
 
@@ -354,13 +354,13 @@ describe("Remove's preview names the MCP servers that use the secret", () => {
     expect(text).not.toMatch(/Used by|github|plain|signed-in/);
   });
 
-  it("takes Remove's 'MCP servers' link to that page and closes the dialog", async () => {
+  it("takes Remove's 'Connectors' link to that page and closes the dialog", async () => {
     reads.servers = [mcpServer("github", "sec-1", "secret")];
     setComputers({}, []);
     mountRow("host", null);
     await usedByLine();
 
-    fireEvent.click(screen.getByRole("button", { name: "MCP servers" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connectors" }));
 
     expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("mcp-servers");
     await vi.waitFor(() => {

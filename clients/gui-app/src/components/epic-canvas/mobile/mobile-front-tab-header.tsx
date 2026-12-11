@@ -12,16 +12,9 @@ import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-ter
 import { InlineTitleInput } from "@/components/epic-canvas/mobile/inline-title-field";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
-import {
-  tileChatId,
-  tileChatIdentity,
-} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { useTileTitleRename } from "@/components/epic-canvas/mobile/use-tile-title-rename";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
-import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -85,7 +78,6 @@ export function MobileFrontTabInHeader(props: {
               epicId={epicId}
               tabId={tabId}
               tile={tile}
-              chat={tileChatIdentity(tile)}
               icon={props.icon}
               title={props.title}
               terminalControl={props.terminalControl}
@@ -126,7 +118,6 @@ function FrontTabButton(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly tile: EpicCanvasTileRef;
-  readonly chat: TaskChatTabIdentity | null;
   readonly icon: ReactNode;
   readonly title: string;
   readonly terminalControl: TerminalTabControl | null;
@@ -149,17 +140,7 @@ function FrontTabButton(props: {
     acceptsMouse: true,
     acceptsPen: false,
   });
-  const icon =
-    props.chat === null ? (
-      props.icon
-    ) : (
-      <TaskChatTabIcon
-        tab={props.chat}
-        fallback={
-          <FrontChatIcon chatId={props.chat.chatId} icon={props.icon} />
-        }
-      />
-    );
+  const { icon } = props;
   if (editing) {
     return (
       <div className="flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-2.5">
@@ -229,18 +210,6 @@ function FrontTabButton(props: {
       }
     />
   );
-}
-
-/**
- * A chat whose record states no kind and names no bot it is a thread of: a
- * bot's chat wears the bot's mascot, any other chat its icon.
- */
-function FrontChatIcon(props: {
-  readonly chatId: string;
-  readonly icon: ReactNode;
-}): ReactNode {
-  const botOrThread = useIsCourierChat(props.chatId);
-  return botOrThread ? <TaskChatTabMascot chatId={props.chatId} /> : props.icon;
 }
 
 /** Opens the task's panel. */

@@ -503,6 +503,7 @@ export class LandingSendStore {
     for (const [name, row] of this.heldChatSends) {
       if (
         row.outcome !== "confirmed" &&
+        row.send.sandboxReservation === undefined &&
         credentialAccountHash(row.send.accountId) === hash
       ) {
         this.heldChatSends.delete(name);
@@ -579,8 +580,10 @@ export class LandingSendStore {
       ),
     );
     const deliveries = withoutConfirmedDeleteTargets(state);
+    // A queued sandbox send needs its reservation when its owner signs in again.
     const chatSends = state.chatSends.filter(
-      ({ accountId }) => !this.isRetiredAccount(accountId),
+      ({ accountId, sandboxReservation }) =>
+        sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
     if (
       stamps.size === state.stamps.size &&
@@ -2346,7 +2349,7 @@ export class LandingSendStore {
 
   private chatDraftTakeWasCleared(take: DraftTake): boolean {
     const fence = this.options.ledger.clearFence();
-    return fence !== null && fence.generation > take.clearGeneration;
+    return fence !== null && fence.cutoff > take.clearGeneration;
   }
 
   private settleReturnedChatDrafts(): boolean {

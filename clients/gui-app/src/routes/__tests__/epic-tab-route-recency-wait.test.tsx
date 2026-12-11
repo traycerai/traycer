@@ -604,7 +604,10 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
     //
     // The two hosts are the same value on a single-host install and on an
     // unpinned window, which is why this needs both set and set DIFFERENTLY.
-    useSelectionAuthorityStore.setState({ effectiveHostId: EFFECTIVE_HOST_ID });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: EFFECTIVE_HOST_ID,
+      servingPeer: { kind: "computer", hostId: EFFECTIVE_HOST_ID },
+    });
     sessionHostStore.set(SESSION_HOST_ID);
     seedUnverifiedAuth();
 
@@ -630,7 +633,10 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
   });
 
   it("does not fall back to an ambient client when no session is open", async () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: EFFECTIVE_HOST_ID });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: EFFECTIVE_HOST_ID,
+      servingPeer: { kind: "computer", hostId: EFFECTIVE_HOST_ID },
+    });
     sessionHostStore.set(null);
     sessionSnapshotStore.set({
       handle: null,

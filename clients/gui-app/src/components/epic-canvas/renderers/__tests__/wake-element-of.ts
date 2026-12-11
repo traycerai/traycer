@@ -24,10 +24,19 @@ export function wakeElementOf(
     epicId: "epic-1",
     isActive: true,
   });
-  if (!isValidElement<{ children: ReactNode }>(tree)) {
+  // `renderTile` resolves the tile's host before building its bindings; these
+  // nodes are not task records, so the stamp is that host.
+  if (
+    !isValidElement<{ children: (hostId: string) => ReactNode }>(tree) ||
+    typeof tree.props.children !== "function"
+  ) {
+    throw new Error("renderTile did not resolve the tile's host");
+  }
+  const bound = tree.props.children(node.hostId);
+  if (!isValidElement<{ children: ReactNode }>(bound)) {
     throw new Error("renderTile did not return an element");
   }
-  for (const child of Children.toArray(tree.props.children)) {
+  for (const child of Children.toArray(bound.props.children)) {
     if (isValidElement<WakeProps>(child) && "gesture" in child.props) {
       return child;
     }

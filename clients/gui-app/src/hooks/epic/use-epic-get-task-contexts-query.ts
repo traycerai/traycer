@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
@@ -20,6 +21,7 @@ import {
   withHistoryRowPeer,
   type HistoryListedTask,
 } from "@/lib/history-composition/history-row-peer";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * Default stale window for the title/context readers of
@@ -124,11 +126,14 @@ export function useEpicGetTaskContexts(
   options: UseEpicGetTaskContextsOptions,
 ): EpicTaskContexts {
   const client = useHostClient();
+  // With no host named, the app's client: on Traycer cloud it names none, and
+  // the cloud answers task titles itself.
+  const appClient = useTaskRecordRequester(client);
   const { hostId } = options;
   const requester = useMemo(() => {
-    if (hostId === undefined) return client;
+    if (hostId === undefined) return appClient;
     return hostId === null ? null : client.createRequesterForHostId(hostId);
-  }, [client, hostId]);
+  }, [appClient, client, hostId]);
   return useEpicGetTaskContextsForClient(requester, taskIds, userId, options);
 }
 
@@ -237,7 +242,7 @@ function combineTaskContextResults(
         .map((result) => result.error)
         .find(
           (error): error is HostRpcError =>
-            error !== null && error.code !== "E_HOST_UNSUPPORTED",
+            error !== null && !isUnservedMethodCode(error.code),
         ) ?? null,
   };
 }

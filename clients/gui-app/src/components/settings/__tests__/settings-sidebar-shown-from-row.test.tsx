@@ -647,6 +647,7 @@ function HostScopePage(): React.ReactNode {
           offlineNotice={null}
           offlineRetry={scope.retryEntryStatus}
           offlineRetryPending={false}
+          computerNeeded={false}
           operation={null}
           drainGate={null}
         />

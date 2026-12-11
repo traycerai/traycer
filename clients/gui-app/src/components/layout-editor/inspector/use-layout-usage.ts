@@ -16,6 +16,11 @@ interface LayoutUsage {
   readonly profileSelection: RateLimitProfileSelection;
   readonly cluster: StatusBarRateLimitCluster;
   readonly hostName: string;
+  /**
+   * The watched host's provider list needs a computer: Traycer cloud serves
+   * and no computer is watched, so no list can be read.
+   */
+  readonly computerNeeded: boolean;
 }
 
 export const EMPTY_USAGE: LayoutUsage = {
@@ -25,6 +30,7 @@ export const EMPTY_USAGE: LayoutUsage = {
   profileSelection: { shownProfiles: {}, lastProfileByHarness: {} },
   cluster: { kind: "no-providers" },
   hostName: "the watched host",
+  computerNeeded: false,
 };
 export const LayoutUsageContext = createContext<LayoutUsage | null>(null);
 

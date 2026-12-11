@@ -18,7 +18,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-function installReceiptLocks(): () => void {
+function installRetirementLocks(): () => void {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   let lockQueue = Promise.resolve();
   Object.defineProperty(navigator, "locks", {
@@ -53,4 +53,4 @@ function persistedKeys(
   return Object.keys(record).sort();
 }
 
-export { installReceiptLocks, persistedKeys, pendingRemovalWrite };
+export { installRetirementLocks, persistedKeys, pendingRemovalWrite };

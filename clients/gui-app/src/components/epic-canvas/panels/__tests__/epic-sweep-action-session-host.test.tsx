@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSweepAction } from "@/components/epic-canvas/panels/epic-sweep-action";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 
 /**
  * The Epic status row's sweep affordance sits INSIDE the Epic session, so the
@@ -191,5 +192,49 @@ describe("EpicSweepAction resolves through the Epic session host", () => {
     fireEvent.click(screen.getByTestId("epic-sweep-action"));
 
     expect(captured.flowProps.at(-1)?.preferredHostId).toBeNull();
+  });
+});
+
+describe("EpicSweepAction on a task served by Traycer cloud", () => {
+  beforeEach(() => {
+    state.worktreeCount = 0;
+    state.nodeHostIds = new Set(["host-b"]);
+    state.listingSucceeded = true;
+  });
+  afterEach(() => {
+    cleanup();
+    captured.metadataClients = [];
+    captured.flowProps = [];
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("shows the icon disabled, and a press opens nothing", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { "host-b": "offline" },
+    });
+    renderAction();
+
+    const button = screen.getByTestId("epic-sweep-action");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe("Sweep worktrees");
+    fireEvent.click(button);
+    // The flow is what lists each host's worktrees, so a flow that never
+    // opens sends no `worktree.listAllForHost`.
+    expect(captured.flowProps).toEqual([]);
+  });
+
+  it("enables the icon for a task served by a computer, with agents on two computers", () => {
+    state.nodeHostIds = new Set([SESSION_HOST_ID, "host-b"]);
+    mountWriteGateFleet({
+      servedBy: { computer: SESSION_HOST_ID },
+      computers: { [SESSION_HOST_ID]: "ready", "host-b": "ready" },
+    });
+    renderAction();
+
+    const button = screen.getByTestId("epic-sweep-action");
+    expect(button.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(button);
+    expect(captured.flowProps.length).toBeGreaterThan(0);
   });
 });

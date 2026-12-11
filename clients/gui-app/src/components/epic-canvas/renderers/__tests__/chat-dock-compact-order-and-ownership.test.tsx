@@ -376,6 +376,10 @@ function foldAllDockRegionsToChips(): void {
   useLayoutStore.getState().setRegionValues("todo", { size: "chip" });
 }
 
+/** The chips in the strip: the row around it shares their test id prefix. */
+const STRIP_CHIPS =
+  "[data-testid='chat-dock-compact-strip'] [data-testid^='chat-dock-chip-']";
+
 describe("compact dock chip order follows arrangement.dock (S5)", () => {
   it("reordering through Move and then folding keeps the new order on the chips", () => {
     foldAllDockRegionsToChips();
@@ -398,8 +402,8 @@ describe("compact dock chip order follows arrangement.dock (S5)", () => {
     );
     // Default order first.
     expect(
-      [...document.querySelectorAll("[data-testid^='chat-dock-chip-']")].map(
-        (el) => el.getAttribute("data-testid"),
+      [...document.querySelectorAll(STRIP_CHIPS)].map((el) =>
+        el.getAttribute("data-testid"),
       ),
     ).toEqual([
       "chat-dock-chip-filesChanged",
@@ -417,8 +421,8 @@ describe("compact dock chip order follows arrangement.dock (S5)", () => {
     });
 
     expect(
-      [...document.querySelectorAll("[data-testid^='chat-dock-chip-']")].map(
-        (el) => el.getAttribute("data-testid"),
+      [...document.querySelectorAll(STRIP_CHIPS)].map((el) =>
+        el.getAttribute("data-testid"),
       ),
     ).toEqual([
       "chat-dock-chip-background",

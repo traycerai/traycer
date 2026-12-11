@@ -2,6 +2,7 @@ import type { Root } from "hast";
 import type {
   GrammarState,
   HighlighterCore,
+  LanguageRegistration,
   ThemeRegistrationRaw,
 } from "shiki/core";
 import type { ThemePreset } from "@/lib/theme-presets";
@@ -21,7 +22,8 @@ export const MAX_HIGHLIGHT_CHARS = 100_000;
  * as plaintext - there is deliberately NO dynamic registry fallback, which is
  * what lets the build drop shiki's full ~200-grammar bundle wiring. Each
  * entry is an explicit lazy importer so Vite emits one analyzable chunk per
- * grammar, all loaded together behind the highlighter's lazy boundary.
+ * grammar. Its registration arrives with the engine so a later first use of
+ * any supported language can prepare its grammar synchronously.
  * Aliases ship inside each registration (`ts`, `js`, `py`, `sh`, `golang`,
  * `c#`, `docker`, `makefile`, ...), so common fence infos resolve for free.
  * `make` is included because `languageForFileName` emits it for Makefiles.
@@ -135,15 +137,78 @@ function getDocIsDark(): boolean {
   return document.documentElement.classList.contains("dark");
 }
 
-let highlighterPromise: Promise<HighlighterCore> | null = null;
+export interface CuratedHighlighter extends HighlighterCore {
+  readonly supportedLanguages: readonly string[];
+  ensureLanguage(language: string): boolean;
+}
 
-/**
- * Lazy singleton over `createHighlighterCore`. Everything heavy - the core
- * runtime, the JS regex engine, the 30 curated grammars, and the active
- * preset's theme pair - stays behind dynamic imports, so none of it lands in
- * the entry bundle and the full-registry `shiki` index is never referenced.
- */
-export function getOrCreateHighlighter(): Promise<HighlighterCore> {
+function withCuratedLanguages(
+  core: HighlighterCore,
+  registrations: readonly LanguageRegistration[],
+): CuratedHighlighter {
+  const byName = new Map(
+    registrations.map((grammar) => [grammar.name, grammar]),
+  );
+  const byLanguage = new Map<string, LanguageRegistration>();
+  const injections = new Map<string, LanguageRegistration[]>();
+  for (const grammar of byName.values()) {
+    byLanguage.set(grammar.name, grammar);
+    for (const alias of grammar.aliases ?? []) byLanguage.set(alias, grammar);
+    for (const scope of grammar.injectTo ?? []) {
+      const entries = injections.get(scope) ?? [];
+      entries.push(grammar);
+      injections.set(scope, entries);
+    }
+  }
+
+  return Object.assign(core, {
+    supportedLanguages: [...byLanguage.keys()],
+    ensureLanguage(language: string): boolean {
+      const grammar = byLanguage.get(language);
+      if (grammar === undefined) return false;
+      if (core.getLoadedLanguages().includes(language)) return true;
+
+      const required = new Set<LanguageRegistration>();
+      function include(entry: LanguageRegistration): void {
+        if (required.has(entry)) return;
+        required.add(entry);
+        // Include the lazy embeds already available in the old eager registry.
+        // A fence must keep the same colors even if another language opens later.
+        for (const name of [
+          ...(entry.embeddedLanguages ?? entry.embeddedLangs ?? []),
+          ...(entry.embeddedLangsLazy ?? []),
+          // Shiki's cpp-macro includes source.cpp repository rules that its
+          // embedded-language metadata does not declare.
+          ...(entry.name === "cpp-macro" ? ["cpp"] : []),
+        ]) {
+          const dependency = byLanguage.get(name);
+          if (dependency !== undefined) include(dependency);
+        }
+        // Shiki looks up injections along every prefix of the grammar's scope.
+        let scope = "";
+        for (const segment of entry.scopeName.split(".")) {
+          scope = scope.length === 0 ? segment : `${scope}.${segment}`;
+          for (const injection of injections.get(scope) ?? []) {
+            include(injection);
+          }
+        }
+      }
+      include(grammar);
+      const loaded = new Set(core.getLoadedLanguages());
+      core.loadLanguageSync(
+        ...[...byName.values()].filter(
+          (entry) => required.has(entry) && !loaded.has(entry.name),
+        ),
+      );
+      return true;
+    },
+  });
+}
+
+let highlighterPromise: Promise<CuratedHighlighter> | null = null;
+
+/** Boot the engine and registrations together, then construct grammars on use. */
+export function getOrCreateHighlighter(): Promise<CuratedHighlighter> {
   if (!highlighterPromise) {
     const preset = getActiveThemePreset();
     const pair = SHIKI_BY_PRESET[preset];
@@ -152,16 +217,27 @@ export function getOrCreateHighlighter(): Promise<HighlighterCore> {
       import("shiki/core"),
       import("shiki/engine/javascript"),
     ])
-      .then(([core, engine]) =>
-        core.createHighlighterCore({
-          langs: CURATED_LANG_IMPORTERS.map((importer) => importer()),
-          themes:
-            custom === null
-              ? [THEME_IMPORTERS[pair.light](), THEME_IMPORTERS[pair.dark]()]
-              : [custom],
+      .then(async ([core, engine]) => {
+        const [languages, themes] = await Promise.all([
+          Promise.all(CURATED_LANG_IMPORTERS.map((importer) => importer())),
+          custom === null
+            ? Promise.all(
+                [pair.light, pair.dark].map(async (id) => {
+                  const { default: theme } = await THEME_IMPORTERS[id]();
+                  return theme;
+                }),
+              )
+            : [custom],
+        ]);
+        const highlighter = core.createHighlighterCoreSync({
+          themes,
           engine: engine.createJavaScriptRegexEngine(),
-        }),
-      )
+        });
+        return withCuratedLanguages(
+          highlighter,
+          languages.flatMap((module) => module.default),
+        );
+      })
       .catch((err) => {
         highlighterPromise = null;
         throw err;
@@ -261,7 +337,7 @@ export interface CodeRun {
  * fallback is the final rendering).
  */
 export function highlightCode(
-  highlighter: HighlighterCore,
+  highlighter: CuratedHighlighter,
   { code, lang, theme, startState }: CodeRun,
 ): HighlightedRun | null {
   if (!highlighter.getLoadedThemes().includes(theme)) return null;
@@ -276,8 +352,8 @@ export function highlightCode(
       return null;
     }
   }
-  if (!highlighter.getLoadedLanguages().includes(lang)) return null;
   try {
+    if (!highlighter.ensureLanguage(lang)) return null;
     const startedAt = Date.now();
     const tree = highlighter.codeToHast(code, {
       lang,

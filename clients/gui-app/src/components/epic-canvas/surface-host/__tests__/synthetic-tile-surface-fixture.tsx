@@ -75,6 +75,7 @@ export function buildSyntheticTileSurfaceEnvironment(
       panePortalContainer: null,
       isPaneFocusedNow: () => false,
       mobileOpenTarget: null,
+      mobileHeaderChatId: null,
     },
     ...overrides,
     identity: {

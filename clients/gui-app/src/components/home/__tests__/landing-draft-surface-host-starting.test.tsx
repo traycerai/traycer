@@ -129,6 +129,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-home",
+  useDerivedEffectiveHostId: () => "host-home",
 }));
 
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({

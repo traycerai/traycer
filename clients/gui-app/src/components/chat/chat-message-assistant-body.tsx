@@ -35,6 +35,7 @@ import type {
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
 import { use, useCallback, useMemo, useRef } from "react";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -653,6 +654,7 @@ function CourierTextItem({
           at: courierSegmentTime(segment) ?? sentAt,
           text: segment.markdown,
         }}
+        quoted={{ kind: "block", blockId: segment.id }}
       />
     );
   return (
@@ -1248,7 +1250,9 @@ function UnscopedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
@@ -1274,7 +1278,9 @@ function ResolvedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();

@@ -48,6 +48,7 @@ import {
   createFakeEnvironmentCloudTransport,
   jsonEnvironmentAnswer,
 } from "../../../../../__tests__/create-fake-runner-host";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
   ChatStatusReadOnlyContext,
@@ -139,6 +140,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
+  useDerivedEffectiveHostId: () => "host-composer",
 }));
 // No computer answers: the Stop confirmation lists no running sessions.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -185,6 +187,7 @@ let queryClient: QueryClient;
 let auth: FakeSandboxBinding["auth"];
 
 beforeEach(() => {
+  dropLibraryStylesheets();
   // Only the date: elapsed times are exact, and Testing Library's waits run.
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   const binding = createFakeSandboxBinding();

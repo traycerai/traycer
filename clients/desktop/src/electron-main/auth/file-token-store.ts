@@ -32,7 +32,6 @@ import {
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
 import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import {
-  credentialAccountHash,
   runInitGate,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
@@ -136,7 +135,6 @@ export class FileTokenStore {
   private readonly credentialsBasename: string;
   private readonly listeners = new Set<ChangeListener>();
   private readonly removalListeners = new Set<RemovalListener>();
-  private readonly absenceListeners = new Set<DiscardListener>();
   private readonly retirementListeners = new Set<
     (history: CredentialRetirementHistory | null) => void
   >();
@@ -509,18 +507,7 @@ export class FileTokenStore {
       this.rememberFile(observation.file, revision)
     ) {
       if (observation.kind === "absent" && previous !== null) {
-        const receipt = observation.accountRetirement;
-        if (receipt === undefined) {
-          this.publishRemoval(previous);
-        } else if (
-          receipt.accountHash === credentialAccountHash(previous.accountId)
-        ) {
-          this.publishRemoval({ ...previous, accountRetirement: receipt });
-        } else {
-          // The empty file ends our auth view. The WAL names a different
-          // retirement, which was delivered separately by hash.
-          for (const listener of this.absenceListeners) listener(previous);
-        }
+        this.publishRemoval(previous);
       }
     }
     if (observation.kind !== "unavailable") {
@@ -887,13 +874,6 @@ export class FileTokenStore {
     for (const listener of this.retirementListeners) listener(history ?? null);
   }
 
-  onCredentialAbsent(listener: DiscardListener): () => void {
-    this.absenceListeners.add(listener);
-    return () => {
-      this.absenceListeners.delete(listener);
-    };
-  }
-
   onAccountRetirements(
     listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void {
@@ -1077,7 +1057,6 @@ export class FileTokenStore {
     this.store.dispose();
     this.listeners.clear();
     this.removalListeners.clear();
-    this.absenceListeners.clear();
     this.retirementListeners.clear();
     this.discardListeners.clear();
     this.signInOwners.clear();

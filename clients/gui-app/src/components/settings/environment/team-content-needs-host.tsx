@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { withIndefiniteArticle } from "@traycer/protocol/host/notifications/indefinite-article";
 import { Button } from "@/components/ui/button";
+import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   canSwitchViewingHost,
@@ -41,6 +43,12 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
  *   opening alone. Picking is no remedy when there is nothing to switch to;
  * - nothing runs it at all: a sandbox of the configuration's.
  *
+ * Personal on Traycer cloud, with nothing listed that can be reached and no
+ * sandbox listed, gets "Start a sandbox" and "Connect a computer" in place of
+ * the third and last lines ("can be reached", "a sandbox of the
+ * configuration's"). A listed sandbox comes back by its own Resume, so its
+ * line stays.
+ *
  * `Pick one.` is offered on `canSwitchViewingHost` — the same answer the
  * switch itself is drawn on — so the verb is never drawn where the picker
  * would open with nothing in it.
@@ -52,6 +60,7 @@ export function TeamContentNeedsHost(props: {
 }): ReactNode {
   const scope = useTeamViewingHost();
   const personal = useConfigurationIsPersonal();
+  const servedByCloud = useServedByCloud();
   const hosts = environmentReadData(scope.hosts)?.hosts ?? [];
   // An inventory with no answer is not an empty one either, whether a read is
   // in flight or the read is disabled and never asked: until it answers, the
@@ -61,6 +70,15 @@ export function TeamContentNeedsHost(props: {
   // disabled read, where every line this card can draw would be a claim about
   // an inventory nobody read.
   if (scope.hosts.isPending) return null;
+  const reachable = hosts.some((host) => scope.canSelectHost(host.hostId));
+  if (
+    personal &&
+    servedByCloud &&
+    !scope.hosts.isError &&
+    !reachable &&
+    !hosts.some((host) => host.kind === "sandbox")
+  )
+    return <ComputerNeededActions placement={null} />;
   return (
     <p
       role="status"
@@ -72,7 +90,7 @@ export function TeamContentNeedsHost(props: {
         personal,
         unread: scope.hosts.isError,
         listed: hosts.length,
-        reachable: hosts.some((host) => scope.canSelectHost(host.hostId)),
+        reachable,
         // The switch's own answer, not a copy of its rule: `Pick one.` is
         // drawn exactly where a switch would have somewhere to go.
         pickable: canSwitchViewingHost(scope),

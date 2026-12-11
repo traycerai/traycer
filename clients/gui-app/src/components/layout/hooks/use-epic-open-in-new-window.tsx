@@ -13,6 +13,7 @@ import {
 import { appLogger, describeLogError } from "@/lib/logger";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
+  discardEpicDeviceCopy,
   epicHasUnsyncedEdits,
   getOpenEpicRegistry,
   releaseOpenEpicSession,
@@ -101,6 +102,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
       if (discardUnsyncedEdits) {
         const handle = getOpenEpicRegistry().get(request.epicId);
         handle?.store.getState().discardUnsyncedEdits();
+        discardEpicDeviceCopy(request.epicId);
       }
       const stateBeforeMove = useEpicCanvasStore.getState();
       const tabsBeforeMove = stateBeforeMove.openTabOrder.flatMap((tabId) => {

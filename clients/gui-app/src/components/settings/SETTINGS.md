@@ -831,9 +831,19 @@ The Environment default stays unresolved until the window's own computer is
 listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default, and a window with
-no host keeps Personal. A listed sandbox defaults to Personal without a Local
-status read. The stored default belongs to the window host it was derived for;
+Retry. An answered host keeps its Local or Personal default. A window with no
+host (Traycer cloud serves, or the desktop's own computer is off) waits until
+Personal's host list has answered, so it never opens on Personal and then
+moves. Any host on Personal, computer or sandbox, keeps Personal. When none
+is, the account's computers still run their own settings, so it opens on the
+first computer row in the dropdown's order (status rows, then computers away
+since the app opened), by the window computer's own rule: a row too old to
+show, or one already partly moved, is not opened on. An account that has never
+used Personal (authn creates it on first use) has an answered, empty list.
+While Personal's host list cannot be read, that window's default waits, and
+the dropdown shows "Couldn't load your hosts" with Try again where the computer
+rows go. A listed sandbox defaults to Personal while it runs Personal, without
+a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
 A pending Settings host entry waits for a reachable computer's failed status
@@ -1340,7 +1350,11 @@ that defaults to all of them - so it does not vary by host, which is the rule
 the groups encode. Under the sidebar's picker it would have put two competing
 host scopes on one screen, with the outer one unable to describe the number
 the inner one produced. It still reads through a host CLIENT, as every RPC
-does; that is a transport fact, not a scope one.
+does; that is a transport fact, not a scope one. The client is the peer that
+serves the app: the app-wide computer while one serves, Traycer cloud while the
+cloud does (`host.usage.summary` is `addressed-peer`), so the page shows the
+account's usage with no computer. "No host connected" is drawn only when
+nothing serves the app at all.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -1568,6 +1582,30 @@ for an explicit pick through `useScopedHostBinding` - the same
 `status === "ready"` guard Providers uses, so no hook beneath them can resolve
 to the ambient host.
 
+**No computer on Traycer cloud.** While Traycer cloud serves the app
+(`useServedByCloud`), a page that needs a computer shows the message box's two
+buttons, "Start a sandbox" and "Connect a computer"
+(`ComputerNeededActions`, `components/host/computer-needed-actions.tsx`):
+
+- the gate's empty notice is the two buttons alone, with "Try again" beside
+  them while a status read can be retried. A team pick keeps "No hosts to
+  show": only that team's own computer or sandbox fills its pages;
+- its unreachable notice keeps its line, with the two buttons under it, and
+  so does Host ▸ Overview's own offline notice, for a computer only. A
+  sandbox comes back by its own Resume, and a second one would be billed;
+- a Personal card that needs a computer (`TeamContentNeedsHost`) shows them
+  in place of its line when nothing listed can be reached and no sandbox is
+  listed;
+- the tour's "Choose your agents" shows them in place of its status line.
+
+Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
+it the active computer (owner: "Personal only in Settings"). A team's sandbox
+is started only from a message box, the one surface it can be placed on.
+"Back to {name}" is drawn only while there is an active computer. With none,
+`returnToActive` lands on the first listed computer, which is the card
+already shown. The status bar's, the usage popover's and the resource
+monitor's "Show the active host" follow the same rule.
+
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
 account's rules are read through it, and the decision log is the host's own -
@@ -1754,11 +1792,13 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
       `panels/chat-auto-archive-settings-row.tsx`, definition
       `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and
-      written through the app-wide host (`chatAutoArchive.get` / `.set`,
-      hooks under `hooks/chat-auto-archive/`), which proxies one cloud row
-      every host the user runs applies. Rendered only when that host
+      written through the peer that answers the account-wide pair
+      (`chatAutoArchive.get` / `.set`, hooks under `hooks/chat-auto-archive/`):
+      the computer serving the app when it negotiated them, Traycer cloud
+      otherwise, so it works with no computer. Both keep one cloud row every
+      computer the user runs applies. Rendered only when that peer
       advertises BOTH methods (two `useHostMethodSupport` calls); otherwise
-      absent. Gated on the selected host, so it has no search entry of its
+      absent. Gated on that peer, so it has no search entry of its
       own: its label and keywords (archive, idle, inactive, auto, cleanup,
       timer) contribute to the Agents group. Controls: the main switch
       (`enabled`), alone in the control slot. Its options sit in the row's
@@ -1785,7 +1825,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       A new message brings a chat back." A never-saved account shows 3600
       clamped into `bounds`, which is also what the switches write. Every
       write sends all three fields. A failed read adds "Couldn't read the
-      auto-archive setting from this host." under the description. Controls
+      auto-archive setting from this host." under the description, naming the
+      computer it could not reach only when a computer answers. Controls
       stay disabled with no error until the viewer id resolves and the read
       lands. While a save is pending they stay LIVE, unlike the usual
       disabled-while-pending rule, with `AgentSpinningDots` beside the main
@@ -6811,6 +6852,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        session to dial again, and a press is what ends that wait. A press
        joins the read rather than starting a second one. The button stands alone
        in the strip while a restart withholds the notice.
+       While Traycer cloud serves, "Start a sandbox" and "Connect a computer"
+       sit under the notice (`ComputerNeededActions`).
     2. **The update card** (`HostOverviewOperationCard`), the host's own
        report: progress with measured bytes, the restart phases, a wait on
        work, failure, success. Info while it runs, warning while it waits on

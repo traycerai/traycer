@@ -21,6 +21,9 @@ export function CourierCard(props: {
   return (
     <div
       data-testid={props.testId}
+      // On touch the card's buttons, many 28-32px tall, get a finger-sized
+      // hit area.
+      data-mobile-shell-touch-scope=""
       className={cn(
         "flex w-full max-w-xl min-w-0 flex-col overflow-hidden border bg-card text-ui-sm",
         props.shape === "answered" ? "rounded-4xl" : "rounded-lg",

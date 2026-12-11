@@ -18,6 +18,16 @@ export interface PersonalForMove {
   readonly providerKeysInUse?: ProviderId[];
 }
 
+/** {@link PersonalForMove}, with the Personal it was read from. */
+export interface PersonalForMoveRead {
+  /**
+   * Personal's id as `/me` answered it. `/me` creates Personal on first use,
+   * so this names it even before `environment.list` lists it.
+   */
+  readonly environmentId: string;
+  readonly comparison: PersonalForMove;
+}
+
 export const PERSONAL_FOR_MOVE_MAX_ITEMS = 4096;
 
 /** Neither auto policy nor local skills are rows a move compares. */
@@ -36,7 +46,7 @@ const environmentMeSchema = z.object({
  */
 export async function readPersonalForMove(
   cloud: EnvironmentCloud,
-): Promise<PersonalForMove | null> {
+): Promise<PersonalForMoveRead | null> {
   try {
     const { environmentId } = parseSettings(
       await sendSettings(cloud, "GET", "api/v3/environments/me", null),
@@ -59,15 +69,18 @@ export async function readPersonalForMove(
       return null;
     const personal = { items, holdsSecrets: secrets.secrets.length > 0 };
     if (records.status === 404 && errorBodyCode(records.body) === null)
-      return { personal };
+      return { environmentId, comparison: { personal } };
     const list = parseSettings(records, profileRecordsSessionResponseSchema);
     return {
-      personal,
-      providerKeysInUse: list.enabled
-        ? list.providerKeys
-            .filter((row) => row.state === "live")
-            .map((row) => row.providerId)
-        : [],
+      environmentId,
+      comparison: {
+        personal,
+        providerKeysInUse: list.enabled
+          ? list.providerKeys
+              .filter((row) => row.state === "live")
+              .map((row) => row.providerId)
+          : [],
+      },
     };
   } catch {
     return null;

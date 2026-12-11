@@ -100,6 +100,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
+  useDerivedEffectiveHostId: () => "host-composer",
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async () => ({
   ...(await vi.importActual<

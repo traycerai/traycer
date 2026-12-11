@@ -24,6 +24,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The `epic.readChatAttachment` minor whose request carries
@@ -43,7 +44,7 @@ function hostServesLocalOnlyAttachmentRead(
   scope: ChatAttachmentScopeValue,
 ): boolean {
   const version = readNegotiatedMethodVersion(
-    scope.hostId,
+    scope.servingHostId,
     "epic.readChatAttachment",
   );
   if (version === null || version === false) return false;
@@ -153,7 +154,7 @@ function hostBuildKey(scope: ChatAttachmentScopeValue): string | null {
   // `hostVersion` at all. A newline in either aliases distinct pairs, so an
   // `E_HOST_UNSUPPORTED` verdict learned for one build would suppress
   // attachment fetches for a different one for the rest of the session.
-  return JSON.stringify([scope.hostId, scope.hostVersion]);
+  return JSON.stringify([scope.servingHostId, scope.hostVersion]);
 }
 
 /**
@@ -167,15 +168,17 @@ export function resetChatAttachmentHostSupport(): void {
 }
 
 function isHostUnsupported(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
 /**
- * The chat-plane leg: ask this tile's host for one attachment's bytes.
+ * The chat-plane leg: ask the peer serving the chat (the scope's host) for one
+ * attachment's bytes.
  *
  * Returns `null` for every "these bytes are not obtainable here" answer - the
- * host said `missing`, the host predates the method, or there is no chat scope /
- * no reachable host - so the caller can fall through to the doc replica. It
+ * peer said `missing`, the peer predates the method (an older Traycer cloud
+ * too), or there is no chat scope / no reachable peer - so the caller can fall
+ * through to the doc replica. It
  * THROWS for transient failures, which is what keeps the image blob cache's
  * retry ladder alive for a blob that is one publish away.
  *
@@ -296,10 +299,12 @@ async function readAttachmentFromEpicDoc(
  * 1. `imageBlobCache` - not in this function. The cache wraps the fetcher
  *    (`use-image-blob-url.ts`), so a hash already resolved anywhere in the app
  *    never reaches this code at all.
- * 2. `epic.readChatAttachment` on the tile's host - the chat plane, where chat
- *    image bytes now live. That host serves it from its own per-epic disk store
- *    when it has the file, else as a bearer pass-through to the blob the owning
- *    host published, where the server applies the chat's ACL.
+ * 2. `epic.readChatAttachment` on the peer serving the chat - the chat plane,
+ *    where chat image bytes now live. A computer serves it from its own
+ *    per-epic disk store when it has the file, else as a bearer pass-through to
+ *    the blob the owning host published, where the server applies the chat's
+ *    ACL; Traycer cloud, for a chat read at rest, reads that published blob
+ *    with the reader's own bearer.
  * 3. The epic doc's `attachments` map - legacy hashes written before the move,
  *    and artifact-plane hashes that a chat message happens to reference. Behind
  *    a presence check; see `readAttachmentFromEpicDoc`.

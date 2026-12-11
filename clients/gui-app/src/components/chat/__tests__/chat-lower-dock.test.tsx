@@ -23,6 +23,8 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -115,6 +117,7 @@ describe("<ChatLowerDock />", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    useLayoutEditorStore.setState({ session: null });
   });
 
   // Every remaining member is a dock REGION (L-139), so the frame's vertical
@@ -227,8 +230,8 @@ describe("<ChatLowerDock />", () => {
     ).toBe(true);
   });
 
-  // A12: the pills stand ABOVE the frame at the composer's left edge, not in
-  // the workspace row at its right. `ml-auto` was what pushed them right.
+  // A12: the pills stand ABOVE the frame, and outside the bots view at the
+  // composer's left edge: `ml-auto` is what would push them right.
   it("puts the pill row first in the stack and left-aligned", () => {
     renderDock({
       ...emptyDock(),
@@ -241,6 +244,9 @@ describe("<ChatLowerDock />", () => {
     const frame = dock.querySelector(".rounded-t-lg");
 
     expect(strip.className).not.toContain("ml-auto");
+    expect(strip.classList.contains("flex-1")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-none")).toBe(false);
     expect(strip.className).toContain("flex-wrap");
     expect(frame).not.toBeNull();
     expect(strip.compareDocumentPosition(frame as Node)).toBe(
@@ -248,13 +254,59 @@ describe("<ChatLowerDock />", () => {
     );
     // L-153: a clear STEP between the pill row and the frame tucked into the
     // composer, not the 6px that made the owner read them as stuck together.
-    // Read as a class of the stack the two clusters are children of.
-    const stack = strip.parentElement;
+    // Read as a class of the stack the two clusters are children of: the pills
+    // in their chip row, which is the stack's first child, and the frame.
+    const row = screen.getByTestId("chat-dock-chip-row");
+    expect(strip.parentElement).toBe(row);
+    const stack = row.parentElement;
+    expect(stack?.firstElementChild).toBe(row);
+    expect(frame?.parentElement).toBe(stack);
     const stackClasses = (stack?.getAttribute("class") ?? "")
       .split(/\s+/)
       .filter(Boolean);
     expect(stackClasses).toContain("gap-3");
     expect(stackClasses).not.toContain("gap-1.5");
+  });
+
+  function renderBotsViewStrip(): HTMLElement {
+    render(
+      <CourierSkinContext value>
+        {dockElement({
+          ...emptyDock(),
+          changes: [fileChange()],
+          chips: [compactChip("background")],
+        })}
+      </CourierSkinContext>,
+    );
+    return screen.getByTestId("chat-dock-compact-strip");
+  }
+
+  it("puts the pills at the right end of their row in the bots view, and takes no pointer between them", () => {
+    const strip = renderBotsViewStrip();
+
+    expect(strip.classList.contains("ml-auto")).toBe(true);
+    expect(strip.classList.contains("flex-1")).toBe(false);
+    expect(strip.classList.contains("pointer-events-none")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(false);
+  });
+
+  // The right-click between the chips is the cluster's menu while the layout
+  // is being edited, so the row has to be hit there.
+  it("takes the pointer across the bots view's pill row during a layout session", () => {
+    useLayoutEditorStore.setState({
+      session: {
+        entry: "keyboard",
+        source: "direct_ui",
+        startedAt: 0,
+        origin: { kind: "tab" },
+      },
+    });
+
+    const strip = renderBotsViewStrip();
+
+    expect(strip.classList.contains("ml-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
   // A.4.4 / risk 2: a fully compact chat has no todo, no queue and no row, so
@@ -792,7 +844,11 @@ function compactChip(section: ChatDockSection): ChatDockCompactChipModel {
 }
 
 function renderDock(input: DockInput) {
-  return render(
+  return render(dockElement(input));
+}
+
+function dockElement(input: DockInput) {
+  return (
     // The dock's background panel reads the tile's bound host to open a
     // managed command's output window, the same as it does inside a real tile.
     <TabHostProvider hostId="host-1">
@@ -853,7 +909,7 @@ function renderDock(input: DockInput) {
           />
         </ChatDockCompactStripProvider>
       </TooltipProvider>
-    </TabHostProvider>,
+    </TabHostProvider>
   );
 }
 

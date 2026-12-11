@@ -1227,10 +1227,10 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Button$", allow: ["color"] }],
   },
   {
-    // A SOLID status pip: `rounded-full bg-info text-white`, the update badge
-    // in the header. Button's four status variants are the quiet shape (the
-    // role's foreground on no fill); a solid one would be a variant per role
-    // used once each, which is the trade not to make.
+    // A TINTED status pip: the AGENTS.md status recipe on a round button, the
+    // update badge in the header. Button's four status variants are the quiet
+    // shape (the role's foreground on no fill); a tinted one would be a
+    // variant per role used once each, which is the trade not to make.
     files: ["src/components/layout/header/app-update-button.tsx"],
     contracts: [{ pattern: "^Button$", allow: ["color"] }],
   },
@@ -1566,6 +1566,18 @@ const restyleExemptions = [
         pattern: "^TabsTrigger$",
         allow: ["color", "effects", "motion", "shape"],
       },
+    ],
+  },
+  {
+    // The task panel's tabs in the phone's drawer, drawn as the mobile tab
+    // switcher's strip is: each tab carries its name and the row scrolls
+    // sideways (`no-scrollbar`, hand-written in `index.css`). The rail tile
+    // the desktop column draws gives up its fixed width and padding for the
+    // name, which is spacing on the trigger.
+    files: ["src/components/task-bots/task-panel/task-panel.tsx"],
+    contracts: [
+      { pattern: "^TabsList$", allow: ["no-scrollbar", "spacing"] },
+      { pattern: "^TabsTrigger$", allow: ["spacing"] },
     ],
   },
   {
@@ -3240,8 +3252,12 @@ export default tseslint.config(
     // one: that surface's root font is 15px, so `min-h-11` measures 41.25px
     // and the 44px hit-slop `::after` in `mobile-shell-touch-targets.css`
     // spills out of the list's exact fit. The file says so at the call site
-    // and a test asserts the literal.
-    files: ["src/components/epic-canvas/mobile/switcher-category-tabs.tsx"],
+    // and a test asserts the literal. The task panel's tabs in the phone's
+    // drawer scroll the same way, so the same holds for them.
+    files: [
+      "src/components/epic-canvas/mobile/switcher-category-tabs.tsx",
+      "src/components/task-bots/task-panel/task-panel.tsx",
+    ],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

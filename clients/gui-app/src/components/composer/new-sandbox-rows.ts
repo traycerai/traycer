@@ -1,5 +1,5 @@
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type {
   SandboxCatalogue,
   SandboxGrowth,
@@ -30,6 +30,7 @@ import {
   needsCreditsRow,
   newSandboxRowLabel,
   SANDBOXES_CANT_BE_CREATED,
+  SANDBOX_SIZES_NOT_LOADED,
   sandboxOsLabel,
   sandboxSizeLabel,
   usesCreditsClause,
@@ -65,13 +66,21 @@ export function useNewSandboxRowInputs(
 } {
   const user = useAuthUser().data ?? null;
   const query = useSandboxCatalogue(enabled);
-  const catalogue = query.data ?? null;
   const defaults = useSandboxDefaultsLookup(enabled);
-  let catalogueState: "loading" | "error" | null = null;
-  if (catalogue === null) {
-    catalogueState = query.isError ? "error" : "loading";
-  }
-  return { user, catalogue, defaults, catalogueState };
+  return {
+    user,
+    catalogue: query.data ?? null,
+    defaults,
+    catalogueState: catalogueStateOf(query),
+  };
+}
+
+/** `null` once the catalogue answered; otherwise whether its read failed. */
+export function catalogueStateOf(
+  query: UseQueryResult<SandboxCatalogue>,
+): "loading" | "error" | null {
+  if (query.data !== undefined) return null;
+  return query.isError ? "error" : "loading";
 }
 
 /** Whether the existing New rows can stage a usable shape. */
@@ -156,7 +165,7 @@ export function newRowPresentation(
       subLine:
         catalogueState === "loading"
           ? "Loading sizes and regions…"
-          : "Sizes and regions couldn't be loaded.",
+          : SANDBOX_SIZES_NOT_LOADED,
       configuration: copy,
       disabled: catalogueState === "loading",
     };

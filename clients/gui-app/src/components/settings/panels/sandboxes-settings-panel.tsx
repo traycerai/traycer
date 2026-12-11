@@ -49,7 +49,6 @@ import {
   useSandboxConfigurations,
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
@@ -447,7 +446,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   useRefreshSandboxCosts();
   const list = useSandboxList();
   const costs = useSandboxCosts();
-  const unavailable = useSandboxControlUnavailableReason();
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const [destroyAllTargets, setDestroyAllTargets] = useState<
     readonly SandboxSummary[] | null
@@ -502,7 +500,6 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
 
   const gate = (
     <SandboxListGate
-      unavailable={unavailable}
       failed={allRows === null ? list.isError : false}
       refetching={list.isFetching}
       onRetry={() => void list.refetch()}
@@ -654,25 +651,16 @@ function SandboxListHeading(props: {
 }
 
 /**
- * What the list says before it has rows to show: the control plane is not
- * reachable from this build, the read failed, it is still loading, or the
- * configuration has none.
+ * What the list says before it has rows to show: the read failed, it is
+ * still loading, or the configuration has none.
  */
 function SandboxListGate(props: {
-  readonly unavailable: string | null;
   readonly failed: boolean;
   readonly refetching: boolean;
   readonly onRetry: () => void;
   readonly rows: readonly SandboxSummary[] | null;
   readonly configuration: SandboxPageConfiguration;
 }): ReactNode {
-  if (props.unavailable !== null) {
-    return (
-      <p className="px-5 py-6 text-ui-sm text-muted-foreground">
-        {props.unavailable}
-      </p>
-    );
-  }
   if (props.failed) {
     return (
       <div className="flex flex-wrap items-center gap-2 px-5 py-6">

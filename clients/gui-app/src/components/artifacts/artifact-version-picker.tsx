@@ -44,7 +44,14 @@ export function ArtifactVersionPicker<
     history,
   } = version;
   if (!version.selectionAvailable) return null;
-  if (!version.supported && selectedVersion === null) return null;
+  if (version.availability === "hidden" && selectedVersion === null) {
+    return null;
+  }
+  // On Traycer cloud the history cannot be read, so the control is shown but
+  // not pressable. A pinned earlier version keeps the menu, the reader's one
+  // way back to Latest.
+  const disabled =
+    version.availability === "disabled" && selectedVersion === null;
   // Read while the menu is closed: a query result re-renders its owner only
   // for the fields read, and the menu's items mount only when it opens, so a
   // list that fails first would otherwise stay "Loading versions…".
@@ -77,6 +84,7 @@ export function ArtifactVersionPicker<
           variant={selectedVersion === null ? "ghost" : "warning-ghost"}
           size={coarsePointer ? "touch" : "sm"}
           aria-label={`${kind.historyName}: ${label}`}
+          disabled={disabled}
         >
           <History />
           <span>{label}</span>
@@ -214,7 +222,7 @@ function ArtifactHistoryPages<
   const hasOlder = nextCursor !== undefined && nextCursor !== null;
   return (
     <>
-      {status.pending && version.supported ? (
+      {status.pending && version.availability === "available" ? (
         <DropdownMenuItem disabled>Loading versions…</DropdownMenuItem>
       ) : null}
       {status.failed ? (

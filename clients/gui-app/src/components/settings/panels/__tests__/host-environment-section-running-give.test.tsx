@@ -175,7 +175,7 @@ describe("TeamGiveDialog while its give is running", () => {
         screen.getByRole("button", { name: "Confirm at this computer" }),
       );
       const notice =
-        "No reply came back from the Traycer host, so this may or may not have gone through.";
+        "No reply came back, so this may or may not have gone through.";
       expect(await screen.findByText(notice)).toBeTruthy();
       expect(
         screen
@@ -251,7 +251,7 @@ describe("TeamGiveDialog while its give is running", () => {
     ).toBe(false);
     expect(
       screen.queryByText(
-        "No reply came back from the Traycer host, so this may or may not have gone through.",
+        "No reply came back, so this may or may not have gone through.",
       ),
     ).toBeNull();
     expect(mocks.auth.readHostOwnership).toHaveBeenCalledTimes(1);
@@ -337,7 +337,7 @@ describe("TeamGiveDialog while its give is running", () => {
       ).toBeTruthy();
       expect(
         screen.queryByText(
-          "No reply came back from the Traycer host, so this may or may not have gone through.",
+          "No reply came back, so this may or may not have gone through.",
         ),
       ).toBeNull();
       expect(calls.starts).toHaveLength(0);
@@ -394,7 +394,7 @@ describe("TeamGiveDialog while its give is running", () => {
       );
       await readStarted.promise;
       const notice =
-        "No reply came back from the Traycer host, so this may or may not have gone through.";
+        "No reply came back, so this may or may not have gone through.";
       expect(await screen.findByText(notice)).toBeTruthy();
       expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
       if (caseName === "closed") {
@@ -504,7 +504,7 @@ describe("TeamGiveDialog while its give is running", () => {
       );
       expect(
         await screen.findByText(
-          "No reply came back from the Traycer host, so this may or may not have gone through.",
+          "No reply came back, so this may or may not have gone through.",
         ),
       ).toBeTruthy();
       section.unmount();

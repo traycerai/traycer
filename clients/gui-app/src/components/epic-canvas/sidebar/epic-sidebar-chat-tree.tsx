@@ -1,5 +1,5 @@
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
+import { useSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -73,7 +73,10 @@ import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
-import { useCloudChatVisibilitySupported } from "@/hooks/epic/use-chat-sharing-support";
+import {
+  useCloudChatVisibilitySupport,
+  type CloudChatVisibilitySupport,
+} from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSetCloudChatVisibility } from "@/hooks/epic/use-epic-chat-visibility-mutations";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
@@ -381,7 +384,7 @@ interface ChatTreePanelBodyProps {
 }
 
 interface SidebarChatSharingValue {
-  readonly visibilitySupported: boolean;
+  readonly visibilitySupport: CloudChatVisibilitySupport;
   readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummary>;
   readonly hasCollaborators: boolean;
 }
@@ -394,7 +397,7 @@ const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummary> = new Map();
  * Resolved once in `ChatTreePanelBody` and read by the rows.
  */
 const SidebarChatSharingContext = createContext<SidebarChatSharingValue>({
-  visibilitySupported: false,
+  visibilitySupport: "hidden",
   ownCloudChatByLocalId: EMPTY_OWN_CLOUD_CHATS,
   hasCollaborators: false,
 });
@@ -824,7 +827,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // tree, so it answers both axes directly.
   const chatFilter = useChatFilter(epicId);
   const canArchive = useChatArchiveSupported();
-  const canSetVisibility = useCloudChatVisibilitySupported();
+  const visibilitySupport = useCloudChatVisibilitySupport();
   // Epic-session-bound like every other sharing fact in this tree: the
   // shared-with-task glyph must reflect the tab's owning host, not whichever
   // host the app is active on.
@@ -934,11 +937,11 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   );
   const chatSharingValue = useMemo<SidebarChatSharingValue>(
     () => ({
-      visibilitySupported: canSetVisibility,
+      visibilitySupport,
       ownCloudChatByLocalId,
       hasCollaborators,
     }),
-    [canSetVisibility, hasCollaborators, ownCloudChatByLocalId],
+    [hasCollaborators, ownCloudChatByLocalId, visibilitySupport],
   );
   // The sidebar's own filters apply to cloud rows too. They were reaching only
   // the local tree, so an "Unarchived only" list still drew archived remote
@@ -1973,22 +1976,33 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
 
   // Chat rows only - the hook returns `"registry-rpc"` for every other kind.
   // Read HERE rather than in the shell body because `startRename` needs it:
-  // an unadopted chat's title must never become editable in the first place.
-  const writeRoute = useChatWriteRoute(artifactType === "chat", nodeId);
+  // a chat whose rename cannot be sent must never become editable at all.
+  const isChat = artifactType === "chat";
+  const renameRoute = useChatWriteRoute(isChat, nodeId, "epic.renameChat");
+  const archiveRoute = useChatWriteRoute(
+    isChat,
+    nodeId,
+    "epic.setChatArchived",
+  );
+  const deleteRoute = useChatWriteRoute(isChat, nodeId, "epic.deleteChat");
+  const writeRoutes = useMemo<ChatRowWriteRoutes>(
+    () => ({ rename: renameRoute, archive: archiveRoute, delete: deleteRoute }),
+    [archiveRoute, deleteRoute, renameRoute],
+  );
   const startRename = useCallback(() => {
     if (!canMutate) return;
     // The menu entry that calls this is already disabled, so this is the
     // keyboard and double-click path. Refusing to ENTER edit mode is the
     // point: the user is told before they type, not after - a commit-time
     // refusal would silently discard what they wrote.
-    if (writeRoute === "unavailable") return;
+    if (renameRoute !== "registry-rpc") return;
     setRenameValue(nodeName);
     setIsRenaming(true);
     setTimeout(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }, 0);
-  }, [canMutate, nodeName, setIsRenaming, setRenameValue, writeRoute]);
+  }, [canMutate, nodeName, renameRoute, setIsRenaming, setRenameValue]);
 
   // ASYNC: the doc write's verdict and the rename-stamp check are both round
   // trips now. Callers fire-and-forget it, and a function returning
@@ -2184,7 +2198,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
       onToggle={handleToggle}
       onClick={rowClick}
       onDoubleClick={rowDoubleClick}
-      writeRoute={writeRoute}
+      writeRoutes={writeRoutes}
       onStartRename={startRename}
       onPerformDelete={performDelete}
       confirmDeleteOpen={confirmDeleteOpen}
@@ -2207,7 +2221,7 @@ interface ChatNodeShellProps {
   /** Resolved once in the row and threaded down, so the menu entries, the
    *  archive hover button and `startRename` cannot disagree about whether this
    *  row's registry-backed mutations may be sent. */
-  readonly writeRoute: ChatWriteRoute;
+  readonly writeRoutes: ChatRowWriteRoutes;
   /** The row's OWN owner host, resolved once in `ChatNode` and threaded down
    *  so the leading icon and the archive affordances read the same session. */
   readonly ownerHostId: string | null;
@@ -2376,15 +2390,15 @@ function ChatNodeShellBody(
     tabId,
   ]);
   const sharing = useChatRowSharing(epicId, nodeId, artifactType, canMutate);
-  const { writeRoute } = props;
+  const { writeRoutes } = props;
   // The hover button is the SECOND dispatcher of `epic.setChatArchived`, so
-  // gating only the menu entry would leave a one-click path to an RPC naming
-  // no registry row. It is withdrawn rather than disabled, which is this
+  // gating only the menu entry would leave a one-click path to an RPC that
+  // cannot be sent. It is withdrawn rather than disabled, which is this
   // file's existing rule for it - see `chatRowArchiveState`: the button is a
   // pointer shortcut that may only appear on an otherwise-quiet row, and "the
   // entry, not the button, carries the explanation".
   const decision: ChatRowArchiveDecision =
-    writeRoute === "unavailable" && props.decision.showButton
+    writeRoutes.archive !== "registry-rpc" && props.decision.showButton
       ? { ...props.decision, showButton: false }
       : props.decision;
   const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
@@ -2393,7 +2407,7 @@ function ChatNodeShellBody(
     copyIdEntry,
     nodeId,
     canMutate,
-    writeRoute,
+    writeRoutes,
     childCreateSurface,
     archiveEntry: decision.entry,
     sharingEntry: sharing.entry,
@@ -3010,7 +3024,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     [epicId, nodeId, sourceHostId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
-  const reparentBlocked = usePoolSidebarReparentBlocked(nodeId, sessionHostId);
+  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const {
     attributes,
     listeners,
@@ -3625,21 +3639,30 @@ function chatRowArchiveState(args: {
   };
 }
 
+/** A chat row's write gates, one per control, each on the host it is sent to. */
+interface ChatRowWriteRoutes {
+  readonly rename: ChatWriteRoute;
+  readonly archive: ChatWriteRoute;
+  readonly delete: ChatWriteRoute;
+}
+
 interface ChatRowMenuEntriesProps {
   readonly copyIdEntry: SidebarRowMenuEntry;
   readonly nodeId: string;
   readonly canMutate: boolean;
   /**
-   * Whether this row's registry-backed mutations can be sent on this
-   * connection. `"unavailable"` disables Rename / Archive / Delete - the three
-   * that reach `ChatRegistryWriter` - with {@link CHAT_NOT_ADOPTED_COPY}.
+   * Whether each of this row's registry-backed mutations can be sent. Anything
+   * but `"registry-rpc"` disables that entry: `"unavailable"` with
+   * {@link CHAT_NOT_ADOPTED_COPY}, `"computer-needed"` (the computer it would
+   * be sent to cannot take it: on Traycer cloud by the cloud's rule, and on a
+   * computer when that computer's lease is dead) with no copy.
    *
    * Never a doc write: on a host with a record plane the doc is not the
    * authority, so a local edit loses to record-wins on the next answer and the
    * affordance reads as working while changing nothing. "Not yet" is a thing
    * the UI can say. Always `"registry-rpc"` for a non-chat row.
    */
-  readonly writeRoute: ChatWriteRoute;
+  readonly writeRoutes: ChatRowWriteRoutes;
   readonly childCreateSurface: Pick<
     ChatTreeSurface,
     "newChatUnavailable"
@@ -3663,9 +3686,10 @@ interface ChatRowMenuEntriesProps {
  */
 function chatWriteBlockedTooltip(
   props: ChatRowMenuEntriesProps,
+  route: ChatWriteRoute,
 ): string | null {
   if (!props.canMutate) return null;
-  return props.writeRoute === "unavailable" ? CHAT_NOT_ADOPTED_COPY : null;
+  return route === "unavailable" ? CHAT_NOT_ADOPTED_COPY : null;
 }
 
 /**
@@ -3693,13 +3717,13 @@ function archiveMenuEntries(
       disabled:
         !props.canMutate ||
         archiveEntry.disabled ||
-        props.writeRoute === "unavailable",
+        props.writeRoutes.archive !== "registry-rpc",
       // Only the busy arm explains itself. `!canMutate` greys out every entry
       // in the menu at once, so a per-entry tooltip there would be noise. The
       // unadopted arm outranks busy: a row the writer cannot address stays
       // unaddressable however idle it goes.
       disabledTooltip:
-        chatWriteBlockedTooltip(props) ??
+        chatWriteBlockedTooltip(props, props.writeRoutes.archive) ??
         (props.canMutate ? archiveEntry.disabledTooltip : null),
       variant: "default",
       testIds: {
@@ -3772,7 +3796,7 @@ function useChatRowSharing(
   const mayMutate = canMutate && cloudAuthorized;
   return {
     entry: decideChatSharingMenuEntry({
-      supported: sharing.visibilitySupported,
+      support: sharing.visibilitySupport,
       isChat: artifactType === "chat",
       canMutate: mayMutate,
       visibility,
@@ -3781,7 +3805,7 @@ function useChatRowSharing(
     onToggle: () => {
       if (
         !mayMutate ||
-        !sharing.visibilitySupported ||
+        sharing.visibilitySupport !== "available" ||
         sharingInFlight ||
         cloudChat === undefined
       ) {
@@ -3825,8 +3849,8 @@ function chatRowMenuEntries(
       id: "rename",
       label: "Rename",
       icon: <Pencil className="size-3.5" />,
-      disabled: !props.canMutate || props.writeRoute === "unavailable",
-      disabledTooltip: chatWriteBlockedTooltip(props),
+      disabled: !props.canMutate || props.writeRoutes.rename !== "registry-rpc",
+      disabledTooltip: chatWriteBlockedTooltip(props, props.writeRoutes.rename),
       variant: "default",
       testIds: {
         dropdown: `epic-sidebar-rename-${props.nodeId}`,
@@ -3843,8 +3867,8 @@ function chatRowMenuEntries(
       id: "delete",
       label: "Delete",
       icon: <Trash2 className="size-3.5" />,
-      disabled: !props.canMutate || props.writeRoute === "unavailable",
-      disabledTooltip: chatWriteBlockedTooltip(props),
+      disabled: !props.canMutate || props.writeRoutes.delete !== "registry-rpc",
+      disabledTooltip: chatWriteBlockedTooltip(props, props.writeRoutes.delete),
       variant: "destructive",
       testIds: {
         dropdown: `epic-sidebar-delete-${props.nodeId}`,

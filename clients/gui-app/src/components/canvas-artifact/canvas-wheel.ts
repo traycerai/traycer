@@ -59,6 +59,15 @@ export function applyWheelStep(
 }
 
 /**
+ * Marks an element of a zoom layer that keeps its size on screen through a
+ * zoom gesture. While the layers are stretched, each such element carries
+ * `--canvas-unstretch`, the factor that undoes the stretch, and scales itself
+ * by it. Only these few elements are written each frame: written on a layer,
+ * the value would restyle everything the layer holds.
+ */
+export const CANVAS_UNSTRETCH_CLASS = "canvas-unstretch";
+
+/**
  * The CSS transform, about the stage's top-left corner, that makes a picture
  * drawn at `drawn` look as it would at `target`. Scaling drawn pixels this
  * way costs nothing per frame; drawing them at the new scale is the cost a

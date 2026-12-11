@@ -7,6 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { removeUrlCanParse } from "@/__tests__/remove-url-can-parse";
 import {
   LOAD_TIMEOUT_MS,
   PING_TIMEOUT_MS,
@@ -1578,5 +1579,24 @@ describe("artifact links from a served html artifact page", () => {
     harness.host.receive(link({}));
 
     expect(harness.onArtifactLink).not.toHaveBeenCalled();
+  });
+});
+
+describe("canvas navigation on a WebView without URL.canParse", () => {
+  it("answers false, without throwing, for a malformed document URL", async () => {
+    const harness = createHarness({ canvas: true, ready: false });
+    harness.host.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: NONCE, height: 120, url: "not a url" },
+    });
+    const restoreCanParse = removeUrlCanParse();
+    try {
+      await expect(
+        harness.host.navigateCanvas({ search: "?page=2", hash: "" }),
+      ).resolves.toBe(false);
+    } finally {
+      restoreCanParse();
+    }
   });
 });

@@ -443,9 +443,13 @@ describe("the wait before a pool returns to a computer", () => {
     expect(documentParagraphs(b.artifactId, b.computerDoc)).toEqual([
       `${WAIT_RIG_BASE_TEXT}${b.typed}`,
     ]);
-    expect(rig.hasUnsyncedEdits()).toBe(true);
+    expect(rig.hasUnsyncedEdits()).toBe(false);
 
-    expect(await rig.computerServes(computer, b.artifactId)).toBe(1);
+    expect(
+      computer.session.bodyLanes
+        .filter((lane) => lane.artifactId === b.artifactId)
+        .flatMap((lane) => lane.updates),
+    ).toHaveLength(0);
     expect(documentParagraphs(b.artifactId, b.computerDoc)).toEqual([
       `${WAIT_RIG_BASE_TEXT}${b.typed}`,
     ]);

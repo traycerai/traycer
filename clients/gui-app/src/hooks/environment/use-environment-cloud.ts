@@ -397,6 +397,7 @@ export function useEnvironmentCloudOwnRead<
   readonly enabled: boolean;
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
+  readonly poll?: boolean;
 }): UseQueryResult<TData, HostRpcError> {
   const { method, params, read } = args;
   const cloud = useEnvironmentCloud();
@@ -404,12 +405,21 @@ export function useEnvironmentCloudOwnRead<
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const queryClient = useQueryClient();
+  const tablePolling =
+    args.poll === undefined
+      ? {}
+      : getConditionPollEpisodeCoordinator(queryClient).pollOptionsFor(
+          method,
+          args.poll,
+        );
   return useQuery<TData, HostRpcError, TData>(
     // `cloud` is the sign-in of the viewer the key already names; adding it
     // would refetch on its identity alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<TData, HostRpcError, TData>({
       ...(args.staleTime === undefined ? {} : { staleTime: args.staleTime }),
+      ...tablePolling,
       queryKey: [
         ...hostQueryKeys.scope(ENVIRONMENT_CLOUD_QUERY_SCOPE),
         method,

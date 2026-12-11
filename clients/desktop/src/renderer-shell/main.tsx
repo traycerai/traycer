@@ -44,7 +44,9 @@ async function start(): Promise<void> {
     );
     await openDesktopPreferences(bridge.desktopState);
   }
+  performance.mark("startup:preferences-open");
   const app = await import("./renderer-app");
+  performance.mark("startup:app-module-ready");
   app.bootstrap();
 }
 

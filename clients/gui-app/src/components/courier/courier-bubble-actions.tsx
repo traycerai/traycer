@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
+import {
+  MessageSquarePlus,
+  MessagesSquare,
+  MoreHorizontal,
+  Reply,
+} from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { Button } from "@/components/ui/button";
@@ -21,7 +26,10 @@ import {
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
-import { setCourierReply } from "@/stores/courier/courier-reply-store";
+import {
+  setCourierReply,
+  type CourierQuotedMessage,
+} from "@/stores/courier/courier-reply-store";
 
 const COPIED_RESET_MS = 1600;
 
@@ -99,6 +107,8 @@ export function CourierBubbleLine(props: {
     return (
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           person ? "flex-row-reverse self-end" : "self-start",
@@ -117,6 +127,8 @@ export function CourierBubbleLine(props: {
     <div className="relative h-0 w-full">
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           // Its time takes the in-flow line's place; the band reaches a
@@ -186,13 +198,15 @@ export type CourierBubbleMoreContent =
 
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
- * reply with a quote that names `author`, start a thread from it or open the
- * one it has, and More as `more` says.
+ * reply with a quote that names `author` and carries `quoted`, so the reply's
+ * quote leads back to this bubble, start a thread from it or open the one it
+ * has, and More as `more` says.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
+  readonly quoted: CourierQuotedMessage;
   readonly more: CourierBubbleMoreContent;
 }): ReactNode {
   const { scope, anchor } = props;
@@ -214,7 +228,7 @@ export function CourierBubbleActions(props: {
         onClick={() => {
           setCourierReply(
             { hostId: scope.hostId, chatId: scope.chatId },
-            { author: props.author, text: anchor.text },
+            { author: props.author, text: anchor.text, quoted: props.quoted },
           );
           focusIntroComposer(scope.chatId);
         }}
@@ -229,7 +243,13 @@ export function CourierBubbleActions(props: {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
         >
-          <MessagesSquare className="size-3.5" aria-hidden />
+          {/* Touch shows no tooltip, so the icon alone tells opening the
+              thread (its own mark) from starting one. */}
+          {hasThread ? (
+            <MessagesSquare className="size-3.5" aria-hidden />
+          ) : (
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          )}
         </BubbleActionButton>
       ) : null}
       {props.more.kind === "none" ? null : (

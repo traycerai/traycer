@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
@@ -42,7 +43,9 @@ import "@/index.css";
  *
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
- * front.
+ * front. `?form=row` names the front tile in the tile bar's own row
+ * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
+ * two panes draw it) instead of in the header.
  */
 
 interface ThreadMarkProbe {
@@ -103,10 +106,24 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     chatKind: "thread",
     threadOf: "bot",
   }),
+  // An archived chat that states no kind, kept by a team computer: a
+  // conversation by that alone, which the open-tabs menu lists beside the
+  // task's tabs wearing its mascot.
+  chat("bot-legacy", "Legacy bot", {
+    archivedAt: NOW - 1_000,
+    userId: "env_team",
+    hostId: "host-team",
+  }),
 ];
 
 function chatTile(id: string, name: string): EpicCanvasTileRef {
-  return { id, instanceId: id, type: "chat", name, hostId: HOST_ID };
+  return {
+    id,
+    instanceId: id,
+    type: "chat",
+    name,
+    hostId: id === "bot-legacy" ? "host-team" : HOST_ID,
+  };
 }
 
 const PUBLISHED: EpicCanvasTileRef = {
@@ -127,6 +144,7 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("thread-archived", "Archived thread"),
   chatTile("thread-orphan", "Orphan thread"),
   chatTile("thread-legacy", "Legacy thread"),
+  chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
 ];
 
@@ -246,11 +264,26 @@ function PhoneHeader(): ReactNode {
   );
 }
 
+const ROW_FORM =
+  new URLSearchParams(window.location.search).get("form") === "row";
+
 /** The tile in front, named in the header the way the phone's bar names it. */
 function FrontTab(): ReactNode {
   const { tiles, currentInstanceId } = useMobileEpicTiles(TAB_ID);
   const front = tiles.find((tile) => tile.instanceId === currentInstanceId);
   if (front === undefined) return null;
+  if (ROW_FORM) {
+    return (
+      <MobileCurrentTileBar
+        epicId={EPIC_ID}
+        tabId={TAB_ID}
+        tile={front.ref}
+        inHeader={false}
+        onSwitch={null}
+        trailing={null}
+      />
+    );
+  }
   return (
     <MobileTileLabel epicId={EPIC_ID} tile={front.ref}>
       {(label) => (

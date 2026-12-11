@@ -244,7 +244,7 @@ const censusRows: ReadonlyArray<{
         source: "src/components/epic-canvas/renderers/collab-tile-body.tsx",
         evidence: "<FloatingDraftPopover\n          {...draft}",
         relatedEvidence: [
-          "hostClient: sessionHostClient,\n            artifactId: node.id,\n            tileId,",
+          "hostClient: tabHostClient,\n            artifactId: node.id,\n            tileId,",
           "canUseServer: canUseComments",
           "canSubmit: mayUseComments",
         ],
@@ -256,7 +256,11 @@ const censusRows: ReadonlyArray<{
           {
             source: "src/components/comments/floating-draft-popover.tsx",
             evidence:
-              ".mutateAsync({\n          epicId,\n          artifactType,\n          artifactId,\n          content,",
+              "const submission = draftSubmission(current, {\n        epicId,\n        artifactType,\n        artifactId,\n        content,",
+          },
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence: "createThread.mutateAsync(submission)",
           },
         ],
       },
@@ -380,7 +384,10 @@ const censusRows: ReadonlyArray<{
         name: "Editor image paste",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
         evidence: "operations.commit",
-        relatedEvidence: ["operations.prepareBytes"],
+        relatedEvidence: [
+          "await prepareBytes(client, bytes)",
+          "await prepareBytes(client, image.bytes)",
+        ],
       },
     ],
   },
@@ -449,13 +456,12 @@ const censusRows: ReadonlyArray<{
       {
         name: "Editor image paste abort",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
-        evidence:
-          "(operationId: string) => operations.abort(artifactId, operationId),",
+        evidence: "await operations.abort(",
       },
       {
         name: "Session image abort dispatch",
         source: "src/hooks/artifacts/use-artifact-image-operations.ts",
-        evidence: "request: { epicId, artifactId, operationId, commit: false }",
+        evidence: "finish(target, artifactId, operationId, null)",
       },
     ],
   },
@@ -628,7 +634,7 @@ const methodCensus: readonly (readonly [
       "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
       "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
       "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n                operations.commit",
+      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n              operations.commit",
       "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
     ],
   ],

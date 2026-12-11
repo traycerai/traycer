@@ -18,6 +18,7 @@ import type {
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import {
   WsStreamClient,
   type ParamsOf,
@@ -216,6 +217,9 @@ class ControlledStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   readonly sessions: ControlledSession[] = [];
   private negotiatedVersion: SchemaVersion = { major: 2, minor: 1 };
   private readonly supportListeners = new Set<() => void>();
+  private readonly recoveredListeners = new Set<
+    (kind: AvailabilityRecoveryKind) => void
+  >();
   subscribeCount = 0;
 
   constructor(private support: StreamMethodSupport) {
@@ -273,6 +277,18 @@ class ControlledStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   override subscribeMethodSupport(listener: () => void): () => void {
     this.supportListeners.add(listener);
     return () => this.supportListeners.delete(listener);
+  }
+
+  override subscribeAvailabilityRecovered(
+    listener: (kind: AvailabilityRecoveryKind) => void,
+  ): () => void {
+    this.recoveredListeners.add(listener);
+    return () => this.recoveredListeners.delete(listener);
+  }
+
+  /** The session reaches its ready boundary again. */
+  fireAvailabilityRecovered(): void {
+    for (const listener of [...this.recoveredListeners]) listener("reconnect");
   }
 
   setSupport(support: StreamMethodSupport): void {
@@ -1501,6 +1517,44 @@ describe("usePlainTerminalAuthority integration", () => {
     });
     await waitFor(() => expect(stream.subscribeCount).toBe(1));
     expect(stream.session.closeCount).toBe(0);
+  });
+
+  it("opens a new list stream on the ready edge when the first one was held before any frame and no resume continues it", async () => {
+    recordCapableManifest();
+    const test = fixture([terminal(1, null)]);
+    const stream = new ControlledStreamClient("supported");
+    const rendered = renderHook(
+      () =>
+        usePlainTerminalAuthority({
+          hostId: HOST_ID,
+          scope: SCOPE,
+          client: test.client,
+          streamClient: stream,
+          capabilityIncarnation: "held-before-first-frame",
+        }),
+      { wrapper: test.Wrapper },
+    );
+    await waitFor(() => expect(stream.subscribeCount).toBe(1));
+    const held = stream.session;
+
+    act(() => {
+      held.emitContinuity("reconnecting", "held");
+      stream.fireAvailabilityRecovered();
+    });
+
+    expect(held.closeCount).toBe(1);
+    expect(stream.subscribeCount).toBe(2);
+    act(() => {
+      stream.session.emitStatus("open", null);
+      stream.session.emitFrame(stateFrame([terminal(1, null)]));
+      stream.session.emitInitialized();
+    });
+    await waitFor(() =>
+      expect(rendered.result.current.collection).toMatchObject({
+        streamStatus: "open",
+        streamSnapshotFresh: true,
+      }),
+    );
   });
 
   it("retries a fatal incompatibility only for a newer capability incarnation", async () => {

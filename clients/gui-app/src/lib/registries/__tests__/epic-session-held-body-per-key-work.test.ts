@@ -4,7 +4,8 @@
 // display already holds. When it cannot place them it waits for a new capture,
 // which stages only the keys it adds.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import * as Y from "yjs";
 import {
   getEpicRuntimeWorkerFactoryOverride,
@@ -177,17 +178,18 @@ function holdPrepareResults(): {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
           const frame = event.data;
           if (
-            !open &&
             isWorkerToMainFrame(frame) &&
             frame.frame === "result" &&
             prepared.has(frame.callId)
           ) {
             seen += 1;
-            const pending: HeldPrepare = { release: () => listener(event) };
-            const waiter = waiting.shift();
-            if (waiter) waiter(pending);
-            else held.push(pending);
-            return;
+            if (!open) {
+              const pending: HeldPrepare = { release: () => listener(event) };
+              const waiter = waiting.shift();
+              if (waiter) waiter(pending);
+              else held.push(pending);
+              return;
+            }
           }
           listener(event);
         });
@@ -230,17 +232,27 @@ async function holdCommittingAttempt(name: string, heldKeys: number) {
   const held = Array.from({ length: heldKeys }, (_, i) => `h${i}`);
   for (const key of held) rig.typeWithoutSending(edits.append(0, key));
   const gate = holdPrepareResults();
-  await rig.computerSeeds({
-    paragraphs: ["published words vn2a"],
-    position: 71,
-    makeBody: makeBodyFromUpdate(lagging),
-  });
-  await rig.computerEdits(applySavedB, 72, "frame-only");
+  const proofTimeout = captureTimeouts([5_000], "store.ts");
+  try {
+    await rig.computerSeeds({
+      paragraphs: ["published words vn2a"],
+      position: 71,
+      makeBody: makeBodyFromUpdate(lagging),
+    });
+    await waitFor(() => expect(proofTimeout.pending(5_000)).toBe(1));
+    expect(proofTimeout.fire(5_000)).toBe(1);
+  } finally {
+    proofTimeout.restore();
+  }
   const moved = rig.drive();
+  const stale = await gate.next();
+  await moved;
+  await rig.computerEdits(applySavedB, 72, "frame-only");
+  await rig.drive();
   // The first attempt prepares the lagging seed; the second can commit.
-  (await gate.next()).release();
+  stale.release();
   const committing = await gate.next();
-  return { rig, gate, committing, moved, held, name };
+  return { rig, gate, committing, held, name };
 }
 
 function heldCuts(
@@ -282,17 +294,18 @@ async function expectCommitted(
  */
 async function extensionRun(n: number, tailKeys: number): Promise<Counts> {
   const place = vi.spyOn(OwedBodyWork.prototype, "place");
-  const { rig, gate, committing, moved, held, name } =
-    await holdCommittingAttempt(`extension-${n}-${tailKeys}`, n);
+  const { rig, gate, committing, held, name } = await holdCommittingAttempt(
+    `extension-${n}-${tailKeys}`,
+    n,
+  );
   const tail = typeTail(rig, name, tailKeys);
   counts = zero();
   place.mockClear();
   committing.release();
-  await moved;
-  // The lagging seed's attempt and the committing one: none sent round.
-  expect(gate.seen(), "no attempt was sent round for a new capture").toBe(2);
   gate.passThrough();
   await expectCommitted(rig, [...held, ...tail.keys]);
+  // The lagging seed's attempt and the committing one: none sent round.
+  expect(gate.seen(), "no attempt was sent round for a new capture").toBe(2);
   counts.places = place.mock.calls.length;
   const window = counts;
   counts = zero();
@@ -306,8 +319,10 @@ async function extensionRun(n: number, tailKeys: number): Promise<Counts> {
  */
 async function recaptureRun(n: number, tailKeys: number): Promise<Counts> {
   const place = vi.spyOn(OwedBodyWork.prototype, "place");
-  const { rig, gate, committing, moved, held, name } =
-    await holdCommittingAttempt(`recapture-${n}`, n - tailKeys);
+  const { rig, gate, committing, held, name } = await holdCommittingAttempt(
+    `recapture-${n}`,
+    n - tailKeys,
+  );
   const tail = typeTail(rig, name, tailKeys);
   const [first] = tail.cuts;
   assertTestFixture(first, "expected the first tail key's cut");
@@ -334,7 +349,6 @@ async function recaptureRun(n: number, tailKeys: number): Promise<Counts> {
   expect(unread, "the commit tried to place the tail").toBe(false);
   gate.passThrough();
   recaptured.release();
-  await moved;
   await expectCommitted(rig, [...held, ...tail.keys]);
   return window;
 }
@@ -379,7 +393,8 @@ describe("a commit that cannot place the keys typed during its prepare", () => {
       const work = await recaptureRun(n, tailKeys);
       expect.soft(work.places, `places at ${n}`).toBeLessThanOrEqual(tailKeys);
       expect.soft(work.captures, `captures at ${n}`).toBe(tailKeys);
-      expect.soft(work.inspections, `inspections at ${n}`).toBe(1);
+      // The real position-72 update already qualified the seed before this tail recapture.
+      expect.soft(work.inspections, `inspections at ${n}`).toBe(0);
       expect
         .soft(work.mergeInBytes, `merge bytes at ${n}`)
         .toBeLessThanOrEqual(mergeBytesPerKey * tailKeys + mergeBytesSlack);
