@@ -28,6 +28,7 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   startLocalHostInventorySubscription,
   type LocalHostEndpoint,
@@ -37,15 +38,13 @@ import {
 /**
  * A drivable double for one `host.hostInventory.subscribe` session.
  *
- * `getNegotiatedSchemaVersion()` answers `negotiated`, `{ major: 1, minor: 1 }`
- * by default: the line whose rows are the whole registry, sandbox rows
- * included, and the only one this module adopts. A test that needs the
- * `@1.0` line (a host that predates sandboxes, whose rows are the personal
- * hosts alone) sets it on the session.
+ * `getNegotiatedSchemaVersion()` answers `negotiated`, `{ major: 1, minor: 3 }`
+ * by default: the line whose rows include post-quantum keys. Tests for older
+ * inventory contracts set the negotiated minor on the session.
  */
 class FakeInventorySession implements IStreamSession {
   closed = false;
-  negotiated: SchemaVersion | null = { major: 1, minor: 1 };
+  negotiated: SchemaVersion | null = { major: 1, minor: 3 };
   private serverHandler: ServerFrameHandler | null = null;
   private statusHandler: StatusChangeHandler | null = null;
 
@@ -255,6 +254,7 @@ interface Harness {
   /** Every `FakeInventoryStreamClient` this harness has opened, in order. */
   readonly clients: FakeInventoryStreamClient[];
   readonly rowsCalls: RowsCall[];
+  readonly legacySnapshotGenerations: number[];
   readonly pushActiveCalls: boolean[];
   /**
    * Sets the machine's published host and fires `onLocalHostChanged`
@@ -295,6 +295,7 @@ function buildHarness(): Harness {
   const authChangeListeners = new Set<() => void>();
   const clients: FakeInventoryStreamClient[] = [];
   const rowsCalls: RowsCall[] = [];
+  const legacySnapshotGenerations: number[] = [];
   const pushActiveCalls: boolean[] = [];
 
   const deps: LocalHostInventorySubscriptionDeps = {
@@ -324,6 +325,9 @@ function buildHarness(): Harness {
     onRows: (read) => {
       rowsCalls.push(read);
     },
+    onLegacySnapshot: (openedAtGeneration) => {
+      legacySnapshotGenerations.push(openedAtGeneration);
+    },
     onPushActiveChanged: (active) => {
       pushActiveCalls.push(active);
     },
@@ -334,6 +338,7 @@ function buildHarness(): Harness {
     deps,
     clients,
     rowsCalls,
+    legacySnapshotGenerations,
     pushActiveCalls,
     setLocalHost: (endpoint) => {
       currentHost = endpoint;
@@ -423,6 +428,45 @@ describe("startLocalHostInventorySubscription", () => {
       },
     ]);
     expect(harness.pushActiveCalls).toEqual([true]);
+
+    subscription.dispose();
+  });
+
+  it("refreshes the authoritative list for a current pre-1.3 snapshot and forwards 1.3 rows with K", () => {
+    const harness = buildHarness();
+    harness.setLocalHost(HOST_1);
+    const subscription = startLocalHostInventorySubscription(harness.deps);
+    const firstSession = harness.clients[0]?.sessions[0];
+    if (firstSession === undefined) throw new Error("no session opened");
+    firstSession.negotiated = { major: 1, minor: 2 };
+
+    // A legacy inventory answer cannot establish keylessness. It must cause
+    // an authoritative registry read instead of entering pin admission, so
+    // it cannot generate a false changed-key alert.
+    firstSession.emitSnapshot([buildRow("host-1")], false, 1_000);
+    expect(harness.rowsCalls).toEqual([]);
+    expect(harness.legacySnapshotGenerations).toEqual([0]);
+    expect(harness.pushActiveCalls).not.toContain(true);
+
+    harness.setIdentity({ userId: "user-b", generation: 1 });
+    firstSession.emitSnapshot([buildRow("host-1")], false, 2_000);
+    expect(harness.legacySnapshotGenerations).toEqual([0]);
+
+    const currentSession = harness.clients[1]?.sessions[0];
+    if (currentSession === undefined)
+      throw new Error("no current session opened");
+    const key = pqKeyWire("inventory-1-3");
+    const keyedRow = { ...buildRow("host-1"), pqPublicKey: key };
+    currentSession.emitSnapshot([keyedRow], false, 3_000);
+
+    expect(harness.rowsCalls).toEqual([
+      {
+        response: { hosts: [keyedRow] },
+        readAtMs: 3_000,
+        openedAtGeneration: 1,
+      },
+    ]);
+    expect(harness.legacySnapshotGenerations).toEqual([0]);
 
     subscription.dispose();
   });

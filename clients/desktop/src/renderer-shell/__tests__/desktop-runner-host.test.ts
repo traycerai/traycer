@@ -20,6 +20,10 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import {
+  clearHostKeyPinStore,
+  observeHostPqKeyConflict,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
 } from "../desktop-runner-host";
@@ -99,6 +103,11 @@ interface FakeBridgeHandle {
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
+  emitPqConflict(entry: {
+    readonly hostId: string;
+    readonly publicKey: string;
+  }): void;
+  pqConflictBridgeSubscriptionCount(): number;
 }
 
 function buildFakeBridge(
@@ -112,6 +121,9 @@ function buildFakeBridge(
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
+  const pqConflictHandlers = new Set<
+    (entry: { readonly hostId: string; readonly publicKey: string }) => void
+  >();
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -804,6 +816,10 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
+        onPqConflict: (handler) => {
+          pqConflictHandlers.add(handler);
+          return { dispose: () => pqConflictHandlers.delete(handler) };
+        },
       },
       display: {
         list: async () => ({ displays: [], primaryId: 0 }),
@@ -1066,8 +1082,56 @@ function buildFakeBridge(
         handler();
       }
     },
+    emitPqConflict(entry): void {
+      for (const handler of pqConflictHandlers) {
+        handler(entry);
+      }
+    },
+    pqConflictBridgeSubscriptionCount(): number {
+      return pqConflictHandlers.size;
+    },
   };
 }
+
+describe("DesktopRunnerHost post-quantum conflict fanout", () => {
+  it("forwards the conflict event from each renderer to the shared fence and disposes each listener", () => {
+    clearHostKeyPinStore();
+    const firstBridge = buildFakeBridge(null);
+    const secondBridge = buildFakeBridge(null);
+    const firstHost = new DesktopRunnerHost({
+      bridge: firstBridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const secondHost = new DesktopRunnerHost({
+      bridge: secondBridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    try {
+      const observed: Array<{
+        readonly hostId: string;
+        readonly publicKey: string;
+      }> = [];
+      const stopObserving = observeHostPqKeyConflict((hostId, publicKey) => {
+        observed.push({ hostId, publicKey });
+      });
+      const conflict = { hostId: "host-pq-conflict", publicKey: "static-key" };
+
+      expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
+      expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
+      firstBridge.emitPqConflict(conflict);
+      secondBridge.emitPqConflict(conflict);
+
+      expect(observed).toEqual([conflict]);
+      stopObserving();
+    } finally {
+      firstHost.dispose();
+      secondHost.dispose();
+      clearHostKeyPinStore();
+    }
+    expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
+    expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
+  });
+});
 
 const validSnapshot: LocalHostSnapshot = {
   hostId: "desktop-1",

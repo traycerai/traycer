@@ -1,4 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -1007,6 +1008,49 @@ describe("a live stream on a transient host client", () => {
     surface.rerender({ target: next });
     expect(ledger()).toEqual([RELEASED, LIVE]);
 
+    surface.unmount();
+    expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it("replaces an active keyless binding with a hybrid transport when the directory learns K", () => {
+    const opened: Array<
+      CreateRemoteTransportOptions<HostRpcRegistry, HostStreamRpcRegistry>
+    > = [];
+    mocks.createRemoteHostTransport.mockImplementation(
+      (
+        options: CreateRemoteTransportOptions<
+          HostRpcRegistry,
+          HostStreamRpcRegistry
+        >,
+      ) => {
+        opened.push(options);
+        const streams: FakeStreamSession[] = [];
+        const session = Object.assign(controllableSession(), {
+          subscribeWithParamsProvider: () => {
+            const stream = new FakeStreamSession();
+            streams.push(stream);
+            stream.emitStatus("open");
+            return stream;
+          },
+        });
+        transports.push({ session, streams });
+        return { session, streamClient: new RemoteStreamClient(session) };
+      },
+    );
+    const key = pqKeyWire("renderer-learns-k");
+    const keylessRow = { ...TEAM_HOST, pqPublicKey: null };
+    const keyedRow = { ...TEAM_HOST, pqPublicKey: key };
+    const surface = renderSubscriber(keylessRow, false);
+
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.hostPqPublicKey).toBeNull();
+    expect(ledger()).toEqual([LIVE]);
+
+    surface.rerender({ target: keyedRow });
+
+    expect(opened).toHaveLength(2);
+    expect(opened[1]?.hostPqPublicKey).toBe(key);
+    expect(ledger()).toEqual([RELEASED, LIVE]);
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
   });
