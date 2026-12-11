@@ -1,4 +1,5 @@
 import { mkdir, readFile } from "node:fs/promises";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "./host-endpoint-check-timeout";
 import { watch, type FSWatcher } from "node:fs";
 import { EventEmitter } from "node:events";
 import { createConnection } from "node:net";
@@ -70,7 +71,6 @@ const HOST_READY_TIMEOUT_MS = 60_000;
  */
 const HOST_READY_MAX_WAIT_MS = 15 * 60_000;
 const HOST_POLL_INTERVAL_MS = 250;
-export const HOST_ENDPOINT_CHECK_TIMEOUT_MS = 750;
 const CLI_START_STOP_TIMEOUT_MS = 60_000;
 /**
  * Backoff ladder for re-probing a pid.json that is present but whose

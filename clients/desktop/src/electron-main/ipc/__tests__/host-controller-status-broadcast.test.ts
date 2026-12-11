@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
-import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../../host/host-lifecycle";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../../host/host-endpoint-check-timeout";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type {
   HostControllerStatus,
@@ -1268,14 +1268,15 @@ describe("registerHostControllerStatusBroadcast: immediate triggers and the dead
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
     await runFirstCheck();
-    hostController.expiresAtMs = Date.now() + 12_000;
+    // Off every check tick, so only the timer can read at the instant.
+    hostController.expiresAtMs = Date.now() + 12_100;
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
     hostController.expiresAtMs = null;
     const named = hostController.readCount();
 
     // Unchanged checks run in between and read nothing.
-    await vi.advanceTimersByTimeAsync(11_999);
+    await vi.advanceTimersByTimeAsync(12_099);
     expect(hostController.readCount()).toBe(named);
     await vi.advanceTimersByTimeAsync(1);
     expect(hostController.readCount()).toBe(named + 1);

@@ -11,7 +11,7 @@ import type {
   MutationLaneStatus,
 } from "../host/host-controller-types";
 import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
-import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host/host-lifecycle";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host/host-endpoint-check-timeout";
 
 // A status is re-read (`getStatus`: the status files, a WebSocket upgrade
 // probe of the host and a `ps` for its identity) only when something it
