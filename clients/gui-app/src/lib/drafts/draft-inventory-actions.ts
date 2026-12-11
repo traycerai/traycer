@@ -28,7 +28,6 @@ import {
 } from "@/lib/drafts/draft-capability";
 import {
   accountPreferencesServedByMainProcess,
-  captureAccountWriteLifetime,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -57,12 +56,6 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
-import {
-  applyWorktreeStagingWrite,
-  readStagedWorktreeIntent,
-  stagedWorktreeIntentRevision,
-  type WorktreeStagingKey,
-} from "@/stores/worktree/worktree-intent-staging-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -266,42 +259,24 @@ export function deleteLandingDraftRow(
   ) {
     return { deleted: false };
   }
-  const lifetime = captureAccountWriteLifetime();
-  const stagingKey: WorktreeStagingKey = {
-    surface: "landing",
-    hostId: draft.namedHostId ?? hostId,
-    draftId,
-  };
-  const staged = readStagedWorktreeIntent(stagingKey);
-  const revision = stagedWorktreeIntentRevision(stagingKey);
-  let outcome: DraftRowDeleteOutcome;
   if (hostId === null) {
-    outcome = deleteLandingDraftWithUndo(draft, removeLocal);
-  } else if (draft.origin !== "replica" && draft.ownerHostId === hostId) {
-    outcome = deleteLandingDraftWithUndo(draft, () =>
+    return deleteLandingDraftWithUndo(draft, removeLocal);
+  }
+  if (draft.origin !== "replica" && draft.ownerHostId === hostId) {
+    return deleteLandingDraftWithUndo(draft, () =>
       deleteLandingDraftThroughHost(draftId, hostId, client),
     );
-  } else if (draft.origin !== "replica" && draft.ownerHostId === null) {
-    outcome = deleteLandingDraftWithUndo(draft, removeLocal);
-  } else {
-    removeLocal();
-    outcome = {
-      deleted: !useLandingDraftStore
-        .getState()
-        .drafts.some(({ id }) => id === draftId),
-      undo: null,
-    };
   }
-  if (
-    outcome.deleted &&
-    staged !== null &&
-    accountPreferencesServedByMainProcess()
-  ) {
-    applyWorktreeStagingWrite(lifetime, (staging) => {
-      staging.releaseIntentForDispatch(stagingKey, revision);
-    });
+  if (draft.origin !== "replica" && draft.ownerHostId === null) {
+    return deleteLandingDraftWithUndo(draft, removeLocal);
   }
-  return outcome;
+  removeLocal();
+  return {
+    deleted: !useLandingDraftStore
+      .getState()
+      .drafts.some(({ id }) => id === draftId),
+    undo: null,
+  };
 }
 
 function deleteLandingDraftWithUndo(

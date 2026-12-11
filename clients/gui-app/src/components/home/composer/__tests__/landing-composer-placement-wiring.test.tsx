@@ -757,20 +757,63 @@ describe("landing composer forwards the selected toolbar profile to the picker h
 });
 
 describe("landing composer G4 re-point", () => {
-  it("clears staged intent and toasts for a DEPOSED pin (isPinned true, honoredSelection null) when intent was staged", () => {
+  it("keeps older host picks when the first effective host appears for a mounted draft", () => {
+    testState.composerFollowsEffective = true;
+    landingTarget = { ...READ_TARGET, resolvedHostId: null };
+    const draftId = "draft-1";
+    const savedHostSlot = { ...PREVIOUS_HOST_SLOT, draftId };
+    const olderHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-z", draftId };
+    const view = render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+
+    // Seed the saved-draft picks while this following composer still has no
+    // effective host.
+    const staging = useWorktreeIntentStagingStore.getState();
+    staging.setIntent(savedHostSlot, STAGED_INTENT);
+    staging.setIntent(olderHostSlot, STAGED_INTENT);
+
+    landingTarget = { ...READ_TARGET, resolvedHostId: "host-b" };
+    view.rerender(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    act(() => {
+      notifyEffectiveHostChanged(null, "host-b");
+    });
+
+    expect(readStagedWorktreeIntent(savedHostSlot)).toEqual(STAGED_INTENT);
+    expect(readStagedWorktreeIntent(olderHostSlot)).toEqual(STAGED_INTENT);
+    expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
+  });
+
+  it("clears only the departed host pick for a DEPOSED pin and preserves older host picks", () => {
     // A deposed pin still reads `pin.isPinned: true` (the pin itself is never
     // cleared by death - only `honoredSelection` goes null), but the
     // composer's resolved host has fallen back to `effective`, so it IS
     // following and a derivation move DOES re-point it. Gating G4 on
     // `isPinned` instead of `followsEffective` would wrongly suppress this.
     testState.composerFollowsEffective = true;
-    const nextHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-b" };
+    const draftId = "draft-1";
+    const previousHostSlot = { ...PREVIOUS_HOST_SLOT, draftId };
+    const nextHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-b", draftId };
+    const olderHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-z", draftId };
     const staging = useWorktreeIntentStagingStore.getState();
-    staging.setIntent(PREVIOUS_HOST_SLOT, STAGED_INTENT);
+    staging.setIntent(previousHostSlot, STAGED_INTENT);
     staging.setIntent(nextHostSlot, STAGED_INTENT);
+    staging.setIntent(olderHostSlot, STAGED_INTENT);
     render(
       <LandingComposer
-        draftId={null}
+        draftId={draftId}
         pendingCreateId="pending-1"
         initialSettings={null}
         workspaceControls={() => null}
@@ -781,8 +824,9 @@ describe("landing composer G4 re-point", () => {
       notifyEffectiveHostChanged("host-a", "host-b");
     });
 
-    expect(readStagedWorktreeIntent(PREVIOUS_HOST_SLOT)).toBeNull();
+    expect(readStagedWorktreeIntent(previousHostSlot)).toBeNull();
     expect(readStagedWorktreeIntent(nextHostSlot)).toEqual(STAGED_INTENT);
+    expect(readStagedWorktreeIntent(olderHostSlot)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).toHaveBeenCalledTimes(1);
     expect(toastMocks.toastRepointedStagingReset).toHaveBeenCalledWith(
       "Studio Mac",

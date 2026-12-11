@@ -31,7 +31,7 @@ interface SharedStagedDraft {
   readonly pinKey: string;
   readonly storedPinKey: string;
   /** The following window lets go of the slot; returns what it narrated. */
-  readonly release: (nextHostId: string) => string[];
+  readonly release: () => string[];
 }
 
 describe("worktree staging across windows on main's record", () => {
@@ -96,19 +96,17 @@ describe("worktree staging across windows on main's record", () => {
       slot,
       pinKey,
       storedPinKey,
-      release: (nextHostId) => {
+      release: () => {
         following.opened.staging.useWorktreeIntentStagingStore
           .getState()
-          .releaseRepointedLandingDraft(slot, nextHostId, () =>
-            narrated.push("following"),
-          );
+          .releaseRepointedLandingDraft(slot, () => narrated.push("following"));
         return narrated;
       },
     };
   }
 
   async function expectReleased(draft: SharedStagedDraft): Promise<void> {
-    const narrated = draft.release("following-host");
+    const narrated = draft.release();
     await vi.waitFor(() => {
       expect(narrated).toEqual(["following"]);
     });
@@ -123,7 +121,7 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const narrated = draft.release("following-host");
+        const narrated = draft.release();
         await vi.waitFor(() => {
           expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
         });
@@ -165,7 +163,7 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const firstRepoint = draft.release("middle-host");
+        const firstRepoint = draft.release();
         await vi.waitFor(() =>
           expect(shown(draft.following, draft.slot)).toContain("/pinned-pick"),
         );

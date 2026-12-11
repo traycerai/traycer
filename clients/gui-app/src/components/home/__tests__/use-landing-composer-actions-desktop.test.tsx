@@ -31,7 +31,6 @@ import {
 import { type HostRpcRegistry } from "@/lib/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
-import { deleteLandingDraftRow } from "@/lib/drafts/draft-inventory-actions";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   applyLandingDraftDesktopProjection,
@@ -47,7 +46,6 @@ import {
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
-import { PressLegs } from "@/hooks/use-write-press";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1299,133 +1297,5 @@ describe("useLandingComposerActions", () => {
         }
       },
     );
-
-    it("releases only a deleted draft's host pick and keeps it released after Undo", async () => {
-      const accountId = "user-landing";
-      const deletedDraftId = "draft-delete-host-pick";
-      const liveDraftId = "draft-live-host-pick";
-      const session = new DesktopStateTestAuthSession();
-      session.set({
-        status: "signed-in",
-        token: "test-token",
-        profile: {
-          userId: accountId,
-          userName: "U",
-          email: "u@example.com",
-        },
-        credentialVersion: 0,
-      });
-      const { desktop, preferenceMain } =
-        await openSignedInDesktopWindow(session);
-      const preferences = preferenceMain.bridge;
-      await openDesktopPreferences(preferences);
-      const accountInstalled = Promise.withResolvers<void>();
-      const stopAccountInstallWatch = subscribeAccountPreferences(() => {
-        if (installedAccountPreferences() === accountId)
-          accountInstalled.resolve();
-      });
-      const stopAccountPreferenceEdge = startAccountPreferenceEdge({
-        onLaterEdge: () => undefined,
-      });
-      try {
-        if (installedAccountPreferences() === accountId)
-          accountInstalled.resolve();
-        await accountInstalled.promise;
-        expect(installedAccountPreferences()).toBe(accountId);
-        expect(useWorktreeIntentStagingStore.persist.getOptions().name).toBe(
-          worktreeIntentStagingKey(accountId),
-        );
-        useLandingDraftStore.getState().createDraftWithId(deletedDraftId, null);
-        useLandingDraftStore.getState().createDraftWithId(liveDraftId, null);
-        const deletedDraft = useLandingDraftStore
-          .getState()
-          .drafts.find(({ id }) => id === deletedDraftId);
-        if (deletedDraft === undefined)
-          throw new Error("expected the draft to delete");
-        const deletedKey = {
-          surface: "landing" as const,
-          hostId: TEST_HOST_ID,
-          draftId: deletedDraftId,
-        };
-        const liveKey = {
-          surface: "landing" as const,
-          hostId: TEST_HOST_ID,
-          draftId: liveDraftId,
-        };
-        const deletedSlot = worktreeStagingKeyString(deletedKey);
-        const liveSlot = worktreeStagingKeyString(liveKey);
-        const intentForBranch = (name: string) => ({
-          entries: [
-            {
-              kind: "worktree" as const,
-              scripts: null,
-              workspacePath: "/repo/shared-worktree-folder",
-              repoIdentifier: { owner: "traycerai", repo: "traycer" },
-              isPrimary: true,
-              branch: {
-                type: "new" as const,
-                name,
-                source: "main",
-                carryUncommittedChanges: false,
-              },
-            },
-          ],
-        });
-        const deletedIntent = intentForBranch("deleted-draft-branch");
-        const liveIntent = intentForBranch("other-live-draft-branch");
-        act(() => {
-          const staging = useWorktreeIntentStagingStore.getState();
-          staging.stageIntent(deletedKey, deletedIntent);
-          staging.stageIntent(liveKey, liveIntent);
-        });
-        await desktop.service.flush();
-
-        const stagingPath = join(
-          desktop.directory,
-          `worktree-intent-staging.${credentialAccountHash(accountId)}.json`,
-        );
-        const savedIntentBySlot = async (): Promise<
-          Record<string, unknown>
-        > => {
-          await desktop.service.flush();
-          const saved: unknown = JSON.parse(
-            await readFile(stagingPath, "utf8"),
-          );
-          return z
-            .object({
-              body: z.object({
-                state: z.object({
-                  intentByKey: z.record(z.string(), z.unknown()),
-                }),
-              }),
-            })
-            .parse(saved).body.state.intentByKey;
-        };
-        expect((await savedIntentBySlot())[deletedSlot]).toEqual(deletedIntent);
-        expect((await savedIntentBySlot())[liveSlot]).toEqual(liveIntent);
-
-        const outcome = deleteLandingDraftRow(deletedDraft, TEST_HOST_ID, null);
-        expect(outcome.deleted).toBe(true);
-        if (!outcome.deleted || outcome.undo === null)
-          throw new Error("expected the deleted draft to offer Undo");
-        await desktop.service.flush();
-        expect((await savedIntentBySlot())[deletedSlot]).toBeUndefined();
-        expect((await savedIntentBySlot())[liveSlot]).toEqual(liveIntent);
-
-        expect(
-          outcome.undo({
-            signIn: null,
-            notice: { shows: () => false, hold: () => undefined },
-            legs: new PressLegs(),
-          }),
-        ).toBe(true);
-        await desktop.service.flush();
-        expect((await savedIntentBySlot())[deletedSlot]).toBeUndefined();
-        expect((await savedIntentBySlot())[liveSlot]).toEqual(liveIntent);
-      } finally {
-        stopAccountPreferenceEdge();
-        stopAccountInstallWatch();
-      }
-    });
   });
 });
