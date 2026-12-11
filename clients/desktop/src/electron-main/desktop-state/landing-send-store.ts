@@ -430,25 +430,10 @@ export class LandingSendStore {
     this.fileGeneration = parsed.generation;
     const clearedStampIds = new Set(parsed.state.clearedStampIds);
     for (const id of this.freshDraftIds) clearedStampIds.delete(id);
-    const chatSends = parsed.state.chatSends.filter(
-      (send) =>
-        !(
-          isUndispatchedSandboxReservation(send) &&
-          (parsed.generation < (fence?.cutoff ?? 0) ||
-            send.drafts.some(
-              ({ take }) =>
-                take !== undefined &&
-                take.clearGeneration < (fence?.cutoff ?? 0),
-            ))
-        ),
-    );
-    const state = { ...parsed.state, chatSends, clearedStampIds };
+    const state = { ...parsed.state, clearedStampIds };
     this.status = { kind: "ready", state };
     this.recoverUnverifiedLandings(state);
-    if (
-      fence !== null &&
-      (wasIndexHeld || chatSends.length !== parsed.state.chatSends.length)
-    ) {
+    if (fence !== null && wasIndexHeld) {
       if (!this.commitAtGeneration(state, "clear", fence.generation)) {
         this.hold(
           "could not rebase sends after the import index recovered",
@@ -3259,13 +3244,6 @@ export class LandingSendStore {
     this.supersededByDraftId.clear();
     this.admittedComposerIds.clear();
     this.servedComposerIds.clear();
-    for (const [name, row] of this.heldChatSends) {
-      if (
-        row.outcome !== "confirmed" &&
-        isUndispatchedSandboxReservation(row.send)
-      )
-        this.heldChatSends.delete(name);
-    }
     if (this.status.kind !== "ready") {
       this.emitRetirementChange();
       return;
@@ -3274,15 +3252,10 @@ export class LandingSendStore {
     const cleared = {
       ...state,
       clearedStampIds: new Set(state.stamps.keys()),
-      chatSends: state.chatSends.filter(
-        (send) => !isUndispatchedSandboxReservation(send),
-      ),
     };
     // The ledger cutoff also marks these stamps on reload if this write fails.
-    if (!this.commit(cleared, "clear") && this.retirementReady()) {
+    if (!this.commit(cleared, "clear") && this.retirementReady())
       this.status = { kind: "ready", state: cleared };
-      this.knownChatSends = cleared.chatSends;
-    }
     if (wasIndexHeld) this.emitRetirementChange();
     this.settleReturnedChatDrafts();
     this.emit();
@@ -3486,13 +3459,6 @@ export class LandingSendStore {
   private emit(): void {
     for (const listener of [...this.changeListeners]) listener();
   }
-}
-
-function isUndispatchedSandboxReservation(send: TrackedChatSend): boolean {
-  return (
-    send.sandboxReservation !== undefined &&
-    send.sandboxReservation === send.messageId
-  );
 }
 
 function hasDisplacedReturn(send: TrackedChatSend): boolean {

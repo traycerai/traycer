@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { DraftDocument } from "@traycer/protocol/host/drafts/schemas";
 import { bindDesktopAccountRetirement } from "../../../../../desktop/src/electron-main/desktop-state/desktop-account-retirement";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -71,7 +72,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         clock,
         fs: nodeUndeliveredSendsFs,
       });
-      const landingMain = await LandingSendsTestMain.attachWithDraftAccount(
+      let landingMain = await LandingSendsTestMain.attachWithDraftAccount(
         pair.main.service,
         pair.main.directory,
         clock,
@@ -110,7 +111,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         await import("@/lib/persist/keys");
       const { pendingSend, PICKED_SETTINGS } =
         await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
-      const stopAccountRetirement = bindDesktopAccountRetirement(
+      let stopAccountRetirement = bindDesktopAccountRetirement(
         pair.main.service,
         pair.session,
         {
@@ -374,12 +375,58 @@ describe("pending sandbox sends across registered account sign-out", () => {
           expect(sendsMain.read(pendingKey)).toBeNull();
           expect(sendsMain.read(stageKey)).toBeNull();
           expect(sendsMain.read(deliveredKey)).toBeNull();
+          expect(
+            JSON.stringify(
+              sendsMain.store.call(
+                {
+                  kind: "list",
+                  name: "traycer-gui-app:pending-sandbox-sends",
+                },
+                { windowId: null },
+              ).response,
+            ),
+          ).not.toContain("private waiting message");
+          expect(
+            JSON.stringify(
+              sendsMain.store.call(
+                {
+                  kind: "list",
+                  name: "traycer-gui-app:staged-sandbox-sends",
+                },
+                { windowId: null },
+              ).response,
+            ),
+          ).not.toContain("send-1");
           const clearedReservation = await readFile(
             join(pair.main.directory, "landing-sends.json"),
             "utf8",
           );
-          expect(clearedReservation).not.toContain(sendId);
-          expect(clearedReservation).not.toContain("private waiting message");
+          expect(clearedReservation).toContain(sendId);
+          expect(clearedReservation).toContain(draftId);
+          landingMain.closeWindow("driver-window");
+          stopAccountRetirement();
+          await landingMain.close();
+          landingMain = await LandingSendsTestMain.attachWithDraftAccount(
+            pair.main.service,
+            pair.main.directory,
+            clock,
+            pair.session,
+          );
+          stopAccountRetirement = bindDesktopAccountRetirement(
+            pair.main.service,
+            pair.session,
+            {
+              landing: landingMain.store,
+              windows: landingMain.disk,
+              liveWindows: () => landingMain.windows,
+            },
+          );
+          const restartedLandingWindow =
+            landingMain.openWindow("driver-window");
+          landingPort.installDesktopLandingSends(
+            restartedLandingWindow.landingSends,
+          );
+          expect(landingMain.store.retiredState(draftId)).toBe("retired");
         }
 
         await pair.first.service.signOut();
@@ -397,10 +444,55 @@ describe("pending sandbox sends across registered account sign-out", () => {
                   JSON.stringify(content) === JSON.stringify(messageContent),
               ),
           ).toBe(false);
+          const { applyComposerHostDocument } =
+            await import("@/stores/composer/composer-draft-store");
+          const hostReoffer: DraftDocument = {
+            draftId,
+            kind: "chat-composer",
+            target: { ...draftAddress, blockId: null },
+            revision: Math.max(1, savedDraft.revision),
+            lastTouchedAt: Date.now(),
+            workspace: null,
+            supersedes: null,
+            ownerHostId: fixture.SANDBOX_HOST,
+            origin: "own",
+            adoption: {
+              state: "adopted",
+              hostId: fixture.SANDBOX_HOST,
+            },
+            publication: {
+              status: "unpublished",
+              lastPublishedAt: null,
+              publishedRevision: null,
+              halted: null,
+            },
+            portable: {
+              content: messageContent,
+              selection: null,
+              runSettings: null,
+              composerMode: "chat",
+              blobHashes: [],
+              closed: false,
+            },
+          };
+          expect(applyComposerHostDocument(hostReoffer)).toBe(false);
           fixture.answerSandboxRows([sandbox], sandboxReadAt);
           fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
           const aView = fixture.mount();
           expect(screen.queryByText("private waiting message")).toBeNull();
+          expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
+          expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+          expect(
+            JSON.stringify(
+              sendsMain.store.call(
+                {
+                  kind: "list",
+                  name: "traycer-gui-app:pending-sandbox-sends",
+                },
+                { windowId: null },
+              ).response,
+            ),
+          ).not.toContain("private waiting message");
           expect(fixture.createChatCalls()).toHaveLength(1);
           aView.unmount();
           authLifecycle.unmount();
