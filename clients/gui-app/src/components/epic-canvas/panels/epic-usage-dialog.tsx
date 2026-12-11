@@ -400,7 +400,7 @@ function taskSandboxOverviewRows(taskData: TaskSandboxRows | null): {
   return {
     taskRows: listKnown ? taskData.taskRows : null,
     taskHosts: taskData.hosts,
-    sandboxRows: listKnown ? taskData.rows : undefined,
+    sandboxRows: taskData.listAvailable ? taskData.rows : undefined,
   };
 }
 

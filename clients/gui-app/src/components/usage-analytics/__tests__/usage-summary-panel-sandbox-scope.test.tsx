@@ -47,6 +47,8 @@ vi.mock("@/lib/host/session-connectivity", async (importOriginal) => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data: { sandboxes: fixtureAccountSandboxRows },
+    isSuccess: !fixtureAccountSandboxListError,
+    isError: fixtureAccountSandboxListError,
   }),
 }));
 
@@ -67,6 +69,7 @@ let fixtureStaleTime = 0;
 let fixtureCurrentHostId = mockLocalHostEntry.hostId;
 let fixtureInitialSandboxFailure: HostRpcError | null = null;
 let fixtureInitialSandboxReply: SandboxResponse | null = null;
+let fixtureAccountSandboxListError = false;
 let fixtureAccountSandboxRows = [
   sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
   sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
@@ -77,6 +80,7 @@ beforeEach(() => {
   fixtureCurrentHostId = mockLocalHostEntry.hostId;
   fixtureInitialSandboxFailure = null;
   fixtureInitialSandboxReply = null;
+  fixtureAccountSandboxListError = false;
   fixtureAccountSandboxRows = [
     sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
@@ -286,15 +290,71 @@ describe("account sandbox usage scope", () => {
       coverage: "unavailable",
       sandboxes: [],
     };
-    renderPanel(null);
+    const { sandboxRequests, queryClient } = renderPanel(null);
 
-    await screen.findByText("Sandbox usage unavailable.");
+    await waitFor(() => expect(sandboxRequests).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
     const heading = await screen.findByRole("heading", { name: "Sandboxes" });
     const sandboxSection = heading.closest("section");
     if (sandboxSection === null) throw new Error("missing sandbox summary");
     expect(
       within(sandboxSection).getByText("Sandbox usage unavailable."),
     ).toBeDefined();
+    expect(
+      within(sandboxSection).queryByText("No sandbox usage in this period."),
+    ).toBeNull();
+  });
+
+  it("uses cached sandbox names after the account list refresh fails", async () => {
+    fixtureAccountSandboxListError = true;
+    fixtureInitialSandboxReply = {
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [
+        {
+          sandboxId: "sandbox-a",
+          settledAmountMc: 1250,
+          awakeMinutes: 35,
+          suspendedMinutes: 8,
+          lifetimeAwakeMinutes: 900,
+          days: [],
+        },
+      ],
+    };
+    renderPanel(null);
+
+    const heading = await screen.findByRole("heading", {
+      name: "Sandboxes · $1.25",
+    });
+    const sandboxSection = heading.closest("section");
+    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    expect(
+      within(sandboxSection).getByRole("row", { name: /Alpha/ }),
+    ).toBeDefined();
+    expect(
+      within(sandboxSection).queryByText("No sandbox usage in this period."),
+    ).toBeNull();
+  });
+
+  it("does not treat cached empty rows as proof of emptiness after list refresh fails", async () => {
+    fixtureAccountSandboxListError = true;
+    fixtureAccountSandboxRows = [];
+    fixtureInitialSandboxFailure = new HostRpcError({
+      code: "FORBIDDEN",
+      message: "Access denied",
+      requestId: "sandbox-read",
+      method: "host.usage.sandboxSummary",
+      fatalDetails: null,
+    });
+    const { sandboxRequests, queryClient } = renderPanel(null);
+
+    await waitFor(() => expect(sandboxRequests).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const sandboxSection = heading.closest("section");
+    if (sandboxSection === null) throw new Error("missing sandbox summary");
     expect(
       within(sandboxSection).queryByText("No sandbox usage in this period."),
     ).toBeNull();
@@ -370,6 +430,7 @@ describe("account sandbox usage scope", () => {
       });
       await pending.promise;
     });
+    await screen.findByText("No sandbox usage in this period.");
     const emptyHeading = await screen.findByRole("heading", {
       name: "Sandboxes",
     });
@@ -848,11 +909,21 @@ describe("account sandbox usage scope", () => {
         windowDays: 7,
       }),
     );
+    fixtureAccountSandboxRows = [];
     await user.click(screen.getByTestId("usage-host-filter"));
     await user.click(
       await screen.findByTestId("usage-host-filter-option-host-a"),
     );
-    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
+    await screen.findByText("Sandbox usage unavailable.");
+    const heading = screen.getByRole("heading", { name: "Sandboxes" });
+    const sandboxSection = heading.closest("section");
+    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    expect(
+      within(sandboxSection).getByText("Sandbox usage unavailable."),
+    ).toBeDefined();
+    expect(
+      within(sandboxSection).queryByText("No sandbox usage in this period."),
+    ).toBeNull();
     expect(
       screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeNull();

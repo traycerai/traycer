@@ -458,15 +458,12 @@ function AccountSandboxUsage(props: {
   const retrying = query.isFetching && pending === scope;
   const error = query.error;
   const transportError = error !== null && isTransientHostRpcFailure(error);
-  const retryable =
-    transportError ||
-    (error?.code === "RPC_ERROR" &&
-      error.message === "Sandbox usage is unavailable");
+  const retryable = sandboxUsageRetryable(error, transportError);
   return (
     <>
       <SandboxUsageSummary
         summary={!query.isError ? (query.data ?? null) : null}
-        summaryPending={query.status === "pending"}
+        summaryPending={!query.isEnabled || query.status === "pending"}
         model={props.model}
         onSelect={null}
       />
@@ -498,6 +495,17 @@ function AccountSandboxUsage(props: {
         </Button>
       ) : null}
     </>
+  );
+}
+
+function sandboxUsageRetryable(
+  error: HostRpcError | null,
+  transportError: boolean,
+): boolean {
+  return (
+    transportError ||
+    (error?.code === "RPC_ERROR" &&
+      error.message === "Sandbox usage is unavailable")
   );
 }
 

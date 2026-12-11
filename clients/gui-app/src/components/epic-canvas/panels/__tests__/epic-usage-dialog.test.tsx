@@ -1739,6 +1739,28 @@ describe("<EpicUsageDialog />", () => {
     expect(within(summary).queryByRole("table")).toBeNull();
   });
 
+  it("uses the confirmed empty account list when task-host lookup is denied", async () => {
+    mocks.taskNavigation = true;
+    mocks.taskHostsDenied = true;
+    mocks.sandboxRows = [];
+    const sandboxHandler = vi.fn((): SandboxUsageResponse => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [],
+    }));
+    renderDialog(usageSummaryResponse, sandboxHandler);
+
+    await screen.findByText("No sandbox usage in this period.");
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).queryByText("Sandbox usage unavailable."),
+    ).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
+    expect(sandboxHandler).not.toHaveBeenCalled();
+  });
+
   it("does not offer a navigation target from unavailable reporting coverage", async () => {
     const handler = vi.fn((): SandboxUsageResponse => ({
       window: { fromAtMs: 0, toAtMs: 1 },

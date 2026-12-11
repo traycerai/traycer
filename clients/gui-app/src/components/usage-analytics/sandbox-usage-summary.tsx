@@ -29,6 +29,7 @@ export function SandboxUsageSummary(
     <SandboxUsageSummaryContent
       {...props}
       sandboxes={props.sandboxRows ?? null}
+      listKnown={props.sandboxRows !== undefined}
     />
   );
 }
@@ -37,13 +38,20 @@ function AccountSandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
   const list = useSandboxList();
-  const sandboxes = list.isError ? null : (list.data?.sandboxes ?? null);
-  return <SandboxUsageSummaryContent {...props} sandboxes={sandboxes} />;
+  const sandboxes = list.data?.sandboxes ?? null;
+  return (
+    <SandboxUsageSummaryContent
+      {...props}
+      sandboxes={sandboxes}
+      listKnown={!list.isError}
+    />
+  );
 }
 
 function SandboxUsageSummaryContent(
   props: SandboxUsageSummaryProps & {
     readonly sandboxes: readonly SandboxSummary[] | null;
+    readonly listKnown: boolean;
   },
 ): ReactNode {
   const sandboxes = props.sandboxes ?? [];
@@ -123,13 +131,16 @@ function sandboxHeading(
 function hasNoSandboxUsage(
   props: SandboxUsageSummaryProps & {
     readonly sandboxes: readonly SandboxSummary[] | null;
+    readonly listKnown: boolean;
   },
 ): boolean {
   if (props.loading === true || props.summaryPending === true) return false;
   if ((props.summary?.sandboxes.length ?? 0) > 0) return false;
   return (
     props.summary?.coverage === "complete" ||
-    (props.sandboxes !== null && props.sandboxes.length === 0)
+    (props.listKnown &&
+      props.sandboxes !== null &&
+      props.sandboxes.length === 0)
   );
 }
 
