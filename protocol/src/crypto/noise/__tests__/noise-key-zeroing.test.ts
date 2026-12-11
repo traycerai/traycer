@@ -3,7 +3,10 @@ import { CipherState } from "../cipher-state";
 import { NoiseNonceError } from "../errors";
 import { hkdf } from "../primitives";
 import { SymmetricState } from "../symmetric-state";
-import { filled } from "./hybrid-fixtures";
+import { NoiseSession } from "../session";
+import { generateStaticKeyPair } from "../index";
+import { NoiseChannel } from "../../../host-transport/remote/noise-channel";
+import { filled, seededPair, VECTOR_SECRETS } from "./hybrid-fixtures";
 
 /** The key schedule leaves no key it replaced or derived on the way. */
 
@@ -99,6 +102,46 @@ describe("SymmetricState", () => {
 
     expect(made).toEqual([ZEROS, ZEROS, ZEROS]);
   });
+
+  it("clears handshake keys on split while retaining the transcript hash", async () => {
+    const symmetric = await SymmetricState.initialize("Noise_test");
+    await symmetric.mixKey(IKM);
+    const chainingKey = symmetric["ck"];
+    const cipherKey = symmetric.cipher["key"];
+    const transcript = symmetric.getHandshakeHash();
+    expect(cipherKey).not.toBeNull();
+    const [send, receive] = await symmetric.split();
+    expect(chainingKey).toEqual(ZEROS);
+    expect(cipherKey).toEqual(ZEROS);
+    expect(symmetric.cipher.hasKey()).toBe(false);
+    expect(symmetric.getHandshakeHash()).toEqual(transcript);
+    send.wipe();
+    receive.wipe();
+  });
+});
+
+it("wipes both handed-off ciphers when session construction fails", async () => {
+  const { initiator, responder } = await seededPair(VECTOR_SECRETS);
+  const empty = new Uint8Array(0);
+  await responder.readMessage(await initiator.writeMessage(empty));
+  await initiator.readMessage(await responder.writeMessage(empty));
+  const handoff = vi.spyOn(initiator, "getTransportCiphers");
+  expect(() => NoiseSession.fromHandshake(initiator, 0)).toThrow();
+  const result = handoff.mock.results[0];
+  if (result.type !== "return") throw new Error("expected cipher handoff");
+  expect(result.value.send.hasKey()).toBe(false);
+  expect(result.value.receive.hasKey()).toBe(false);
+  responder.wipe();
+});
+
+it("wipes the ephemeral key when a channel is abandoned before split", async () => {
+  const channel = await NoiseChannel.begin(generateStaticKeyPair().publicKey);
+  const handshake = channel["noiseHandshake"];
+  const ephemeral = handshake["e"].privateKey;
+  await channel.writeInitiatorMessage();
+  expect(ephemeral).not.toEqual(ZEROS);
+  channel.wipe();
+  expect(ephemeral).toEqual(ZEROS);
 });
 
 describe("CipherState", () => {

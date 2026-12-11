@@ -88,6 +88,7 @@ export class NoiseChannel implements MuxChannel, MuxChannelHandshake {
 
   /** Zeroes the transport keys; the channel is unusable afterwards. */
   wipe(): void {
+    this.noiseHandshake.wipe();
     if (this.session !== null) {
       this.session.wipe();
       this.session = null;
