@@ -284,9 +284,7 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     membershipKey: null,
   });
   const summary =
-    query.isError || query.isFetching || query.data?.coverage === "unavailable"
-      ? null
-      : (query.data ?? null);
+    query.isError || query.isFetching ? null : (query.data ?? null);
   return (
     <EpicUsageContentBody
       {...props}
@@ -316,10 +314,7 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     membershipKey,
   });
   const summary =
-    membershipFresh &&
-    !query.isError &&
-    !query.isFetching &&
-    query.data?.coverage !== "unavailable"
+    membershipFresh && !query.isError && !query.isFetching
       ? (query.data ?? null)
       : null;
   return (
@@ -372,7 +367,11 @@ function EpicUsageContentBody(
                       ? props.taskData.taskRows
                       : null,
                   taskHosts: props.taskData.hosts,
-                  sandboxRows: props.taskData.rows,
+                  sandboxRows:
+                    props.taskData.membershipResolved &&
+                    props.taskData.listAvailable
+                      ? props.taskData.rows
+                      : undefined,
                 })}
           />
           <EpicUsageDialogBody
@@ -398,13 +397,21 @@ function EpicUsageContentBody(
             props.windowDays,
             props.timezone,
           )}
-          lifetimeAwakeMinutes={
-            props.summary?.sandboxes.find((row) => row.sandboxId === id)
-              ?.lifetimeAwakeMinutes ?? null
-          }
+          lifetimeAwakeMinutes={selectedLifetimeAwake(props.summary, id)}
         />
       )}
     </div>
+  );
+}
+
+function selectedLifetimeAwake(
+  summary: HostSandboxUsageSummaryResponse | null,
+  sandboxId: string,
+): number | null {
+  if (summary === null || summary.coverage === "unavailable") return null;
+  return (
+    summary.sandboxes.find((row) => row.sandboxId === sandboxId)
+      ?.lifetimeAwakeMinutes ?? null
   );
 }
 

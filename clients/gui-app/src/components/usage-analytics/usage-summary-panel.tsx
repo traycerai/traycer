@@ -466,6 +466,7 @@ function AccountSandboxUsage(props: {
     <>
       <SandboxUsageSummary
         summary={!query.isError ? (query.data ?? null) : null}
+        summaryPending={query.status === "pending"}
         model={props.model}
         onSelect={null}
       />

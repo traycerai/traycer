@@ -27,9 +27,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  RequestOfMethod,
-  ResponseOfMethod,
+import {
+  HostRpcError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -89,6 +90,7 @@ type UsageSummaryResponse = ResponseOfMethod<
 
 const mocks = vi.hoisted(() => ({
   sandboxRows: [] as SandboxSummary[],
+  sandboxListError: false,
   taskHosts: ["host-sbx-1"] as string[],
   endedTaskHosts: [] as string[],
   taskHostsDenied: false,
@@ -144,9 +146,9 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
-    data: { sandboxes: mocks.sandboxRows },
-    isSuccess: true,
-    isError: false,
+    data: mocks.sandboxListError ? undefined : { sandboxes: mocks.sandboxRows },
+    isSuccess: !mocks.sandboxListError,
+    isError: mocks.sandboxListError,
     isFetching: false,
     dataUpdatedAt: 100,
   }),
@@ -230,6 +232,7 @@ afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.sandboxRows = [];
+  mocks.sandboxListError = false;
   mocks.taskHosts = ["host-sbx-1"];
   mocks.endedTaskHosts = [];
   mocks.taskHostsDenied = false;
@@ -1361,20 +1364,21 @@ describe("<EpicUsageDialog />", () => {
     },
   );
 
-  it("shows the model-only total when task membership and the empty sandbox report are resolved", async () => {
+  it("shows the empty sandbox state and model-only total when task membership is resolved", async () => {
     mocks.taskHosts = [];
     renderDialog(usageSummaryResponse, () => ({
       window: { fromAtMs: 0, toAtMs: 1 },
       coverage: "complete",
       sandboxes: [],
     }));
-    const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $0.00",
-    });
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).getByText("No sandbox usage in this period."),
+    ).toBeDefined();
     expect(await within(summary).findByText("$2.50*")).toBeDefined();
-    expect(within(summary).queryByText("Total unavailable")).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: /^Sandboxes$/ })
@@ -1454,6 +1458,9 @@ describe("<EpicUsageDialog />", () => {
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
     expect(within(summary).getByText("Total unavailable")).toBeDefined();
+    expect(
+      within(summary).queryByText("No sandbox usage in this period."),
+    ).toBeNull();
     expect(within(summary).queryByText("$2.50*")).toBeNull();
   });
 
@@ -1463,7 +1470,8 @@ describe("<EpicUsageDialog />", () => {
       coverage: "complete",
       sandboxes: [],
     }));
-    await screen.findByRole("heading", { name: "Sandboxes · $0.00" });
+    await screen.findByText("No sandbox usage in this period.");
+    expect(screen.getByRole("heading", { name: "Sandboxes" })).toBeDefined();
     const button = screen.getByRole("button", {
       name: /^Sandboxes$/,
     });
@@ -1554,6 +1562,181 @@ describe("<EpicUsageDialog />", () => {
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
+  });
+
+  it("shows the report-only empty state despite an unrelated account sandbox", async () => {
+    mocks.taskNavigation = false;
+    mocks.sandboxRows = [
+      sandboxSummaryFixture({
+        id: "unrelated-sandbox",
+        hostId: "host-outside-task",
+        displayName: "Unrelated",
+      }),
+    ];
+    renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [],
+    }));
+
+    await screen.findByText("No sandbox usage in this period.");
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).getByText("No sandbox usage in this period."),
+    ).toBeDefined();
+    expect(within(summary).queryByText("Unrelated")).toBeNull();
+    expect(
+      within(summary).queryByText("Sandbox usage unavailable."),
+    ).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
+  });
+
+  it.each([
+    { label: "partial", coverage: "partial" as const },
+    { label: "unavailable", coverage: "unavailable" as const },
+  ])(
+    "preserves $label report behavior with a nonempty account list and no task rows",
+    async ({ coverage }) => {
+      mocks.taskNavigation = true;
+      mocks.taskHosts = [];
+      mocks.sandboxRows = [
+        sandboxSummaryFixture({
+          id: "unrelated-sandbox",
+          hostId: "host-outside-task",
+          displayName: "Unrelated",
+        }),
+      ];
+      renderDialog(usageSummaryResponse, () => ({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage,
+        sandboxes: [],
+      }));
+
+      const heading = await screen.findByRole("heading", {
+        name: "Sandboxes · Unavailable",
+      });
+      const summary = heading.closest("section");
+      if (summary === null) throw new Error("missing sandbox summary");
+      await within(summary).findByText(
+        coverage === "partial"
+          ? "Sandbox charges are still catching up."
+          : "Sandbox usage unavailable.",
+      );
+      expect(
+        within(summary).queryByText("No sandbox usage in this period."),
+      ).toBeNull();
+      if (coverage === "partial") {
+        expect(
+          within(summary).getByText("Sandbox charges are still catching up."),
+        ).toBeDefined();
+      } else {
+        expect(
+          within(summary).getByText("Sandbox usage unavailable."),
+        ).toBeDefined();
+      }
+    },
+  );
+
+  it("shows an empty report-only task state after a failed report with an empty account list", async () => {
+    mocks.taskNavigation = false;
+    mocks.sandboxRows = [];
+    renderDialog(usageSummaryResponse, () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    await screen.findByText("No sandbox usage in this period.");
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).getByText("No sandbox usage in this period."),
+    ).toBeDefined();
+    expect(
+      within(summary).queryByText("Sandbox usage unavailable."),
+    ).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
+  });
+
+  it("shows the task empty state after a failed report with a successfully empty account list", async () => {
+    mocks.taskNavigation = true;
+    mocks.taskHosts = [];
+    mocks.sandboxRows = [];
+    renderDialog(usageSummaryResponse, () =>
+      Promise.reject(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access denied",
+          requestId: "sandbox-read",
+          method: "host.usage.sandboxSummary",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    await screen.findByText("No sandbox usage in this period.");
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).queryByText("Sandbox usage unavailable."),
+    ).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
+  });
+
+  it.each(["partial", "unavailable"] as const)(
+    "shows the report-only empty state for %s coverage with an empty account list",
+    async (coverage) => {
+      mocks.taskNavigation = false;
+      mocks.sandboxRows = [];
+      renderDialog(usageSummaryResponse, () => ({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage,
+        sandboxes: [],
+      }));
+
+      await screen.findByText("No sandbox usage in this period.");
+      const heading = await screen.findByRole("heading", {
+        name: "Sandboxes",
+      });
+      const summary = heading.closest("section");
+      if (summary === null) throw new Error("missing sandbox summary");
+      expect(
+        within(summary).queryByText("Sandbox usage unavailable."),
+      ).toBeNull();
+      expect(within(summary).queryByRole("table")).toBeNull();
+    },
+  );
+
+  it("shows the task empty state for a complete report when task rows are unavailable", async () => {
+    mocks.taskNavigation = true;
+    mocks.sandboxListError = true;
+    renderDialog(usageSummaryResponse, () => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes: [],
+    }));
+
+    await screen.findByText("No sandbox usage in this period.");
+    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
+    const summary = heading.closest("section");
+    if (summary === null) throw new Error("missing sandbox summary");
+    expect(
+      within(summary).getByText("No sandbox usage in this period."),
+    ).toBeDefined();
+    expect(
+      within(summary).queryByText("Sandbox usage unavailable."),
+    ).toBeNull();
+    expect(within(summary).queryByRole("table")).toBeNull();
   });
 
   it("does not offer a navigation target from unavailable reporting coverage", async () => {

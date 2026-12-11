@@ -13,6 +13,7 @@ interface SandboxUsageSummaryProps {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly model: UsageSummaryResponse | null;
   readonly loading?: boolean;
+  readonly summaryPending?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
@@ -25,30 +26,44 @@ export function SandboxUsageSummary(
   return props.taskRows === undefined ? (
     <AccountSandboxUsageSummary {...props} />
   ) : (
-    <SandboxUsageSummaryContent {...props} sandboxes={[]} />
+    <SandboxUsageSummaryContent
+      {...props}
+      sandboxes={props.sandboxRows ?? null}
+    />
   );
 }
 
 function AccountSandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
-  const sandboxes = useSandboxList().data?.sandboxes ?? [];
+  const list = useSandboxList();
+  const sandboxes = list.isError ? null : (list.data?.sandboxes ?? null);
   return <SandboxUsageSummaryContent {...props} sandboxes={sandboxes} />;
 }
 
 function SandboxUsageSummaryContent(
   props: SandboxUsageSummaryProps & {
-    readonly sandboxes: readonly SandboxSummary[];
+    readonly sandboxes: readonly SandboxSummary[] | null;
   },
 ): ReactNode {
-  const sandboxes = props.sandboxes;
+  const sandboxes = props.sandboxes ?? [];
   const summary =
     props.summary?.coverage === "unavailable" ? null : props.summary;
+  const empty = hasNoSandboxUsage(props);
+  const emptyStatus = (
+    <p className="text-ui-sm text-muted-foreground">
+      No sandbox usage in this period.
+    </p>
+  );
   if (summary === null && props.taskRows === undefined)
     return (
       <section className="space-y-2">
         <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
-        <SandboxUsageStatus loading={props.loading === true} unavailable />
+        {empty ? (
+          emptyStatus
+        ) : (
+          <SandboxUsageStatus loading={props.loading === true} unavailable />
+        )}
       </section>
     );
   const rows = summaryRows(props, summary, sandboxes);
@@ -63,35 +78,58 @@ function SandboxUsageSummaryContent(
       <p className="text-title-md font-semibold">
         {props.loading ? "Loading…" : totalHeadline(model, total, available)}
       </p>
-      {modelHasCompleteCost(model) && model.summary.totals.factCount > 0 ? (
+      {modelHasEstimatedRate(model) ? (
         <p className="text-ui-xs text-muted-foreground">
           * model usage if billed at full API rate
         </p>
       ) : null}
-      <p className="text-ui-sm">
-        Models ·{" "}
-        {modelHasCompleteCost(model)
-          ? `${formatUsd(model.summary.totals.knownCostUsd)}${model.summary.totals.factCount > 0 ? "*" : ""}`
-          : "Unavailable"}
-      </p>
+      <p className="text-ui-sm">Models · {modelCost(model)}</p>
       <h3 className="text-ui-sm font-semibold">
-        Sandboxes · {props.loading ? "Loading…" : sandboxTotal}
+        {sandboxHeading(empty, props.loading === true, sandboxTotal)}
       </h3>
-      <SandboxUsageStatus
-        loading={props.loading === true}
-        unavailable={summary === null || props.taskRows === null}
-      />
-      {summary?.coverage === "partial" ? (
+      {empty ? (
+        emptyStatus
+      ) : (
+        <SandboxUsageStatus
+          loading={props.loading === true}
+          unavailable={summary === null || props.taskRows === null}
+        />
+      )}
+      {!empty && summary?.coverage === "partial" ? (
         <p className="text-ui-sm text-muted-foreground">
           Sandbox charges are still catching up.
         </p>
       ) : null}
-      <SandboxSummaryTable
-        rows={rows}
-        loading={props.loading === true}
-        onSelect={props.onSelect}
-      />
+      {empty ? null : (
+        <SandboxSummaryTable
+          rows={rows}
+          loading={props.loading === true}
+          onSelect={props.onSelect}
+        />
+      )}
     </section>
+  );
+}
+
+function sandboxHeading(
+  empty: boolean,
+  loading: boolean,
+  total: string,
+): string {
+  if (empty) return "Sandboxes";
+  return `Sandboxes · ${loading ? "Loading…" : total}`;
+}
+
+function hasNoSandboxUsage(
+  props: SandboxUsageSummaryProps & {
+    readonly sandboxes: readonly SandboxSummary[] | null;
+  },
+): boolean {
+  if (props.loading === true || props.summaryPending === true) return false;
+  if ((props.summary?.sandboxes.length ?? 0) > 0) return false;
+  return (
+    props.summary?.coverage === "complete" ||
+    (props.sandboxes !== null && props.sandboxes.length === 0)
   );
 }
 
@@ -329,4 +367,13 @@ function modelHasCompleteCost(
     model.summary.usageCompletenessBreakdown.partial === 0 &&
     model.summary.usageCompletenessBreakdown.absent === 0
   );
+}
+
+function modelHasEstimatedRate(model: UsageSummaryResponse | null): boolean {
+  return modelHasCompleteCost(model) && model.summary.totals.factCount > 0;
+}
+
+function modelCost(model: UsageSummaryResponse | null): string {
+  if (!modelHasCompleteCost(model)) return "Unavailable";
+  return `${formatUsd(model.summary.totals.knownCostUsd)}${modelHasEstimatedRate(model) ? "*" : ""}`;
 }
