@@ -42,7 +42,7 @@ import {
 import { hostHomeDir } from "../../store/paths";
 import { OS_HOME_PROBE, serviceManagerRunsThisHome } from "../home-binding";
 import { serviceLabelFor, windowsTaskName, type ServiceLabel } from "../label";
-import { runCommand } from "../process-runner";
+import { ProcessTimeoutError, runCommand } from "../process-runner";
 import { WINDOWS_SCHTASKS_CREATE_TIMEOUT_MS } from "../spawn-edge-bounds";
 import {
   handoffIdSchema,
@@ -94,6 +94,11 @@ const TASK_OPTIONS = {
 function lastFailurePath(profile: string): string {
   const label = serviceLabelFor(config.environment);
   return join(dataBootstrapDir(profile), `handoff-failure-${label.id}.json`);
+}
+
+export async function clearWindowsHostHandoffFailure(): Promise<void> {
+  if (process.platform !== "win32") return;
+  await unlink(lastFailurePath(homedir()));
 }
 
 export async function readWindowsHostHandoffFailure(): Promise<HostHandoffStatus | null> {
@@ -219,7 +224,7 @@ function handoffTaskFailureReason(
       serviceTaskNotOwnedReasonOf(error) === "other-owner"
         ? "The task belongs to another Windows account."
         : "Windows could not confirm that this account owns the task.";
-  } else if (failure === "timed-out") {
+  } else if (error instanceof ProcessTimeoutError || failure === "timed-out") {
     reason = "Windows timed out.";
   } else if (failure === "access-denied") {
     reason = "Windows denied access.";

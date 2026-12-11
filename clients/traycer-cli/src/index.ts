@@ -36,6 +36,7 @@ import {
 import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
 import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
 import {
+  clearWindowsHostHandoffFailure,
   handoffWindowsHostStop,
   refuseWindowsMaintenanceInJob,
   runWindowsHostStopWorker,
@@ -619,10 +620,17 @@ function withRunner(
       await finishAndExit(relocation.exitCode);
       return;
     }
-    if (windowsHostStop && ensureUntilMutate) {
-      await runCommand(
-        (ctx) => withWindowsEnsureUntilMutate(() => guarded(ctx)),
+    if (windowsHostStop) {
+      await runCommandWithExit(
+        ensureUntilMutate
+          ? (ctx) => withWindowsEnsureUntilMutate(() => guarded(ctx))
+          : guarded,
         flags,
+        async (code) => {
+          if (code === 0)
+            await clearWindowsHostHandoffFailure().catch(() => undefined);
+          await finishAndExit(code);
+        },
       );
       return;
     }

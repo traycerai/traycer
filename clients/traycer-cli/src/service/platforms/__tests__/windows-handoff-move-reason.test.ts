@@ -290,6 +290,7 @@ describe.skipIf(process.platform === "win32")(
     it("a stale revision does not write a move refusal", async () => {
       const { harness, id, request } = await plannedMove();
       production.deps = () => harness.makeDeps({});
+      const executeMove = vi.fn(runHandedOffDataMove);
       await publish(
         harness,
         WORKER_ID,
@@ -302,11 +303,15 @@ describe.skipIf(process.platform === "win32")(
         (workerRequest) => {
           if (workerRequest.kind !== "move")
             throw new Error("expected a move hand-off");
-          return runHandedOffDataMove(workerRequest);
+          return executeMove(workerRequest);
         },
       );
 
       expect(exit).toBe(1);
+      expect(executeMove).toHaveBeenCalledWith({
+        ...request,
+        revision: request.revision + 1,
+      });
       expect(readMoveReason(harness.bootstrapDir, id)).toBeNull();
       expect(readActiveJournal(harness.bootstrapDir).phase).toBe("planned");
       expect(existsSync(hostStatusFile(harness))).toBe(false);

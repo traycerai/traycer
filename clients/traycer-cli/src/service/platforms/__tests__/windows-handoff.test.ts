@@ -15,6 +15,7 @@ import { newMigrationId } from "@traycer/protocol/config/data-migration-contract
 import { resolveDataRoot } from "@traycer/protocol/config/data-root";
 import * as runnerExit from "../../../runner/exit";
 import { readProcessStartIdentity } from "../../../store/process-identity";
+import { ProcessTimeoutError } from "../../process-runner";
 import type { RunOptions, RunResult } from "../../process-runner";
 
 const osHome = vi.hoisted(() => ({ current: "", account: "" }));
@@ -1818,6 +1819,31 @@ describe("the transfer", () => {
       await expectNothingChanged();
     });
 
+    it("reports a Scheduler timeout with the established timeout reason", async () => {
+      failVerb(
+        "/Create",
+        new ProcessTimeoutError(
+          "the task command timed out",
+          "schtasks",
+          ["/Create", "/XML", `${PRIVATE}\\\\handoff.xml`],
+          1,
+          "",
+          "",
+          5_000,
+        ),
+      );
+
+      const failure = await handoffWindowsHostStop(RESTART, () =>
+        Promise.resolve(false),
+      ).catch((cause: unknown) => cause);
+
+      expect(failure).toMatchObject({
+        message: stage("create", "Windows timed out."),
+      });
+      expectNoLeak(failure);
+      await expectNothingChanged();
+    });
+
     it("a plain failure with no class: the stage alone", async () => {
       world.scheduler.refuse = "/Create";
 
@@ -1987,6 +2013,15 @@ describe("refusing the maintenance lease inside a job", () => {
     world.inJob = true;
 
     await expect(refuseWindowsMaintenanceInJob()).resolves.toBeUndefined();
+  });
+
+  it("probes an interpreter parent and lets it run outside a job", async () => {
+    world.table = INTERPRETER_PARENT;
+    world.inJob = false;
+
+    await expect(refuseWindowsMaintenanceInJob()).resolves.toBeUndefined();
+
+    expect(world.jobProbes).toEqual([{ pid: process.pid, worker: false }]);
   });
 
   it("refuses an unproven caller in a restrictive job through its own protocol's error", async () => {

@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   afterEach,
   beforeEach,
@@ -8,7 +12,9 @@ import {
   type MockInstance,
 } from "vitest";
 import { Command } from "commander";
+import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
 import { buildProgramWithAgentRoles } from "../index";
+import { config } from "../config";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import {
   assertWindowsEnsureCanMutate,
@@ -29,6 +35,7 @@ import * as hostAuthModule from "../internal/host-auth";
 import * as managedHostAuthModule from "../internal/managed-host-auth";
 import * as cliLockModule from "../store/cli-lock";
 import * as updateContenderModule from "../host/update-contender";
+import { serviceLabelFor } from "../service/label";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 
 // On Windows a command that stops the host, run inside a Traycer shell or
@@ -45,6 +52,15 @@ const loggerMock = vi.hoisted(() => ({
   warn: vi.fn(),
   error: vi.fn(),
 }));
+
+const handoffHome = vi.hoisted(() => ({ value: "" }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => handoffHome.value || actual.homedir(),
+  };
+});
 
 vi.mock("../logger", () => ({
   createCliLogger: () => loggerMock,
@@ -524,6 +540,41 @@ describe("withRunner - Windows host-stop hand-off", () => {
 
       expect(handoffSpy).not.toHaveBeenCalled();
       expect(ranBodies()).toEqual(["apply"]);
+    });
+
+    it("an in-place host stop clears an old failure only after its command succeeds", async () => {
+      const home = await mkdtemp(
+        join(tmpdir(), "traycer-windows-handoff-home-"),
+      );
+      handoffHome.value = home;
+      const failurePath = join(
+        dataBootstrapDir(home),
+        `handoff-failure-${serviceLabelFor(config.environment).id}.json`,
+      );
+      await mkdir(dirname(failurePath), { recursive: true });
+      await writeFile(failurePath, "prior failure");
+      handoffSpy.mockResolvedValue(null);
+
+      try {
+        await run(["host", "stop"]);
+
+        expect(handoffSpy).toHaveBeenCalledTimes(1);
+        expect(ranBodies()).toEqual(["stop"]);
+        expect(existsSync(failurePath)).toBe(false);
+
+        await writeFile(failurePath, "prior failure");
+        bodies.stop.mockImplementation(() => async () => ({
+          ...BODY_RESULT,
+          exitCode: 1,
+        }));
+
+        await run(["host", "stop"]);
+
+        expect(existsSync(failurePath)).toBe(true);
+      } finally {
+        handoffHome.value = "";
+        await rm(home, { recursive: true, force: true });
+      }
     });
 
     it.each(["linux", "darwin"] as const)(
