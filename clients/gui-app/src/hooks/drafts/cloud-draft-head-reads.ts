@@ -1,0 +1,89 @@
+import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
+
+export const MAX_CLOUD_DRAFT_HEAD_READS = 8;
+
+interface HeadRead {
+  readonly identity: CloudChatIdentity;
+  readonly ownerHostId: string;
+  readonly signal: AbortSignal;
+  readonly run: () => Promise<void>;
+}
+
+// The directory can be mounted on several hosts in one window. Apply one
+// bound through both the read and its draft apply, including retries.
+const pending = new Set<HeadRead>();
+let running = 0;
+let scheduled = false;
+
+export function queueCloudDraftHeadRead(
+  read: HeadRead,
+  background: boolean,
+): void {
+  if (!background && running < MAX_CLOUD_DRAFT_HEAD_READS) {
+    startHeadRead(read);
+    return;
+  }
+  pending.add(read);
+  scheduleHeadReads();
+}
+
+function scheduleHeadReads(): void {
+  if (scheduled || running >= MAX_CLOUD_DRAFT_HEAD_READS || pending.size === 0)
+    return;
+  scheduled = true;
+  queueMicrotask(() => {
+    startFocusedHeadReads();
+    if (pending.size === 0 || running >= MAX_CLOUD_DRAFT_HEAD_READS) {
+      scheduled = false;
+      return;
+    }
+    // Let the selected editor and the browser's input task run ahead of
+    // background inventory. The idle deadline also serves windows with no
+    // editor or interaction.
+    if (typeof globalThis.requestIdleCallback === "function") {
+      globalThis.requestIdleCallback(drainBackgroundHeadReads, {
+        timeout: 500,
+      });
+    } else {
+      setTimeout(drainBackgroundHeadReads, 0);
+    }
+  });
+}
+
+function startFocusedHeadReads(): void {
+  const focused = focusedChatTile();
+  const draft = focused === null ? null : readComposerDraftSnapshot(focused);
+  for (const read of pending) {
+    if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
+    if (read.signal.aborted) {
+      pending.delete(read);
+    } else if (
+      draft?.draftId === read.identity.chatId &&
+      draft.ownerHostId === read.ownerHostId
+    ) {
+      startHeadRead(read);
+    }
+  }
+}
+
+function drainBackgroundHeadReads(): void {
+  scheduled = false;
+  startFocusedHeadReads();
+  for (const read of pending) {
+    if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
+    if (read.signal.aborted) pending.delete(read);
+    else startHeadRead(read);
+  }
+}
+
+function startHeadRead(read: HeadRead): void {
+  pending.delete(read);
+  running += 1;
+  const release = (): void => {
+    running -= 1;
+    scheduleHeadReads();
+  };
+  void read.run().then(release, release);
+}

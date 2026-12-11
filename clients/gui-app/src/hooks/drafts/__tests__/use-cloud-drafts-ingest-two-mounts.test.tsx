@@ -38,6 +38,10 @@ const readMock = vi.hoisted(() => ({
     client: object;
     resolve: (outcome: CloudDraftReadOutcome) => void;
     reject: (error: Error) => void;
+    promise: Promise<CloudDraftReadOutcome>;
+    read: Promise<CloudDraftReadOutcome>;
+    signal: AbortSignal | undefined;
+    resultSettled: boolean;
   }>,
 }));
 
@@ -51,23 +55,69 @@ vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
   }),
 }));
 vi.mock("@/lib/chats/cloud-chat-read-port", () => ({
-  createHostCloudChatReadPort: (client: object): { client: object } => ({
+  createHostCloudChatReadPort: (
+    client: object,
+    _mayReadCloud: unknown,
+    signal: AbortSignal | undefined,
+  ): { client: object; signal: AbortSignal | undefined } => ({
     client,
+    signal,
   }),
 }));
 vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
   readCloudDraft: (options: {
     identity: { chatId: string };
-    port: { client: object };
-  }): Promise<CloudDraftReadOutcome> =>
-    new Promise((resolve, reject) => {
-      readMock.pending.push({
-        chatId: options.identity.chatId,
-        client: options.port.client,
-        resolve,
-        reject,
-      });
-    }),
+    port: { client: object; signal: AbortSignal | undefined };
+  }): Promise<CloudDraftReadOutcome> => {
+    let resolveRead: (outcome: CloudDraftReadOutcome) => void = () => {};
+    let rejectRead: (error: Error) => void = () => {};
+    const promise = new Promise<CloudDraftReadOutcome>((resolve, reject) => {
+      resolveRead = resolve;
+      rejectRead = reject;
+    });
+    const pending = {
+      chatId: options.identity.chatId,
+      client: options.port.client,
+      resolve: resolveRead,
+      reject: rejectRead,
+      promise,
+      read: promise,
+      signal: options.port.signal,
+      resultSettled: false,
+    };
+    void promise.then(
+      () => {
+        pending.resultSettled = true;
+      },
+      () => {
+        pending.resultSettled = true;
+      },
+    );
+    const signal = options.port.signal;
+    if (signal === undefined) {
+      readMock.pending.push(pending);
+      return promise;
+    }
+    const read = new Promise<CloudDraftReadOutcome>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void promise.then(
+        (outcome) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(outcome);
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+    pending.read = read;
+    readMock.pending.push(pending);
+    return read;
+  },
 }));
 
 const { useCloudDraftsIngest } =
@@ -227,10 +277,17 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
-afterEach(() => {
+afterEach(async () => {
   // Unmount first: teardown releases the claims it still holds.
   cleanup();
   vi.useRealTimers();
+  // A cancelled reader still owns a renderer-wide admission slot until its
+  // RPC settles. Resolve every deferred read before resetting this fixture so
+  // no unfinished mock can starve the next test's real consumer.
+  resolveAll({ kind: "unpublished" });
+  await Promise.allSettled(readMock.pending.map(({ promise }) => promise));
+  await flushMicrotasks();
+  await nextTick();
   vi.restoreAllMocks();
   readMock.pending.length = 0;
   directoryMock.chats = [];
@@ -400,6 +457,56 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     expect(readsFor("draft-5")).toHaveLength(2);
   });
 
+  it("releases the eight reader slots when a mount's read rejects on abort, so the surviving mount can use them while RPC results stay held", async () => {
+    const heads = Array.from({ length: 8 }, (_, index) =>
+      row(`abort-cap-${index}`),
+    );
+    directoryMock.chats = heads;
+
+    const abandonedMount = mount();
+    await vi.waitFor(() => expect(readMock.pending).toHaveLength(8));
+    const abandonedReads = [...readMock.pending];
+    expect(abandonedReads.every(({ client }) => client === CLIENT)).toBe(true);
+    expect(abandonedReads.every(({ signal }) => signal !== undefined)).toBe(
+      true,
+    );
+    expect(abandonedReads.every(({ signal }) => !signal?.aborted)).toBe(true);
+
+    const survivingMount = mount();
+    await nextTick();
+    expect(readMock.pending).toHaveLength(8);
+
+    abandonedMount.unmount();
+    const abortedReads = await Promise.allSettled(
+      abandonedReads.map(({ read }) => read),
+    );
+    expect(abortedReads.every(({ status }) => status === "rejected")).toBe(
+      true,
+    );
+    expect(abandonedReads.every(({ signal }) => signal?.aborted)).toBe(true);
+    expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
+      true,
+    );
+
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(readMock.pending).toHaveLength(16));
+
+    const survivingReads = readMock.pending.slice(8);
+    expect(survivingReads.every(({ client }) => client === CLIENT)).toBe(true);
+    expect(survivingReads.every(({ signal }) => signal !== undefined)).toBe(
+      true,
+    );
+    expect(survivingReads.every(({ signal }) => !signal?.aborted)).toBe(true);
+    expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
+      true,
+    );
+    for (const head of heads) {
+      expect(readsFor(head.identity.chatId)).toHaveLength(2);
+    }
+    expect(cloudDraftHeadReading(heads[0])).toBe(true);
+    survivingMount.unmount();
+  });
+
   it("wakes every surviving mount that skipped the head but only one of them reads it", async () => {
     const pendingRow = row("draft-6");
     directoryMock.chats = [pendingRow];
@@ -436,6 +543,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await nextTick();
     readsFor("draft-7")[0].resolve({ kind: "unpublished" });
     await vi.waitFor(() => {
+      expect(cloudDraftHeadReading(decidedRow)).toBe(false);
       expect(cloudDraftHeadSettled(decidedRow)).toBe(true);
     });
 
