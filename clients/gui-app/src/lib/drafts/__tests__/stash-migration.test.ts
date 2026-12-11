@@ -495,6 +495,9 @@ describe("the local stash on desktop, taken in through main", () => {
         scan: { kind: "status" },
       }),
     ).toMatchObject({ kind: "kept" });
+    // Loading the image store starts its clear-cutoff write in the background.
+    await desktop.images.store.clearCompleted();
+    expect(await readdir(desktop.images.directory)).toContain("cleared.json");
   });
 
   it("offers nothing, stores no image, and keeps the stash when its record of earlier conversions cannot be read", async () => {
