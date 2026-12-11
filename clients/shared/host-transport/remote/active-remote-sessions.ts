@@ -980,10 +980,22 @@ function closeSupersededIdentities(
  * withdraws every leg in it still queued for a dial slot, before any of it
  * closes: a close can free a slot, and the gate hands it on at once, so a
  * later entry's queued socket would otherwise dial its stale grant.
+ *
+ * In two passes. Settling a withdrawn leg tells its streams, whose handlers
+ * may release a view and so close an entry of the batch; the first pass
+ * therefore only dequeues, and runs no listener, so every queued socket of
+ * the batch is gone before any handler runs.
  */
 function withdrawQueuedLegs(batch: ReadonlyArray<[string, CacheEntry]>): void {
   for (const [, entry] of batch) {
     entry.superseded = true;
+    try {
+      entry.session.dequeueUndialedLeg?.();
+    } catch (error) {
+      console.error("[remote-session] dequeuing a leg failed", error);
+    }
+  }
+  for (const [, entry] of batch) {
     try {
       entry.session.withdrawUndialedLeg?.();
     } catch (error) {

@@ -779,6 +779,11 @@ export interface IRemoteSession<
   /** Reports a parked relay leg and withdraws it before an ordinary retry. */
   observeRelayPark?(listener: (parked: boolean) => void): () => void;
   /**
+   * Dequeues a leg still waiting for a dial slot and does nothing else: see
+   * the implementation.
+   */
+  dequeueUndialedLeg?(): void;
+  /**
    * Withdraws a leg still queued for a dial slot, for an owner that has just
    * retired the identity it was granted for: see the implementation.
    */
@@ -1813,6 +1818,21 @@ export class RemoteSession<
   private parkObserver: ((parked: boolean) => void) | null = null;
 
   /**
+   * Dequeues the current leg's socket if it is still waiting for a dial slot,
+   * and does nothing else: no state moves and no listener runs, so an owner
+   * retiring a batch can dequeue all of it before any of it reacts. The
+   * dequeued leg has not started, so {@link withdrawUndialedLeg} then settles
+   * it.
+   */
+  dequeueUndialedLeg(): void {
+    const socket = this.connection?.socket ?? null;
+    if (socket === null || this.phase === "closed" || socket.hasDialStarted()) {
+      return;
+    }
+    socket.close(1000, "withdrawn-before-dialing");
+  }
+
+  /**
    * Withdraws the current leg if its socket is still queued for a dial slot:
    * the socket is dequeued unbuilt, so its grant never leaves, and the attach
    * is withheld with no outcome. A leg already dialing is left to the gate
@@ -1847,8 +1867,17 @@ export class RemoteSession<
    * slot a started leg frees here goes to no leg of the batch.
    */
   withdrawUnadmittedLeg(): void {
+    if (this.phase === "closed") {
+      return;
+    }
+    // A relink rebuilding on a new sid is a session not yet admitted, with no
+    // connection while its channel is built: the teardown ends its leg.
+    if (this.adoptingLeg !== null) {
+      this.withholdUnadmittedLeg();
+      return;
+    }
     const connection = this.connection;
-    if (connection === null || this.phase === "closed" || connection.admitted) {
+    if (connection === null || connection.admitted) {
       return;
     }
     this.withholdUnadmittedLeg();
@@ -6382,6 +6411,14 @@ export class RemoteSession<
     ).then((noise) => {
       if (this.adoptingLeg !== adopted) {
         noise.wipe();
+        return;
+      }
+      // A new sid is a new session at the host, so the leg goes on only while
+      // the identity it was dialed for is still admitted; its queued events,
+      // a `host_detached` among them, are dropped with it.
+      if (!dial.identityAdmitted()) {
+        noise.wipe();
+        this.withholdUnadmittedLeg();
         return;
       }
       this.adoptingLeg = null;
