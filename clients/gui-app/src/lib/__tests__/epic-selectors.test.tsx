@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   ChatRunSettings,
   GuiHarnessId,
@@ -18,6 +19,7 @@ import {
   useEpicArtifactRecords,
   useEpicChatBackupHasNoCloudTask,
   useEpicChatHarnessId,
+  useEpicLastFocusedArtifactId,
   useEpicAgentRoleClaims,
   useEpicAgentRoleClaimsByAgentId,
   useEpicAgentReference,
@@ -175,6 +177,30 @@ describe("useRegisteredEpicLiveAgents", () => {
         userId: null,
       },
     ]);
+  });
+});
+
+describe("useEpicLastFocusedArtifactId", () => {
+  it("names a persisted pre-cloud chat by its cloud id and leaves other ids and none alone", () => {
+    const handle = createHandle("epic-last-focus");
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    handle.store.setState({ lastFocusedArtifactId: writtenId });
+
+    const { result } = renderHook(() => useEpicLastFocusedArtifactId(), {
+      wrapper: openEpicWrapper(handle),
+    });
+
+    expect(result.current).toBe(cloudChatIdOf(writtenId));
+
+    act(() => {
+      handle.store.setState({ lastFocusedArtifactId: "chat-1" });
+    });
+    expect(result.current).toBe("chat-1");
+
+    act(() => {
+      handle.store.setState({ lastFocusedArtifactId: null });
+    });
+    expect(result.current).toBeNull();
   });
 });
 

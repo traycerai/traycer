@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -2398,6 +2399,63 @@ describe("useRenderedMessages", () => {
     expect(tool?.agentMessageSend).toEqual(agentMessageSend);
   });
 
+  it("names a sent message's pre-cloud receiver by its cloud id in its send and receipt", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const assistant: Message = {
+      ...assistantMessage("turn-pre-cloud-send", 2000),
+      blocks: [
+        {
+          type: "tool_call",
+          blockId: "tool-pre-cloud-send",
+          toolName: "traycer_a2a/traycer_send_message",
+          ...toolCallInputFields("traycer_a2a/traycer_send_message", {
+            toAgentId: writtenId,
+            message: "ping",
+          }),
+          error: null,
+          agentMessageSend: {
+            receiverAgentId: writtenId,
+            message: "ping",
+            responseId: null,
+            expectReply: false,
+          },
+          managedCommand: null,
+          sandbox: null,
+          agentMessageReceipt: {
+            receiverAgentId: writtenId,
+            messageId: "agent-msg-receipt-1",
+          },
+          agentMessageDelivery: null,
+          botSendReceipt: null,
+          artifact: null,
+          mcpApp: null,
+          feedbackDraft: null,
+          progress: null,
+          backgroundOutput: null,
+          backgroundTask: false,
+          stopped: false,
+          status: "completed",
+          timestamp: 2002,
+          startedAt: 2002,
+          endedAt: 2002,
+          imageResults: [],
+        },
+      ],
+    };
+
+    const { result } = renderRenderedMessages({ messages: [assistant] });
+
+    const tool = (result.current[0]?.segments ?? []).find(
+      (segment): segment is ToolSegment => segment.kind === "tool",
+    );
+    expect(tool?.agentMessageSend?.receiverAgentId).toBe(
+      cloudChatIdOf(writtenId),
+    );
+    expect(tool?.agentMessageReceipt?.receiverAgentId).toBe(
+      cloudChatIdOf(writtenId),
+    );
+  });
+
   describe("sent-message card stamps", () => {
     const A2A_TOOL = "traycer_a2a/traycer_send_message";
     const SHARED_IMAGE_RESOLUTIONS: Extract<
@@ -4575,6 +4633,31 @@ describe("useRenderedMessages fork link integration", () => {
     expect(segment.viewTabId).toBe("tab-1");
   });
 
+  it("links a fork whose source chat is named by its pre-cloud id to the source's cloud id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const { result } = renderRenderedMessages({
+      messages: [userMessage("m1")],
+      events: [
+        forkEvent({
+          eventId: "fork-pre-cloud",
+          timestamp: 2500,
+          metadata: {
+            sourceChatId: writtenId,
+            sourceChatTitle: "Original chat",
+            sourceHostId: "source-host-1",
+            assistantTurnKey: "turn-1",
+          },
+        }),
+      ],
+    });
+
+    const segment = result.current[1].segments[0];
+    if (segment.kind !== "forked-chat-link") {
+      throw new Error("expected forked-chat-link");
+    }
+    expect(segment.sourceChatId).toBe(cloudChatIdOf(writtenId));
+  });
+
   it("skips malformed chat.forked metadata", () => {
     const { result } = renderRenderedMessages({
       messages: [userMessage("m1")],
@@ -5439,6 +5522,16 @@ describe("useRenderedMessages head/tail partition", () => {
       expectReply: true,
       responseId: "resp-1",
     });
+  });
+
+  it("names an orphaned agent steer's pre-cloud sender by its cloud id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const row = orphanedSteerRow("turn-orphan-pre-cloud", {
+      ...AGENT_STEER_SENDER,
+      agentId: writtenId,
+    });
+
+    expect(row?.agentSenderInfo?.agentId).toBe(cloudChatIdOf(writtenId));
   });
 
   it("keeps an orphaned HUMAN steer a user row", () => {

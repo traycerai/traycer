@@ -13,6 +13,7 @@ import type {
   ArtifactVersionsRestoreResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   EpicSessionContext,
   EpicSessionPresentationContext,
@@ -700,6 +701,29 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
           hostId: "host-a",
         },
       },
+    ]);
+  });
+
+  it("opens the cloud id of an agent provenance written under a pre-cloud chat id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    state.historyEntries = [
+      {
+        ...observation("observation-pre-cloud", "Phase chat"),
+        provenance: {
+          kind: "agent",
+          chatId: writtenId,
+          turnId: "7",
+          harnessId: "claude",
+          chatTitle: "Phase chat",
+        },
+      },
+    ];
+
+    openHistory();
+    fireEvent.click(screen.getByRole("button", { name: /^Phase chat, / }));
+
+    expect(state.nodeRefCalls).toEqual([
+      { chatId: cloudChatIdOf(writtenId), hostId: "host-a" },
     ]);
   });
 

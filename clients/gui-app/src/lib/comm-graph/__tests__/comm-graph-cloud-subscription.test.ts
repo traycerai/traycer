@@ -7,6 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphCloudSubscriptionManager,
@@ -236,6 +237,38 @@ describe("CommGraphCloudSubscriptionManager", () => {
       }),
     );
     expect(manager.getSnapshot().lastArrival?.eventId).toBe("live");
+  });
+
+  it("holds a row that names an agent by its pre-cloud chat id under its cloud id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-b"]);
+    manager.attach();
+
+    recorded.requests[0].handlers.onSnapshot(
+      [
+        cloudEvent({
+          senderAgentId: writtenId,
+          receiverAgentId: "agent-b",
+          originChatId: writtenId,
+        }),
+      ],
+      10,
+      null,
+    );
+
+    expect(manager.getSnapshot().events).toMatchObject([
+      {
+        senderAgentId: cloudChatIdOf(writtenId),
+        receiverAgentId: "agent-b",
+        originChatId: cloudChatIdOf(writtenId),
+      },
+    ]);
   });
 
   it("keeps cloud rows through a transient relay failure - never clears events on a reconnecting status", () => {

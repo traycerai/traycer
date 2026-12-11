@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 
 describe("normalizeEpicFocusSearch", () => {
@@ -44,6 +45,15 @@ describe("normalizeEpicFocusSearch", () => {
       focusPaneId: "pane-1",
       focusTileInstanceId: "tile-1",
     });
+  });
+
+  it("focuses a pre-cloud chat by its cloud id and any other node by its own id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const search = (focusArtifactId: string) =>
+      normalizeEpicFocusSearch({ focusArtifactId }).focusArtifactId;
+
+    expect(search(` ${writtenId} `)).toBe(cloudChatIdOf(writtenId));
+    expect(search("artifact-1")).toBe("artifact-1");
   });
 
   it("defaults absent nested focus params to undefined", () => {

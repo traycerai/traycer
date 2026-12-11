@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
+import type { Root } from "hast";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import { TRAYCER_CHAT_TAG } from "@/markdown/plugins/const";
+import { rehypeTraycerChat } from "@/markdown/plugins/rehype-traycer-chat";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TraycerChatReference } from "@/markdown/components/traycer-chat-reference";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -59,6 +63,10 @@ function mountTask(rows: readonly ChatProjection[]): void {
 }
 
 function renderChip(epicId: string): void {
+  renderChipOf(epicId, "chat-1");
+}
+
+function renderChipOf(epicId: string, chatId: string): void {
   const queryClient = new QueryClient();
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
@@ -66,7 +74,7 @@ function renderChip(epicId: string): void {
     </QueryClientProvider>
   );
   render(
-    <TraycerChatReference data-epic-id={epicId} data-chat-id="chat-1">
+    <TraycerChatReference data-epic-id={epicId} data-chat-id={chatId}>
       written label
     </TraycerChatReference>,
     { wrapper },
@@ -108,5 +116,32 @@ describe("a chat chip of a task this window has not mounted", () => {
     lookup.chat = { title: "Elsewhere" };
     renderChip("epic-elsewhere");
     expect(screen.getByRole("button").textContent).toBe("Elsewhere");
+  });
+});
+
+describe("a chat chip written with a pre-cloud chat id", () => {
+  it("looks the chat up under its cloud id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const tree: Root = {
+      type: "root",
+      children: [
+        {
+          type: "element",
+          tagName: TRAYCER_CHAT_TAG,
+          properties: { epicId: "epic-live", chatId: writtenId },
+          children: [],
+        },
+      ],
+    };
+    rehypeTraycerChat()(tree);
+    const node = tree.children[0];
+    if (node.type !== "element") throw new Error("the chip is an element");
+    const chatId = node.properties["data-chat-id"];
+    if (typeof chatId !== "string") throw new Error("the chip names a chat");
+    mountTask([chat({ id: cloudChatIdOf(writtenId), title: "Phase chat" })]);
+
+    renderChipOf("epic-live", chatId);
+
+    expect(screen.getByRole("button").textContent).toBe("Phase chat");
   });
 });

@@ -1,5 +1,6 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 
 import {
   draftInventoryOwnerHostIds,
@@ -232,6 +233,29 @@ describe("chat rows", () => {
       },
     });
     expect(rows.map((row) => row.id)).toEqual(["draft-sibling"]);
+  });
+
+  it("lists a draft kept under a pre-cloud chat id as its cloud id, leaving its draftId as written", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const rows = list({
+      scope: LANDING_SCOPE,
+      filter: "all",
+      composer: {
+        [chatDraftKey(epic1Chat(writtenId))]: chatDraft({
+          draftId: "draft-pre-cloud",
+        }),
+        [chatDraftKey(epic1Chat("chat-short"))]: chatDraft({
+          draftId: "draft-short",
+        }),
+      },
+    });
+
+    expect(rows.find((row) => row.id === "draft-pre-cloud")).toMatchObject({
+      chatId: cloudChatIdOf(writtenId),
+    });
+    expect(rows.find((row) => row.id === "draft-short")).toMatchObject({
+      chatId: "chat-short",
+    });
   });
 
   it("never lists a chat row under `current`, whatever epic it belongs to", () => {
