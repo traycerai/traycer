@@ -281,15 +281,15 @@ export class InboundTransferTraces {
       this.waitingForCredit.add(streamId);
       return null;
     }
-    return this.emit(streamId, now);
+    return this.emit(streamId);
   }
 
   /** The summary for a transfer that was waiting on its credit send, if that send just happened. */
-  takeReadyLine(streamId: number, now: number): string | null {
+  takeReadyLine(streamId: number): string | null {
     if (!this.waitingForCredit.has(streamId)) return null;
     if ((this.pendingCreditCount.get(streamId) ?? 0) > 0) return null;
     this.waitingForCredit.delete(streamId);
-    return this.emit(streamId, now);
+    return this.emit(streamId);
   }
 
   /** Connection teardown: one line per transfer we were reporting, then drop the rest. */
@@ -303,7 +303,7 @@ export class InboundTransferTraces {
       }
       if (this.waitingForCredit.has(streamId)) {
         this.waitingForCredit.delete(streamId);
-        const forced = this.emit(streamId, now);
+        const forced = this.emit(streamId);
         if (forced !== null) lines.push(forced);
       }
     }
@@ -375,13 +375,13 @@ export class InboundTransferTraces {
     trace.creditGrants += 1;
   }
 
-  private emit(streamId: number, now: number): string | null {
+  private emit(streamId: number): string | null {
     const trace = this.traces.get(streamId);
     if (trace === undefined) return null;
     this.traces.delete(streamId);
     this.waitingForCredit.delete(streamId);
     if (!reports(trace)) return null;
-    return formatLine(trace, now, this.lastBulkAt);
+    return formatLine(trace, this.lastBulkAt);
   }
 
   private drop(streamId: number): void {
@@ -407,18 +407,16 @@ function larger(current: number, sample: number): number {
   return value > current ? value : current;
 }
 
-function formatLine(
-  trace: TransferTotals,
-  now: number,
-  lastBulkAt: number | null,
-): string {
+function formatLine(trace: TransferTotals, lastBulkAt: number | null): string {
   const phases = trace.phases;
+  // Completion, not the later credit send. Credit delay is creditMaxMs.
+  const endedAt = trace.finishedAt;
   const totalMs =
-    trace.firstSocketAt === 0 ? 0 : Math.max(0, now - trace.firstSocketAt);
+    trace.firstSocketAt === 0 ? 0 : Math.max(0, endedAt - trace.firstSocketAt);
   const lastChunkAgeMs =
-    trace.lastSocketAt === 0 ? 0 : Math.max(0, now - trace.lastSocketAt);
+    trace.lastSocketAt === 0 ? 0 : Math.max(0, endedAt - trace.lastSocketAt);
   const bulkInFinal20s =
-    lastBulkAt !== null && now - lastBulkAt <= INBOUND_TRANSFER_GAP_20_MS
+    lastBulkAt !== null && endedAt - lastBulkAt <= INBOUND_TRANSFER_GAP_20_MS
       ? 1
       : 0;
   const replacementNoFrame = trace.replacement && trace.chunks === 0 ? 1 : 0;

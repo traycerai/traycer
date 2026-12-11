@@ -4459,9 +4459,7 @@ export class RemoteSession<
     if (streamId === null) {
       return;
     }
-    this.emitInboundTransfer(
-      this.inboundTransfers.takeReadyLine(streamId, Date.now()),
-    );
+    this.emitInboundTransfer(this.inboundTransfers.takeReadyLine(streamId));
   }
 
   private armReassemblyWatchdog(generation: number, streamId: number): void {
@@ -7743,7 +7741,9 @@ export class RemoteSession<
     }
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(muxFrame.byteLength);
-    if (muxFrame[1] === MuxFrameType.CREDIT) {
+    // The first pull is this grant's send. A gap replay seals the same
+    // CREDIT again and must not take the next grant off the queue.
+    if (exchange === null && muxFrame[1] === MuxFrameType.CREDIT) {
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {
