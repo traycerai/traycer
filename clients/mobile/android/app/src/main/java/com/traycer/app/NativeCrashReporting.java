@@ -70,9 +70,11 @@ final class NativeCrashReporting {
      * starts its own SDK and reports its own crashes as they happen.
      */
     static void start(Context context) {
+        String process = processName(context);
+        if (process == null || process.equals(context.getPackageName() + LegacyAppearanceActivity.PROCESS_SUFFIX)) return;
         Config config = Config.from(CapConfig.loadDefault(context).getPluginConfiguration(CONFIG_PLUGIN_ID).getConfigJSON());
         if (!config.enabled()) return;
-        boolean mainProcess = context.getPackageName().equals(processName(context));
+        boolean mainProcess = context.getPackageName().equals(process);
         SentryAndroid.init(context, options -> {
             configure(context, options, config, mainProcess);
             started = options;
@@ -148,6 +150,6 @@ final class NativeCrashReporting {
                 if (process.pid == Process.myPid()) return process.processName;
             }
         }
-        return context.getPackageName();
+        return null;
     }
 }

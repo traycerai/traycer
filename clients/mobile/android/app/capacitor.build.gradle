@@ -19,7 +19,6 @@ dependencies {
     implementation project(':capacitor-push-notifications')
     implementation project(':capacitor-share')
     implementation project(':capacitor-native-settings')
-    implementation project(':capacitor-secure-storage-plugin')
 
 }
 

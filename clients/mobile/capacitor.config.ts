@@ -93,7 +93,22 @@ const config: CapacitorConfig = {
   // a build is debugged, so no build writes it.
   loggingBehavior: "none",
   ios: pageInspection,
-  android: pageInspection,
+  android: {
+    ...pageInspection,
+    // Android uses the app-owned Keystore implementation; iOS keeps the plugin.
+    includePlugins: [
+      "@capacitor/app",
+      "@capacitor/app-launcher",
+      "@capacitor/barcode-scanner",
+      "@capacitor/device",
+      "@capacitor/filesystem",
+      "@capacitor/keyboard",
+      "@capacitor/network",
+      "@capacitor/push-notifications",
+      "@capacitor/share",
+      "capacitor-native-settings",
+    ],
+  },
   server: {
     iosScheme: "http",
     androidScheme: "http",

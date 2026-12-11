@@ -268,6 +268,36 @@ Gradle files embed install-layout hashes that go stale.
   `WindowBackgroundPlugin.java`, and sets the bar icon style from the top one.
   From WebView 140 the page runs edge to edge and `#root` pads for the bars, so
   the same read paints `#root`'s side strips instead.
+- Backup, restore and device transfer carry one file and nothing else:
+  `restorable_preferences.xml`, holding at most `appearanceMode` (`system`,
+  `light` or `dark`, the GUI's `theme` setting). `res/xml/backup_rules.xml`
+  (Android 11 and below) and `data_extraction_rules.xml` (cloud backup and
+  device transfer from 12) list it with `<include>` alone; keep the two the
+  same. `RestorablePreferences.java` admits only that key and those values,
+  rewrites the whole file on each write and strips anything else at every
+  start. The native file is the mode's record: `src/restorable-preferences.ts`
+  applies it to the GUI at each start and writes every change back. Adding a
+  key to the list is a security review, not a refactor.
+- `InstallationContinuity.java` decides in `MainActivity.onCreate`, before
+  `BridgeActivity` inflates its web view or loads a plugin. A Keystore HMAC
+  key and a marker in the no-backup folder bind the installation; neither
+  leaves the device. Without a verified binding it resets: deletes `cap_sec`
+  (the sign-in and host tokens) and every web view's data, then binds, so a
+  restored or transferred app always asks for a fresh sign-in. A journal in
+  the no-backup folder carries a reset across process loss and failed steps.
+  Until the outcome is ready, `MainActivity` holds the start on a native
+  screen with no web view, bridge or plugin (a Keystore that cannot be read
+  now deletes nothing; the person may retry or sign in again). An
+  installation from before the marker keeps its sign-in only when the
+  credential decrypts under the secure-storage plugin's own Keystore key
+  (decrypted here, not through the plugin, whose helper falls back to plain
+  base64) and parses as `parseStoredCredentials` requires. It reads that item
+  by the name `traycer.credentials`: rename one, rename both. A reset of an
+  installation from before the restorable file reads the old appearance mode
+  first, in `LegacyAppearanceActivity`'s own `:appearance` process, from the
+  `traycer-gui-app:settings` record at `http://localhost`. `HostPageActivity`
+  refuses to open beside a reset. The push binding's no-backup journal is
+  never touched: its jobs only send sign-out removals it already holds.
 - `proguard-rules.pro` strips `Activity.setRequestedOrientation` so no plugin
   activity can lock the rotation Play checks for. A new orientation lock in
   native code is removed in release builds the same way.

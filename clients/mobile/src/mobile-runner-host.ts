@@ -42,7 +42,11 @@ import {
   SandboxArtifacts,
 } from "./sandbox-artifacts-plugin";
 import { App } from "@capacitor/app";
-import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
+import {
+  Capacitor,
+  registerPlugin,
+  type PluginListenerHandle,
+} from "@capacitor/core";
 import { AppLauncher } from "@capacitor/app-launcher";
 import { Network, type ConnectionStatus } from "@capacitor/network";
 import { SecureStoragePlugin } from "capacitor-secure-storage-plugin";
@@ -1985,17 +1989,28 @@ class MobileDeviceFlowSession implements DeviceFlowSession {
 
 // Must not be "traycer.token"/"traycer.refresh-token": AuthService owns those
 // as the retired legacy per-window slots and wipes them at startup after its
-// migration pre-step, which would destroy this store's credentials.
+// migration pre-step, which would destroy this store's credentials. Android's
+// startup gate reads the same item by name before the bridge loads
+// (`SecureStorageSignIn.CREDENTIALS_KEY`, InstallationContinuity.java).
 const MOBILE_TOKEN_STORE_KEY = "traycer.credentials";
 const MOBILE_HOST_TOKENS_KEY = "traycer.host-tokens";
 const MISSING_STORAGE_ITEM = "Item with given key does not exist";
 
+const AndroidSecureStorage = registerPlugin<
+  Pick<typeof SecureStoragePlugin, "keys" | "get" | "set" | "remove">
+>("AndroidSecureStorage");
+
 function buildSecureStorage(): ISecureStorage {
+  const storage =
+    Capacitor.getPlatform() === "android"
+      ? AndroidSecureStorage
+      : SecureStoragePlugin;
   return {
     get: async (key) => {
-      const keys = await SecureStoragePlugin.keys();
+      const keys = await storage.keys();
       if (!keys.value.includes(key)) return null;
-      return SecureStoragePlugin.get({ key })
+      return storage
+        .get({ key })
         .then((result) => result.value)
         .catch((error: unknown) => {
           if (isMissingStorageItem(error)) return null;
@@ -2003,12 +2018,16 @@ function buildSecureStorage(): ISecureStorage {
         });
     },
     set: async (key, value) => {
-      await SecureStoragePlugin.set({ key, value });
+      await storage.set({ key, value });
     },
     delete: async (key) => {
-      const keys = await SecureStoragePlugin.keys();
+      if (Capacitor.getPlatform() === "android") {
+        await storage.remove({ key });
+        return;
+      }
+      const keys = await storage.keys();
       if (!keys.value.includes(key)) return;
-      await SecureStoragePlugin.remove({ key }).catch((error: unknown) => {
+      await storage.remove({ key }).catch((error: unknown) => {
         if (!isMissingStorageItem(error)) throw error;
       });
     },

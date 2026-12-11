@@ -31,6 +31,3 @@ project(':capacitor-share').projectDir = new File('../../../node_modules/.bun/@c
 
 include ':capacitor-native-settings'
 project(':capacitor-native-settings').projectDir = new File('../../../node_modules/.bun/capacitor-native-settings@8.2.0+f68449e264960a74/node_modules/capacitor-native-settings/android')
-
-include ':capacitor-secure-storage-plugin'
-project(':capacitor-secure-storage-plugin').projectDir = new File('../../../node_modules/.bun/capacitor-secure-storage-plugin@0.13.0+f68449e264960a74/node_modules/capacitor-secure-storage-plugin/android')

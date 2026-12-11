@@ -325,8 +325,16 @@ function desktopClearRevisionKnown(): Promise<number> {
   });
 }
 
+function nextAdoptionSignal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => {};
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
 /** Settles at the next clear this window adopts. */
-let nextAdoption = Promise.withResolvers<void>();
+let nextAdoption = nextAdoptionSignal();
 
 /** The preferences' {@link appliedClearCount} this window has adopted. */
 let adoptedClears = 0;
@@ -345,7 +353,7 @@ function adoptDraftImageClear(revision: number, clears: number): void {
   if (clears !== adoptedClears) {
     adoptedClears = clears;
     nextAdoption.resolve();
-    nextAdoption = Promise.withResolvers<void>();
+    nextAdoption = nextAdoptionSignal();
     deletions += 1;
     // The clear retired the import: a read that misses from here on waits
     // for nothing.

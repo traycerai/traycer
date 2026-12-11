@@ -6,4 +6,13 @@
     <string name="custom_url_scheme">ai.traycer.app.android</string>
     <!-- Text-selection toolbar item quoting the selected text into the reply. -->
     <string name="quote_selection">Quote</string>
+    <!-- A held start (MainActivity, InstallationContinuity.java): its message and choices. -->
+    <string name="startup_unavailable">Traycer can\'t confirm this phone\'s sign-in right now.</string>
+    <string name="startup_incomplete">Traycer couldn\'t finish clearing data left from an earlier install. If this keeps happening, clear Traycer\'s storage in Android Settings.</string>
+    <string name="startup_credentials_invalid">Traycer couldn\'t read your saved sign-in. You can try again or sign in again.</string>
+    <string name="startup_appearance_invalid">Traycer couldn\'t read your saved appearance setting. You can try again or continue without it.</string>
+    <string name="startup_appearance_failed">Traycer couldn\'t bring over your appearance setting.</string>
+    <string name="startup_retry">Try again</string>
+    <string name="startup_sign_in_again">Sign in again</string>
+    <string name="startup_continue_without">Continue without it</string>
 </resources>
