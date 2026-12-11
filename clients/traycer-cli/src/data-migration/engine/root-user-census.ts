@@ -685,28 +685,16 @@ export async function excludeCoordinator(
   },
   probe: ProcessIncarnationProbe,
 ): Promise<RootUserCensusResult> {
-  return excludeImageUsers(
-    result,
-    async (pid) =>
-      pid === coordinator.pid &&
-      coordinator.startIdentity !== null &&
-      (await probe.verdict(pid, coordinator.startIdentity)) === "alive-same",
-  );
-}
-
-/**
- * Drop each user whose only reported use of the root is its executable image
- * and whose incarnation `verified` confirms now. Any other use stays a user.
- */
-export async function excludeImageUsers(
-  result: RootUserCensusResult,
-  verified: (pid: number) => Promise<boolean>,
-): Promise<RootUserCensusResult> {
   if (result.kind !== "users") return result;
   const remaining: RootUser[] = [];
   for (const user of result.users) {
-    if (user.evidence !== "image" || !(await verified(user.pid)))
-      remaining.push(user);
+    const isCoordinator =
+      user.pid === coordinator.pid &&
+      user.evidence === "image" &&
+      coordinator.startIdentity !== null &&
+      (await probe.verdict(user.pid, coordinator.startIdentity)) ===
+        "alive-same";
+    if (!isCoordinator) remaining.push(user);
   }
   return remaining.length === 0
     ? { kind: "clear" }

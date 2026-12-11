@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   afterEach,
   beforeEach,
@@ -8,7 +12,9 @@ import {
   type MockInstance,
 } from "vitest";
 import { Command } from "commander";
+import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
 import { buildProgramWithAgentRoles } from "../index";
+import { config } from "../config";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import {
   assertWindowsEnsureCanMutate,
@@ -29,8 +35,8 @@ import * as hostAuthModule from "../internal/host-auth";
 import * as managedHostAuthModule from "../internal/managed-host-auth";
 import * as cliLockModule from "../store/cli-lock";
 import * as updateContenderModule from "../host/update-contender";
+import { serviceLabelFor } from "../service/label";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import type { WindowsHandoffOutcome } from "../service/windows-handoff-record";
 
 // On Windows a command that stops the host, run inside a Traycer shell or
 // terminal, is handed to a worker outside it. The decision sits in
@@ -46,6 +52,15 @@ const loggerMock = vi.hoisted(() => ({
   warn: vi.fn(),
   error: vi.fn(),
 }));
+
+const handoffHome = vi.hoisted(() => ({ value: "" }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => handoffHome.value || actual.homedir(),
+  };
+});
 
 vi.mock("../logger", () => ({
   createCliLogger: () => loggerMock,
@@ -100,7 +115,6 @@ describe("withRunner - Windows host-stop hand-off", () => {
   let originalPlatform: PropertyDescriptor | undefined;
   let originalArgv: string[];
   let handoffSpy: MockInstance;
-  let clearSpy: MockInstance;
   let relocationSpy: MockInstance;
   let cliLockSpy: MockInstance;
   let updateContenderSpy: MockInstance;
@@ -126,9 +140,6 @@ describe("withRunner - Windows host-stop hand-off", () => {
       return true;
     });
     handoffSpy = vi.spyOn(windowsHandoffModule, "handoffWindowsHostStop");
-    clearSpy = vi
-      .spyOn(windowsHandoffModule, "clearWindowsHostHandoffFailure")
-      .mockResolvedValue(undefined);
     relocationSpy = vi
       .spyOn(cgroupRelocationModule, "relocateOutOfHostCgroupIfNeeded")
       .mockResolvedValue({ kind: "not-needed" });
@@ -281,7 +292,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
       `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 
     it("asks for the hand-off with the typed command before anything else, and never runs the body when it is granted", async () => {
-      handoffSpy.mockResolvedValue({ wait: null });
+      handoffSpy.mockResolvedValue(true);
 
       await run(argv);
 
@@ -344,7 +355,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
       });
 
       it("under --json reports a granted hand-off as one truthful result, not two", async () => {
-        handoffSpy.mockResolvedValue({ wait: null });
+        handoffSpy.mockResolvedValue(true);
 
         await run([...argv, "--json"]);
 
@@ -357,119 +368,6 @@ describe("withRunner - Windows host-stop hand-off", () => {
         expect(exitMocks.calls).toEqual([0]);
       });
     }
-  });
-
-  describe("clearing local command status", () => {
-    it("clears the prior status after a successful local host command", async () => {
-      handoffSpy.mockResolvedValue(null);
-      await run(["host", "restart"]);
-      expect(clearSpy).toHaveBeenCalledTimes(1);
-      expect(exitMocks.calls).toEqual([0]);
-    });
-
-    it("leaves status after a local command fails", async () => {
-      handoffSpy.mockResolvedValue(null);
-      bodies.restart.mockImplementation(() => async () => ({
-        ...BODY_RESULT,
-        exitCode: 3,
-      }));
-      await run(["host", "restart"]);
-      expect(clearSpy).not.toHaveBeenCalled();
-      expect(exitMocks.calls).toEqual([3]);
-    });
-
-    it("keeps the successful exit if clearing fails", async () => {
-      handoffSpy.mockResolvedValue(null);
-      clearSpy.mockRejectedValue(new Error("cannot clear"));
-      await run(["host", "restart"]);
-      expect(clearSpy).toHaveBeenCalledTimes(1);
-      expect(exitMocks.calls).toEqual([0]);
-    });
-
-    it("does not clear for an apply without service registration", async () => {
-      await run(["host", "apply", "--no-service"]);
-      expect(clearSpy).not.toHaveBeenCalled();
-      expect(exitMocks.calls).toEqual([0]);
-    });
-  });
-
-  describe("a command waiting for its worker's result", () => {
-    const success: WindowsHandoffOutcome = {
-      exitCode: 0,
-      error: null,
-      data: { restarted: true },
-      text: ["restarted", "all good"],
-    };
-
-    it("never runs the body, and prints and exits as the worker did", async () => {
-      handoffSpy.mockResolvedValue({ wait: () => Promise.resolve(success) });
-
-      await run(["host", "restart"]);
-
-      expect(ranBodies()).toEqual([]);
-      expect(exitMocks.calls).toEqual([0]);
-      expect(written()).toContain("restarted\nall good");
-      expect(written()).not.toContain("Traycer will run");
-    });
-
-    it("mirrors the worker's data under --json", async () => {
-      handoffSpy.mockResolvedValue({ wait: () => Promise.resolve(success) });
-
-      await run(["host", "restart", "--json"]);
-
-      expect(results()).toMatchObject([
-        { status: "ok", data: { restarted: true } },
-      ]);
-    });
-
-    it("mirrors a failing worker's exit code and error", async () => {
-      handoffSpy.mockResolvedValue({
-        wait: () =>
-          Promise.resolve({
-            exitCode: 3,
-            error: {
-              code: CLI_ERROR_CODES.HOST_BUSY,
-              message: "The host has work in progress.",
-              details: null,
-            },
-            data: null,
-            text: [],
-          }),
-      });
-
-      await run(["host", "restart", "--json"]);
-
-      expect(ranBodies()).toEqual([]);
-      expect(exitMocks.calls).toEqual([3]);
-      expect(results()).toMatchObject([
-        {
-          status: "error",
-          error: {
-            code: CLI_ERROR_CODES.HOST_BUSY,
-            message: "The host has work in progress.",
-          },
-        },
-      ]);
-    });
-
-    it("reports a result that cannot be read as an error, never as success", async () => {
-      handoffSpy.mockResolvedValue({
-        wait: () =>
-          Promise.reject(
-            cliError({
-              code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-              message: "Check Traycer's status before trying again.",
-              details: null,
-              exitCode: 1,
-            }),
-          ),
-      });
-
-      await run(["host", "restart", "--json"]);
-
-      expect(exitMocks.calls).toEqual([1]);
-      expect(results()).toMatchObject([{ status: "error" }]);
-    });
   });
 
   describe("a command that needs the terminal's input", () => {
@@ -557,7 +455,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
         handoffSpy.mockImplementation(
           async (_request: unknown, needsInput: () => Promise<boolean>) => {
             if (await needsInput()) throw windowsHostStopInputRequired();
-            return { wait: null };
+            return true;
           },
         );
         bodies.ensure.mockImplementation(() => async () => {
@@ -625,7 +523,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
 
   describe("commands that never reach the hand-off", () => {
     it("host install --no-service-register runs locally", async () => {
-      handoffSpy.mockResolvedValue({ wait: null });
+      handoffSpy.mockResolvedValue(true);
       await run(["host", "install", "--no-service-register"]);
       expect(handoffSpy).not.toHaveBeenCalled();
       expect(ranBodies()).toEqual(["install"]);
@@ -636,7 +534,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
     });
 
     it("host apply --no-service stops no service, so it is never handed off", async () => {
-      handoffSpy.mockResolvedValue({ wait: null });
+      handoffSpy.mockResolvedValue(true);
 
       await run(["host", "apply", "--no-service"]);
 
@@ -644,11 +542,46 @@ describe("withRunner - Windows host-stop hand-off", () => {
       expect(ranBodies()).toEqual(["apply"]);
     });
 
+    it("an in-place host stop clears an old failure only after its command succeeds", async () => {
+      const home = await mkdtemp(
+        join(tmpdir(), "traycer-windows-handoff-home-"),
+      );
+      handoffHome.value = home;
+      const failurePath = join(
+        dataBootstrapDir(home),
+        `handoff-failure-${serviceLabelFor(config.environment).id}.json`,
+      );
+      await mkdir(dirname(failurePath), { recursive: true });
+      await writeFile(failurePath, "prior failure");
+      handoffSpy.mockResolvedValue(null);
+
+      try {
+        await run(["host", "stop"]);
+
+        expect(handoffSpy).toHaveBeenCalledTimes(1);
+        expect(ranBodies()).toEqual(["stop"]);
+        expect(existsSync(failurePath)).toBe(false);
+
+        await writeFile(failurePath, "prior failure");
+        bodies.stop.mockImplementation(() => async () => ({
+          ...BODY_RESULT,
+          exitCode: 1,
+        }));
+
+        await run(["host", "stop"]);
+
+        expect(existsSync(failurePath)).toBe(true);
+      } finally {
+        handoffHome.value = "";
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
     it.each(["linux", "darwin"] as const)(
       "on %s a host-stopping command never asks, and runs its body",
       async (platform) => {
         setPlatform(platform);
-        handoffSpy.mockResolvedValue({ wait: null });
+        handoffSpy.mockResolvedValue(true);
 
         await run(["host", "restart"]);
 
