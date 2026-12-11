@@ -911,11 +911,11 @@ async function settle(
   budgetFrom: number,
   budgetMs: number,
 ): Promise<void> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
+  const { surfaceKey, clientRequestId, deps } = input;
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(deps, started, surfaceKey);
+    const row = await readRow(input);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
@@ -1006,11 +1006,10 @@ async function settleSettings(
  * nothing about the sandbox.
  */
 async function readRow(
-  deps: StagedSandboxRunDeps,
-  started: StartedSandbox,
-  surfaceKey: string,
+  input: SandboxSettlement,
 ): Promise<SandboxSummary | null | undefined> {
-  const response = await readCurrentList(deps, started);
+  const { started, surfaceKey } = input;
+  const response = await readCurrentList(input);
   if (response === undefined) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
@@ -1045,9 +1044,9 @@ async function readRow(
 
 /** A joined older omission needs one new list before it can prove absence. */
 async function readCurrentList(
-  deps: StagedSandboxRunDeps,
-  started: StartedSandbox,
+  input: SandboxSettlement,
 ): Promise<SandboxListResponse | undefined> {
+  const { deps, started, surfaceKey, clientRequestId } = input;
   const options = {
     ...sandboxListQueryOptions(deps.auth, deps.userId, true),
     staleTime: 0,
@@ -1055,6 +1054,7 @@ async function readCurrentList(
   const response = await deps.queryClient.fetchQuery(options).catch(() => null);
   if (response === null || listIsCurrent(response, started))
     return response ?? undefined;
+  if (!stillCurrent(surfaceKey, clientRequestId)) return undefined;
   // A clock rollback must not make the discarded answer look fresh to Query.
   const fresh = await deps.queryClient
     .fetchQuery({

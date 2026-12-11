@@ -135,6 +135,18 @@ function harness(overrides: Partial<Script>, wakeResult: boolean) {
 }
 
 function run(fresh: boolean, deps: StagedSandboxRunDeps): Promise<void> {
+  return runWithRequest(fresh, false, deps);
+}
+
+function resumeRetained(deps: StagedSandboxRunDeps): Promise<void> {
+  return runWithRequest(false, true, deps);
+}
+
+function runWithRequest(
+  fresh: boolean,
+  resume: boolean,
+  deps: StagedSandboxRunDeps,
+): Promise<void> {
   // A run starts from a send, made by a draft whose composer is mounted,
   // unless the case set up its own ask.
   const stage = readStagedSandbox(surfaceKey);
@@ -142,12 +154,7 @@ function run(fresh: boolean, deps: StagedSandboxRunDeps): Promise<void> {
     useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
     onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   }
-  return runStagedSandbox(
-    surfaceKey,
-    fresh,
-    { taskId: null, resume: false },
-    deps,
-  );
+  return runStagedSandbox(surfaceKey, fresh, { taskId: null, resume }, deps);
 }
 
 function stageOf() {
@@ -1009,6 +1016,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
       createdSandboxId: SANDBOX_ID,
       createdHostId: NEW_HOST_ID,
       step: "booting",
+      createAttempt: { budgetMs: 480_000, startedAt: 900_000 },
     });
   }
 
@@ -1123,21 +1131,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
   });
 
-  it("reports gone for a retained new stage's first fresh omission", async () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
-    onTestFinished(() => clock.mockRestore());
-    retainNewStage();
-    const { auth, deps: initialDeps } = harness({ lists: [missing()] }, true);
-    const deps = appQueryDeps(initialDeps);
-
-    await run(false, deps);
-
-    expect(auth.requests).toEqual([]);
-    expect(auth.listReads).toBe(1);
-    expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
-  });
-
-  it("ignores a pre-resume omission and reports gone only from the fresh omitted list", async () => {
+  it("resumes a retained attempt, ignores its old omission, then reports gone from a fresh omitted list", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
     onTestFinished(() => clock.mockRestore());
     retainNewStage();
@@ -1165,7 +1159,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     await oldListRequested.promise;
     const setupReads = watchListFetches(deps, auth, 2);
 
-    const running = run(false, deps);
+    const running = resumeRetained(deps);
     await setupReads[0]?.promise;
     expect(listCalls).toBe(1);
     oldListAnswer.resolve({ kind: "ok", response: oldResponse });
@@ -1175,13 +1169,78 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     ]);
     expect(freshRead).toBe("fresh-list");
     expect(stageOf().failure).toBeNull();
+    expect(stageOf().createAttempt).toEqual({
+      budgetMs: 480_000,
+      startedAt: 900_000,
+    });
 
     freshListAnswer.resolve(missing());
     await running;
     await oldList;
 
     expect(listCalls).toBe(2);
+    expect(auth.requests).toEqual([]);
     expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+    expect(stageOf().createAttempt).toEqual({
+      budgetMs: 480_000,
+      startedAt: 900_000,
+    });
+  });
+
+  it("does not start a fresh list when Cancel lands while setup is joined to an older list", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const oldListRequested = Promise.withResolvers<void>();
+    const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const createDispatched = Promise.withResolvers<void>();
+    const extraListRequested = Promise.withResolvers<void>();
+    const { auth, deps: initialDeps } = harness(
+      {
+        createSandbox: () => {
+          createDispatched.resolve();
+          return createAnswer.promise;
+        },
+      },
+      true,
+    );
+    const deps = appQueryDeps(initialDeps);
+    let listCalls = 0;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        oldListRequested.resolve();
+        return oldListAnswer.promise;
+      }
+      extraListRequested.resolve();
+      return Promise.resolve(missing());
+    });
+    const oldList = deps.queryClient.prefetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    await oldListRequested.promise;
+    const setupReads = watchListFetches(deps, auth, 1);
+
+    const running = run(false, deps);
+    await createDispatched.promise;
+    createAnswer.resolve(created);
+    await setupReads[0]?.promise;
+    expect(listCalls).toBe(1);
+
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    oldListAnswer.resolve(missing());
+    const outcome = await Promise.race([
+      running.then(() => "finished" as const),
+      extraListRequested.promise.then(() => "fresh-list" as const),
+    ]);
+    expect(outcome).toBe("finished");
+    await oldList;
+
+    expect(listCalls).toBe(1);
+    expect(stageOf()).toMatchObject({
+      phase: "staged",
+      createdSandboxId: SANDBOX_ID,
+      failure: null,
+    });
   });
 
   it("keeps waiting when the fresh reread after an old omission fails", async () => {
