@@ -288,19 +288,26 @@ describe("credential-free combined environment connector response", () => {
         ],
       }).success,
     ).toBe(true);
-    for (const events of [
-      { status: "connected", installs: [] },
-      { status: "disconnected", installs: [slackInstall] },
+    for (const { events, actionSnapshot } of [
       {
-        status: "connected",
-        installs: [slackInstall, { ...slackInstall, id: OTHER_INSTALL_KEY }],
+        events: { status: "connected", installs: [] },
+        actionSnapshot: noSnapshot,
+      },
+      {
+        events: { status: "disconnected", installs: [slackInstall] },
+        actionSnapshot: connectedSnapshot,
+      },
+      {
+        events: {
+          status: "connected",
+          installs: [slackInstall, { ...slackInstall, id: OTHER_INSTALL_KEY }],
+        },
+        actionSnapshot: connectedSnapshot,
       },
     ]) {
       expect(
         environmentConnectorsResponseSchema.safeParse({
-          connectors: [
-            { ...connector, events, actionSnapshot: connectedSnapshot },
-          ],
+          connectors: [{ ...connector, events, actionSnapshot }],
         }).success,
       ).toBe(false);
     }
@@ -391,6 +398,17 @@ describe("credential-free combined environment connector response", () => {
           false,
         );
       }
+    }
+
+    // A retained install snapshot stays valid when the events part is not offered.
+    const retainedInstall = { ...slackConnector, events: null };
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.safeParse({ connectors: [retainedInstall] }).success).toBe(
+        true,
+      );
     }
   });
 
