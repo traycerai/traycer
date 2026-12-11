@@ -6,6 +6,7 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -24,10 +25,11 @@ import "@/index.css";
  * THE DETAILED-VIEW EYE, in real Chrome.
  *
  * The real `CourierDetailedViewToggle` at the top right of a bot's chat, over
- * the person's right-aligned bubbles, as the chat tile draws it. `?engaged=1`
- * puts the bot's tile in the phone's engaged-tile store, as the phone's tile
- * view does for the chat its header is for; then, below the phone breakpoint,
- * the header's More carries the switch and the eye is not drawn.
+ * the person's right-aligned bubbles, as the chat tile draws it. `?header=bot`
+ * names the chat in `MobileHeaderChatContext`, as the phone's tile view does
+ * for the tile its header is for: the header's More carries the switch and the
+ * eye is not drawn. Without it, the tile is a pane's, whose own bar has no
+ * switch.
  */
 const EPIC_ID = "eye-epic";
 const HOST_ID = "eye-host";
@@ -101,23 +103,29 @@ SESSION.store.setState({
   },
 });
 
-if (new URLSearchParams(window.location.search).get("engaged") === "1") {
-  useEngagedMobileTileStore.setState({
-    byTabId: new Map([
-      [
-        "eye-tab",
-        taskChatTileRef({
-          taskId: EPIC_ID,
-          chatId: BOT_ID,
-          name: "Release helper",
-          ownerHostId: HOST_ID,
-          ownerUserId: null,
-          sessionHostId: HOST_ID,
-        }),
-      ],
-    ]),
-  });
-}
+// The phone shell engages the tile it shows, a pane's included; only the
+// context says whether the header's menu is for it.
+useEngagedMobileTileStore.setState({
+  byTabId: new Map([
+    [
+      "eye-tab",
+      taskChatTileRef({
+        taskId: EPIC_ID,
+        chatId: BOT_ID,
+        name: "Release helper",
+        ownerHostId: HOST_ID,
+        ownerUserId: null,
+        sessionHostId: HOST_ID,
+      }),
+    ],
+  ]),
+});
+
+/** `?header=bot` is the phone's header form of the tile; no param, the pane form. */
+const HEADER_CHAT =
+  new URLSearchParams(window.location.search).get("header") === "bot"
+    ? BOT_ID
+    : null;
 
 export function EyeFixture(): ReactNode {
   return (
@@ -131,7 +139,9 @@ export function EyeFixture(): ReactNode {
           className="relative flex h-dvh w-full flex-col items-end gap-2 bg-background p-4 pt-4 text-foreground"
           data-testid="eye-chat"
         >
-          <CourierDetailedViewToggle chatId={BOT_ID} hasMessages />
+          <MobileHeaderChatContext value={HEADER_CHAT}>
+            <CourierDetailedViewToggle chatId={BOT_ID} hasMessages />
+          </MobileHeaderChatContext>
           <div className="mt-1 max-w-[86%] rounded-2xl bg-muted px-3 py-2 text-ui-sm">
             A bubble of the person's own, at the right edge of the column.
           </div>
