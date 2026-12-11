@@ -5,7 +5,6 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
-import { hrefPathname } from "@/lib/routes";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
@@ -22,7 +21,7 @@ import {
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
-  SYSTEM_OVERLAY_PARAM_KEYS,
+  canPopOverlayHref,
   type SystemTabOverlayView,
 } from "@/lib/system-tab-overlay-search";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -348,23 +347,7 @@ export function canPopOverlayEntry(history: RouterHistory): boolean {
   // opening one overlay while another overlay entry sits behind (same path,
   // different flag) would `back()` into that other overlay instead of
   // dismissing to the page.
-  return (
-    hrefPathname(entries[index]) === hrefPathname(entries[index - 1]) &&
-    !hrefHasActiveOverlay(entries[index - 1])
-  );
-}
-
-/** True when a stored href's search carries an active overlay flag. */
-function hrefHasActiveOverlay(href: string): boolean {
-  const queryStart = href.indexOf("?");
-  if (queryStart === -1) return false;
-  const hashStart = href.indexOf("#");
-  const search =
-    hashStart === -1
-      ? href.slice(queryStart + 1)
-      : href.slice(queryStart + 1, hashStart);
-  const params = new URLSearchParams(search);
-  return SYSTEM_OVERLAY_PARAM_KEYS.some((key) => params.has(key));
+  return canPopOverlayHref(entries[index], entries[index - 1]);
 }
 
 function activeFromOverlayFlags(

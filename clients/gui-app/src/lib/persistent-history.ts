@@ -1,10 +1,16 @@
 import {
   createHistory,
+  defaultParseSearch,
+  defaultStringifySearch,
   type HistoryLocation,
   type HistoryState,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  canPopOverlayHref,
+  withOverlayCleared,
+} from "@/lib/system-tab-overlay-search";
 
 export const HISTORY_OVERLAY_BACK = "__traycerHistoryOverlayBack";
 
@@ -556,15 +562,42 @@ export function createPersistentMemoryHistory(
     controllerSubscribers.forEach((cb) => cb());
   };
 
+  const replaceCurrentEntry = (path: string, state: LocationState): void => {
+    entries[index] = path;
+    states[index] = state;
+    // A replace can create a byte-identical entry on either side. Drop the
+    // neighbour and keep the replaced entry, including its new state.
+    if (index > 0 && entries[index - 1] === path) {
+      entries.splice(index - 1, 1);
+      states.splice(index - 1, 1);
+      index -= 1;
+    }
+    if (index < entries.length - 1 && entries[index + 1] === path) {
+      entries.splice(index + 1, 1);
+      states.splice(index + 1, 1);
+    }
+  };
+
   const applyOverlayBack = (state: ParsedHistoryState): LocationState => {
     const back = state[HISTORY_OVERLAY_BACK];
     if (back === undefined) return state;
     const { [HISTORY_OVERLAY_BACK]: _consumed, ...entryState } = state;
+    if (back.overlayKey !== entryKey(states[index])) return entryState;
     if (
-      back.overlayKey === entryKey(states[index]) &&
-      back.underlyingKey === entryKey(states[index - 1])
+      back.underlyingKey === entryKey(states[index - 1]) ||
+      canPopOverlayHref(entries[index], entries[index - 1])
     ) {
       index -= 1;
+    } else {
+      // A load-free prune can remove the backing entry while the overlay
+      // stays current. Apply the standalone close's replace in the same
+      // write so Back cannot reopen that overlay after the destination push.
+      const { pathname, search } = parseHref(entries[index], states[index]);
+      const cleared = withOverlayCleared(defaultParseSearch(search));
+      replaceCurrentEntry(
+        pathname + defaultStringifySearch(cleared),
+        makeInitialState(index),
+      );
     }
     return entryState;
   };
@@ -613,35 +646,7 @@ export function createPersistentMemoryHistory(
     },
     replaceState: (path: string, state: ParsedHistoryState) => {
       const entryState = applyOverlayBack(state);
-      entries[index] = path;
-      states[index] = entryState;
-      // Collapse an adjacent byte-identical entry created by an in-place
-      // replace, on EITHER side of the current entry. Two identical adjacent
-      // entries are always a dead back/forward step (`go(-1)`/`go(1)` moves
-      // the cursor but not the rendered href), so dropping the redundant
-      // neighbour is correct for ANY replace - this is a general
-      // adjacent-duplicate guard, not overlay-specific. The BEHIND case's
-      // common producer is the settings/history overlay, whose entry is
-      // pushed onto the same path and differs only by a search-param flag
-      // that this `replace` then clears. The AHEAD case's producer is a
-      // cold-load redirect replacing a current overlay entry when the route
-      // it redirects to already sits one step ahead in a restored stack
-      // (`use-system-tab-modal.ts`'s focus-tab-first branches) - left
-      // uncollapsed, `canGoForward()` would stay true over a byte-identical
-      // dead forward step.
-      // Either collapse drops the NEIGHBOUR and keeps the just-replaced entry,
-      // so the state passed to THIS replace survives - the stack stays in
-      // agreement with the location TanStack caches after a replace, instead
-      // of diverging until the next real navigation.
-      if (index > 0 && entries[index - 1] === path) {
-        entries.splice(index - 1, 1);
-        states.splice(index - 1, 1);
-        index -= 1;
-      }
-      if (index < entries.length - 1 && entries[index + 1] === path) {
-        entries.splice(index + 1, 1);
-        states.splice(index + 1, 1);
-      }
+      replaceCurrentEntry(path, entryState);
       // Unconditionally, not only after a collapse: the replaced state arrives
       // carrying TanStack's CACHED `__TSR_index`, which a prior load-free
       // `prune` (it never calls `history.notify()`) may have left stale - the

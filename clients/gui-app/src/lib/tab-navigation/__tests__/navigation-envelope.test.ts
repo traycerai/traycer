@@ -1146,7 +1146,7 @@ describe("TabNavigationController envelope lifecycle", () => {
         name: "Opened",
         replaceEmptyDraftId: null,
       }),
-      { historyOverlayBack, onRejected },
+      { prepareHistoryOverlayBack: () => historyOverlayBack, onRejected },
     );
 
     expect(nav.calls[0]?.replace).toBe(false);

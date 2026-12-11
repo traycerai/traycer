@@ -181,7 +181,7 @@ describe("useHistoryOpenItem while a task's deletion is in flight", () => {
     ]);
   });
 
-  it("passes the adjacent persistent overlay keys to the admitted task open", () => {
+  it("prepares the adjacent persistent overlay keys for the admitted task open", () => {
     const history = persistentHistoryWithOverlay();
     const back = getHistoryController(history)?.captureOverlayBack();
     expect(back).not.toBeNull();
@@ -191,9 +191,38 @@ describe("useHistoryOpenItem while a task's deletion is in flight", () => {
     result.current(historyItem({ epicId: "epic-a" }));
 
     expect(onSelectEpic).not.toHaveBeenCalled();
-    expect(mocks.openEpicFromList.mock.calls.at(0)?.[3]).toMatchObject({
-      navigation: { historyOverlayBack: back },
-    });
+    const navigation = mocks.openEpicFromList.mock.calls.at(0)?.[3]
+      ?.navigation as
+      | { readonly prepareHistoryOverlayBack?: () => unknown }
+      | undefined;
+    expect(navigation?.prepareHistoryOverlayBack).toBeTypeOf("function");
+    expect(navigation?.prepareHistoryOverlayBack?.()).toEqual(back);
+  });
+
+  it("closes the current overlay when a blocker appears before queued activation", () => {
+    const history = persistentHistoryWithOverlay();
+    const overlayKey = history.location.state.__TSR_key;
+    const onSelectEpic = vi.fn<(epicId: string) => void>();
+    const { result } = renderOpenItem({ onSelectEpic, onOpenItem: null });
+
+    result.current(historyItem({ epicId: "epic-a" }));
+
+    const navigation = mocks.openEpicFromList.mock.calls.at(0)?.[3]
+      ?.navigation as
+      | { readonly prepareHistoryOverlayBack?: () => unknown }
+      | undefined;
+    expect(navigation?.prepareHistoryOverlayBack).toBeTypeOf("function");
+    expect(onSelectEpic).not.toHaveBeenCalled();
+
+    const unblock = history.block({ blockerFn: () => false });
+    try {
+      expect(navigation?.prepareHistoryOverlayBack?.()).toBeUndefined();
+      expect(onSelectEpic).toHaveBeenCalledTimes(1);
+      expect(onSelectEpic).toHaveBeenCalledWith("epic-a");
+      expect(history.location.state.__TSR_key).toBe(overlayKey);
+    } finally {
+      unblock();
+    }
   });
 
   it.each([

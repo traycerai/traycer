@@ -125,8 +125,8 @@ export type TabNavigationOptions = Pick<
   NavigateOptions,
   "replace" | "search"
 > & {
-  /** Dismiss an adjacent History overlay in the destination's history write. */
-  readonly historyOverlayBack?: HistoryOverlayBack;
+  /** Check the History dismissal proof when the activation can run. */
+  readonly prepareHistoryOverlayBack?: () => HistoryOverlayBack | undefined;
   /** Rejected before navigate runs, or before a combined overlay Back commits. */
   readonly onRejected?: (error: Error) => void;
 };
@@ -727,7 +727,7 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending, undefined);
+    this.issueUserNavigation(navigate, pending, undefined, undefined);
     return true;
   }
 
@@ -950,11 +950,16 @@ export class TabNavigationController {
     requestedIntent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
   ): boolean {
+    const historyOverlayBack = options?.prepareHistoryOverlayBack?.();
     const layoutBefore = currentLayout();
     if (requestedIntent.kind === "open-epic") {
       const prepared = this.prepareDraftSwap(requestedIntent, layoutBefore);
       if (prepared !== null) {
-        this.issuePreparedSwap(navigate, requestedIntent, prepared, options);
+        this.issuePreparedSwap(navigate, requestedIntent, prepared, {
+          search: options?.search,
+          historyOverlayBack,
+          onRejected: options?.onRejected,
+        });
         return true;
       }
     }
@@ -1009,7 +1014,12 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending, options);
+    this.issueUserNavigation(
+      navigate,
+      pending,
+      historyOverlayBack,
+      options?.onRejected,
+    );
     return true;
   }
 
@@ -1190,7 +1200,11 @@ export class TabNavigationController {
     navigate: NavigateFn,
     requested: Extract<TabActivationIntent, { kind: "open-epic" }>,
     swap: PreparedDraftSwap,
-    options: TabNavigationOptions | undefined,
+    options: {
+      readonly search: TabNavigationOptions["search"];
+      readonly historyOverlayBack: HistoryOverlayBack | undefined;
+      readonly onRejected: TabNavigationOptions["onRejected"];
+    },
   ): void {
     const intent = existingEpicTabIntent({
       epicId: swap.epicId,
@@ -1205,7 +1219,7 @@ export class TabNavigationController {
     );
     const routeOptions = {
       ...tabRouteOptions(intent),
-      ...(options?.search === undefined ? {} : { search: options.search }),
+      ...(options.search === undefined ? {} : { search: options.search }),
       replace: true,
     } satisfies NavigateOptions;
     const pending: PendingNavigation = {
@@ -1222,32 +1236,32 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: false,
     };
-    this.issueUserNavigation(navigate, pending, options);
+    this.issueUserNavigation(
+      navigate,
+      pending,
+      options.historyOverlayBack,
+      options.onRejected,
+    );
   }
 
   private issueUserNavigation(
     navigate: NavigateFn,
     pending: PendingNavigation,
-    options: TabNavigationOptions | undefined,
+    historyOverlayBack: HistoryOverlayBack | undefined,
+    onRejected: TabNavigationOptions["onRejected"],
   ): void {
     const { envelope } = pending;
     const reject = (): void => {
       if (!this.pending.has(envelope.token)) return;
       this.cancelUserNavigation(envelope.token, navigate);
-      if (options?.historyOverlayBack !== undefined) {
-        options.onRejected?.(
-          new Error("The task could not be opened. Try again."),
-        );
+      if (historyOverlayBack !== undefined) {
+        onRejected?.(new Error("The task could not be opened. Try again."));
       }
     };
     this.pending.set(envelope.token, pending);
     try {
       void navigate(
-        applyEnvelope(
-          pending.routeOptions,
-          envelope,
-          options?.historyOverlayBack,
-        ),
+        applyEnvelope(pending.routeOptions, envelope, historyOverlayBack),
       ).then(() => this.settle(envelope.token, navigate), reject);
     } catch {
       reject();

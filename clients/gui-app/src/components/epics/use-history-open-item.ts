@@ -6,8 +6,10 @@ import { openEpicFromList as openEpicFromCommand } from "@/lib/commands/actions/
 import {
   activateTabIntent,
   openPhaseMigrationIntent,
+  type TabNavigationOptions,
 } from "@/lib/tab-navigation";
 import { getHistoryController } from "@/lib/persistent-history";
+import type { AppRouter } from "@/router";
 import { canPopOverlayEntry } from "@/stores/tabs/use-system-tab-modal";
 
 export interface HistoryOpenItemArgs {
@@ -43,7 +45,8 @@ export function useHistoryOpenItem(
 ): (item: HistoryItem) => void {
   const { onSelectEpic, onOpenItem } = args;
   const navigate = useNavigate();
-  const { history } = useRouter();
+  const router = useRouter({ warn: false }) as AppRouter | null;
+  const history = router?.history;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isEpicDeleteInFlight = useEpicDeleteInFlightReader();
   return useCallback(
@@ -72,34 +75,44 @@ export function useHistoryOpenItem(
         );
         return;
       }
-      const historyOverlayBack =
+      const historyController =
+        history !== undefined &&
         onSelectEpic !== null &&
         new URLSearchParams(history.location.search).get("historyOverlay") ===
           "true" &&
         canPopOverlayEntry(history)
-          ? (getHistoryController(history)?.captureOverlayBack() ?? null)
+          ? getHistoryController(history)
           : null;
-      if (historyOverlayBack === null) onSelectEpic?.(item.epicId);
+      const historyOverlayBack =
+        historyController?.captureOverlayBack() ?? null;
+      let navigation: TabNavigationOptions | undefined;
+      if (historyOverlayBack === null) {
+        onSelectEpic?.(item.epicId);
+      } else {
+        const overlayStillCurrent = (): boolean =>
+          history?.location.state.__TSR_key === historyOverlayBack.overlayKey;
+        const closeCurrentOverlay = (): void => {
+          if (overlayStillCurrent()) onSelectEpic?.(item.epicId);
+        };
+        navigation = {
+          prepareHistoryOverlayBack: () => {
+            if (!overlayStillCurrent()) return undefined;
+            // A queued click can outlive the no-blockers proof.
+            // Close before the tab activation so a new blocker sees
+            // the backing route as the source of its navigation.
+            if ((historyController?.captureOverlayBack() ?? null) === null) {
+              closeCurrentOverlay();
+              return undefined;
+            }
+            return historyOverlayBack;
+          },
+          onRejected: closeCurrentOverlay,
+        };
+      }
       openEpicFromCommand(navigate, item.epicId, pathname, {
         title: item.title,
         source: "direct_ui",
-        ...(historyOverlayBack === null
-          ? {}
-          : {
-              navigation: {
-                historyOverlayBack,
-                onRejected: () => {
-                  // The destination did not consume this overlay. Dismiss it
-                  // as before, unless another navigation has taken over.
-                  if (
-                    history.location.state.__TSR_key ===
-                    historyOverlayBack.overlayKey
-                  ) {
-                    onSelectEpic?.(item.epicId);
-                  }
-                },
-              },
-            }),
+        ...(navigation === undefined ? {} : { navigation }),
       });
     },
     [

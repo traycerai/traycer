@@ -302,7 +302,7 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
         name: "Swapped Epic",
         replaceEmptyDraftId: draftId,
       }),
-      { historyOverlayBack, onRejected },
+      { prepareHistoryOverlayBack: () => historyOverlayBack, onRejected },
     );
 
     expect(nav.calls[0]?.replace).toBe(true);
