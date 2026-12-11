@@ -6,6 +6,7 @@ import type {
 import {
   courierSendKey,
   NO_COURIER_REACTIONS,
+  VIEWER_REACTION_KEY,
   type CourierReactions,
 } from "@/components/courier/courier-reaction-pairing";
 import { useChatRowSendRecord } from "@/components/chat/chat-row-turn-context";
@@ -64,12 +65,16 @@ export function useCourierSendReactions(blockId: string): CourierSendReactions {
         : reactions.personReactionsBySend.get(
             courierSendKey(onMessageId, blockId),
           );
-    const own =
-      viewerUserId === null ? null : (byPerson?.get(viewerUserId) ?? null);
-    const others = [
+    // The viewer's own rows name no sender; a row naming the viewer, as a
+    // test or an older projection may, is theirs too.
+    const isViewer = (userId: string): boolean =>
+      userId === VIEWER_REACTION_KEY || userId === viewerUserId;
+    const entries = [
       ...(byPerson ?? new Map<string, PersonReactionEmoji>()).entries(),
-    ]
-      .filter(([userId]) => userId !== viewerUserId)
+    ];
+    const own = entries.findLast(([userId]) => isViewer(userId))?.[1] ?? null;
+    const others = entries
+      .filter(([userId]) => !isViewer(userId))
       .map(([, emoji]) => emoji);
     const pick =
       react === null || onMessageId === null

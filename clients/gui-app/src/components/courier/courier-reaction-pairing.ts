@@ -38,13 +38,21 @@ export function courierSendKey(onMessageId: string, onBlockId: string): string {
   return `${onMessageId}\u001f${onBlockId}`;
 }
 
+/**
+ * The key of the viewer's own reactions. A row names its sender
+ * (`senderUserId`) only when another person wrote it (`otherPersonSenderId`),
+ * so a reaction row that names none is the viewer's, their pending one too.
+ */
+export const VIEWER_REACTION_KEY = "";
+
 /** Every reaction a chat's rows hold, each reduced to the one that stands. */
 export interface CourierReactions {
   /** The bot's reaction under each person message it reacted to, by message id. */
   readonly botReactionByMessageId: ReadonlyMap<string, PersonReactionEmoji>;
   /**
    * The people's reactions under each bot send, by {@link courierSendKey}, then
-   * by the reacting person's user id (`""` when the row names none).
+   * by the reacting person's user id ({@link VIEWER_REACTION_KEY} for the
+   * viewer's own).
    */
   readonly personReactionsBySend: ReadonlyMap<
     string,
@@ -111,8 +119,8 @@ function personReactionsOf(
     const byPerson =
       latest.get(key) ?? new Map<string, PersonReactionEmoji | null>();
     // Re-set so a later reaction moves the person to the end, in reaction order.
-    byPerson.delete(message.senderUserId ?? "");
-    byPerson.set(message.senderUserId ?? "", reaction.emoji);
+    byPerson.delete(message.senderUserId ?? VIEWER_REACTION_KEY);
+    byPerson.set(message.senderUserId ?? VIEWER_REACTION_KEY, reaction.emoji);
     latest.set(key, byPerson);
   }
   const bySend = new Map<string, ReadonlyMap<string, PersonReactionEmoji>>();
