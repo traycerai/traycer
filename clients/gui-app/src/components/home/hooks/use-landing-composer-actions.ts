@@ -681,7 +681,7 @@ export function useLandingComposerActions(
           // into `onError`'s generic "Couldn't create task." toast, discarding
           // the host's message and the repair the typed arm exists to offer.
           if (response.refusal !== undefined) {
-            if (input.deadline?.pastDeadline() === true) {
+            if (input.deadline?.canDispatch() === false) {
               clearLateSeed();
               return response;
             }
@@ -710,7 +710,7 @@ export function useLandingComposerActions(
           return response;
         })
         .catch((error: unknown) => {
-          if (input.deadline?.pastDeadline() === true) {
+          if (input.deadline?.canDispatch() === false) {
             clearLateSeed();
             throw error;
           }
@@ -1087,7 +1087,7 @@ export function useLandingComposerActions(
                   ? null
                   : {
                       signal: landingSendDeadlineSignal(epicId),
-                      pastDeadline: () => landingSend.pastDeadline(),
+                      canDispatch: () => landingSend.canDispatch(),
                     },
               hostId: activeHostId,
               title: epicTitle,
@@ -1129,7 +1129,7 @@ export function useLandingComposerActions(
               .then((response) => {
                 if (
                   response.refusal !== undefined &&
-                  landingSend.pastDeadline()
+                  !landingSend.canDispatch()
                 ) {
                   draftRuntimeRegistry.complete(attempt);
                   return;
@@ -1213,7 +1213,7 @@ export function useLandingComposerActions(
                 landOnceSettled(placeLandedEpic);
               })
               .catch((error: unknown) => {
-                if (landingSend.pastDeadline()) {
+                if (!landingSend.canDispatch()) {
                   draftRuntimeRegistry.complete(attempt);
                   return;
                 }
@@ -1270,11 +1270,11 @@ export function useLandingComposerActions(
                   hostId: activeHostId,
                   epicId,
                   isCurrent: () =>
-                    !landingSend.pastDeadline() &&
+                    landingSend.canDispatch() &&
                     !writePressEnded(input.press),
                 }).then(
                   (verdict) => {
-                    if (landingSend.pastDeadline()) {
+                    if (!landingSend.canDispatch()) {
                       draftRuntimeRegistry.complete(attempt);
                       return;
                     }
@@ -1314,25 +1314,17 @@ export function useLandingComposerActions(
                       });
                       return;
                     }
-                    clearConsumedLandingWorktreeIntent(workspaceContext);
-                    // Re-anchored HERE rather than left at its submit-time stamp: the
-                    // poll can run for a minute, and the marker's window is what
-                    // keeps the opening session on the create host.
-                    markEpicCreatedThisSession(epicId, activeHostId);
-                    // And so is the binding seed, which `createLandingEpic`'s own
-                    // `.catch` tore down before this poll ever started - correctly,
-                    // for every rejection that means what it says. This one does not:
-                    // the epic exists, the host may still be provisioning its
-                    // worktree, and without the entry the tile's hold driver finds
-                    // nothing to release and the listing this create seeded stays
-                    // empty until an unrelated refetch. Restored BEFORE the tab is
-                    // placed, so the tile mounts onto the seeded rows rather than
-                    // onto the hole.
-                    seedRecovery.run?.();
-                    landOnceSettled(placeLandedEpic);
+                    landOnceSettled((current) => {
+                      clearConsumedLandingWorktreeIntent(workspaceContext);
+                      // A stale settlement must not restore optimistic state over
+                      // the deadline driver's verdict or a newer host result.
+                      markEpicCreatedThisSession(epicId, activeHostId);
+                      seedRecovery.run?.();
+                      placeLandedEpic(current);
+                    });
                   },
                   () => {
-                    if (landingSend.pastDeadline()) {
+                    if (!landingSend.canDispatch()) {
                       draftRuntimeRegistry.complete(attempt);
                       return;
                     }
