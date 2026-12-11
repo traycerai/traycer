@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
 import { CanvasNoteContent } from "./canvas-note-content";
 import { CanvasNoteToolbar } from "./canvas-note-toolbar";
@@ -189,7 +190,7 @@ function CanvasBoardButtons({
  *
  * That zoom is React Flow's, except through a zoom gesture, which stretches
  * the boards past it until the gesture ends: the stretch is divided back out
- * through `--canvas-unstretch`, so the caption keeps its size meanwhile.
+ * (`CANVAS_UNSTRETCH_CLASS`), so the caption keeps its size meanwhile.
  */
 function CanvasBoardHeader({
   path,
@@ -208,7 +209,10 @@ function CanvasBoardHeader({
   return (
     <div
       data-canvas-board-handle=""
-      className="absolute bottom-full left-0 flex origin-bottom-left cursor-grab items-center gap-1 pb-0.5 text-muted-foreground"
+      className={cn(
+        CANVAS_UNSTRETCH_CLASS,
+        "absolute bottom-full left-0 flex origin-bottom-left cursor-grab items-center gap-1 pb-0.5 text-muted-foreground",
+      )}
       style={{
         height: BOARD_HEADER_HEIGHT,
         width: `calc(100% * max(${BOARD_HEADER_HEIGHT / 100}, ${seenZoom}))`,

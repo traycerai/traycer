@@ -21,6 +21,7 @@ import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import { cn } from "@/lib/utils";
+import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
@@ -265,8 +266,9 @@ export function CanvasCommentPointPins(props: {
             data-comment-pin={thread.threadId}
             aria-label={`Open comment ${entry.number}`}
             className={cn(
-              // `--canvas-unstretch` keeps the pin its size through a zoom
-              // gesture, which stretches the layer it is in.
+              // Keeps its size through a zoom gesture, which stretches the
+              // layer it is in.
+              CANVAS_UNSTRETCH_CLASS,
               "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
               activeThreadId === thread.threadId &&
                 "ring-2 ring-ring ring-offset-2",

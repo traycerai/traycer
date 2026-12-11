@@ -9,6 +9,7 @@ import type { ReactFlowInstance, Viewport } from "@xyflow/react";
 import type { CanvasFlowNode } from "./canvas-node-context";
 import {
   applyWheelStep,
+  CANVAS_UNSTRETCH_CLASS,
   viewportLayerTransform,
   type CanvasWheelStep,
 } from "./canvas-wheel";
@@ -66,9 +67,9 @@ export interface CanvasWheelCamera {
  * same way.
  *
  * What keeps its size on screen, such as a board's title or a comment pin,
- * divides the stretch back out through `--canvas-unstretch`, which the
- * layers carry while they are stretched. What is drawn outside the layers,
- * such as the dots behind the canvas and the zoom readout, follows `onSeen`.
+ * divides the stretch back out (`CANVAS_UNSTRETCH_CLASS`). What is drawn
+ * outside the layers, such as the dots behind the canvas and the zoom
+ * readout, follows `onSeen`.
  */
 export function useCanvasWheelCamera({
   flow,
@@ -124,7 +125,8 @@ export function useCanvasWheelCamera({
       // them again at every step.
       layer.style.willChange = "transform";
       layer.style.transform = transform;
-      layer.style.setProperty("--canvas-unstretch", unstretch);
+      for (const unstretched of unstretchedIn(layer))
+        unstretched.style.setProperty("--canvas-unstretch", unstretch);
     }
     onSeen(held.current);
   }, [zoomLayers, onSeen]);
@@ -134,7 +136,8 @@ export function useCanvasWheelCamera({
       layer.style.transform = "";
       layer.style.willChange = "";
       layer.style.transformOrigin = "";
-      layer.style.removeProperty("--canvas-unstretch");
+      for (const unstretched of unstretchedIn(layer))
+        unstretched.style.removeProperty("--canvas-unstretch");
     }
     if (shown.current !== null) onSeen(shown.current);
   }, [zoomLayers, onSeen]);
@@ -317,6 +320,10 @@ export function useCanvasWheelCamera({
     [paintLayer, releaseLayer, onSeen],
   );
   return { push, follow, cancel, settling, onShown };
+}
+
+function unstretchedIn(layer: HTMLElement): NodeListOf<HTMLElement> {
+  return layer.querySelectorAll<HTMLElement>(`.${CANVAS_UNSTRETCH_CLASS}`);
 }
 
 function sameViewport(a: Viewport, b: Viewport): boolean {

@@ -5,6 +5,8 @@ import { MousePointer2 } from "lucide-react";
 import type { Viewport } from "@xyflow/react";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import type { CanvasRecordsPresencePort } from "./canvas-layout-store";
+import { cn } from "@/lib/utils";
+import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 
 const cursorSchema = z.object({
   artifactId: z.string(),
@@ -119,11 +121,14 @@ export function CanvasCursors({
       {cursors.map((cursor) => (
         <div
           key={cursor.key}
-          className="absolute flex origin-top-left items-start gap-1 text-(--canvas-cursor-color)"
+          // Keeps its size through a zoom gesture, which stretches the layer
+          // it is in.
+          className={cn(
+            CANVAS_UNSTRETCH_CLASS,
+            "absolute flex origin-top-left items-start gap-1 text-(--canvas-cursor-color)",
+          )}
           style={
             {
-              // `--canvas-unstretch` keeps the cursor its size through a zoom
-              // gesture, which stretches the layer it is in.
               transform: `translate(${cursor.x * viewport.zoom + viewport.x}px, ${cursor.y * viewport.zoom + viewport.y}px) scale(var(--canvas-unstretch, 1))`,
               "--canvas-cursor-color": cursor.user.color,
             } as CSSProperties
