@@ -36,6 +36,8 @@ export async function advanceFeedingHost(
     if (sinceHostSpoke >= FEED_STROKE_MS) {
       sinceHostSpoke = 0;
       await sendSignOfLife();
+      // Its Noise work finishes before the next timer step.
+      await settleNoise();
     }
   }
   if (!condition()) throw new Error("condition was not reached in time");
