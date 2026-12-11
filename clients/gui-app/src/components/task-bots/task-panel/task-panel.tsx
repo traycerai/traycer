@@ -59,6 +59,7 @@ import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   horizontalScrollFadeClass,
   useHorizontalScrollEdges,
@@ -715,10 +716,17 @@ function TaskPanelFooter(props: {
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
   const factory = useListedTask(props.epicId).row?.kind === "factory";
+  // The phone shows one tile, so nothing opens beside the chat there.
+  const oneTile = useIsMobileViewport();
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
-  const text = footerText(props.view, threadFilter === "mine", factory);
+  const text = footerText(
+    props.view,
+    threadFilter === "mine",
+    factory,
+    oneTile,
+  );
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
 }
@@ -727,10 +735,13 @@ function footerText(
   view: TaskPanelView,
   myThreads: boolean,
   factory: boolean,
+  oneTile: boolean,
 ): string | null {
   switch (view) {
     case "artifacts":
-      return "What the bots made in this task. Click one to open it beside the chat.";
+      return oneTile
+        ? "What the bots made in this task. Choose one to open it."
+        : "What the bots made in this task. Click one to open it beside the chat.";
     case "skills":
       return `What every bot in this ${factory ? "factory" : "task"} knows how to do. Click one to read or change it.`;
     case "threads":
