@@ -611,6 +611,7 @@ describe("the sandbox card of a create call", () => {
       transportIdentity: remoteAwareOwnerIdentity(CARD_HOST, "u1"),
       token,
       receivedAt: NOW,
+      carriedAt: null,
       trackedCount: 2,
       guest: {
         sampledAt: NOW,
@@ -620,7 +621,7 @@ describe("the sandbox card of a create call", () => {
       },
     };
     act(() => {
-      useGuestResourceReadings.getState().claim("host-first", token);
+      useGuestResourceReadings.getState().claim("host-first", token, false);
       useGuestResourceReadings.getState().put("host-first", reading, token);
     });
     expect(
