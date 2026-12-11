@@ -51,7 +51,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistorySearchState } from "@/lib/history-search";
-import { patchHistorySearch } from "@/lib/history-search";
+import {
+  HISTORY_SEARCH_DEBOUNCE_MS,
+  patchHistorySearch,
+} from "@/lib/history-search";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -59,7 +62,6 @@ import {
 import Fuse, { type IFuseOptions } from "fuse.js";
 import { useCallback, useMemo, useState } from "react";
 
-const SEARCH_DEBOUNCE_MS = 250;
 const LOCAL_FUSE_OPTIONS: IFuseOptions<HistoryItem> = {
   includeScore: false,
   ignoreLocation: true,
@@ -176,7 +178,10 @@ export function useHistoryQuery(
       : { ...params.search, sort };
   }, [createdSortAvailable, params.search]);
   const trimmedQuery = effectiveSearch.query.trim();
-  const debouncedQuery = useDebouncedValue(trimmedQuery, SEARCH_DEBOUNCE_MS);
+  const debouncedQuery = useDebouncedValue(
+    trimmedQuery,
+    HISTORY_SEARCH_DEBOUNCE_MS,
+  );
   const [fallbackNowMs] = useState(() => Date.now());
   const nowMs = params.nowMs ?? fallbackNowMs;
   // Branch/worktree strings and PR numbers live only in local worktree
