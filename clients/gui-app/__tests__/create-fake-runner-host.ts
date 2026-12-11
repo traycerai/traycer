@@ -390,7 +390,6 @@ export function createFakeRunnerHost(
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
-    accountCaches: null,
     secureStorage: {
       get: () => Promise.resolve(null),
       set: () => Promise.resolve(),
