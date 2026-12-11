@@ -68,7 +68,7 @@ interface OpenRun {
   running: boolean;
   /** The message whose later items move the anchor. */
   messageId: string;
-  /** Whether its last item is a bubble, which shows its own time. */
+  /** Whether the bot's run ends on a bubble, which shows its own time. */
   endsOnBubble: boolean;
   /** Whether it ends on a request or its outcome, which shows its own time. */
   endsOnRequest: boolean;
@@ -137,6 +137,7 @@ function placeTime(
 function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
+  // The person's runs end on their own bubbles or cards with their own times.
   if (run.side === "you" || run.endsOnBubble) return;
   if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
   marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
@@ -324,8 +325,9 @@ export function courierThreadMarks(
     const run = walk.run;
     run.anchor = row.key;
     run.messageId = message.id;
-    run.endsOnBubble = isPersonBubble(message);
-    if (run.endsOnBubble) placeTime(marks.personBubbleTime, message.id, at);
+    if (isPersonBubble(message)) {
+      placeTime(marks.personBubbleTime, message.id, at);
+    }
   }
   closeRun(walk.run, marks);
   return marks;
