@@ -42,6 +42,7 @@ import {
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
+  readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
   readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
@@ -50,6 +51,7 @@ export interface OwedRendererEdit {
 
 /** A renderer edit an earlier run of the app owed and kept on the device. */
 export interface RestoredRendererEdit {
+  readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
   readonly source: BodyProof;
   readonly basis: RendererBodyBasis;
   readonly update: Uint8Array;
@@ -764,7 +766,10 @@ export function createNamedBodyObligations(options: Options) {
       workerAttachment: null,
       dirtyRevision: null,
     });
-    if (cut !== undefined) publishCut({ kind: "owed", cut });
+    if (cut !== undefined) {
+      edit.bindDeviceCopy?.(cut);
+      publishCut({ kind: "owed", cut });
+    }
     return cut;
   }
 
@@ -1442,12 +1447,7 @@ export function createNamedBodyObligations(options: Options) {
     const remembered: RendererEdit[] = [];
     const cuts = edits.map((edit) => {
       const sequence = options.nextSequence();
-      const cut = rememberEdit(
-        room,
-        { source: edit.source, sequence, update: edit.update },
-        edit.basis,
-        false,
-      );
+      const cut = rememberEdit(room, { ...edit, sequence }, edit.basis, false);
       const at = room.edits.get(sequence);
       if (at !== undefined) remembered.push(at);
       return cut ?? null;

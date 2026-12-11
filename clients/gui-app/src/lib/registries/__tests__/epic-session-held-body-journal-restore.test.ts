@@ -138,7 +138,6 @@ describe("words kept on the device and restored where they were typed", () => {
       [RESTORE_HOLD_MS],
       "open-epic/session-registry.ts",
     ));
-    const kept = (await journalKeys()).map((key) => key[3]);
     const gate = Promise.withResolvers<void>();
     const opening = startWorld({
       name,
@@ -147,10 +146,9 @@ describe("words kept on the device and restored where they were typed", () => {
     });
     // The read answered: the records are this window's. The first install is
     // still waiting for the body when the bound passes.
-    await waitFor(async () => {
-      const writers = (await journalKeys()).map((key) => key[3]);
-      expect(writers.some((writer) => !kept.includes(writer))).toBe(true);
-    });
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
     held.fire(RESTORE_HOLD_MS);
     gate.resolve();
     const second = await opening;

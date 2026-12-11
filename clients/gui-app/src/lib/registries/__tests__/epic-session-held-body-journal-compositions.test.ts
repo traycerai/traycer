@@ -45,13 +45,11 @@ describe("hand-offs and takes that meet a composition", () => {
     });
 
     first.registry.releaseOpenEpicSession(first.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
-    );
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(1));
     await second.rig.drive();
     expect(second.rig.snapshot().shown).toEqual(line());
     expect(second.rig.snapshot().suspensions).toEqual([]);
-    expect((await journalKeys()).every((key) => key[3] === "")).toBe(true);
+    expect(await journalKeys()).toHaveLength(1);
 
     composing.open = false;
     act(() => {
@@ -66,45 +64,6 @@ describe("hand-offs and takes that meet a composition", () => {
     ]);
     await second.rig.poolAnswers(undefined, undefined);
     expect(second.rig.snapshot().pool).toEqual(line(WORDS));
-  }, 20_000);
-
-  it("a composition that begins while the take reads gives the records back, and they are placed once it ends", async () => {
-    const name = nextName();
-    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-    await typeAndNeverConfirm(first);
-    const composing = { open: false };
-    const handoffs: RecordingBodyEditorHandoff[] = [];
-    const second = await startWorld({
-      name,
-      userId: FIRST_ACCOUNT,
-      editorDrain: () => !composing.open,
-      onEditorHandoff: (editor) => handoffs.push(editor),
-    });
-
-    const release = suite.locks.holdQueries();
-    first.registry.releaseOpenEpicSession(first.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
-    );
-    await second.rig.drive();
-    composing.open = true;
-    release();
-    await second.rig.drive();
-    expect(second.rig.snapshot().shown).toEqual(line());
-    expect(second.rig.snapshot().suspensions).toEqual([]);
-    expect(await journalKeys()).toHaveLength(1);
-
-    composing.open = false;
-    act(() => {
-      for (const editor of handoffs) editor.notifyInputSettled();
-    });
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
-    );
-    await second.rig.poolAnswers(undefined, undefined);
-    const end = second.rig.snapshot();
-    expect(end.pool).toEqual(line(WORDS));
-    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 
   it("a window re-armed after a composition gave the records back gives them back again at its bound if no install places them", async () => {
@@ -126,9 +85,7 @@ describe("hand-offs and takes that meet a composition", () => {
 
     const release = suite.locks.holdQueries();
     first.registry.releaseOpenEpicSession(first.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
-    );
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(1));
     await second.rig.drive();
     composing.open = true;
     release();

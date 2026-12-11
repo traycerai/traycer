@@ -42,6 +42,7 @@ interface Batch {
   readonly generation: number;
   tail: RendererBodyBasis | null;
   placed: boolean;
+  inCare: boolean;
   claimed: boolean;
 }
 
@@ -572,6 +573,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       )
         continue;
       batch.tail = null;
+      batch.inCare = false;
       batch.key = [a, e, artifact, UNOWNED_WRITER, id];
       mark(batch);
     }
@@ -609,6 +611,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
           },
           tail: null,
           placed: true,
+          inCare: true,
           claimed: false,
         };
         batches.add(batch);
@@ -630,7 +633,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (ref === undefined) return;
       entries.delete(cut);
       const edit = ref.batch.data.edits[ref.index];
-      if (!edit.pending) return;
+      if (ref.batch.claimed || !edit.pending) return;
       edit.pending = false;
       if (!ref.batch.data.edits.some((e) => e.pending)) ref.batch.tail = null;
       mark(ref.batch);
@@ -705,10 +708,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
               if (locks !== null)
                 watchWriter(locks, writerId, epicScope(accountSubject, epicId));
             } else if (
-              !(
-                batch &&
-                (batch.claimed || batch.tail !== null || dirty.has(batch))
-              )
+              !(batch && (batch.claimed || batch.inCare || dirty.has(batch)))
             ) {
               const header: unknown = at.value;
               const parts = store.getAll(
@@ -730,6 +730,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
                     generation,
                     claimed: true,
                     placed: false,
+                    inCare: false,
                     tail: null,
                   });
                 }
@@ -768,6 +769,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
               edits.push({
                 batch,
                 index,
+                bindDeviceCopy: (cut) => entries.set(cut, { batch, index }),
                 source: {
                   docGuid: batch.data.docGuid,
                   attachment: batch.data.attachment,
@@ -792,9 +794,12 @@ function createHeldBodyJournal(): HeldBodyJournal {
       for (const [i, { batch, index }] of edits.entries()) {
         batch.claimed = false;
         const cut = cuts[i];
-        const frame = batch.data.edits[index];
-        if (cut && entries.has(cut)) {
-          frame.pending = false;
+        if (!cut) continue;
+        batch.placed = true;
+        batch.inCare = true;
+        // Coverage may arrive in the install before its placement promise settles.
+        if (!entries.has(cut)) {
+          batch.data.edits[index].pending = false;
           mark(batch);
         }
       }
@@ -808,7 +813,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
     forgetHeld() {
       entries = new WeakMap();
       open.clear();
-      for (const batch of batches) batch.tail = null;
+      for (const batch of batches) {
+        batch.tail = null;
+        batch.inCare = false;
+      }
     },
   };
 }
