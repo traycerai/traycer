@@ -16,6 +16,11 @@ import {
   type SkeletonResumeSettlement,
 } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import {
+  finishContentFingerprint,
+  pushContentFingerprint,
+  startContentFingerprint,
+} from "@traycer/protocol/utils/text/digest";
+import {
   tokenUsageSchema,
   type TokenUsage,
 } from "@traycer/protocol/persistence/epic/foundation";
@@ -255,6 +260,9 @@ describe("cross-connection digests fail safe", () => {
       bodyDigest: { ...full, bodyDigest: "other" },
       preview: { ...full, preview: undefined },
       sentByAgent: { ...full, sentByAgent: undefined },
+      // `full` has no flag, so this variant ADDS it: the flag is encoded only
+      // when present (see the digest tests below).
+      personReaction: { ...full, personReaction: true },
       usage: { ...full, usage: undefined },
     };
     const usageVariants: {
@@ -288,6 +296,58 @@ describe("cross-connection digests fail safe", () => {
         key,
       ).not.toBe(base);
     }
+  });
+
+  describe("the reaction flag", () => {
+    const row: RowSkeletonEntry = {
+      rowId: "row",
+      createdAt: 1,
+      role: "user",
+      byteLength: 2,
+      bodyDigest: "digest",
+      preview: "👍",
+      sentByAgent: undefined,
+      usage: undefined,
+    };
+
+    /** The digest of one entry as it was encoded before the flag existed. */
+    function digestBeforeTheFlag(entry: RowSkeletonEntry): string {
+      const state = startContentFingerprint();
+      pushContentFingerprint(
+        state,
+        JSON.stringify([
+          entry.rowId,
+          entry.createdAt,
+          entry.role,
+          entry.byteLength,
+          entry.bodyDigest,
+          entry.preview ?? null,
+          entry.sentByAgent ?? null,
+          null,
+        ]),
+      );
+      return finishContentFingerprint(state);
+    }
+
+    it("leaves an entry without the flag digesting exactly as it did before the flag existed", () => {
+      expect(skeletonResumeBlockDigest([row])).toBe(digestBeforeTheFlag(row));
+    });
+
+    it("moves the digest when the flag is present", () => {
+      expect(
+        skeletonResumeBlockDigest([{ ...row, personReaction: true }]),
+      ).not.toBe(skeletonResumeBlockDigest([row]));
+    });
+
+    it("digests an entry the same whether the flag was left out or never set", () => {
+      const parsed = rowSkeletonEntrySchema.parse(
+        JSON.parse(JSON.stringify(row)),
+      );
+      expect(parsed).not.toHaveProperty("personReaction");
+      expect(skeletonResumeBlockDigest([parsed])).toBe(
+        skeletonResumeBlockDigest([row]),
+      );
+    });
   });
 
   it("a host on another derivation, or another block size, ignores the claim", () => {
