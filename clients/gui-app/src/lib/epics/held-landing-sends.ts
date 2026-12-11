@@ -45,7 +45,6 @@ import {
   hasSavedLandingRecovery,
   readLandingSendStamps,
   recordDesktopDraftDelivery,
-  selectLandingSendStamp,
   settleLandingSend,
   stampLandingSend,
   useLandingSendStamps,
@@ -138,6 +137,8 @@ export interface LandingSend {
   readonly stamp: LandingSendStamp | null;
   /** From here on the deadline settles the send, not the create's answer. */
   pastDeadline(): boolean;
+  /** Whether this attempt may still start or retry a create. */
+  canDispatch(): boolean;
   /**
    * The create's own answer settles it, retried with the same outcome while
    * main does not save it. `stale`: a Clear or the deadline took it first.
@@ -169,6 +170,7 @@ const UNSTAMPED: LandingSendStart = {
   send: {
     stamp: null,
     pastDeadline: () => false,
+    canDispatch: () => true,
     settle: () => Promise.resolve("settled"),
     land: (apply) => {
       apply("settled");
@@ -206,9 +208,11 @@ export function beginLandingSend(input: {
     sentAt: input.sentAt,
     fingerprint: landingDraftFingerprint(draft),
   };
+  const remaining = Math.max(0, deadlineOf(stamp) - Date.now());
+  const elapsedDeadline = performance.now() + remaining;
   const result = stampLandingSend(input.draftId, stamp);
   if (result !== "stamped") return { kind: "refused", reason: result };
-  const deadline = armLandingSendDeadline(input.draftId, stamp);
+  const deadline = armLandingSendDeadline(input.draftId, stamp, elapsedDeadline);
   // Under the draft's lock, the one the deadline settles under: an outcome
   // this window has is saved, retries and all, before the deadline can look.
   const settle = async (
@@ -233,6 +237,7 @@ export function beginLandingSend(input: {
     send: {
       stamp,
       pastDeadline: deadline.pastDeadline,
+      canDispatch: deadline.canDispatch,
       settle: (outcome) => settle(outcome, () => undefined),
       land: async (apply) => {
         await settle("landed", apply);
@@ -252,35 +257,75 @@ export function beginLandingSend(input: {
 function armLandingSendDeadline(
   draftId: string,
   stamp: LandingSendStamp,
-): { disarm: () => void; pastDeadline: () => boolean } {
+  elapsedDeadline: number,
+): {
+  disarm: () => void;
+  pastDeadline: () => boolean;
+  canDispatch: () => boolean;
+} {
   const controller = new AbortController();
+  const remaining = Math.max(0, elapsedDeadline - performance.now());
   let expired = false;
+  let dispatchClosed = false;
+  let confirming = false;
   const pastDeadline = (): boolean => {
-    expired ||= controller.signal.aborted || Date.now() >= deadlineOf(stamp);
+    expired ||=
+      controller.signal.aborted ||
+      Date.now() >= deadlineOf(stamp) ||
+      performance.now() >= elapsedDeadline;
     return expired;
   };
   deadlines.set(stamp.epicId, controller);
   const cancel = (): void => {
     controller.abort();
   };
-  const timer = setTimeout(cancel, Math.max(0, deadlineOf(stamp) - Date.now()));
+  const timer = setTimeout(cancel, remaining);
   const disarm = (): void => {
     clearTimeout(timer);
     stop();
     if (deadlines.get(stamp.epicId) === controller)
       deadlines.delete(stamp.epicId);
   };
-  const stop = useLandingSendStamps.subscribe((state) => {
-    if (state.view === null) return;
-    const { clearedStamps } = state.view;
-    const current =
-      selectLandingSendStamp(state, draftId) ??
-      (Object.hasOwn(clearedStamps, draftId) ? clearedStamps[draftId] : null);
-    if (sameStamp(current, stamp)) return;
-    if (Date.now() >= deadlineOf(stamp)) cancel();
-    disarm();
-  });
-  return { disarm, pastDeadline };
+  const containsStamp = (view: LandingSendsView): boolean => {
+    const live = Object.hasOwn(view.stamps, draftId)
+      ? (view.stamps[draftId] ?? null)
+      : null;
+    const cleared = Object.hasOwn(view.clearedStamps, draftId)
+      ? (view.clearedStamps[draftId] ?? null)
+      : null;
+    return sameStamp(live, stamp) || sameStamp(cleared, stamp);
+  };
+  const observe = (view: LandingSendsView | null): void => {
+    if (
+      dispatchClosed ||
+      confirming ||
+      view === null ||
+      view.coverage !== "complete" ||
+      containsStamp(view)
+    )
+      return;
+    // Notifications can be older than the stamp reply, even at equal revision.
+    confirming = true;
+    let current: LandingSendsView | null;
+    try {
+      current = readLandingSendStamps();
+    } finally {
+      confirming = false;
+    }
+    if (current === null || current.coverage !== "complete") return;
+    if (containsStamp(current)) return;
+    dispatchClosed = true;
+    if (deadlines.get(stamp.epicId) === controller)
+      deadlines.delete(stamp.epicId);
+    stop();
+  };
+  const stop = useLandingSendStamps.subscribe((state) => observe(state.view));
+  observe(useLandingSendStamps.getState().view);
+  return {
+    disarm,
+    pastDeadline,
+    canDispatch: () => !dispatchClosed && !pastDeadline(),
+  };
 }
 
 function deadlineOf(stamp: LandingSendStamp): number {
