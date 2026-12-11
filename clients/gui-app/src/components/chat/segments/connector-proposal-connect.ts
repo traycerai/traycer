@@ -1,0 +1,51 @@
+import { useSyncExternalStore } from "react";
+
+/** What Connect receives. A vendor URL or a credential is never part of it. */
+export interface UnifiedConnectorConnectInput {
+  readonly environmentId: string;
+  readonly catalogueId: string;
+}
+
+export type UnifiedConnectorConnect = (
+  input: UnifiedConnectorConnectInput,
+) => Promise<void> | void;
+
+let registered: UnifiedConnectorConnect | null = null;
+const listeners = new Set<() => void>();
+
+function emit(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function readRegistered(): UnifiedConnectorConnect | null {
+  return registered;
+}
+
+/**
+ * Registers the Connect the service row already runs. The returned
+ * function removes that registration when it is still the current one.
+ * Until a function is registered, the proposal card leaves Connect disabled
+ * and sends nothing.
+ */
+export function registerUnifiedConnectorConnect(
+  connect: UnifiedConnectorConnect,
+): () => void {
+  registered = connect;
+  emit();
+  return () => {
+    if (registered !== connect) return;
+    registered = null;
+    emit();
+  };
+}
+
+export function useUnifiedConnectorConnect(): UnifiedConnectorConnect | null {
+  return useSyncExternalStore(subscribe, readRegistered, readRegistered);
+}
