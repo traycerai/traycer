@@ -33,7 +33,19 @@ import {
 } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import * as Y from "yjs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { AgentReach } from "@traycer/protocol/host/agent/shared";
@@ -673,7 +685,7 @@ describe("the Agents tree's local rows: the reach mark comes from reach alone", 
       screen.getByTestId("epic-sidebar-tree-lock-chat-offline"),
     ).toBeTruthy();
     expect(localRowLabel("chat-offline")).toBe(
-      "Chat chat-offline, e2e-sbx-p1 isn't available — this chat stays readable.",
+      "Chat chat-offline, e2e-sbx-p1 isn't available — this conversation stays readable.",
     );
   });
 
@@ -793,6 +805,29 @@ describe("an owner host the directory does not list", () => {
       "Lives on the host, which is offline. Opens read-only from the last published copy.",
     );
     expect(readableCopy()).not.toContain(UNLISTED_HOST_ID);
+  });
+
+  it("names the chat by its kind in the lock's tooltip when its host needs an update to read it", async () => {
+    hostState.view.current = hostsView([
+      hostRow("host-plain", "same_principal", VIEWER),
+    ]);
+    hostState.reachability.set("host-plain", "reachable");
+    recordHostOlderThanDataRefusal({
+      hostId: "host-plain",
+      epicId: EPIC_ID,
+      hostVersion: null,
+      now: 0,
+    });
+    onTestFinished(resetHostOlderThanDataRefusalsForTests);
+    renderLocalPanel();
+
+    const tooltips = await hoverTooltip(
+      screen.getByTestId("epic-sidebar-tree-lock-chat-plain"),
+    );
+    expect(tooltips).toContain(
+      "Lives on Ada's Mac, which needs a host update to read this bot. Opens read-only from the last published copy.",
+    );
+    expect(tooltips.join("\n")).not.toMatch(/to read this (thread|agent)/);
   });
 
   it("says another member's cloud row is on the host, in its name and its lock's tooltip", async () => {

@@ -1,0 +1,264 @@
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import type { ComponentProps, ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import {
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  CUT_AT,
+  HOST,
+  bubbleRow,
+  cleanUpOldHistoryEnvironment,
+  foldToggle,
+  installOldHistoryEnvironment,
+  mount,
+  proseRow,
+  scene,
+  sceneIdentity,
+  settle,
+  userRow,
+} from "./chat-messages-old-history-helpers";
+import { advanceLegendListTime } from "./legend-list-test-environment";
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => [],
+}));
+
+vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
+  isEpicCanvasTileInstanceLive: () => true,
+}));
+
+// The rows' own drawing is not the claim here, and the windowed line's rows
+// need a host connection the real ones read.
+vi.mock("@/components/chat/chat-message", () => ({
+  ChatMessage: function MockChatMessage(props: {
+    message: ChatMessage;
+  }): ReactElement {
+    return <div data-testid={`mock-message-${props.message.id}`} />;
+  },
+}));
+
+/**
+ * What the list hands its timeline on its first render, before any effect
+ * has run: the real timeline, under a wrapper that records. Whether the mount
+ * parks at the tail, and the rows it starts from, are decided there.
+ */
+const firstRender = vi.hoisted(() => ({
+  seen: false,
+  parkAtEnd: null as boolean | null,
+  firstRowKind: null as string | null,
+}));
+
+vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/chat/chat-timeline")>();
+  return {
+    ...actual,
+    ChatTimeline: function RecordingChatTimeline(
+      props: ComponentProps<typeof actual.ChatTimeline>,
+    ): ReactElement {
+      if (!firstRender.seen) {
+        firstRender.seen = true;
+        firstRender.parkAtEnd = props.initialParkAtEnd ?? false;
+        firstRender.firstRowKind = props.rows[0]?.kind ?? null;
+      }
+      return <actual.ChatTimeline {...props} />;
+    },
+  };
+});
+
+beforeEach(() => {
+  firstRender.seen = false;
+  firstRender.parkAtEnd = null;
+  firstRender.firstRowKind = null;
+  installOldHistoryEnvironment();
+});
+
+afterEach(() => {
+  cleanup();
+  cleanUpOldHistoryEnvironment();
+});
+
+/**
+ * An old chat long enough to scroll: twenty old rows, then her first message
+ * since (`message-20`, the cut) and ten bubble rows after it.
+ */
+const OLD_COUNT = 20;
+const HER_ROW = `message-${String(OLD_COUNT)}`;
+const FOLDED_AT_HER_ROW: ChatOldHistory = {
+  version: 1,
+  state: "folded",
+  messageId: HER_ROW,
+  at: CUT_AT,
+};
+
+function transcript(): readonly ChatMessage[] {
+  const rows: ChatMessage[] = [];
+  for (let index = 0; index < OLD_COUNT; index += 1) {
+    rows.push(
+      index % 2 === 0
+        ? userRow(index, `Old question ${String(index)}`, 100 + index)
+        : proseRow(index, `Old answer ${String(index)}`, 100 + index, false),
+    );
+  }
+  rows.push(userRow(OLD_COUNT, "Her first message since", CUT_AT));
+  for (let index = OLD_COUNT + 1; index < OLD_COUNT + 11; index += 1) {
+    rows.push(
+      index % 2 === 0
+        ? userRow(index, `New question ${String(index)}`, CUT_AT + index)
+        : bubbleRow(index, `New reply ${String(index)}`, CUT_AT + index, false),
+    );
+  }
+  return rows;
+}
+
+const ROWS = transcript();
+
+/**
+ * A browser height cap the transcript's estimated height exceeds, so the list
+ * holds a slice of it: a mount seats that slice at the tail, or at the head.
+ */
+const SLICING_HEIGHT_CAP = 1_500;
+
+/** The windowed line with the skeleton complete: the old rows are named, not held. */
+function windowedWithOldRowsCold(): TranscriptWindow {
+  return windowOf({
+    rowCount: ROWS.length,
+    spans: [
+      span(
+        OLD_COUNT,
+        ROWS.slice(OLD_COUNT).map((row) => row.id),
+      ),
+    ],
+    skeleton: ROWS.map((row) => ({
+      ...skeletonEntry(row.id),
+      createdAt: row.createdAt,
+    })),
+    skeletonComplete: true,
+    invalidated: false,
+  });
+}
+
+function savePositionOn(
+  messageId: string,
+  index: number,
+  hostId: string | null,
+): void {
+  saveChatTabState({
+    identity: sceneIdentity(hostId),
+    mode: "free-scrolling",
+    anchorMessageId: messageId,
+    anchorIndex: index,
+    offset: -12,
+  });
+}
+
+function scroller(): HTMLElement {
+  return screen.getByTestId("chat-messages-scroll");
+}
+
+async function letTheRestoreRun(): Promise<void> {
+  await settle();
+  await settle();
+  await act(async () => {
+    await advanceLegendListTime(1_500);
+  });
+}
+
+describe("reopening an old chat whose saved place is in the closed fold", () => {
+  it("sets the reader down on the fold, not at the end, on a windowed transcript with a complete skeleton", async () => {
+    savePositionOn("message-12", 12, null);
+
+    mount({
+      ...scene(FOLDED_AT_HER_ROW, ROWS.slice(OLD_COUNT)),
+      transcriptWindow: windowedWithOldRowsCold(),
+    });
+    await letTheRestoreRun();
+
+    expect(foldToggle().getAttribute("data-state")).toBe("closed");
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    expect(scroller().scrollTop).toBeLessThanOrEqual(2);
+  });
+
+  it("stops waiting for the row on the legacy line, so opening the fold afterwards does not jump to it", async () => {
+    savePositionOn("message-12", 12, HOST);
+
+    mount(scene(FOLDED_AT_HER_ROW, ROWS));
+    await letTheRestoreRun();
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    expect(scroller().scrollTop).toBeLessThanOrEqual(2);
+
+    fireEvent.click(foldToggle());
+    await letTheRestoreRun();
+
+    expect(foldToggle().getAttribute("data-state")).toBe("open");
+    expect(scroller().scrollTop).toBeLessThanOrEqual(2);
+  });
+
+  it("still restores a saved place below the cut to its row", async () => {
+    savePositionOn("message-25", 6, HOST);
+
+    mount(scene(FOLDED_AT_HER_ROW, ROWS));
+    await letTheRestoreRun();
+
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    expect(scroller().scrollTop).toBeGreaterThan(400);
+  });
+
+  it("still restores a saved place below the cut to its row on the windowed line", async () => {
+    savePositionOn("message-25", 6, null);
+
+    mount({
+      ...scene(FOLDED_AT_HER_ROW, ROWS.slice(OLD_COUNT)),
+      transcriptWindow: windowedWithOldRowsCold(),
+    });
+    await letTheRestoreRun();
+
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    expect(scroller().scrollTop).toBeGreaterThan(400);
+  });
+});
+
+describe("the first render of a chat whose saved place is in the closed fold", () => {
+  it("does not park at the tail and starts from the fold, on a windowed transcript", () => {
+    savePositionOn("message-12", 12, null);
+
+    mount({
+      ...scene(FOLDED_AT_HER_ROW, ROWS.slice(OLD_COUNT)),
+      transcriptWindow: windowedWithOldRowsCold(),
+      heightCap: SLICING_HEIGHT_CAP,
+    });
+
+    expect(firstRender.parkAtEnd).toBe(false);
+    expect(firstRender.firstRowKind).toBe("fold");
+  });
+
+  it("does not park at the tail and starts from the fold, on the legacy line", () => {
+    savePositionOn("message-12", 12, HOST);
+
+    mount({ ...scene(FOLDED_AT_HER_ROW, ROWS), heightCap: SLICING_HEIGHT_CAP });
+
+    expect(firstRender.parkAtEnd).toBe(false);
+    expect(firstRender.firstRowKind).toBe("fold");
+  });
+
+  it("still parks at the tail for a saved place no row names, which the fold does not hold", () => {
+    saveChatTabState({
+      identity: sceneIdentity(HOST),
+      mode: "free-scrolling",
+      anchorMessageId: "message-gone",
+      anchorIndex: null,
+      offset: 0,
+    });
+
+    mount(scene(FOLDED_AT_HER_ROW, ROWS));
+
+    expect(firstRender.parkAtEnd).toBe(true);
+  });
+});

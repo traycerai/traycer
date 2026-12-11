@@ -16,7 +16,10 @@ import {
   queryOpenAsChatControl,
   type OpenSubagentAsChat,
 } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
@@ -415,7 +418,7 @@ describe("AssistantMessageBody promoted subagent controls", () => {
       </OpenSubagentAsChatContext.Provider>,
     );
 
-    const button = screen.getByRole("button", { name: "Open as chat" });
+    const button = screen.getByRole("button", { name: "Open as an agent" });
     fireEvent.click(button);
 
     expect(open).toHaveBeenCalledTimes(1);
@@ -1127,6 +1130,7 @@ const SHARED_TOOL: ToolSegment = {
   agentMessageReceipt: null,
   agentMessageDelivery: null,
   botSendReceipt: null,
+  status: "completed",
   isStreaming: false,
   endState: null,
   stopped: false,
@@ -1172,5 +1176,122 @@ describe("AssistantMessageBody shared block ids", () => {
     );
     expect(sameKey).toEqual([]);
     errors.mockRestore();
+  });
+});
+
+function decidedApproval(approved: boolean): ApprovalSegment {
+  return {
+    id: "decided-approval",
+    kind: "approval",
+    toolName: "Bash",
+    description: "Install the dependencies",
+    inputSummary: "bun install",
+    inputDetail: deriveToolInputDetail("bash", { command: "bun install" }),
+    decision: { approved, reason: null },
+  };
+}
+
+describe("AssistantMessageBody decided approvals in a bot's chat", () => {
+  it.each([
+    { approved: true, verdict: "Approved" },
+    { approved: false, verdict: "Denied" },
+  ])(
+    "draws a decision of approved=$approved as the classic settled approval",
+    ({ approved, verdict }) => {
+      render(
+        <CourierSkinContext value>
+          <AssistantMessageBody
+            turnId={null}
+            {...bodyProps({ segments: [decidedApproval(approved)] })}
+          />
+        </CourierSkinContext>,
+      );
+
+      // A decided approval folds into the turn's activity group; open it.
+      fireEvent.click(screen.getByRole("button", { name: /1 request/ }));
+      expect(screen.getByText(verdict)).toBeTruthy();
+      // The classic verdict line is titled by the tool's name.
+      expect(screen.getByText("Bash")).toBeTruthy();
+    },
+  );
+});
+
+describe("AssistantMessageBody, a bot's message to the person in the Detailed view", () => {
+  function sendTo(receiverAgentId: string): ToolSegment {
+    return {
+      id: `send-${receiverAgentId}`,
+      kind: "tool",
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      inputSummary: null,
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: {
+        receiverAgentId,
+        message: "The migration is done; nothing else is needed.",
+        responseId: null,
+        expectReply: false,
+      },
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: false,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      startedAt: 1,
+      durationMs: null,
+      parentId: null,
+    };
+  }
+
+  it("shows the message inline as plain text, beside the turn's own text, with no card", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT, sendTo(COURIER_PERSON_RECIPIENT)],
+        })}
+      />,
+    );
+
+    const message = screen.getByTestId("person-message-text");
+    // What is seen, skipping the screen-reader-only label the card's words
+    // became: the message alone.
+    const seen = [...message.children]
+      .filter((child) => !child.classList.contains("sr-only"))
+      .map((child) => child.textContent);
+    expect(seen).toEqual(["The migration is done; nothing else is needed."]);
+    expect(message.querySelector(".sr-only")?.textContent).toBe("Sent message");
+    expect(screen.getByText("Here is the answer.")).toBeTruthy();
+    expect(screen.queryByText("Message to you")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+    // Not folded into an activity group either: no group header to open.
+    expect(
+      screen.queryByRole("button", { name: /request|tool call/i }),
+    ).toBeNull();
+  });
+
+  it("keeps a message to an agent as its card", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT, sendTo("agent-receiver-1")],
+        })}
+      />,
+    );
+
+    expect(screen.queryByTestId("person-message-text")).toBeNull();
+    expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
   });
 });

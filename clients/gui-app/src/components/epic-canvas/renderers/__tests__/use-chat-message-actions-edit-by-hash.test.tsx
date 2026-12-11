@@ -83,7 +83,7 @@ const clientMocks = vi.hoisted(() => ({
  *
  * `putDraftBlobs` calls `requestWithOptions("drafts.putBlob", …)` directly and
  * needs neither the real class' idempotency-key validation nor a scheduling
- * policy, so the two members it actually reaches are the two spelled here. The
+ * policy, so only the members it actually reaches are spelled here. The
  * cast is to the concrete requester member type, not through `unknown`: a
  * `Partial` behind a wider cast would hide a newly called member from the
  * compiler and fail only at runtime.
@@ -286,6 +286,8 @@ function inputFor(
     setForkTarget: vi.fn(),
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
     queuedCount: 0,
     getDraftBlobBridgeSupported: () => bridgeSupported,
   };

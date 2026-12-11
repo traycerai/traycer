@@ -29,7 +29,7 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  * flight is live, so it goes in the row's `status` at the call site instead.
  */
 export const MASTER_TOGGLE_DESCRIPTION =
-  "When a limit or provider problem blocks a chat, this can move it to another account or model, which uses that account's plan or credits. Turning this off stops Traycer starting new switches or waits. Chats already switching or waiting carry on - stop those from the chat. Your coding agent's own retries are separate and unaffected.";
+  "When a limit or provider problem blocks an agent, this can move it to another account or model, which uses that account's plan or credits. Turning this off stops Traycer starting new switches or waits. Agents already switching or waiting carry on - stop them individually. Your coding agent's own retries are separate and unaffected.";
 
 /**
  * Host-scoped, so nothing below the page owns an anchor: the page's scope gate
@@ -43,7 +43,7 @@ export const FALLBACK = defineSettingsSection("fallback", {
     availableWhen: alwaysAvailable,
     label: "Model routing",
     description:
-      "What Traycer tries when a rate limit or another provider problem interrupts your chat.",
+      "What Traycer tries when a rate limit or another provider problem interrupts your agent.",
     keywords: [
       // "fallback" and "failover" stay in the index on purpose: they were the
       // shipped name and are what the category calls this, so muscle memory
@@ -116,7 +116,7 @@ export const FALLBACK = defineSettingsSection("fallback", {
     search: { contributesTo: "page" },
     label: "Time to cancel a switch",
     description:
-      "Traycer waits this long before switching, so you can cancel from the chat. Opening the menu to choose another account or model pauses the countdown.",
+      "Traycer waits this long before switching, so you can cancel in the conversation. Opening the menu to choose another account or model pauses the countdown.",
     availableWhen: alwaysAvailable,
     keywords: [],
   },

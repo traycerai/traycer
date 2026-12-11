@@ -1,0 +1,321 @@
+import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import type {
+  AgentSender,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatQueuedItem,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  useRenderedMessages,
+  type RenderedMessagesDisplayContext,
+  type RenderedMessagesInput,
+} from "@/stores/chats/rendered-messages";
+
+/**
+ * In a bot's or a thread's chat the person's messages sent while a turn ran
+ * and not delivered yet are drawn as sent rows at the end of the transcript,
+ * with "Sending" under them, where the queue panel used to list them.
+ */
+
+const BINDING = {
+  epicId: "epic-1",
+  ownerId: "owner-1",
+  ownerKind: "chat" as const,
+  viewTabId: "tab-1",
+};
+
+const ASSISTANT_SENDER: AgentSender = {
+  type: "agent",
+  harnessId: "claude",
+  agentId: "claude-sonnet-4",
+  displayName: "Claude Sonnet 4",
+  reply: { expectsReply: false },
+  inReplyTo: null,
+};
+
+const displayContext: RenderedMessagesDisplayContext = {
+  resolveUserSenderLabel: () => "You",
+  resolveUserSenderAvatarUrl: () => null,
+  resolveAgentSenderDisplay: () => ({
+    senderLabel: "Claude",
+    providerLabel: "Claude Code",
+    modelLabel: null,
+  }),
+  resolveAgentReasoningLabel: () => null,
+  resolveAgentServiceTierLabel: () => null,
+  contentBlocksPreview: () => "",
+};
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+function content(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+type WaitingItem = Extract<ChatQueuedItem, { kind: "prompt" }>;
+
+function waiting(
+  messageId: string,
+  text: string,
+  createdAt: number,
+  changes: Partial<WaitingItem>,
+): WaitingItem {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-${messageId}`,
+    messageId,
+    message: { kind: "user", content: content(text), browserAnnotations: [] },
+    sender: { type: "user", userId: "owner-1" },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "same_turn",
+    status: "steer_requested",
+    targetTurnId: "turn-1",
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt,
+    updatedAt: createdAt,
+    ...changes,
+  };
+}
+
+function userMessage(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Extract<Message, { role: "user" }> {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: "owner-1" },
+    message: { kind: "user", content: content(text), browserAnnotations: [] },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+/** The running turn's assistant row, with some output so far. */
+function runningTurn(
+  timestamp: number,
+): Extract<Message, { role: "assistant" }> {
+  return {
+    role: "assistant",
+    messageId: "assistant-1",
+    sender: ASSISTANT_SENDER,
+    blocks: [
+      {
+        type: "text",
+        blockId: "text-1",
+        status: "completed",
+        timestamp,
+        text: "working on it",
+        providerNotice: null,
+      },
+    ],
+    startedAt: timestamp,
+    timestamp,
+    turnId: "turn-1",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+function inputWith(
+  patch: Partial<RenderedMessagesInput>,
+): RenderedMessagesInput {
+  return {
+    messages: [
+      userMessage("message-first", "Start the migration", 1000),
+      runningTurn(2000),
+    ],
+    events: [],
+    rowContext: {},
+    pendingUserMessages: [],
+    withdrawnMessageId: null,
+    liveAssistantMessage: null,
+    activeTurn: null,
+    runStatus: "running",
+    setupCardWindows: [],
+    ...BINDING,
+    ...patch,
+  };
+}
+
+/** The ids the cases name, in the order the transcript draws them. */
+function shown(ids: ReadonlyArray<string>): ReadonlyArray<string> {
+  const named = new Set([
+    "message-first",
+    "assistant:turn-1",
+    "message-sooner",
+    "message-later",
+  ]);
+  return ids.filter((id) => named.has(id));
+}
+
+function render(initial: RenderedMessagesInput) {
+  return renderHook(
+    ({ current }: { current: RenderedMessagesInput }) =>
+      useRenderedMessages(current, displayContext),
+    { initialProps: { current: initial } },
+  );
+}
+
+describe("a person's waiting message, in a bot's or a thread's chat", () => {
+  it("is drawn as a sent user row with the status Sending and the message's id", () => {
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-waiting", "and add a test", 3000, {}),
+        ],
+      }),
+    );
+
+    const row = result.current.find(
+      (message) => message.id === "message-waiting",
+    );
+    expect(row?.role).toBe("user");
+    expect(row?.statusLabel).toBe("Sending");
+    expect(row?.content).toBe("and add a test");
+  });
+
+  it("follows the running turn's row, and keeps the order of the sends", () => {
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-later", "second", 4000, {}),
+          waiting("message-sooner", "first", 3000, {
+            status: "pending",
+            delivery: "next_turn",
+          }),
+        ],
+      }),
+    );
+
+    // Any other row the running turn draws sits among these, not between
+    // them: the waiting messages come last, in the order they were sent.
+    expect(shown(result.current.map((message) => message.id))).toEqual([
+      "message-first",
+      "assistant:turn-1",
+      "message-sooner",
+      "message-later",
+    ]);
+  });
+
+  it("is one row once the host's stored message with the same id arrives, and that row no longer says Sending", () => {
+    const item = waiting("message-waiting", "and add a test", 3000, {});
+    const view = render(inputWith({ waitingPersonSends: [item] }));
+    expect(
+      view.result.current.filter((message) => message.id === "message-waiting"),
+    ).toHaveLength(1);
+
+    view.rerender({
+      current: inputWith({
+        messages: [
+          userMessage("message-first", "Start the migration", 1000),
+          runningTurn(2000),
+          userMessage("message-waiting", "and add a test", 3000),
+        ],
+        // The queue item can outlive its stored row by a frame.
+        waitingPersonSends: [item],
+      }),
+    });
+
+    const rows = view.result.current.filter(
+      (message) => message.id === "message-waiting",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.statusLabel ?? null).toBeNull();
+  });
+
+  it("is not drawn once its delivery is withdrawn", () => {
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-waiting", "never mind", 3000, {}),
+        ],
+        withdrawnMessageId: "message-waiting",
+      }),
+    );
+
+    expect(
+      result.current.some((message) => message.id === "message-waiting"),
+    ).toBe(false);
+  });
+
+  it("says exactly Sending for a message the host downgraded to run next, and says the reason nowhere", () => {
+    const reason = "this agent cannot take a message mid-turn";
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-fallback", "after this", 3000, {
+            status: "fallback",
+            delivery: "next_turn",
+            fallbackReason: reason,
+          }),
+        ],
+      }),
+    );
+
+    const row = result.current.find(
+      (message) => message.id === "message-fallback",
+    );
+    expect(row?.statusLabel).toBe("Sending");
+    expect(JSON.stringify(result.current)).not.toContain(reason);
+  });
+
+  it("draws nothing for a queue item that carries a command or another agent's text", () => {
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-agent", "ping", 3000, {
+            message: {
+              kind: "agent",
+              content: content("ping"),
+              fromAgentId: "agent-1",
+              senderTitle: null,
+              senderHarnessId: null,
+              reply: { expectsReply: false },
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(
+      result.current.some((message) => message.id === "message-agent"),
+    ).toBe(false);
+  });
+
+  it("draws no row when nothing waits, and the transcript is as it was", () => {
+    const bare = render(inputWith({}));
+    const empty = render(inputWith({ waitingPersonSends: [] }));
+
+    expect(empty.result.current.map((message) => message.id)).toEqual(
+      bare.result.current.map((message) => message.id),
+    );
+    expect(shown(bare.result.current.map((message) => message.id))).toEqual([
+      "message-first",
+      "assistant:turn-1",
+    ]);
+  });
+});

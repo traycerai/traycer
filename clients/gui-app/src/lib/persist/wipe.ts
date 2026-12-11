@@ -45,7 +45,6 @@ import {
 } from "@/lib/appearance/appearance-cache";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { drainActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
-import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { FILE_EDIT_RECOVERY_DB_SUFFIX } from "@/lib/workspace/file-edit-recovery-store";
@@ -273,7 +272,6 @@ async function clearSharedStores(args: {
       // clear leaves the mounted editors and draft writers usable. The sweep
       // below can now remove their journal without a pagehide write recreating it.
       await fileEditRuntimeRegistry.teardown();
-      stopBotBoxDraftWrites();
 
       // 4. Sweep before writers under the new clear revision take the lock.
       return {

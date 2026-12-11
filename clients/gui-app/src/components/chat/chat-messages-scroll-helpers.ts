@@ -60,6 +60,7 @@ export function chatTimelineGetItemType(item: TranscriptListRow): string {
   if (item.kind === "placeholder") {
     return `placeholder:${item.entry === null ? "unknown" : item.entry.role}`;
   }
+  if (item.kind === "fold") return "old-history-fold";
   const model = item.model;
   if (model.role === "user") {
     return model.agentSenderInfo === null ? "user:human" : "user:a2a";

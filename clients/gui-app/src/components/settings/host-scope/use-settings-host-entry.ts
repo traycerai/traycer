@@ -20,7 +20,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
-import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";

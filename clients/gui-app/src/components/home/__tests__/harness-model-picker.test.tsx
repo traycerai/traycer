@@ -43,7 +43,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 // broad legacy picker suite on its existing identity-row contract so its host
 // sentinels do not need to impersonate a full HostClient.
 // These picker fixtures do not connect to a host to read its environment.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: [],
     byHostId: new Map(),
@@ -4264,7 +4264,7 @@ describe("<HarnessModelPicker />", () => {
     expect(screen.getByText("Connect OpenRouter")).not.toBeNull();
     expect(
       screen.getByText(
-        "OpenRouter needs an API key to list models and start chats. Add yours in Provider settings to get started.",
+        "OpenRouter needs an API key to list models and start agents. Add yours in Provider settings to get started.",
       ),
     ).not.toBeNull();
 

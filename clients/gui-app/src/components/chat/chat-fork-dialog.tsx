@@ -45,6 +45,11 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import {
+  olderComputerCreateRefusal,
+  useOlderTraycerHostIds,
+} from "@/lib/bots-in-tasks/older-computer";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -81,8 +86,10 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
+  CHAT_FORK_NEEDS_UPDATE_WORD,
   chatForkCrossHostExplanations,
   chatForkHostRefusals,
+  chatForkInitialHostId,
   chatForkLatestDescription,
   chatForkTargetSupport,
   chatForkRemoteClassState,
@@ -128,6 +135,8 @@ import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 const activeChatForkWorkspaceOwnerByKey = new Map<string, symbol>();
 
@@ -289,12 +298,22 @@ function ChatForkModelPicker(props: {
 // eslint-disable-next-line complexity
 function ChatForkDialogBody(props: ChatForkDialogProps) {
   const { epicId, onOpenChange, open, tabId, target } = props;
+  const sourceChatKind = useChatTitleKind(target?.sourceChatId ?? null);
   const activityEnabled = useSurfaceActivity();
   const titleInputId = useId();
   // The host the SOURCE chat lives on. It seeds the picker and is the one host
   // a fork can always be served by, since a same-host fork needs no cross-host
   // contract from the target at all.
   const tabHostId = useTabHostId();
+  const directoryList = useHostDirectoryList();
+  const directoryHostIds = useMemo(
+    () => (directoryList.data ?? []).map((entry) => entry.hostId),
+    [directoryList.data],
+  );
+  // A chat started on a computer that runs an older Traycer takes no message
+  // from here, so a fork is never sent there.
+  const olderHostIds = useOlderTraycerHostIds(directoryHostIds);
+  const windowHostId = useEffectiveHostId();
   const [dialogState, setDialogState] = useState(() => ({
     open,
     title: "",
@@ -337,12 +356,22 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // Opening resets BOTH the title and the target host: a dialog reopened on a
   // different message must not inherit the last fork's machine any more than it
   // inherits the last fork's name. A target carrying an `initialHostId` (the
-  // host-switch gesture) starts on that host instead of the tab's.
+  // host-switch gesture) starts on that host instead of the tab's, and a tab
+  // on a computer that runs an older Traycer starts on this window's.
   if (open !== dialogState.open) {
     setDialogState({
       open,
       title: open && target !== null ? defaultTitle : dialogState.title,
-      hostId: open ? (target?.initialHostId ?? tabHostId) : dialogState.hostId,
+      hostId: open
+        ? chatForkInitialHostId({
+            initialHostId: target?.initialHostId ?? null,
+            sourceHostId: tabHostId,
+            windowHostId,
+            listedHostIds: directoryHostIds,
+            onlyHostIds: target?.onlyHostIds ?? null,
+            olderHostIds,
+          })
+        : dialogState.hostId,
     });
   }
   const title = dialogState.title;
@@ -427,11 +456,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   // The directory is the right list to ask about - a host with no directory
   // entry has no route this client can dial, and its row is already inert for
   // that reason rather than for its build.
-  const directoryList = useHostDirectoryList();
-  const directoryHostIds = useMemo(
-    () => (directoryList.data ?? []).map((entry) => entry.hostId),
-    [directoryList.data],
-  );
   const createChatVersions = useHostNegotiatedMethodVersions(
     directoryHostIds,
     "epic.createChat",
@@ -441,8 +465,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       chatForkHostRefusals({
         versionByHostId: createChatVersions,
         sourceHostId: tabHostId,
+        olderHostIds,
       }),
-    [createChatVersions, tabHostId],
+    [createChatVersions, olderHostIds, tabHostId],
   );
   // A stage replaces the selected host as the destination. A new sandbox's
   // build is unknown until it has a host; the pending driver checks that host
@@ -458,9 +483,22 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     destinationHostId === null
       ? null
       : (createChatVersions.get(destinationHostId) ?? null);
-  const selectedHostSupport: ChatForkTargetSupport = isCrossHost
-    ? chatForkTargetSupport(destinationVersion)
-    : { kind: "supported" };
+  // Ahead of every build and publication fact, a same-computer fork included:
+  // nothing started there could be written to from here.
+  const destinationOlderRefusal =
+    destinationHostId !== null && olderHostIds.has(destinationHostId)
+      ? olderComputerCreateRefusal(epicId, destinationHostId)
+      : null;
+  let selectedHostSupport: ChatForkTargetSupport = { kind: "supported" };
+  if (destinationOlderRefusal !== null) {
+    selectedHostSupport = {
+      kind: "refused",
+      word: CHAT_FORK_NEEDS_UPDATE_WORD,
+      detail: destinationOlderRefusal,
+    };
+  } else if (isCrossHost) {
+    selectedHostSupport = chatForkTargetSupport(destinationVersion);
+  }
 
   // A staged sandbox is a remote target before it joins the directory. Its
   // source publication needs the same check as an existing remote host.
@@ -498,18 +536,26 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   });
   // ONE verdict from BOTH gates, so the nine (version x publication) cells and
   // their precedence live in one place instead of at each render site.
-  const targetVerdict: ChatForkTargetVerdict = chatForkTargetVerdict({
-    isCrossHost,
-    version: destinationVersion,
-    publication,
-  });
+  const targetVerdict: ChatForkTargetVerdict =
+    destinationOlderRefusal === null
+      ? chatForkTargetVerdict({
+          isCrossHost,
+          version: destinationVersion,
+          publication,
+          chatKind: sourceChatKind,
+        })
+      : {
+          kind: "hostRefused",
+          word: CHAT_FORK_NEEDS_UPDATE_WORD,
+          detail: destinationOlderRefusal,
+        };
   // Read from the CLASS resolver, not from the selection verdict: publication
   // is a fact about the source chat, so it must be true on first paint rather
   // than waiting for the user to highlight a remote host. Deriving it from the
   // selected target is what made picking a host look like the thing that broke
   // the picker - the read was moved to dialog open, but the presentation was
   // still keyed to the selection.
-  const remoteClass = chatForkRemoteClassState(publication);
+  const remoteClass = chatForkRemoteClassState(publication, sourceChatKind);
   const publicationNotice = remoteClassNotice(remoteClass);
   // The remote CLASS goes unselectable on the DURABLE answers - a chat that has
   // never been published, and one the host has called definitively over - since
@@ -1292,6 +1338,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           <ChatForkOpenDescription
             latest={target !== null && target.assistantMessageId === null}
             crossHost={isCrossHost}
+            chatKind={sourceChatKind}
           />
         </DialogHeader>
         <div
@@ -1408,6 +1455,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
 function ChatForkOpenDescription(props: {
   readonly latest: boolean;
   readonly crossHost: boolean;
+  readonly chatKind: ChatTitleKind;
 }) {
   if (!props.latest) {
     return (
@@ -1418,7 +1466,10 @@ function ChatForkOpenDescription(props: {
   }
   return (
     <DialogDescription className="min-w-0 break-words">
-      {chatForkLatestDescription({ crossHost: props.crossHost })}
+      {chatForkLatestDescription({
+        crossHost: props.crossHost,
+        chatKind: props.chatKind,
+      })}
     </DialogDescription>
   );
 }

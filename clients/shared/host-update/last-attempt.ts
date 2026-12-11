@@ -145,7 +145,7 @@ export async function writeHostUpdateLastAttempt(
       fields: { readonly outcome: string; readonly error: string },
     ) => void;
   },
-): Promise<void> {
+): Promise<boolean> {
   const path = lastAttemptPath(hostHome, attempt.command);
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
@@ -165,18 +165,20 @@ export async function writeHostUpdateLastAttempt(
       { encoding: "utf8", mode: 0o600 },
     );
     await renameWithWindowsRetry(temporary, path, 0);
-    // Whichever version each named: this install has moved on from what the
-    // failed download was fetching.
-    if (attempt.outcome === "complete" || attempt.outcome === "applied") {
-      await clearHostDownloadFailure(hostHome);
-    }
   } catch (err) {
     await rm(temporary, { force: true }).catch(() => undefined);
     logger.info("Host update could not record its outcome", {
       outcome: attempt.outcome,
       error: recordableText(err instanceof Error ? err.message : String(err)),
     });
+    return false;
   }
+  // Whichever version each named: this install has moved on from what the
+  // failed download was fetching.
+  if (attempt.outcome === "complete" || attempt.outcome === "applied") {
+    await clearHostDownloadFailure(hostHome);
+  }
+  return true;
 }
 
 async function readAttemptAt(

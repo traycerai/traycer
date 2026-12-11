@@ -209,6 +209,7 @@ function registerPendingHandoffCreatedAt(createdAt: number): void {
     settings: HANDOFF_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: "msg-test",
     clientActionId: "cai-test",
     createdAt,
@@ -362,8 +363,9 @@ describe("initial chat handoff route coordinator", () => {
           id: CHAT_ID,
           type: "chat",
           // No chat projected yet (projectedChatTitle null) → the node opens
-          // with the "Untitled agent" render fallback, never "New chat".
-          name: "Untitled agent",
+          // under the name of the chat the handoff makes, a top-level one (a
+          // bot): "New bot", never "New chat".
+          name: "New bot",
           hostId: HOST_ID,
         }),
       );
@@ -555,6 +557,7 @@ describe("initial chat handoff route coordinator", () => {
       settings: HANDOFF_SETTINGS,
       worktreeIntent: null,
       placement: null,
+      opensNewTask: false,
       messageId: "msg-test",
       clientActionId: "cai-test",
       createdAt: Date.now(),
@@ -682,6 +685,7 @@ describe("initial chat handoff route coordinator", () => {
         settings: HANDOFF_SETTINGS,
         worktreeIntent: null,
         placement: null,
+        opensNewTask: false,
         messageId: "msg-replacement",
         clientActionId: "cai-replacement",
         createdAt: Date.now(),

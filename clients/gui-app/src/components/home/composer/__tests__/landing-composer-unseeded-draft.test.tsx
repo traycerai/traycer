@@ -128,6 +128,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+    admitIntroDraft: () => null,
     submit: vi.fn(),
     startTaskOnStagedSandbox: vi.fn(),
     placementAdmitsTask: () => true,
@@ -282,6 +283,7 @@ vi.mock(
 );
 
 import { deleteLandingDraftRow } from "@/lib/drafts/draft-inventory-actions";
+import { PressLegs } from "@/hooks/use-write-press";
 import { LandingComposer } from "../landing-composer";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -543,7 +545,15 @@ describe("a landing composer over a draft minted before its host resolved", () =
             null,
           );
           const deleted = deleteLandingDraftRow(draftRow(DRAFT_ID), null, null);
-          if (!deleted.deleted || deleted.undo === null || !deleted.undo())
+          if (
+            !deleted.deleted ||
+            deleted.undo === null ||
+            !deleted.undo({
+              signIn: null,
+              notice: { shows: () => false, hold: () => undefined },
+              legs: new PressLegs(),
+            })
+          )
             throw new Error("Undo did not restore the draft");
           const restored = useLandingDraftStore.getState().drafts[0];
           expect(restored.id).not.toBe(DRAFT_ID);

@@ -21,7 +21,7 @@ import {
   planesHaveSharedUnrecorded,
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentReviewRecordMutation } from "@/hooks/environment/use-environment-review-record-mutation";
 import {

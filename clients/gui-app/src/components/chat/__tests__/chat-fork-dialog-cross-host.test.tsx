@@ -940,7 +940,7 @@ describe("ChatForkDialog cross-host routing", () => {
     renderDialog(abForkTarget(), ignoreOpenChange);
 
     const secondChat = screen.getByText(
-      "Makes a second chat there. This one stays where it is.",
+      "Creates a second bot there. This one stays where it is.",
     );
     expect(secondChat.tagName).toBe("P");
     expect(secondChat.nextElementSibling).toBe(
@@ -1364,7 +1364,7 @@ describe("ChatForkDialog cross-host routing", () => {
     const notices = screen.getAllByTestId("chat-fork-publication-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0].textContent).toContain(
-      "This chat hasn't been backed up yet, so another computer can't read its history.",
+      "This agent hasn't been backed up yet, so another computer can't read its history.",
     );
 
     // Ablation: the class-level inertness is NOT a per-row refusal. If the
@@ -1532,7 +1532,7 @@ describe("ChatForkDialog cross-host routing", () => {
     const notices = screen.getAllByTestId("chat-fork-publication-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0].textContent).toContain(
-      "This chat hasn't been backed up yet, so another computer can't read its history.",
+      "This agent hasn't been backed up yet, so another computer can't read its history.",
     );
     expect(selectedUnselectableExceptHostId()).toBe(TAB_HOST_ID);
     expect(selectedRefusalWord(OTHER_HOST_ID)).toBeUndefined();

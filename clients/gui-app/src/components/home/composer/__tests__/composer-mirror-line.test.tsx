@@ -200,7 +200,7 @@ afterEach(() => {
 describe("composerMirrorLineText", () => {
   it("names the other host in the line, verbatim", () => {
     expect(composerMirrorLineText("Acme sandbox")).toBe(
-      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and chats.",
+      "Agents here cannot work with the agents on Acme sandbox; the task still shares its files and agents.",
     );
   });
 });
@@ -899,7 +899,7 @@ describe("useComposerMirrorLine", () => {
     expect(result.current.notice).toEqual({
       kind: "mirror",
       message:
-        "Agents here cannot work with the agents on one of your hosts; the task still shares its files and chats.",
+        "Agents here cannot work with the agents on one of your hosts; the task still shares its files and agents.",
       action: null,
     });
     expect(result.current.notice?.message).not.toContain(rawHostId);

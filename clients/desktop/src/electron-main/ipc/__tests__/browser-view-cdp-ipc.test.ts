@@ -219,6 +219,9 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 }));
 
 vi.mock("../../browser-view/browser-session", () => ({
+  browserPrimaryRemovalGeneration: () => 0,
+  browserPrimaryUnsentRemovalSites: () => [],
+  browserPrimarySiteRemovedSince: () => false,
   createBrowserViewWebPreferences: vi.fn((request: unknown) => {
     captured.webPreferencesRequests.push(request);
     return { request };
@@ -229,7 +232,8 @@ vi.mock("../../browser-view/browser-session", () => ({
   clearBrowserViewPendingCertificateError: vi.fn(),
   ensureBrowserViewSession: vi.fn(),
   ensureBrowserViewSessionForPartition: vi.fn(),
-  BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+  durablePrimaryPartition: () => "persist:traycer-browser",
+  setBrowserPrimaryAccount: vi.fn(() => true),
   BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
   onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
   onBrowserViewCertificateError: vi.fn(),
@@ -480,6 +484,14 @@ describe("native browser tab IPC", () => {
           localStorage: [{ name: "token", value: "carried" }],
         },
       ],
+      forgetLedgerAcked: 0,
+      primaryJar: {
+        userId: null,
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      },
+      homePartition: null,
     };
     const input: BrowserViewEnsureTab = {
       hostId: "host-1",

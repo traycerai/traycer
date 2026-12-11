@@ -5234,7 +5234,7 @@ describe("platform matrix", () => {
       );
     const lastAttempt = () =>
       readHostUpdateLastAttempt(getHostFsLayout("production").rootDir);
-    const recordApply = (outcome: "applied"): Promise<void> =>
+    const recordApply = (outcome: "applied"): Promise<boolean> =>
       writeHostUpdateLastAttempt(
         getHostFsLayout("production").rootDir,
         {
@@ -17946,41 +17946,133 @@ describe("the packaged-Mac park kickstart, and CLI-owned --defer-if-parked", () 
     });
   }
 
-  it("(r1) linked teardown, job loaded: `waiting-for-work` starts through `host service start`", async () => {
-    const { controller, comeUp } = stageParkedHostDownMutable();
-    rcWriteAttemptRecord(
-      rcAttemptRecordFields({
-        phase: "waiting-for-work",
-        execution: "parked",
-        continuation: "resume-apply",
-        targetVersion: "9.9.9",
-      }),
-    );
-    const beforeBytes = rcReadAttemptRecordBytes();
-    stageEnsureNoopAnd(async () => {
-      comeUp();
-      return { data: {} };
+  it("does not boot out a fresh reachable host while a no-op convergence waits for the lock", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: RC_INSTALLED_VERSION,
+      runtimeVersion: RC_INSTALLED_VERSION,
     });
-
-    const outcome = await controller.convergeReady(
-      false,
-      { kind: "background" },
-      "keep-installed",
+    writePidMetadata("production", {
+      version: RC_INSTALLED_VERSION,
+      pid: process.pid,
+    });
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: RC_INSTALLED_VERSION,
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+    const lockRequested = deferred<void>();
+    let reachable = false;
+    const controller = newControllerWithReachability(
+      "production",
+      async () => reachable,
     );
-    expect(outcome.kind).toBe("ok");
-    expect(serviceStartWasCalled()).toBe(true);
-    expect(registerHostLoginItem).not.toHaveBeenCalled();
-    expect(rcReadAttemptRecordBytes()).toBe(beforeBytes);
-    // The bundled-spawn helper appends `--lifecycle-origin desktop` to every
-    // start-capable command it sends (`withDesktopLifecycleOrigin`) - the
-    // `host service start` call this row's fix makes is no exception.
-    expect(
-      argvHasConsecutive(serviceStartArgv() ?? [], [
-        "--lifecycle-origin",
-        "desktop",
-      ]),
-    ).toBe(true);
+    stageEnsureNoopAnd(async () => ({ data: {} }));
+    const held = await acquireDesktopCliLock({
+      lockPath: cliLockPath("production"),
+      reason: "queued-noop-recovery-test",
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+    if (held.kind !== "acquired") throw new Error("could not hold CLI lock");
+
+    updateLockAsk.onAsk = (reason) => {
+      if (reason === "host-controller-activate") lockRequested.resolve();
+    };
+    try {
+      const convergence = controller.convergeReady(
+        false,
+        { kind: "background" },
+        "pinned-minimum",
+      );
+      await lockRequested.promise;
+      reachable = true;
+      await held.handle.release();
+      await expect(convergence).resolves.toEqual({
+        kind: "ok",
+        value: { running: true, version: RC_INSTALLED_VERSION },
+      });
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    } finally {
+      updateLockAsk.onAsk = null;
+      await held.handle.release();
+    }
   });
+
+  it("recovers a failed no-op registration with a takeover bound to an empty host slot", async () => {
+    const { controller, comeUp } = stageParkedHostDownMutable();
+    vi.mocked(registerHostLoginItem).mockResolvedValueOnce("not-registered");
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+      async ({ args }) => {
+        if (args.includes("ensure")) {
+          return {
+            data: {
+              action: "noop",
+              version: RC_INSTALLED_VERSION,
+              runtimeVersion: RC_INSTALLED_VERSION,
+            },
+          };
+        }
+        if (
+          args.includes("--takeover") &&
+          args.includes("--only-if-host-down")
+        ) {
+          comeUp();
+          return { data: { runtimeVersion: RC_INSTALLED_VERSION } };
+        }
+        throw new Error("unexpected unguarded service operation");
+      },
+    );
+    await expect(
+      controller.convergeReady(false, { kind: "background" }, "pinned-minimum"),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { running: true, version: RC_INSTALLED_VERSION },
+    });
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["keep-installed", "pinned-minimum"] as const)(
+    "starts the loaded job over a waiting-for-work attempt with %s",
+    async (policy) => {
+      const { controller, comeUp } = stageParkedHostDownMutable();
+      rcWriteAttemptRecord(
+        rcAttemptRecordFields({
+          phase: "waiting-for-work",
+          execution: "parked",
+          continuation: "resume-apply",
+          targetVersion: "9.9.9",
+        }),
+      );
+      const beforeBytes = rcReadAttemptRecordBytes();
+      stageEnsureNoopAnd(async () => {
+        comeUp();
+        return { data: {} };
+      });
+
+      const outcome = await controller.convergeReady(
+        false,
+        { kind: "background" },
+        policy,
+      );
+      expect(outcome.kind).toBe("ok");
+      expect(serviceStartWasCalled()).toBe(true);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+      expect(rcReadAttemptRecordBytes()).toBe(beforeBytes);
+      // The bundled-spawn helper appends `--lifecycle-origin desktop` to every
+      // start-capable command it sends (`withDesktopLifecycleOrigin`) - the
+      // `host service start` call this row's fix makes is no exception.
+      expect(
+        argvHasConsecutive(serviceStartArgv() ?? [], [
+          "--lifecycle-origin",
+          "desktop",
+        ]),
+      ).toBe(true);
+    },
+  );
 
   it("(r2) install lease stopped the host, job booted out: `host service start` refuses E_SERVICE_CONTROL_FAILED, falls back to the login-item register", async () => {
     const { controller, comeUp } = stageParkedHostDownMutable();

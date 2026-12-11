@@ -123,7 +123,7 @@ describe("UsageChatBreakdown", () => {
     );
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Untitled chat"),
+      expect.stringContaining("Untitled agent"),
     ]);
     expect(rows[0].textContent).not.toContain("chat-unknown");
   });
@@ -138,7 +138,7 @@ describe("UsageChatBreakdown", () => {
       ),
     );
     const row = screen.getAllByRole("row")[1];
-    expect(row.textContent).toContain("Untitled chat");
+    expect(row.textContent).toContain("Untitled agent");
     expect(row.textContent).not.toContain("chat-untitled");
   });
 
@@ -177,7 +177,7 @@ describe("UsageChatBreakdown", () => {
     expect(table.getAttribute("data-testid")).toBe("usage-chat-breakdown");
     expect(
       screen.getAllByRole("columnheader").map((header) => header.textContent),
-    ).toEqual(["Chat / agent", "Tokens", "Cost"]);
+    ).toEqual(["Agent", "Tokens", "Cost"]);
   });
 
   describe("outside an epic session (a bot's tab)", () => {
@@ -194,7 +194,7 @@ describe("UsageChatBreakdown", () => {
       const rows = screen.getAllByRole("row").slice(1);
       expect(rows.map((row) => row.textContent)).toEqual([
         expect.stringContaining("Tracy"),
-        expect.stringContaining("Untitled chat"),
+        expect.stringContaining("Untitled agent"),
       ]);
     });
   });
@@ -221,7 +221,7 @@ describe("UsageChatBreakdown", () => {
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("Fix the flaky test"),
-      expect.stringContaining("Untitled chat"),
+      expect.stringContaining("Untitled agent"),
       expect.stringContaining("From titles"),
     ]);
   });

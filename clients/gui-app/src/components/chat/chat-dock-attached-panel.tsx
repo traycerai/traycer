@@ -665,7 +665,7 @@ export function ChatDockAttachedPanelSlot(props: {
               aria-valuemin={Math.round(CHAT_DOCK_PANEL_MIN_HEIGHT_RATIO * 100)}
               aria-valuemax={Math.round(CHAT_DOCK_PANEL_MAX_HEIGHT_RATIO * 100)}
               aria-valuenow={percent}
-              aria-valuetext={`${percent}% of the chat pane`}
+              aria-valuetext={`${percent}% of the conversation pane`}
               data-testid="chat-dock-attached-panel-resize"
               onDoubleClick={() => {
                 setStoredRatio(CHAT_DOCK_PANEL_DEFAULT_HEIGHT_RATIO);

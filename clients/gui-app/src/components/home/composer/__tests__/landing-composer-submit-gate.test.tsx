@@ -750,6 +750,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionTargetHostIds.push(target.resolvedHostId);
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
+      admitIntroDraft: () => null,
       submit: testState.submit,
       startTaskOnStagedSandbox: testState.startTask,
       placementAdmitsTask: () => testState.placementAdmits,

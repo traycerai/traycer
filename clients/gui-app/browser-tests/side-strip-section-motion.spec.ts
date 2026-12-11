@@ -11,10 +11,16 @@ import {
 // over twenty tasks, in real Chrome: the claims only real layout, real input
 // and real focus modality answer. Which task is in which section, and what is
 // announced, is in `side-tab-strip.test.tsx`.
+//
+// The Activity view's sections, their sticky headers, the Needs you chip and
+// the bottom fade are the open tabs' rows', which the phone shell's strip
+// draws (`form=expanded`); the desktop task list files its tasks by category
+// instead, and only keeps the active row in view, measured at the end.
 
 test.use({ viewport: { width: 900, height: 900 } });
 
-const STRIP = `${fixture("side-tab-strip")}?edge=left&scene=sections&tasks=20`;
+const STRIP = `${fixture("side-tab-strip")}?edge=left&scene=sections&tasks=20&form=expanded`;
+const DESKTOP_LIST = `${fixture("side-tab-strip")}?edge=left&scene=sections&tasks=20`;
 const SCROLLER = "header-tab-strip-scroll";
 
 async function openStrip(page: Page): Promise<void> {
@@ -528,92 +534,79 @@ test.describe("over a list that overflows", () => {
     await expect(chip(page)).toHaveCount(0);
   });
 
-  for (const width of [240, 192]) {
-    test(`at ${String(width)}px, holds the chip in the stuck header's own row, before its count and clear of its name, moving nothing`, async ({
-      page,
-    }) => {
-      await openStrip(page);
-      await page.evaluate(
-        `window.__sideTabStripProbe.setWidth(${String(width)})`,
+  // The phone shell's strip is always its default width, so the chip has one
+  // width to fit.
+  test("holds the chip in the stuck header's own row, before its count and clear of its name, moving nothing", async ({
+    page,
+  }) => {
+    await openStrip(page);
+    const top = (await boxOf(scroller(page))).y;
+    // As Working's header reaches the top, partway through Working, and at
+    // the end with Idle's header stuck.
+    for (const at of [480, 560, 1000]) {
+      await scrollTo(page, at);
+      const row = chip(page).locator(
+        "xpath=ancestor::*[@data-strip-section-row]",
       );
-      await nextFrames(page, 3);
-      const top = (await boxOf(scroller(page))).y;
-      // As Working's header reaches the top, partway through Working, and at
-      // the end with Idle's header stuck.
-      for (const at of [480, 560, 1000]) {
-        await scrollTo(page, at);
-        const row = chip(page).locator(
-          "xpath=ancestor::*[@data-strip-section-row]",
-        );
-        const header = row.locator("[data-strip-section]");
-        const [rowBox, chipBox, name, count] = await Promise.all([
-          boxOf(row),
-          boxOf(chip(page)),
-          boxOf(header.locator(".truncate")),
-          boxOf(header.locator("span").last()),
-        ]);
-        // The row is stuck where every header sticks: nothing made room.
-        expect(rowBox.y).toBeCloseTo(top, 0);
-        expect(chipBox.y).toBeGreaterThanOrEqual(rowBox.y);
-        expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(
-          rowBox.y + rowBox.height + 0.5,
-        );
-        expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(count.x);
-        // Where the name's own letters end, not its box, which fills the row.
-        const nameEnd = await header.locator(".truncate").evaluate((node) => {
-          const letters = document.createRange();
-          letters.selectNodeContents(node);
-          return letters.getBoundingClientRect().right;
-        });
-        expect(nameEnd).toBeLessThanOrEqual(name.x + name.width);
-        expect(chipBox.x).toBeGreaterThanOrEqual(nameEnd);
-      }
-      // At 192px only "↑ N" fits beside the name.
-      await expect(chip(page).getByText("need you")).toBeVisible({
-        visible: width === 240,
+      const header = row.locator("[data-strip-section]");
+      const [rowBox, chipBox, name, count] = await Promise.all([
+        boxOf(row),
+        boxOf(chip(page)),
+        boxOf(header.locator(".truncate")),
+        boxOf(header.locator("span").last()),
+      ]);
+      // The row is stuck where every header sticks: nothing made room.
+      expect(rowBox.y).toBeCloseTo(top, 0);
+      expect(chipBox.y).toBeGreaterThanOrEqual(rowBox.y);
+      expect(chipBox.y + chipBox.height).toBeLessThanOrEqual(
+        rowBox.y + rowBox.height + 0.5,
+      );
+      expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(count.x);
+      // Where the name's own letters end, not its box, which fills the row.
+      const nameEnd = await header.locator(".truncate").evaluate((node) => {
+        const letters = document.createRange();
+        letters.selectNodeContents(node);
+        return letters.getBoundingClientRect().right;
       });
-    });
-  }
+      expect(nameEnd).toBeLessThanOrEqual(name.x + name.width);
+      expect(chipBox.x).toBeGreaterThanOrEqual(nameEnd);
+    }
+    await expect(chip(page).getByText("need you")).toBeVisible();
+  });
 
-  for (const width of [240, 192]) {
-    test(`at ${String(width)}px, never draws the chip partly covered while the next header pushes its row out`, async ({
-      page,
-    }) => {
-      await openStrip(page);
-      await page.evaluate(
-        `window.__sideTabStripProbe.setWidth(${String(width)})`,
+  test("never draws the chip partly covered while the next header pushes its row out", async ({
+    page,
+  }) => {
+    await openStrip(page);
+    // To review stuck, Working sliding up over it, then Working stuck.
+    let seen = 0;
+    for (let at = 200; at <= 340; at += 4) {
+      await scrollTo(page, at);
+      const chipBox = await chip(page).boundingBox();
+      if (chipBox === null) continue;
+      seen += 1;
+      // Each edge of the chip, inside its rounded corners, hits the chip
+      // itself: no row is over any part of it.
+      const middleX = chipBox.x + chipBox.width / 2;
+      const middleY = chipBox.y + chipBox.height / 2;
+      const corners = [
+        [middleX, chipBox.y + 1],
+        [middleX, chipBox.y + chipBox.height - 1],
+        [chipBox.x + 1, middleY],
+        [chipBox.x + chipBox.width - 1, middleY],
+      ];
+      const whole = await chip(page).evaluate(
+        (node, points) =>
+          points.every(([x, y]) => {
+            const hit = document.elementFromPoint(x, y);
+            return hit !== null && node.contains(hit);
+          }),
+        corners,
       );
-      await nextFrames(page, 3);
-      // To review stuck, Working sliding up over it, then Working stuck.
-      let seen = 0;
-      for (let at = 200; at <= 340; at += 4) {
-        await scrollTo(page, at);
-        const chipBox = await chip(page).boundingBox();
-        if (chipBox === null) continue;
-        seen += 1;
-        // Each edge of the chip, inside its rounded corners, hits the chip
-        // itself: no row is over any part of it.
-        const middleX = chipBox.x + chipBox.width / 2;
-        const middleY = chipBox.y + chipBox.height / 2;
-        const corners = [
-          [middleX, chipBox.y + 1],
-          [middleX, chipBox.y + chipBox.height - 1],
-          [chipBox.x + 1, middleY],
-          [chipBox.x + chipBox.width - 1, middleY],
-        ];
-        const whole = await chip(page).evaluate(
-          (node, points) =>
-            points.every(([x, y]) => {
-              const hit = document.elementFromPoint(x, y);
-              return hit !== null && node.contains(hit);
-            }),
-          corners,
-        );
-        expect(whole, `chip covered at scrollTop ${String(at)}`).toBe(true);
-      }
-      expect(seen).toBeGreaterThan(0);
-    });
-  }
+      expect(whole, `chip covered at scrollTop ${String(at)}`).toBe(true);
+    }
+    expect(seen).toBeGreaterThan(0);
+  });
 
   test("takes the chip's click back to Needs you and puts focus on its header", async ({
     page,
@@ -699,5 +692,52 @@ test.describe("over a list that overflows", () => {
     await scrollTo(page, 1000);
 
     await expect.poll(fade).toBe("none");
+  });
+});
+
+test.describe("the desktop task list over a list that overflows", () => {
+  test.use({ viewport: { width: 900, height: 700 } });
+
+  test("brings an activated row wholly into view from above and from below", async ({
+    page,
+  }) => {
+    await page.goto(DESKTOP_LIST);
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+    const scroller = page.getByTestId(SCROLLER);
+    const list = await boxOf(scroller);
+    const scrollTo = async (top: number): Promise<void> => {
+      await scroller.evaluate((node, to) => {
+        node.scrollTop = to;
+      }, top);
+      await nextFrames(page, 3);
+    };
+    const inView = async (id: string): Promise<boolean> => {
+      const box = await boxOf(row(page, id));
+      return (
+        box.y >= list.y - 0.5 &&
+        box.y + box.height <= list.y + list.height + 0.5
+      );
+    };
+    // The list has to overflow for either reveal to mean anything.
+    expect(
+      await scroller.evaluate((node) => node.scrollHeight - node.clientHeight),
+    ).toBeGreaterThan(100);
+
+    // A task scrolled out above.
+    await scrollTo(100_000);
+    expect(await inView("staging")).toBe(false);
+    await page.evaluate(
+      'window.__sideTabStripProbe.activate("fixture-staging")',
+    );
+    await expect.poll(() => inView("staging")).toBe(true);
+
+    // A task scrolled out below.
+    await scrollTo(0);
+    expect(await inView("checkout")).toBe(false);
+    await page.evaluate(
+      'window.__sideTabStripProbe.activate("fixture-checkout")',
+    );
+    await expect.poll(() => inView("checkout")).toBe(true);
   });
 });

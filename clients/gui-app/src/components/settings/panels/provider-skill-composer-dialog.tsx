@@ -378,7 +378,7 @@ function ComposerDescription({
     <>
       A skill is a folder with a <code>SKILL.md</code> inside it. The agent
       loads one on its own when the work matches, or you can invoke it directly
-      with <code>/name</code> in chat.
+      with <code>/name</code> in messages.
     </>
   );
 }
@@ -436,7 +436,7 @@ function WriteFields({
       <Field
         htmlFor="skill-name"
         label="Name"
-        hint="Becomes the folder name and the /command you type in chat."
+        hint="Becomes the folder name and the /command you type in messages."
         error={nameError}
       >
         <Input

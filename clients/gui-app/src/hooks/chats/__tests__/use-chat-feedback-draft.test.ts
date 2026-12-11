@@ -29,20 +29,26 @@ import {
 describe("feedbackDraftRefusalMessage", () => {
   it("says nothing for a settled decision", () => {
     expect(
-      feedbackDraftRefusalMessage({
-        kind: "settled",
-        feedbackDraft: { state: "skipped" } as never,
-      }),
+      feedbackDraftRefusalMessage(
+        {
+          kind: "settled",
+          feedbackDraft: { state: "skipped" } as never,
+        },
+        "agent",
+      ),
     ).toBeNull();
   });
 
   it("says nothing for already-decided, whose stamp the card shows", () => {
     expect(
-      feedbackDraftRefusalMessage({
-        kind: "error",
-        code: "already-decided",
-        feedbackDraft: { state: "sent" } as never,
-      }),
+      feedbackDraftRefusalMessage(
+        {
+          kind: "error",
+          code: "already-decided",
+          feedbackDraft: { state: "sent" } as never,
+        },
+        "agent",
+      ),
     ).toBeNull();
   });
 
@@ -50,14 +56,51 @@ describe("feedbackDraftRefusalMessage", () => {
     "tells the user nothing was sent on %s",
     (code) => {
       expect(
-        feedbackDraftRefusalMessage({
-          kind: "error",
-          code,
-          feedbackDraft: null,
-        }),
+        feedbackDraftRefusalMessage(
+          {
+            kind: "error",
+            code,
+            feedbackDraft: null,
+          },
+          "agent",
+        ),
       ).toMatch(/^Nothing was sent/);
     },
   );
+
+  it.each([
+    ["bot", "Nothing was sent: you can't act on this bot."],
+    ["thread", "Nothing was sent: you can't act on this thread."],
+    ["chat", "Nothing was sent: you can't act on this agent."],
+  ] as const)("names a %s in the not-allowed refusal", (kind, message) => {
+    expect(
+      feedbackDraftRefusalMessage(
+        { kind: "error", code: "not-allowed", feedbackDraft: null },
+        kind,
+      ),
+    ).toBe(message);
+  });
+
+  it.each([
+    ["bot", "Nothing was sent: this bot's host isn't available."],
+    ["thread", "Nothing was sent: this thread's host isn't available."],
+  ] as const)("names a %s in the host-unavailable refusal", (kind, message) => {
+    expect(
+      feedbackDraftRefusalMessage(
+        { kind: "error", code: "session-unavailable", feedbackDraft: null },
+        kind,
+      ),
+    ).toBe(message);
+  });
+
+  it("keeps the undecidable-draft refusal kind-free", () => {
+    expect(
+      feedbackDraftRefusalMessage(
+        { kind: "error", code: "not-draft-block", feedbackDraft: null },
+        "bot",
+      ),
+    ).toBe("Nothing was sent: this feedback draft can't be decided.");
+  });
 });
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));

@@ -31,8 +31,10 @@ import {
 } from "@/lib/epics/landed-initial-chats";
 import {
   useLandingComposerActions,
+  type LandingComposerActions,
   type LandingPlacementRefusal,
 } from "@/components/home/hooks/use-landing-composer-actions";
+import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
 import { type HostRpcRegistry } from "@/lib/host";
@@ -51,7 +53,14 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { useIntroDraftOwner } from "@/components/task-bots/intro-drafts";
+import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -67,7 +76,7 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1112,7 +1121,7 @@ describe("useLandingComposerActions", () => {
       expect(toast.error).toHaveBeenCalled();
     });
     expect(toast.error).not.toHaveBeenCalledWith(
-      "Couldn't create epic.",
+      "Couldn't create task.",
       expect.objectContaining({
         description:
           "The active device changed while this was being prepared. Try again.",
@@ -1995,7 +2004,7 @@ describe("useLandingComposerActions", () => {
         .getState()
         .drafts.some((draft) => draft.id === draftId),
     ).toBe(false);
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2044,7 +2053,7 @@ describe("useLandingComposerActions", () => {
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(
-        "Epic created in the background.",
+        "Task created in the background.",
       );
     });
     expect(
@@ -2444,7 +2453,7 @@ describe("useLandingComposerActions", () => {
     ).toEqual(newerContent);
     expect(useTabsStore.getState().stripOrder).toEqual([draftRef]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2599,7 +2608,7 @@ describe("useLandingComposerActions", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
     expect(toast.info).not.toHaveBeenCalledWith(
-      "Epic created in the background.",
+      "Task created in the background.",
     );
     queryClient.clear();
   });
@@ -3042,7 +3051,7 @@ describe("useLandingComposerActions", () => {
       useInitialChatHandoffStore.getState().handoffs,
     )[0];
     expect(handoffAfterRefusal.status).toBe("failed");
-    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the epic.");
+    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the task.");
     expect(
       selectHasActiveInitialChatHandoffForEpic(
         useInitialChatHandoffStore.getState(),
@@ -3126,6 +3135,361 @@ describe("useLandingComposerActions", () => {
    * `isPending`), so a regression back to a second, uncalled observer would
    * fail this.
    */
+  describe("the list's New task and New factory draft", () => {
+    const FACTORY_INTRO: LandingDraftIntro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    };
+    const TASK_INTRO: LandingDraftIntro = {
+      ...FACTORY_INTRO,
+      kind: "task",
+      badgeColor: null,
+    };
+    /** What the composer itself would send were the draft not marked. */
+    const COMPOSER_TEAM = { teamId: "team-acme", slug: "acme" };
+
+    function markedDraft(
+      id: string,
+      intro: LandingDraftIntro,
+      prompt: string,
+    ): string {
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraftWithId(id, null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, jsonContentForPrompt(prompt), null);
+      useLandingDraftStore.getState().setDraftIntro(draftId, intro);
+      return draftId;
+    }
+
+    function introOf(draftId: string): LandingDraftIntro | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.intro;
+    }
+
+    function hasDraft(draftId: string): boolean {
+      return useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === draftId);
+    }
+
+    /** A new window reads the drafts this one stored, under both their keys. */
+    async function reloadDrafts(): Promise<void> {
+      const keys = [
+        LANDING_DRAFT_PERSIST_KEY,
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      ];
+      const stored = keys.flatMap((key) => {
+        const value = window.localStorage.getItem(key);
+        return value === null ? [] : [[key, value] as const];
+      });
+      draftRuntimeRegistry.resetForTesting();
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      for (const [key, value] of stored)
+        window.localStorage.setItem(key, value);
+      await useLandingDraftStore.persist.rehydrate();
+    }
+
+    function renderActions(draftId: string, queryClient: QueryClient) {
+      return renderHook(
+        () => ({
+          actions: useLandingComposerActions(useTestPlacementTarget()),
+          owner: useIntroDraftOwner(draftId, COMPOSER_TEAM),
+        }),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+    }
+
+    function submitDraft(
+      current: {
+        readonly actions: LandingComposerActions;
+        readonly owner: LandingOwnerTeam | null;
+      },
+      draftId: string,
+      prompt: string,
+    ): void {
+      act(() => {
+        current.actions.submit({
+          draftId,
+          editor: editorHandleForPrompt(prompt),
+          slashCatalog: null,
+          owner: current.owner,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    }
+
+    function createPayload(): unknown {
+      return landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1];
+    }
+
+    function persistedFactoryColor(epicId: string): unknown {
+      const raw = window.localStorage.getItem(
+        persistKey(STORE_KEYS.factoryLandings),
+      );
+      const stored: unknown = raw === null ? null : JSON.parse(raw);
+      if (!isRecord(stored) || !isRecord(stored.state)) return null;
+      const byEpicId = stored.state.byEpicId;
+      if (!isRecord(byEpicId)) return null;
+      const landing = byEpicId[epicId];
+      if (!isRecord(landing) || !isRecord(landing.appearance)) return null;
+      return landing.appearance.color;
+    }
+
+    const ambiguousDrop = (): HostTransportFailureError =>
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "WebSocket closed before next frame",
+        requestId: "req-drop",
+        method: "epic.create",
+        fatalDetails: null,
+      });
+
+    afterEach(() => {
+      pollMocks.pollEpicExistence.mockReset();
+      pollMocks.pollEpicExistence.mockResolvedValue("unknown");
+    });
+
+    it("sends a factory draft closed and restored by a reload as it was opened: under Personal, a factory, in its colour", async () => {
+      const draftId = markedDraft(
+        "draft-factory",
+        FACTORY_INTRO,
+        "Build the release factory",
+      );
+      useLandingDraftStore.getState().closeDraft(draftId);
+      await reloadDrafts();
+      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      useLandingDraftStore.getState().openDraft(draftId);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Build the release factory");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const payload = createPayload();
+      // Personal, whatever owner the composer itself holds.
+      expect(isRecord(payload) ? payload.owner : "absent").toBeNull();
+      const epicId = epicIdFromCreateEpicPayload(payload);
+      const chatId = foldedChatIdFromCreateEpicPayload(payload);
+      if (epicId === null || chatId === null) {
+        throw new Error("expected epic and chat ids");
+      }
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)).toMatchObject({
+          taskId: epicId,
+          script: "factory",
+          at: FACTORY_INTRO.openedAt,
+        });
+      });
+      expect(persistedFactoryColor(epicId)).toBe("green");
+      queryClient.clear();
+    });
+
+    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply, and keeps the draft with that newer marker", async () => {
+      const draftId = markedDraft("draft-remarked", TASK_INTRO, "Plan it");
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const payload = createPayload();
+      const epicId = epicIdFromCreateEpicPayload(payload);
+      const chatId = foldedChatIdFromCreateEpicPayload(payload);
+      if (epicId === null || chatId === null) {
+        throw new Error("expected epic and chat ids");
+      }
+
+      useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
+      createGate.resolve({ roomInfo: null });
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(persistedFactoryColor(epicId)).toBeNull();
+      // Its text is the one sent, but it is a new factory now: it stays.
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      queryClient.clear();
+    });
+
+    it("lands a create sent and still marked as sent, and the draft goes with its marker", async () => {
+      const draftId = markedDraft("draft-as-sent", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      if (chatId === null) throw new Error("expected a chat id");
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(hasDraft(draftId)).toBe(false);
+      queryClient.clear();
+    });
+
+    it("never stores a landed draft, or its text, among the shared drafts", async () => {
+      const prompt = "Plan the private launch";
+      const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
+      const sharedWrites: string[] = [];
+      const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          setItem(key, value);
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      try {
+        const { result } = renderActions(draftId, queryClient);
+        submitDraft(result.current, draftId, prompt);
+        await waitFor(() => {
+          expect(createPayload()).toBeDefined();
+        });
+        await waitFor(() => {
+          expect(hasDraft(draftId)).toBe(false);
+        });
+      } finally {
+        spy.mockRestore();
+        queryClient.clear();
+      }
+
+      // The row went, so the shared key was written at least that once.
+      expect(sharedWrites.length).toBeGreaterThan(0);
+      for (const written of sharedWrites) {
+        const stored: unknown = JSON.parse(written);
+        const rows: unknown =
+          isRecord(stored) && isRecord(stored.state) ? stored.state.drafts : [];
+        expect(
+          Array.isArray(rows)
+            ? rows.map((row: unknown) => (isRecord(row) ? row.id : null))
+            : [],
+        ).not.toContain(draftId);
+        expect(written).not.toContain(prompt);
+      }
+    });
+
+    it("keeps the draft and its marker when the create is refused", async () => {
+      const draftId = markedDraft("draft-refused", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.resolve({
+              roomInfo: null,
+              refusal: {
+                kind: "local-store-unavailable",
+                message: "Traycer can't open this device's local store.",
+                remedy: "Quit the other Traycer on this machine, then rebind.",
+              },
+            })
+          : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Plan it");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      expect(chatId === null ? null : readChatGreeting(chatId)).toBeNull();
+      queryClient.clear();
+    });
+
+    it("lands a create whose reply was lost through the existence poll, and the marker goes", async () => {
+      const draftId = markedDraft("draft-lost", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.reject(ambiguousDrop())
+          : Promise.resolve({}),
+      );
+      pollMocks.pollEpicExistence.mockResolvedValue("exists");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Plan it");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      if (chatId === null) throw new Error("expected a chat id");
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(introOf(draftId)).toBeUndefined();
+      queryClient.clear();
+    });
+
+    it("still has the draft, with its marker, after a lost reply and a reload: the stated cost", async () => {
+      const draftId = markedDraft("draft-lost-reload", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.reject(ambiguousDrop())
+          : Promise.resolve({}),
+      );
+      // The window goes before the poll can say.
+      pollMocks.pollEpicExistence.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      cleanup();
+
+      await reloadDrafts();
+
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
+      queryClient.clear();
+    });
+  });
+
   describe("isPending", () => {
     it("is false before any submit", () => {
       const queryClient = new QueryClient({

@@ -84,25 +84,6 @@ import type {
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  disconnectSlackAppViaHttp,
-  fetchSlackAppManifestViaHttp,
-  mintSlackAppInstallUrlViaHttp,
-  readSlackAppViaHttp,
-  registerSlackAppViaHttp,
-  setSlackAppDmsViaHttp,
-} from "@traycer-clients/shared/host-client/slack-app";
-import type {
-  deleteBotViaHttp,
-  updateBotReplyModeViaHttp,
-  updateBotRunSettingsViaHttp,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
-import {
-  parseBotDeleteRequest,
-  parseBotUpdateReplyModeRequest,
-  parseBotUpdateRunSettingsRequest,
-} from "../ipc-parsers";
-import type {
   decideSecretRequestViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
@@ -197,55 +178,6 @@ const openSandboxAutomationViaHttpMock = vi.hoisted(() =>
     detail: "unscripted",
   })),
 );
-/** A bot's Slack app calls, observed. */
-const readSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof readSlackAppViaHttp>(async () => ({ kind: "ok", app: null })),
-);
-const fetchSlackAppManifestViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof fetchSlackAppManifestViaHttp>(async () => ({
-    kind: "ok",
-    manifest: "{}",
-  })),
-);
-const registerSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof registerSlackAppViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const mintSlackAppInstallUrlViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof mintSlackAppInstallUrlViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const disconnectSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof disconnectSlackAppViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const setSlackAppDmsViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof setSlackAppDmsViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const updateBotRunSettingsViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof updateBotRunSettingsViaHttp>(async () => ({
-    kind: "no_response",
-  })),
-);
-const updateBotReplyModeViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof updateBotReplyModeViaHttp>(async () => ({
-    kind: "no_response",
-  })),
-);
-const deleteBotViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof deleteBotViaHttp>(async () => ({
-    kind: "no_response",
-  })),
-);
 /** The secrets broker's grants read and decide the two handlers make, observed. */
 const fetchSandboxGrantsViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxGrantsViaHttp>(async () => ({
@@ -294,19 +226,6 @@ vi.mock(
     openSandboxAutomationViaHttp: openSandboxAutomationViaHttpMock,
   }),
 );
-vi.mock("@traycer-clients/shared/host-client/slack-app", () => ({
-  readSlackAppViaHttp: readSlackAppViaHttpMock,
-  fetchSlackAppManifestViaHttp: fetchSlackAppManifestViaHttpMock,
-  registerSlackAppViaHttp: registerSlackAppViaHttpMock,
-  mintSlackAppInstallUrlViaHttp: mintSlackAppInstallUrlViaHttpMock,
-  disconnectSlackAppViaHttp: disconnectSlackAppViaHttpMock,
-  setSlackAppDmsViaHttp: setSlackAppDmsViaHttpMock,
-}));
-vi.mock("@traycer-clients/shared/host-client/bot-setup", () => ({
-  updateBotRunSettingsViaHttp: updateBotRunSettingsViaHttpMock,
-  updateBotReplyModeViaHttp: updateBotReplyModeViaHttpMock,
-  deleteBotViaHttp: deleteBotViaHttpMock,
-}));
 vi.mock(
   "@traycer-clients/shared/host-client/sandbox-secrets",
   async (importOriginal) => ({
@@ -1019,16 +938,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.endVoiceSession,
           RunnerHostInvoke.setVoiceSessionLive,
           RunnerHostInvoke.setVoiceSessionIndicator,
-          // A bot's Slack app, on traycer-server too.
-          RunnerHostInvoke.readSlackApp,
-          RunnerHostInvoke.getSlackAppManifest,
-          RunnerHostInvoke.registerSlackApp,
-          RunnerHostInvoke.mintSlackAppInstallUrl,
-          RunnerHostInvoke.disconnectSlackApp,
-          RunnerHostInvoke.setSlackAppDms,
-          RunnerHostInvoke.updateBotRunSettings,
-          RunnerHostInvoke.updateBotReplyMode,
-          RunnerHostInvoke.deleteBot,
           RunnerHostInvoke.readHostOwnership,
           RunnerHostInvoke.listTeamComputers,
           RunnerHostInvoke.releaseTeamComputer,
@@ -1439,9 +1348,20 @@ describe("RunnerIpcBridge", () => {
       });
       const beforeStaleEnd = presentationPayloads(windowA).length;
 
-      // A's attempt is superseded: ending it from its live window leaves B's.
+      // A's superseded attempt cannot end B's newer presentation.
       await cancel(eventA, attemptA);
       expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      const beforeNonOwnerEnd = presentationPayloads(windowA).length;
+
+      // A cannot cancel B's active attempt from A's still-live window.
+      await cancel(eventA, attemptB);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeNonOwnerEnd);
       expect(latestPresentation(windowB)).toMatchObject({
         kind: "signing-in",
         ownerWindowId: "window-b",
@@ -2038,40 +1958,6 @@ describe("RunnerIpcBridge", () => {
         openSandboxAutomationViaHttpMock,
         [null],
       ],
-      [RunnerHostInvoke.readSlackApp, readSlackAppViaHttpMock, ["bot-1"]],
-      [
-        RunnerHostInvoke.getSlackAppManifest,
-        fetchSlackAppManifestViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.registerSlackApp,
-        registerSlackAppViaHttpMock,
-        [
-          {
-            botId: "bot-1",
-            appId: "A07K2M9QX4T",
-            clientId: "123.456",
-            clientSecret: "client-secret",
-            signingSecret: "signing-secret",
-          },
-        ],
-      ],
-      [
-        RunnerHostInvoke.mintSlackAppInstallUrl,
-        mintSlackAppInstallUrlViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.disconnectSlackApp,
-        disconnectSlackAppViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.setSlackAppDms,
-        setSlackAppDmsViaHttpMock,
-        [{ botId: "bot-1", dmsEnabled: false }],
-      ],
     ];
     for (const [channel, mock, args] of calls) {
       const handler = ipcMainState.handlers.get(channel);
@@ -2084,132 +1970,6 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
-    bridge.dispose();
-  });
-
-  it("forwards the parsed DM setting request and rejects one without its boolean", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-    const handler = ipcMainState.handlers.get(RunnerHostInvoke.setSlackAppDms);
-    if (handler === undefined)
-      throw new Error("setSlackAppDms handler missing");
-
-    await handler(bareEvent(), "bearer-1", {
-      botId: "bot-1",
-      dmsEnabled: false,
-    });
-    expect(setSlackAppDmsViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      { botId: "bot-1", dmsEnabled: false },
-    );
-    await expect(
-      handler(bareEvent(), "bearer-1", { botId: "bot-1" }),
-    ).resolves.toMatchObject(INVOKE_FAILURE);
-    expect(setSlackAppDmsViaHttpMock).toHaveBeenCalledTimes(1);
-    bridge.dispose();
-  });
-
-  it("sends the three bot writes through the HTTP transport and reports parser paths without values", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-    const runSettings = {
-      botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      harness: "claude",
-      model: "model-1",
-      effort: null,
-      profile: null,
-    };
-    const replyMode = {
-      botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      replyMode: "direct",
-    };
-    const deletion = { botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV" };
-
-    const runHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.updateBotRunSettings,
-    );
-    const replyHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.updateBotReplyMode,
-    );
-    const deleteHandler = ipcMainState.handlers.get(RunnerHostInvoke.deleteBot);
-    if (
-      runHandler === undefined ||
-      replyHandler === undefined ||
-      deleteHandler === undefined
-    ) {
-      throw new Error("bot setup handler missing");
-    }
-    await runHandler(bareEvent(), "bearer-1", runSettings);
-    await replyHandler(bareEvent(), "bearer-1", replyMode);
-    await deleteHandler(bareEvent(), "bearer-1", deletion);
-
-    expect(updateBotRunSettingsViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      runSettings,
-    );
-    expect(updateBotReplyModeViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      replyMode,
-    );
-    expect(deleteBotViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      deletion,
-    );
-
-    const runError = (() => {
-      try {
-        parseBotUpdateRunSettingsRequest({ ...runSettings, model: "" });
-      } catch (error) {
-        return error;
-      }
-      throw new Error("invalid run settings were accepted");
-    })();
-    expect(String(runError)).toContain("updateBotRunSettings.request.model");
-    expect(String(runError)).not.toContain('""');
-    expect(() =>
-      parseBotUpdateReplyModeRequest({ ...replyMode, replyMode: "sideways" }),
-    ).toThrow("updateBotReplyMode.request.replyMode");
-    const deleteError = (() => {
-      try {
-        parseBotDeleteRequest({ botId: "private-invalid-id" });
-      } catch (error) {
-        return error;
-      }
-      throw new Error("invalid bot id was accepted");
-    })();
-    expect(String(deleteError)).toContain("deleteBot.request.botId");
-    expect(String(deleteError)).not.toContain("private-invalid-id");
     bridge.dispose();
   });
 

@@ -19,7 +19,7 @@ export function autoJudgeUnattendedDenialText(input: {
   readonly reason: string | null;
 }): string {
   const head =
-    "Refused without asking. This chat was running for another agent, so there was nobody to ask.";
+    "Refused without asking. This agent was running for another agent, so there was nobody to ask.";
   if (input.rule === null && input.reason === null) return head;
   if (input.reason === null) return `${head} ${input.rule}`;
   if (input.rule === null) return `${head} ${input.reason}`;

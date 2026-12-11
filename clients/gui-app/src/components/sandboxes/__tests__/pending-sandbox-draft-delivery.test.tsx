@@ -161,7 +161,7 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   if (first?.kind !== "send") throw new Error("expected fallback send");
   expect(first.accountContext).toEqual(accountContext);
   await act(async () => {
-    session.rejectSend(first.clientActionId, "Retry the message");
+    session.rejectSend(first.clientActionId, "Retry the message", null);
     await ledger.service.flush();
     ledger.clock.advance(1_000);
   });
@@ -248,7 +248,7 @@ it("finishes a captured new chat's held return once desktop main knows the draft
   });
   if (sendId === null) throw new Error("expected a durable handoff");
   // The modal empties itself once the pending send holds its message.
-  useNewConversationModalStore.getState().clearDraft(task);
+  useNewConversationModalStore.getState().clearDraft(task, null);
   await main.flush();
   // Its sandbox is up and the send is waiting on the host's agents.
   const stages = useStagedSandboxStore.getState();

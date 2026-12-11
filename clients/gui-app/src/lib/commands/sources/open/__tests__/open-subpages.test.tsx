@@ -24,6 +24,8 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -495,7 +497,8 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
-}): CloudChatSummary {
+  readonly chatKind?: ChatKind;
+}): CloudChatSummaryV13 {
   return {
     identity: {
       taskId: "epic-1",
@@ -516,6 +519,7 @@ function cloudChat(args: {
     throughRecordSeq: null,
     isOwnedByViewer: args.ownerUserId === "user-test",
     creatorUserId: args.creatorUserId ?? null,
+    ...(args.chatKind === undefined ? {} : { chatKind: args.chatKind }),
   };
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
@@ -1084,10 +1088,70 @@ describe("Agents opener sub-page", () => {
     });
   });
 
+  it("names an untitled chat of the task by its kind", () => {
+    activeEpicProjectionMock.current = {
+      ...EMPTY_PROJECTED_SLICES,
+      chats: {
+        allIds: ["u-bot", "u-thread", "u-agent", "titled"],
+        byId: {
+          "u-bot": chat("u-bot", "", "default-host", null),
+          "u-thread": {
+            ...chat("u-thread", "", "default-host", null),
+            chatKind: "thread",
+          },
+          "u-agent": chat("u-agent", "", "default-host", "u-bot"),
+          titled: chat("titled", "Kickoff", "default-host", null),
+        },
+      },
+    };
+    const items = renderItems(useAgentsOpenerItems);
+    const labelOf = (id: string) =>
+      items.find((item) => item.id === `open:chats:${id}`)?.label;
+    expect(labelOf("u-bot")).toBe("New bot");
+    expect(labelOf("u-thread")).toBe("New thread");
+    expect(labelOf("u-agent")).toBe("Untitled agent");
+    expect(labelOf("titled")).toBe("Kickoff");
+  });
+
+  it("names an untitled cloud-only chat by the kind its owner states", () => {
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "remote-bot",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 10,
+        chatKind: "bot",
+      }),
+      cloudChat({
+        chatId: "remote-thread",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "",
+        publishedAt: 9,
+        chatKind: "thread",
+      }),
+      cloudChat({
+        chatId: "remote-unstated",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 8,
+      }),
+    ];
+    const items = renderItems(useAgentsOpenerItems);
+    const labelOf = (id: string) =>
+      items.find((item) => item.id === `open:chats:cloud:user-test:${id}`)
+        ?.label;
+    expect(labelOf("remote-bot")).toBe("New bot");
+    expect(labelOf("remote-thread")).toBe("New thread");
+    expect(labelOf("remote-unstated")).toBe("Untitled agent");
+  });
+
   it("leads with creation leaves, then follows the canonical nested Agent tree", () => {
     const items = renderItems(useAgentsOpenerItems);
     expect(items[0]?.id).toBe("open:chats:new");
-    expect(items[0]?.label).toBe("New agent (Chat)");
+    expect(items[0]?.label).toBe("New agent (messages)");
     expect(items[0]?.subpage).toBeNull();
     const ids = items.map((i) => i.id);
     expect(ids).toContain("open:chats:c1");

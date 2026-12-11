@@ -41,7 +41,7 @@ const environmentList = vi.hoisted(() => ({
   isError: false,
   isFetching: false,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => environmentList,
 }));
 const hostLists = vi.hoisted(() => ({
@@ -49,7 +49,7 @@ const hostLists = vi.hoisted(() => ({
   failedEnvironmentIds: new Set<string>(),
   retryFailed: () => undefined,
 }));
-vi.mock("@/hooks/bots/use-environment-host-lists-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: () => hostLists,
 }));
 vi.mock("@/hooks/environment/use-environment-cloud", () => ({
@@ -57,6 +57,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", () => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-usage",
+  useCloudChatHasCloudAuthorization: () => true,
 }));
 
 const status = {

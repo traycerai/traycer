@@ -642,7 +642,7 @@ describe("traycer CLI entrypoint registration", () => {
     }
   });
 
-  it("logout's --help discloses that it deletes the local published-chat cache", () => {
+  it("logout's --help discloses that it deletes the local published agent cache", () => {
     const write = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
@@ -653,7 +653,7 @@ describe("traycer CLI entrypoint registration", () => {
       const printedHelp = write.mock.calls
         .map(([chunk]) => String(chunk))
         .join("");
-      expect(printedHelp).toContain("published-chat cache");
+      expect(printedHelp).toContain("published agent cache");
     } finally {
       write.mockRestore();
     }

@@ -32,6 +32,7 @@
  */
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -388,6 +389,15 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
     ) => {
       testState.createArtifactMutate(variables);
       options.onSuccess({ artifactId: testState.createdArtifactId });
+    },
+    mutateAsync: (variables: {
+      readonly epicId: string;
+      readonly parentId: string | null;
+      readonly artifactType: string;
+      readonly title: string;
+    }) => {
+      testState.createArtifactMutate(variables);
+      return Promise.resolve({ artifactId: testState.createdArtifactId });
     },
     isPending: false,
   }),
@@ -764,10 +774,12 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     testState.createdArtifactId = "new-spec-1";
   });
 
-  it("routes root-create-then-open through navigateNested + prepareOpenTileInTabFocusTargetFromSource", () => {
+  it("routes root-create-then-open through navigateNested + prepareOpenTileInTabFocusTargetFromSource", async () => {
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     fireEvent.click(screen.getByTestId("epic-sidebar-add-artifact-root-spec"));
+    // The create settles on its promise, a microtask after the click.
+    await act(() => Promise.resolve());
 
     expect(testState.createArtifactMutate).toHaveBeenCalledWith(
       expect.objectContaining({ epicId: EPIC_ID, parentId: null }),

@@ -65,6 +65,11 @@ export interface InitialChatHandoff {
    * palette pass `null`.
    */
   readonly placement: ExplicitTilePlacement | null;
+  /**
+   * Registered by a new task's draft, whose chat is the task's first: it
+   * opens as the task's bots pane. `false` for a chat added to a task.
+   */
+  readonly opensNewTask: boolean;
   readonly clientActionId: string | null;
   readonly messageId: string | null;
   readonly failureReason: string | null;
@@ -88,6 +93,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
+  readonly opensNewTask: boolean;
   // Pre-minted at submit so the same ids ride on `epic.createChat`'s
   // `initialMessage` (turn-overlap) and on any fallback `send`, letting the
   // host's idempotency gate dedupe.
@@ -209,6 +215,11 @@ function readPersistedPlacement(value: unknown): ExplicitTilePlacement | null {
   return null;
 }
 
+/** v4 -> v5: a handoff written before `opensNewTask` opens as it did then. */
+function readPersistedOpensNewTask(value: unknown): boolean {
+  return value === true;
+}
+
 // A total record rather than a literal list: adding an `EdgeDropPosition`
 // fails the build here instead of silently reading a persisted placement
 // carrying it back as `null`.
@@ -253,6 +264,7 @@ export function migrateInitialChatHandoffState(
       ...value,
       key,
       placement: readPersistedPlacement(value.placement),
+      opensNewTask: readPersistedOpensNewTask(value.opensNewTask),
     };
   }
   return { handoffs };
@@ -284,6 +296,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
+              opensNewTask: input.opensNewTask,
               clientActionId: input.clientActionId,
               messageId: input.messageId,
               failureReason: null,
@@ -411,10 +424,10 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       ...basePersistOptions(persistKey(STORE_KEYS.initialChatHandoff)),
       // v2 dropped the `hostId` segment from every persisted map key (see
       // `initialChatHandoffKey` for why); v3 re-reads `placement`, whose shape
-      // the tile-opening refactor changed; v4 is the base64 strip below.
-      // `migrateInitialChatHandoffState` handles all three, and is idempotent
-      // for a blob already at any of them.
-      version: 4,
+      // the tile-opening refactor changed; v4 is the base64 strip below; v5
+      // adds `opensNewTask`. `migrateInitialChatHandoffState` handles all
+      // four, and is idempotent for a blob already at any of them.
+      version: 5,
       // The desktop keeps one record per handoff in main, each written as a
       // compare-and-set, so a window's stale map never drops another's
       // handoff. The web and the phone keep the whole map in Local Storage.
@@ -663,6 +676,35 @@ function updateHandoff(
     };
   });
   return updated;
+}
+
+/** Fail only the still-pending handoff for a create that was never sent. */
+export function failPendingInitialChatHandoffByAction(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+  reason: string,
+): boolean {
+  return updateHandoff(
+    (update) => useInitialChatHandoffStore.setState(update),
+    scope,
+    (handoff) => {
+      if (
+        handoff.hostId !== scope.hostId ||
+        handoff.status !== "pending" ||
+        handoff.importedPending === true ||
+        handoff.chatId !== chatId ||
+        handoff.clientActionId !== clientActionId
+      )
+        return null;
+      return {
+        ...handoff,
+        status: "failed",
+        failureReason: reason,
+        updatedAt: Date.now(),
+      };
+    },
+  );
 }
 
 /**

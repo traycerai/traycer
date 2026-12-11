@@ -1,4 +1,9 @@
 import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,6 +19,7 @@ import { Selection } from "@tiptap/pm/state";
 import { v4 as uuidv4 } from "uuid";
 import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -311,58 +317,12 @@ export async function prepareComposerImageFile(
   });
 }
 
-async function filesToImageAttrs(
-  files: ReadonlyArray<File>,
-  signal: AbortSignal,
-  session: ImagePreparationSession,
-): Promise<ComposerImageConversionResult> {
-  // This base64 ingest serves only Tracy's message box.
-  const trackRejected = (): void => {
-    Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
-      kind: "image",
-      surface: "chat",
-      blocker: "invalid_input",
-    });
-  };
-  const accepted = collectImages(files, trackRejected);
-  if (accepted.length === 0) return { attrs: [] };
-  const attrs: ImageAttachmentAttrs[] = [];
-  // Serial, and on the MOUNT's session: one decode/encode at a time, so a
-  // multi-image paste peaks at one image's memory rather than the batch's, and
-  // a second paste arriving mid-conversion queues behind this one instead of
-  // decoding alongside it.
-  for (const file of accepted) {
-    signal.throwIfAborted();
-    const prepared = await prepareComposerImageFile(
-      session,
-      file,
-      signal,
-      trackRejected,
-    );
-    if (prepared === null) continue;
-    attrs.push({
-      id: uuidv4(),
-      fileName: prepared.fileName,
-      b64content: bytesToBase64(prepared.bytes),
-      mimeType: prepared.mimeType,
-      // The PREPARED size and type, never the source's: this is what the node
-      // carries, what the budget reads back, and what is actually sent.
-      size: prepared.byteLength > 0 ? prepared.byteLength : null,
-      byHashEligible: prepared.byHashEligible,
-    } satisfies ImageAttachmentAttrs);
-  }
-  // No reserved capacity to hand off - this surface has no landing-style
-  // budget, so there is nothing for `runImageIngest` to release.
-  return { attrs };
-}
-
 /**
  * Result of converting raw files to image attachment attrs, before insertion.
  * `release` (when supplied) is capacity a surface reserved across the
  * conversion writes above (landing's hash-only ingest) - `runImageIngest`
  * below calls it exactly once, only AFTER `insertAttrs` has run (or thrown),
- * never earlier. A surface with no such reservation (Tracy's message box,
- * whose base64 ingest owns no budget) simply omits it.
+ * never earlier. A surface with no such reservation simply omits it.
  */
 export interface ComposerImageConversionResult<Attrs = ImageAttachmentAttrs> {
   readonly attrs: ReadonlyArray<Attrs>;
@@ -715,7 +675,7 @@ function showFilePathResolutionToast(
         title: "Could not resolve file path",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     return;
@@ -728,7 +688,7 @@ function showFilePathResolutionToast(
       title: "Could not resolve file path",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -769,6 +729,7 @@ async function resolveAndInsertFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
   readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -781,7 +742,13 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
-  if (!draftMirrorWriteIsCurrent(input.writeSignal)) return;
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
   const uploadable =
     attachUnresolved === null
       ? []
@@ -849,12 +816,21 @@ function attachedOverlayVariant(
 async function resolveAndInsertNativeClipboardFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly isHostStarting: () => boolean;
   readonly stillReaches: () => boolean;
   readonly refuse: (names: ReadonlyArray<string>) => void;
 }): Promise<void> {
   const { filePaths, commit } = input;
   const resolvedPaths = await readNativeClipboardFilePaths(filePaths.fileDrops);
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
   if (resolvedPaths.length > 0 && input.isHostStarting()) {
     if (!commit([])) return;
     showHostStartingForFilesToast();
@@ -873,7 +849,7 @@ async function resolveAndInsertNativeClipboardFilePaths(input: {
  * A drop zone's file-drag affordance: which overlay a file drag over the zone
  * shows, from the transfer's type names, until the drag leaves or drops. The
  * composer's paste events use it, and so does a zone that holds a drop for a
- * composer not there yet (a Tracy box still reading its draft's images).
+ * composer not there yet.
  */
 export function useComposerDragAffordance(): {
   readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
@@ -905,8 +881,8 @@ export function useComposerDragAffordance(): {
       dragZoneRef.current = event.currentTarget;
     }
     setDragState((state) => {
-      // A drag already over the zone when these handlers took it (a Tracy box
-      // swapped for its reading view mid-drag) is sent no dragenter:
+      // A drag already over the zone when these handlers took it is sent no
+      // dragenter:
       // its next dragover starts the affordance, as the drop would be taken.
       if (state.depth === 0) return { depth: 1, overlayVariant };
       if (state.overlayVariant === overlayVariant) return state;
@@ -980,10 +956,9 @@ export function useComposerDragAffordance(): {
  * Drag/drop/paste plumbing shared by every composer surface. The image ingest
  * (base64 vs hash-only) is delegated to `imageIngest`/`insertAttrs`; image
  * filtering and the source ceiling belong to the ingest via `collectImages`.
- * Surfaces wrap this with their own ingest: `useComposerPasteAdapter` (base64)
- * for Tracy's message box, `useComposerHashPasteAdapter` (hash-only) for the
- * chat surfaces, `useLandingComposerPaste` (hash-only) for landing and
- * `useArtifactImagePaste` for artifacts.
+ * Surfaces wrap this with their own ingest: `useComposerHashPasteAdapter`
+ * (hash-only) for the chat surfaces, `useLandingComposerPaste` (hash-only) for
+ * landing and `useArtifactImagePaste` for artifacts.
  * Non-image file/URL entries resolve through `filePaths`, while images keep
  * their existing independent ingest behavior.
  */
@@ -997,6 +972,7 @@ export function useComposerPasteEvents<Attrs>(args: {
   readonly fileAttach: ComposerFileAttachArgs | null;
   readonly hostStarting: boolean;
 }): UseComposerPasteResult & ComposerHeldTransferIngest<Attrs> {
+  const takeWritePress = useWritePress();
   const {
     imageIngest,
     insertAttrs,
@@ -1005,6 +981,7 @@ export function useComposerPasteEvents<Attrs>(args: {
     fileAttach,
     hostStarting,
   } = args;
+  const chatKind = useTileChatTitleKind();
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
   const [pendingImageCount, setPendingImageCount] = useState(0);
@@ -1124,9 +1101,18 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
-      writeSignal: AbortSignal,
+      operation: {
+        readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
+      },
     ) => {
-      if (files.length === 0 || !draftMirrorWriteIsCurrent(writeSignal)) return;
+      const { writeSignal, press } = operation;
+      if (
+        files.length === 0 ||
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(press)
+      )
+        return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1146,7 +1132,8 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
-          if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+          if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(press))
+            return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1154,10 +1141,16 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              press,
               writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
+            if (
+              !draftMirrorWriteIsCurrent(writeSignal) ||
+              writePressEnded(press)
+            )
+              return;
             reportableErrorToast(
               "Couldn't attach the file.",
               { description: "Please try adding it again." },
@@ -1165,12 +1158,12 @@ export function useComposerPasteEvents<Attrs>(args: {
                 title: "Could not read file attachment",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
           }
         }
-        if (draftMirrorWriteIsCurrent(writeSignal))
+        if (draftMirrorWriteIsCurrent(writeSignal) && !writePressEnded(press))
           showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;
@@ -1192,9 +1185,12 @@ export function useComposerPasteEvents<Attrs>(args: {
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach, draftMirrorWriteSignal());
+      attachFencedFiles(files, insert, fileAttach, {
+        writeSignal: draftMirrorWriteSignal(),
+        press: takeWritePress(),
+      });
     },
-    [attachFencedFiles, fileAttach, hostStarting],
+    [attachFencedFiles, fileAttach, hostStarting, takeWritePress],
   );
 
   // What a surface whose paths would name nothing cannot take. An inline edit
@@ -1202,9 +1198,9 @@ export function useComposerPasteEvents<Attrs>(args: {
   const refuseUntypedEntries = useCallback(
     (names: ReadonlyArray<string>) => {
       if (fileAttach === null) showEditAttachRefusedToast(names);
-      else showRemoteAttachRefusedToast(names);
+      else showRemoteAttachRefusedToast(names, chatKind);
     },
-    [fileAttach],
+    [chatKind, fileAttach],
   );
 
   // A surface whose typed paths would name nothing: its files go through
@@ -1220,17 +1216,25 @@ export function useComposerPasteEvents<Attrs>(args: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
         readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
       const { route, writeSignal } = upload;
-      if (!draftMirrorWriteIsCurrent(writeSignal)) return;
+      if (
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(upload.press)
+      )
+        return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
         if (insert !== null)
-          attachFencedFiles(sendable, insert, route, writeSignal);
+          attachFencedFiles(sendable, insert, route, {
+            writeSignal,
+            press: upload.press,
+          });
       }
       refuseUntypedEntries([
         ...files
@@ -1257,6 +1261,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
       const writeSignal = draftMirrorWriteSignal();
+      const press = takeWritePress();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
@@ -1264,11 +1269,15 @@ export function useComposerPasteEvents<Attrs>(args: {
         filePaths,
         commit,
         writeSignal,
+        press,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route, writeSignal);
+                attachFencedFiles(unresolved, fileInsert, route, {
+                  writeSignal,
+                  press,
+                });
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1279,6 +1288,7 @@ export function useComposerPasteEvents<Attrs>(args: {
             route: fileAttachRef.current,
             fence: () => fileInsert,
             writeSignal,
+            press,
           });
         },
       }).finally(() => {
@@ -1286,7 +1296,13 @@ export function useComposerPasteEvents<Attrs>(args: {
         setPendingPathCount((count) => Math.max(0, count - 1));
       });
     },
-    [attachFencedFiles, attachWithoutPaths, fileAttach, filePaths],
+    [
+      attachFencedFiles,
+      attachWithoutPaths,
+      fileAttach,
+      filePaths,
+      takeWritePress,
+    ],
   );
 
   const attachNativeClipboardFilePaths = useCallback(() => {
@@ -1296,6 +1312,8 @@ export function useComposerPasteEvents<Attrs>(args: {
     void resolveAndInsertNativeClipboardFilePaths({
       filePaths,
       commit,
+      writeSignal: draftMirrorWriteSignal(),
+      press: takeWritePress(),
       isHostStarting: () => hostStartingRef.current,
       stillReaches: () => pathsReachRef.current,
       refuse: refuseUntypedEntries,
@@ -1303,7 +1321,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       if (!activeRef.current) return;
       setPendingPathCount((count) => Math.max(0, count - 1));
     });
-  }, [filePaths, refuseUntypedEntries]);
+  }, [filePaths, refuseUntypedEntries, takeWritePress]);
 
   const attachNonImages = useCallback(
     (
@@ -1329,6 +1347,7 @@ export function useComposerPasteEvents<Attrs>(args: {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
           writeSignal: draftMirrorWriteSignal(),
+          press: takeWritePress(),
         });
       }
     },
@@ -1338,6 +1357,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       fileAttach,
       filePaths.pathsReachTarget,
       hostStarting,
+      takeWritePress,
     ],
   );
 
@@ -1445,73 +1465,6 @@ export function useComposerPasteEvents<Attrs>(args: {
     isResolvingFilePaths: pendingPathCount > 0,
     isAttachingFiles: pendingFileCount > 0,
   };
-}
-
-/**
- * Base64 paste adapter for Tracy's message box: accepted files are read as
- * base64 (`filesToImageAttrs`) and inserted as inline `b64content` nodes. The
- * box sends each image's bytes from that inline content and refuses a node
- * without it, so the images this adapter inserts stay inline.
- *
- * `admitImages` sees every image a paste, a drop or a pick hands the adapter,
- * before the source ceiling and before a byte is read: only what it returns
- * is read.
- */
-export function useComposerPasteAdapter(
-  insertAttrs: (attrs: ReadonlyArray<ImageAttachmentAttrs>) => number,
-  filePaths: ComposerFilePathIngestArgs,
-  admitImages: (files: ReadonlyArray<File>) => ReadonlyArray<File>,
-): UseComposerPasteResult & ComposerHeldTransferIngest {
-  // One session per mount: each `attachImageFiles` call is its own background
-  // job and they do not await one another, so the session is what keeps two
-  // pastes into the same composer from decoding at the same time.
-  const preparationSession = useMemo(
-    () => createComposerImagePreparationSession(),
-    [],
-  );
-  const imageIngest = useMemo(
-    (): ComposerImageIngest => ({
-      convert: (files, signal) =>
-        filesToImageAttrs(admitImages(files), signal, preparationSession),
-      onSettled: (accepted) => {
-        accepted.forEach(() => {
-          Analytics.getInstance().track(AnalyticsEvent.AttachmentAdded, {
-            kind: "image",
-            surface: "chat",
-          });
-        });
-      },
-      onRejected: (error, aborted) => {
-        Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
-          kind: "image",
-          surface: "chat",
-          blocker: analyticsBlockerFromError(error),
-        });
-        if (aborted) return;
-        reportableErrorToast(
-          "Couldn't attach the image.",
-          {
-            description: "Please try adding it again.",
-          },
-          {
-            title: "Could not attach image",
-            message: null,
-            code: null,
-            source: "Chat composer",
-          },
-        );
-      },
-    }),
-    [admitImages, preparationSession],
-  );
-  return useComposerPasteEvents({
-    imageIngest,
-    insertAttrs,
-    filePaths,
-    captureImageInsertion: undefined,
-    fileAttach: null,
-    hostStarting: false,
-  });
 }
 
 function hostStorableImage(file: File): boolean {
@@ -1745,10 +1698,7 @@ async function hashImageAttrsFromFiles(
   };
 }
 
-/**
- * Hash-only paste adapter for the three chat surfaces: the sibling of
- * {@link useComposerPasteAdapter}, whose images stay inline for Tracy's box.
- */
+/** Hash-only paste adapter for the three chat surfaces. */
 export function useComposerHashPasteAdapter(
   insertAttrs: (attrs: ReadonlyArray<ImageAttachmentAttrs>) => number,
   filePaths: ComposerFilePathIngestArgs,
@@ -1797,7 +1747,7 @@ export function useComposerHashPasteAdapter(
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }

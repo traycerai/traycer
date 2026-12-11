@@ -109,7 +109,7 @@ describe("SnapshotErrorBanner local-store repair", () => {
     mocks.sessionHostId = POOL_HOST_ID;
     renderBannerForError(INCOMPATIBLE_ERROR, []);
 
-    expect(screen.getByText("Failed to load epic")).toBeTruthy();
+    expect(screen.getByText("Failed to load task")).toBeTruthy();
     expect(screen.getByText(INCOMPATIBLE_ERROR.message)).toBeTruthy();
     expect(screen.getByTestId("snapshot-error-retry")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();

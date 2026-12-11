@@ -49,7 +49,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
 
-const FALLBACK_TOAST = "Couldn't rename epic.";
+const FALLBACK_TOAST = "Couldn't rename task.";
 
 interface HeldTitleWrite {
   readonly refuse: () => void;

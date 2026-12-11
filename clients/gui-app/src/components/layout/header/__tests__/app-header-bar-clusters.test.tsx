@@ -106,14 +106,6 @@ function headerRegions(): ReadonlyArray<string> {
   ].map((node) => node.getAttribute("data-layout-region") ?? "");
 }
 
-/** Whether a node sits before the tab strip in the header's own row. */
-function beforeTabs(node: Element): boolean {
-  const tabs = screen.getByRole("tablist", { name: "Open tabs" });
-  return Boolean(
-    node.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
-  );
-}
-
 /** The header control right after `node`'s last button, by its name. */
 function controlAfter(node: Element): string | null {
   const buttons = [
@@ -141,10 +133,10 @@ describe("the header's bar clusters (L-156)", () => {
       place({ usageHost: "header", usageSide });
       render(<AppHeader variant="app" />);
 
-      // A tab strip has no side: the saved side is only the status bar's.
+      // The saved side is only the status bar's. In the header the reading
+      // sits with the other controls, directly before History.
       expect(headerRegions()).toEqual(["usageLimits"]);
       const trigger = screen.getByTestId("header-usage-trigger");
-      expect(beforeTabs(trigger)).toBe(false);
       expect(controlAfter(trigger)).toBe("History");
     },
   );

@@ -20,7 +20,6 @@ import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ProvidersSetPackPolicyRequestV11 } from "@traycer/protocol/host/provider-schemas";
-import type { SlackAppView } from "@traycer/protocol/host/slack-app";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -32,9 +31,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
-import { useBotSlackDisconnectMutation } from "@/hooks/bots/use-bot-slack-mutations";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
-import { useBotSlackPendingInstallStore } from "@/stores/bots/bot-slack-pending-install-store";
 import {
   SettingsSaveSignInEndedError,
   reportedSaveFailure,
@@ -92,18 +89,6 @@ const PACK_POLICY_ROW = {
   writtenBy: { source: "user", hostId: null, hostName: null },
 };
 
-const SLACK_APP: SlackAppView = {
-  botId: "bot-1",
-  appId: "A123",
-  clientId: "123.456",
-  installState: "registered",
-  teamId: null,
-  teamName: null,
-  botUserId: null,
-  installedAt: null,
-  dmsEnabled: true,
-};
-
 interface AuthSaveHarness {
   readonly auth: AuthService;
   readonly runnerHost: MockRunnerHost;
@@ -119,7 +104,6 @@ const activeHarnesses: AuthSaveHarness[] = [];
 
 function makeHarness(mutationGate: Promise<void> | null): AuthSaveHarness {
   window.localStorage.clear();
-  useBotSlackPendingInstallStore.setState({ entries: {} });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   const restoreFetch = installAuthValidationFetch();
   const authnRequests: EnvironmentTransportRequest[] = [];
@@ -298,7 +282,6 @@ afterEach(() => {
   cleanup();
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
-  useBotSlackPendingInstallStore.setState({ entries: {} });
   window.localStorage.clear();
   resetNegotiatedManifests();
 });
@@ -345,37 +328,6 @@ describe("settings save origin through the real AuthService", () => {
 
     expect(harness.authnRequests).toEqual([]);
     expect(harness.hostWrites).toEqual([]);
-  });
-
-  it("runs a void Slack disconnect and ends its real install wait", async () => {
-    const harness = makeHarness(null);
-    await startAuth(harness);
-    await signIn(harness, "account-token-a");
-    const disconnect = vi
-      .spyOn(harness.runnerHost, "disconnectSlackApp")
-      .mockResolvedValue({ kind: "ok", app: SLACK_APP });
-    useBotSlackPendingInstallStore.setState({
-      entries: {
-        [SLACK_APP.botId]: {
-          botId: SLACK_APP.botId,
-          expiresAt: 1,
-          baselineInstalledAt: null,
-        },
-      },
-    });
-    const mutation = renderHook(
-      () => useBotSlackDisconnectMutation(SLACK_APP.botId),
-      { wrapper: harness.wrapper },
-    );
-
-    await act(async () => {
-      await mutation.result.current.mutateAsync();
-    });
-
-    expect(disconnect).toHaveBeenCalledOnce();
-    expect(
-      useBotSlackPendingInstallStore.getState().entries[SLACK_APP.botId],
-    ).toBeUndefined();
   });
 
   it("never sends a press made signed out once an account signs in, and says so to that account", async () => {

@@ -33,26 +33,32 @@ import { createEpicName } from "@/lib/epic-name";
 /**
  * Kinds that carry a display title. Superset of `EpicNodeKind` with the two
  * top-level task kinds (`epic`, `phase`) that live outside the node tree, plus
- * the interface-agnostic `agent` kind - all share the same empty-title fallback
- * contract.
+ * the interface-agnostic `agent` kind and the `bot` and `thread` a task's bot
+ * surfaces name - all share the same empty-title fallback contract.
  */
-export type DisplayTitleKind = EpicNodeKind | "epic" | "phase" | "agent";
+export type DisplayTitleKind =
+  | EpicNodeKind
+  | "epic"
+  | "phase"
+  | "agent"
+  | "bot"
+  | "thread";
 
 /**
- * Per-kind "Untitled <kind>" labels.
- *
- * `agent` is the fallback for surfaces that address the durable **Agent**
- * rather than its chat interface - an untitled Agent is an "Untitled agent".
- * The narrower `chat` literal remains for interface-specific surfaces and for
- * historical titles: a record whose stored title literally reads
- * "Untitled chat" keeps that text, because the system cannot tell a synthetic
- * fallback baked into data apart from a title a user chose.
+ * Per-kind "Untitled <kind>" labels, and a bot's "New bot" and a thread's
+ * "New thread".
+ * A non-empty stored title is displayed as supplied.
  */
 const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
   phase: "Untitled phase",
   agent: "Untitled agent",
-  chat: "Untitled chat",
+  // A bot is made at the click and its first message names it, so until then
+  // it is new rather than untitled.
+  bot: "New bot",
+  // As a bot: made at the click, named by its first message.
+  thread: "New thread",
+  chat: "Untitled agent",
   terminal: "Untitled terminal",
   spec: "Untitled spec",
   ticket: "Untitled ticket",
@@ -62,6 +68,15 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   canvas: "Untitled canvas",
   file: "Untitled file",
 };
+
+/**
+ * What a sentence calls one chat by its kind: "bot", "thread" or "agent". A
+ * chat whose kind is not settled (`chat`) keeps "agent", the word every other
+ * chat surface uses. Lower case, for the middle of a sentence ("this bot").
+ */
+export function chatNoun(kind: "bot" | "thread" | "agent" | "chat"): string {
+  return kind === "chat" ? "agent" : kind;
+}
 
 /** User-facing literal for an empty epic title. Single-sourced from the map. */
 export const UNTITLED_EPIC_TITLE = UNTITLED_LABELS.epic;
@@ -130,11 +145,11 @@ export function epicDisplayTitle(epic: {
 
 /**
  * Source-aware chat title: the raw title when non-empty, else a slice of the
- * first user message when one is available, else "Untitled chat".
+ * first user message when one is available, else "Untitled agent".
  *
  * `firstUserMessage` is `null` at the light render surfaces (sidebar tree, tab
  * strip) that do not carry chat messages. Those surfaces fall back to
- * "Untitled chat"; surfaces that have messages pass the derived slice.
+ * "Untitled agent"; surfaces that have messages pass the derived slice.
  */
 export function chatDisplayTitle(chat: {
   readonly title: string;

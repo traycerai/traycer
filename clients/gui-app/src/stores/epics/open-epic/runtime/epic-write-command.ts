@@ -197,7 +197,7 @@ export interface EpicWriteCommandSender {
 
 export class EpicWriteCommandTransportUnavailableError extends Error {
   constructor() {
-    super("No host requester is attached to this epic session");
+    super("No host requester is attached to this task session");
     this.name = "EpicWriteCommandTransportUnavailableError";
   }
 }

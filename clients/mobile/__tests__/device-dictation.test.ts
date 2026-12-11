@@ -116,20 +116,28 @@ describe("MobileDeviceDictation", () => {
     });
   });
 
-  it("resolves a flush into the transcript, then onFlushed", async () => {
+  it("waits for the last native audio write before returning the transcript and flushing", async () => {
+    const write = deferred<void>();
+    const flushed = deferred<void>();
     const plugin = fakePlugin({
+      appendAudio: vi.fn(() => write.promise),
       finish: vi.fn(() => Promise.resolve({ text: "hello there" })),
     });
     const { session, callbacks } = await openStartedSession(plugin);
     const order: string[] = [];
     callbacks.onTranscript.mockImplementation(() => order.push("transcript"));
-    callbacks.onFlushed.mockImplementation(() => order.push("flushed"));
-
-    session.flush();
-
-    await vi.waitFor(() => {
-      expect(order).toEqual(["transcript", "flushed"]);
+    callbacks.onFlushed.mockImplementation(() => {
+      order.push("flushed");
+      flushed.resolve();
     });
+
+    session.sendAudio(new Uint8Array([1, 2]));
+    session.flush();
+    expect(plugin.finish).not.toHaveBeenCalled();
+    write.resolve();
+
+    await flushed.promise;
+    expect(order).toEqual(["transcript", "flushed"]);
     expect(plugin.finish).toHaveBeenCalledWith({ sessionId: "1" });
     expect(callbacks.onTranscript).toHaveBeenCalledWith("hello there");
   });

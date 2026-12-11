@@ -81,7 +81,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({ auth: mocks.binding.current }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: mocks.list.current }),
 }));
 
@@ -282,7 +282,9 @@ describe("TeamChatAutoArchiveRow", () => {
     expect(mainSwitch().getAttribute("aria-checked")).toBe("false");
     expect(mocks.read).toHaveBeenCalledWith("team-a", ERA);
     expect(
-      screen.getByText("Tidy up chats agents started once they go quiet."),
+      screen.getByText(
+        "Tidy up agents created by other agents once they go quiet.",
+      ),
     ).toBeTruthy();
 
     await userEvent.click(mainSwitch());
@@ -293,7 +295,7 @@ describe("TeamChatAutoArchiveRow", () => {
       CHOSEN,
     );
     expect(
-      await screen.findByText("Include chats members started"),
+      await screen.findByText("Include agents members started"),
     ).toBeTruthy();
   });
 
@@ -302,7 +304,7 @@ describe("TeamChatAutoArchiveRow", () => {
     renderRow("viewer");
 
     expect(
-      await screen.findByText("Include chats members started"),
+      await screen.findByText("Include agents members started"),
     ).toBeTruthy();
     expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     for (const control of screen.getAllByRole("switch")) {
@@ -378,7 +380,7 @@ describe("TeamChatAutoArchiveRow", () => {
     firstRead.release?.();
 
     expect(
-      await screen.findByText("Include chats members started"),
+      await screen.findByText("Include agents members started"),
     ).toBeTruthy();
     expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
@@ -443,7 +445,7 @@ describe("TeamChatAutoArchiveRow", () => {
     firstRead.reject?.();
 
     expect(
-      await screen.findByText("Include chats members started"),
+      await screen.findByText("Include agents members started"),
     ).toBeTruthy();
     expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
@@ -476,7 +478,7 @@ describe("TeamChatAutoArchiveRow", () => {
     }, false);
 
     expect(
-      await screen.findByText("Include chats members started"),
+      await screen.findByText("Include agents members started"),
     ).toBeTruthy();
     await row.queryClient.refetchQueries({
       queryKey: row.queryKey,

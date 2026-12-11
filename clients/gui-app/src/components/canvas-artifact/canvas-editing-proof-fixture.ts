@@ -16,7 +16,7 @@ export const CANVAS_PROOF_VIEW_TAB_ID = "canvas-proof-view";
 const BOARDS = [
   {
     title: "Welcome",
-    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to format it or add it to chat.</p><p>Double-click the selected heading to retype it.</p>',
+    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to format it or send it to an agent.</p><p>Double-click the selected heading to retype it.</p>',
     style: "",
     script: "",
   },
@@ -55,7 +55,7 @@ const BOARDS = [
   },
   {
     title: "Generated content",
-    body: '<h1>Generated content</h1><section id="generated-root"></section><p>Select the generated paragraph to see its editing note and Add to chat.</p>',
+    body: '<h1>Generated content</h1><section id="generated-root"></section><p>Select the generated paragraph to see its editing note and Add to agent.</p>',
     style: "",
     script:
       'const paragraph=document.createElement("p");paragraph.id="generated-text";paragraph.textContent="This paragraph was created by the page.";document.getElementById("generated-root").append(paragraph);',

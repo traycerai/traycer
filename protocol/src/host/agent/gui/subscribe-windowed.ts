@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
+  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -905,22 +906,28 @@ export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
 );
 /**
  * The tail `chat.subscribe@1.48` and `@1.49` ship: the setup proposal stamp,
- * and no sandbox created stamp.
+ * no sandbox created stamp and no quoted person message.
  */
 export const openChatTranscriptWindowSchemaPreSandbox = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The tail `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+/** The tail `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host, and no quoted person message. */
 export const openChatTranscriptWindowSchemaPreRemoteShell = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandbox.extend({
     messages: z.array(openMessageSchemaPreRemoteShell),
   }),
 );
-/** The live tail: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.51` ships: host, last status and deleted on shell cards, and no quoted person message. */
+export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
   openChatTranscriptWindowSchemaPreRemoteShell.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live tail: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1363,22 +1370,28 @@ export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
 );
 /**
  * The range response `chat.subscribe@1.48` and `@1.49` ship: the setup
- * proposal stamp, and no sandbox created stamp.
+ * proposal stamp, no sandbox created stamp and no quoted person message.
  */
 export const openChatRangeResponseSchemaPreSandbox = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreSandbox),
   }),
 );
-/** The range response `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host. */
+/** The range response `chat.subscribe@1.50` ships: the sandbox card, and a shell stamp that names no host, and no quoted person message. */
 export const openChatRangeResponseSchemaPreRemoteShell = lazySchema(() =>
   openChatRangeResponseSchemaPreSandbox.extend({
     messages: z.array(openMessageSchemaPreRemoteShell),
   }),
 );
-/** The live range response: `chat.subscribe@1.51` adds host, last status and deleted to shell cards. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.51` ships: host, last status and deleted on shell cards, and no quoted person message. */
+export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
   openChatRangeResponseSchemaPreRemoteShell.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live range response: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );

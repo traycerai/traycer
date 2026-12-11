@@ -478,7 +478,7 @@ async function readHistoryContributionForPage(
   }
   if (client !== null && !hasMatchingRequestContext(client, userId)) {
     throw new Error(
-      "Cloud epic tasks request context no longer matches its cache user.",
+      "Cloud task request context no longer matches its cache user.",
     );
   }
   const unfiltered = options.filters === null;
@@ -854,7 +854,7 @@ async function dispatchScopedPageWithCurrentRequestContext(
 ): Promise<DispatchedHistoryPage> {
   if (!hasMatchingRequestContext(client, options.expectedUserId)) {
     throw new Error(
-      "Cloud epic tasks request context no longer matches its cache user.",
+      "Cloud task request context no longer matches its cache user.",
     );
   }
   // The verdict, re-read at the POST-WAIT dispatch boundary rather than

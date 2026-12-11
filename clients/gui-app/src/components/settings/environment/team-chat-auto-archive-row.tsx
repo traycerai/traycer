@@ -22,7 +22,7 @@ import {
   mayChangeConfiguration,
   type ConfigurationRole,
 } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 
 // Read from the account, not a computer, so its failure names no host.
 const TEAM_CHAT_AUTO_ARCHIVE_READ_ERROR = "Couldn't read this setting.";
@@ -85,7 +85,7 @@ function TeamChatAutoArchiveRowBody(props: {
       bounds={record === undefined ? null : TEAM_CHAT_AUTO_ARCHIVE_IDLE_SECONDS}
       disabled={record === undefined || !props.canEdit}
       pending={setPolicy.isPending}
-      includeLabel="Include chats members started"
+      includeLabel="Include agents members started"
       save={save}
     />
   );

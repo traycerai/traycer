@@ -146,7 +146,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
 
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
-    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
   });
 
   it("keeps today's notice when the cloud read is unpublished and the replica has no content", () => {
@@ -414,9 +414,9 @@ describe("PublishedChatTile - clicked owner identity", () => {
       ),
     ).toBe(true);
     const notice = screen.getByTestId("published-chat-notice");
-    expect(notice.textContent).toContain("This chat could not be identified");
+    expect(notice.textContent).toContain("This agent could not be identified");
     expect(notice.textContent).toContain(
-      "Another chat in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
+      "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.",
     );
     expect(notice.textContent).not.toContain("other-owner");
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
@@ -441,7 +441,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     const banner = screen.getByTestId("published-chat-dead-tile-chat-1");
     expect(banner).not.toBeNull();
     // The genuine Clone affordance, not just the banner chrome.
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     // The banner sits ABOVE the transcript, not under it.
     const view = screen.getByTestId("chat-tile-session-view");
     expect(
@@ -524,7 +524,9 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     );
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
   });
 
@@ -573,7 +575,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     expect(
       screen.queryByTestId(`published-chat-tile-load-${NODE.id}`),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -593,7 +595,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     );
 
     expect(screen.queryByTestId("published-chat-notice")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -653,13 +655,13 @@ describe("PublishedChatTile - Team cloud creator projection", () => {
       const surface = chatTileSessionViewCalls.at(-1);
       expect(surface?.cloudChat).toEqual(expectedCloudChat);
       expect(surface?.readOnlyNotice).toContain(
-        "This chat's host isn't available — showing the last published copy.",
+        "This agent's host isn't available — showing the last published copy.",
       );
     });
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
-    ).toContain("This chat's host isn't available.");
+    ).toContain("This agent's host isn't available.");
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
     ).not.toContain("another collaborator");
@@ -1279,7 +1281,7 @@ describe("PublishedChatTile - footer ownership", () => {
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
     expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on the active host.",
+      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
     );
   });
 
@@ -1348,7 +1350,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
     await waitFor(() => {
       expect(bannerText()).toContain(
-        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on Ada's Mac.",
+        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       );
     });
   });
@@ -1360,7 +1362,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
     const footer = renderFooter();
 
-    expect(footer).toContain("This chat's host isn't available");
+    expect(footer).toContain("This agent's host isn't available");
     expect(footer).not.toContain("belongs to another collaborator");
   });
 
@@ -1368,7 +1370,7 @@ describe("PublishedChatTile - footer ownership", () => {
     signInAsAnotherUser();
     environments.list = TEAM_ENVIRONMENTS;
 
-    expect(renderFooter()).toContain("This chat's host isn't available");
+    expect(renderFooter()).toContain("This agent's host isn't available");
   });
 });
 
@@ -1759,7 +1761,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     const footer = screen.getByTestId("chat-tile-session-view");
     expect(footer.textContent).toBe(
-      "e2e-sbx-p3 was destroyed on Oct 28 at 00:55 after its idle period. Its files are gone; this chat stays readable.",
+      "e2e-sbx-p3 was destroyed on Oct 28 at 00:55 after its idle period. Its files are gone; this conversation stays readable.",
     );
     // Its actions ride in the same line, for the chat's own owner host.
     const actions = within(footer).getByTestId("sandbox-end-actions");
@@ -1853,7 +1855,9 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
     mountOwnCopy();
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     // A known move says what it is, once, never the generic unknown line.
     const text = screen.getByTestId("chat-tile-session-view").textContent;
     expect(text).toBe("Stopping e2e-sbx-p1 · pending");
@@ -1899,7 +1903,7 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
 
     expect(view.container.textContent).not.toContain("owner-host-1");
     expect(chatTileSessionViewCalls.at(-1)?.readOnlyNotice).toBe(
-      "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.",
+      "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
     );
   });
 });
@@ -2115,7 +2119,7 @@ describe("PublishedChatTile - an unknown sandbox state, for every role", () => {
       );
 
       expect(screen.getByTestId("chat-tile-session-view").textContent).toBe(
-        "e2e-sbx-p1 isn't available — this chat stays readable.",
+        "e2e-sbx-p1 isn't available — this conversation stays readable.",
       );
       expect(
         screen.queryByTestId("published-chat-dead-tile-chat-1"),

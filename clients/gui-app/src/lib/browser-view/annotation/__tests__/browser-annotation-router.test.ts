@@ -13,10 +13,18 @@ const HOST_ID = "host-annotation-router";
 const OTHER_HOST_ID = "host-other";
 
 function chat(title: string, hostId: string | null): ChatProjection {
+  return childChat(title, hostId, null);
+}
+
+function childChat(
+  title: string,
+  hostId: string | null,
+  parentId: string | null,
+): ChatProjection {
   return {
     id: title,
     title,
-    parentId: null,
+    parentId,
     createdAt: 1,
     updatedAt: 1,
     userId: null,
@@ -131,14 +139,31 @@ describe("resolveAnnotationRoute", () => {
       },
     },
     {
-      name: "empty title is Untitled agent",
-      orderedChatIds: ["chat-untitled"],
+      name: "an untitled top-level chat is New bot",
+      orderedChatIds: [""],
       preferredChatId: null,
       lastFocusedChatId: null,
-      chats: { "chat-untitled": chat("", HOST_ID) },
+      chats: { "": chat("", HOST_ID) },
       expected: {
-        targets: [{ chatId: "chat-untitled", label: "Untitled agent" }],
-        defaultChatId: "chat-untitled",
+        targets: [{ chatId: "", label: "New bot" }],
+        defaultChatId: "",
+      },
+    },
+    {
+      name: "an untitled chat under a chat of the task is Untitled agent",
+      orderedChatIds: ["Parent", "child"],
+      preferredChatId: null,
+      lastFocusedChatId: null,
+      chats: {
+        Parent: chat("Parent", HOST_ID),
+        child: { ...childChat("", HOST_ID, "Parent"), id: "child" },
+      },
+      expected: {
+        targets: [
+          { chatId: "Parent", label: "Parent" },
+          { chatId: "child", label: "Untitled agent" },
+        ],
+        defaultChatId: "Parent",
       },
     },
     {

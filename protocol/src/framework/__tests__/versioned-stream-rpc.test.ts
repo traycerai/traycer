@@ -145,8 +145,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // the seed coverage receipt, @1.5 the optional chain position and @1.6
     // the client's minimum published-position request.
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
-    // @1.50 carries the sandbox a tool call created; @1.51 shells on another host.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(51);
+    // @1.50 carries the sandbox a tool call created; @1.51 shells on another
+    // host; @1.52 a send's quoted person message.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(52);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

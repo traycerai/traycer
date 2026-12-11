@@ -748,9 +748,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // A never-settled `ready` outlives the handle otherwise, and its awaiter
     // hangs on a worker that no longer exists. A no-op when a fatal already
     // rejected it with the real cause.
-    failReady?.(
-      new Error("The epic runtime worker was disposed before it was ready"),
-    );
+    failReady?.(new Error("The task closed before it finished loading."));
   }
 
   // Everything `disposeHandle` touches now exists, so the deferral above can
@@ -853,12 +851,12 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       worker.addEventListener("error", (event) => {
         listener(
           event.message === ""
-            ? "the epic runtime worker module failed to load"
+            ? "The task could not finish loading."
             : event.message,
         );
       });
       worker.addEventListener("messageerror", () => {
-        listener("the epic runtime worker sent an undeserializable message");
+        listener("The task could not read an update.");
       });
     },
   };

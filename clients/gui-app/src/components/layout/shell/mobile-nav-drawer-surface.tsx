@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 interface MobileNavDrawerSurfaceProps {
   readonly open: boolean;
   readonly onOpenChange: (next: boolean) => void;
+  /** The panel's share of the screen's width, as a `w-*` class. */
+  readonly widthClassName: string;
   readonly children: ReactNode;
 }
 
@@ -448,7 +450,10 @@ export function MobileNavDrawerSurface(
           whole width and comes to rest clear of the inset. */}
       <div
         ref={parkRef}
-        className="absolute top-safe-top bottom-0 left-0 box-content w-3/4 max-w-sm -translate-x-full pl-safe-left"
+        className={cn(
+          "absolute top-safe-top bottom-0 left-0 box-content max-w-sm -translate-x-full pl-safe-left",
+          props.widthClassName,
+        )}
       >
         <m.div
           ref={panelRef}

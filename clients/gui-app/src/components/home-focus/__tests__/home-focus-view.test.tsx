@@ -50,10 +50,6 @@ vi.mock("@/hooks/home-focus/use-focus-actions", () => ({
   useFocusActions: () => actionsMock,
 }));
 
-vi.mock("@/components/home/bots/home-bots-section", () => ({
-  HomeBotsSection: () => null,
-}));
-
 vi.mock("@/components/home-focus/home-getting-started-section", () => ({
   HomeGettingStartedSection: () => null,
 }));
@@ -65,6 +61,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 const tabNavigationMock = vi.hoisted(() => ({ navigateToTabIntent: vi.fn() }));
+const newTaskMock = vi.hoisted(() => ({ startNewTask: vi.fn() }));
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: newTaskMock.startNewTask,
+  }),
+);
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
   navigateToTabIntent: tabNavigationMock.navigateToTabIntent,
@@ -283,6 +289,7 @@ beforeEach(() => {
   actionsMock.stopping.clear();
   navigateMock.mockReset();
   tabNavigationMock.navigateToTabIntent.mockReset();
+  newTaskMock.startNewTask.mockReset();
   localHostMock.value = null;
   hostDirectoryEntryMock.value = null;
   modelMock.value = null;
@@ -1002,7 +1009,7 @@ describe("<HomeFocusView /> stop controls", () => {
     const stop = screen.getByTestId("home-focus-background-stop");
     expect(stop.hasAttribute("disabled")).toBe(true);
     expect(stop.getAttribute("aria-label")).toContain(
-      "Stop this from the chat",
+      "Stop this in the conversation",
     );
   });
 
@@ -2583,12 +2590,13 @@ describe("<HomeFocusView /> origin host chip", () => {
 });
 
 describe("<HomeFocusView /> empty state", () => {
-  it("navigates to a new draft from 'Start a new task'", () => {
+  it("starts a new task from 'Start a new task'", () => {
     modelMock.value = model({});
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     fireEvent.click(screen.getByTestId("home-focus-empty-new-task"));
-    expect(tabNavigationMock.navigateToTabIntent).toHaveBeenCalledTimes(1);
+    expect(newTaskMock.startNewTask).toHaveBeenCalledWith({ replace: false });
+    expect(tabNavigationMock.navigateToTabIntent).not.toHaveBeenCalled();
   });
 
   it("navigates to history from 'Open History'", () => {

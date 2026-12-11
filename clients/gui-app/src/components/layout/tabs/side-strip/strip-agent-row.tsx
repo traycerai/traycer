@@ -77,7 +77,7 @@ export function StripAgentRow(props: {
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
-  const name = displayTitle(agent.title ?? "", "agent");
+  const name = displayTitle(agent.title ?? "", agent.titleKind);
   const label = `${name}, ${labelOf(agent)}`;
   return (
     <button

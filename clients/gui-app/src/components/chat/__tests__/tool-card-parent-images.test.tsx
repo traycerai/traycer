@@ -286,7 +286,6 @@ describe.each([
         hideReasoning: false,
         queuePauseReasonProtocolSupported: null,
         splitLongTurns: true,
-        botSendQuestionStates: null,
       })[0].units;
       const captionUnit = units.find(
         (unit) =>
@@ -387,7 +386,6 @@ describe.each([
       hideReasoning: false,
       queuePauseReasonProtocolSupported: null,
       splitLongTurns: true,
-      botSendQuestionStates: null,
     })[0].units;
     const captionUnits = units.filter(
       (unit) =>

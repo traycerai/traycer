@@ -8,6 +8,7 @@ import * as shared from "./main-owns-retirement.fixture";
 import { createHash } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { inspectCredentialsFile } from "@traycer/protocol/config/credentials";
 import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import {
   createSigningKey,
@@ -568,9 +569,27 @@ describe("main owns retirement: sign-out lifecycle", () => {
       const credentialPath = cliCredentialsPath(pair.file.environment);
       try {
         pair.file.gate.open = false;
+        const existingFile = await inspectCredentialsFile(credentialPath);
+        if (existingFile.kind !== "present") {
+          throw new Error("booted credentials file was not present");
+        }
+        const malformedCredentials = {
+          ...existingFile.credentials,
+          user: {
+            email: existingFile.credentials.user.email,
+            name: existingFile.credentials.user.name,
+          },
+        };
         const malformedRead = shared.nextCredentialStoreChange(pair.file.store);
-        await writeFile(credentialPath, "{", "utf8");
+        await writeFile(
+          credentialPath,
+          JSON.stringify(malformedCredentials),
+          "utf8",
+        );
         await expect(malformedRead).resolves.toMatchObject({ present: false });
+        await expect(
+          shared.credentialsUser(pair.file.environment),
+        ).rejects.toThrow("existing credentials file is malformed");
         if (readAgain) {
           await expect(pair.file.store.get()).rejects.toThrow(
             "credentials file is unavailable",
@@ -582,6 +601,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
         const missingRead = shared.nextCredentialStoreChange(pair.file.store);
         await unlink(credentialPath);
         await expect(missingRead).resolves.toMatchObject({ present: false });
+        await expect(
+          shared.credentialsUser(pair.file.environment),
+        ).resolves.toBeNull();
         await vi.waitFor(
           () => {
             expect(pair.session.get().status).toBe("signed-out");

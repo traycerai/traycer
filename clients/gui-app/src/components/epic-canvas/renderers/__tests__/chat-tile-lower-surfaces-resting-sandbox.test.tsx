@@ -215,6 +215,7 @@ const FRESH_ACCESS = {
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
+  messageInput: true,
 } as const;
 
 const RESTING: RestingChatSandbox = {
@@ -276,6 +277,7 @@ describe("the composer of a chat on a resting sandbox", () => {
           isCopy: true,
           canAct: false,
           readOnlyNotice: null,
+          messageInput: true,
           restingSandbox: RESTING,
         },
         null,
@@ -291,7 +293,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         expect(screen.queryByTestId("composer-stub")).toBeNull();
         expect(composerProps).toEqual([]);
         expect(screen.getByText("Read-only viewer.")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Clone agent" }));
+        fireEvent.click(screen.getByRole("button", { name: "Clone" }));
         expect(onClone).toHaveBeenCalledTimes(1);
         return;
       }
@@ -315,6 +317,7 @@ describe("the composer of a chat on a resting sandbox", () => {
             isCopy: false,
             canAct: false,
             readOnlyNotice: null,
+            messageInput: true,
           },
           null,
         )}
@@ -376,7 +379,7 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
     "is the one state line with its actions, never a composer (viewer: %s)",
     (isViewer) => {
       const line =
-        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this chat stays readable.";
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.";
       render(
         <ChatStateLineContext
           value={{
@@ -393,6 +396,7 @@ describe("the composer slot of a destroyed sandbox's chat", () => {
                 isCopy: false,
                 canAct: false,
                 readOnlyNotice: line,
+                messageInput: true,
               },
               null,
             )}

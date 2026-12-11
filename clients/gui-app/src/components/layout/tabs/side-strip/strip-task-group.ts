@@ -18,6 +18,8 @@ import {
   useStripTaskAgents,
   type StripAgent,
 } from "./strip-task-agents";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** One nested row: an agent, and the notification behind it for a needs-you row. */
 export interface StripGroupRow {
@@ -106,10 +108,17 @@ export function useStripTaskGroup(
   const expanded = expandable && expandedChoice;
   const animate = viaPointer && motionEnabled;
   const rows = useMemo((): ReadonlyArray<StripGroupRow> => {
+    const promptTitleKind = (item: NeedsYouItem): ChatTitleKind => {
+      const chatId = needsYouItemChatId(item);
+      return epicId === null || chatId === null
+        ? "chat"
+        : chatTitleKindForTask(epicId, chatId);
+    };
     const promptRow = (item: NeedsYouItem): StripGroupRow => ({
       agent: {
         id: item.row.feedId,
         title: item.agentTitle,
+        titleKind: promptTitleKind(item),
         status: "waiting",
         kind: needsYouAgentKind(item.reason),
         since: item.createdAt,
@@ -150,7 +159,7 @@ export function useStripTaskGroup(
         agentRow,
       ),
     ];
-  }, [warm, namedOnRow, expanded, agents, needsYou]);
+  }, [warm, namedOnRow, expanded, agents, needsYou, epicId]);
   const shown = useMemo(
     () => (showAll ? rows : rows.slice(0, STRIP_AGENT_VISIBLE_MAX)),
     [showAll, rows],

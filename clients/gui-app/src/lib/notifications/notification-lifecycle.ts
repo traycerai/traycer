@@ -5,30 +5,18 @@ import type {
 import type { MergedNotificationSource } from "@/stores/notifications/merged-notifications";
 
 /**
- * Attention's classes, in order: prompts that block, failures, a bot's rows
- * that need the person without anything having gone wrong (its answers,
- * replies in threads they follow, and rows that mention them), then a task
+ * Attention's classes, in order: prompts that block, failures, then a task
  * another person shared with them. An invitation is attention-grade without
  * an agent waiting behind it, which is why it is not `blocking`: the
  * surfaces that say "an agent is waiting" read that tier alone.
  */
-export type NotificationAttentionTier =
-  | "blocking"
-  | "failure"
-  | "answer"
-  | "invitation";
+export type NotificationAttentionTier = "blocking" | "failure" | "invitation";
 
 export interface NotificationLifecycleInput {
   readonly source: MergedNotificationSource;
   readonly severity: HostNotificationSeverity;
   readonly readAt: number | null;
   readonly hostKind?: HostNotificationKind | null;
-  /**
-   * A bot's answer to the person (`isBotThreadVerdictNotification`), a reply
-   * in a thread they follow or a row that mentions them
-   * (`isBotConversationAttention`).
-   */
-  readonly botAnswer?: boolean;
 }
 
 export type NotificationLifecycleClassification =
@@ -61,9 +49,6 @@ export function classifyNotificationLifecycle(
       ? { section: "attention", tier: "failure" }
       : { section: "recent" };
   }
-  if (row.botAnswer === true && row.readAt === null) {
-    return { section: "attention", tier: "answer" };
-  }
   return { section: "recent" };
 }
 
@@ -72,8 +57,7 @@ const ATTENTION_TIER_ORDER: Readonly<
 > = {
   blocking: 0,
   failure: 1,
-  answer: 2,
-  invitation: 3,
+  invitation: 2,
 };
 
 export interface AttentionOrderCandidate {

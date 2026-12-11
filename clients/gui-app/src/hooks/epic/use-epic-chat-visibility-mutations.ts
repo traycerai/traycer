@@ -37,7 +37,7 @@ import { toast } from "sonner";
  * at dispatch, not only where the control was rendered.
  */
 export const CHAT_SHARING_UNAUTHORIZED_MESSAGE =
-  "chat sharing refused: the session holds no cloud verdict";
+  "Your sign-in could not be confirmed, so agent sharing could not be updated.";
 
 const UNVERIFIED_SHARING_TOAST =
   "Your sign-in couldn't be confirmed, so sharing changes are paused.";

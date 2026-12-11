@@ -77,11 +77,8 @@ export function SwitcherBrowsersList(props: SwitcherListProps) {
       <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom">
         <BrowserListFeedback
           model={model}
-          epicId={epicId}
-          tabId={tabId}
           query={searchQuery}
           onClearSearch={() => setSearchQuery("")}
-          onOpened={onClose}
         />
         <div className="min-w-0 space-y-1">
           {model.groups.map((group) => (
@@ -351,7 +348,7 @@ function SwitcherBrowserDriverButton(props: {
       type="button"
       variant="info-ghost"
       size="icon-sm"
-      aria-label={`Open driving chat: ${names.join(", ")}`}
+      aria-label={`Open driving agent: ${names.join(", ")}`}
       data-testid={`switcher-browser-driver-${row.tab.tabId}`}
       className="shrink-0"
       onClick={onSelect}

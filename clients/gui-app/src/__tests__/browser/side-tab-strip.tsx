@@ -1,4 +1,8 @@
 import { useEffect, type ReactNode } from "react";
+import {
+  MobileStripFormContext,
+  type MobileStripForm,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -46,6 +50,7 @@ import {
   seedSideStripWaitingAgents,
   type SeededSection,
 } from "./side-tab-strip-seed";
+import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -94,6 +99,9 @@ import "@/index.css";
  *
  * `&agents=waiting` names the agent behind each waiting prompt (sections and
  * pairs), so a Needs you task can expand to the agent that asks.
+ *
+ * `&titles=long` gives the sections scene's Staging a title and a request
+ * longer than an expanded strip's row, so their clip and fade have work to do.
  *
  * `&rail=1` collapses the strip to the rail, which in the sections scene runs
  * the same tasks as tiles in the same sections.
@@ -146,6 +154,19 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+const LONG_TITLES =
+  new URLSearchParams(window.location.search).get("titles") === "long";
+/** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
+const DRAWER =
+  new URLSearchParams(window.location.search).get("drawer") === "1";
+/**
+ * `?form=expanded`: the strip as the phone shell draws it, expanded, which
+ * keeps the open tabs' rows and group headers rather than the task list.
+ */
+const PHONE_FORM: MobileStripForm | null =
+  new URLSearchParams(window.location.search).get("form") === "expanded"
+    ? "expanded"
+    : null;
 
 function seedScene(): void {
   if (SECTIONS_SCENE) {
@@ -167,7 +188,7 @@ function seedScene(): void {
   else if (PAIRS) seedSideStripPairs();
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
-  else seedSideStripSections();
+  else seedSideStripSections(LONG_TITLES);
 }
 const detachRequests: string[] = [];
 
@@ -195,7 +216,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -285,7 +306,11 @@ export function StripFixture(): ReactNode {
       <FixtureOrganizationContext>
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
-          <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+          <TaskListInDrawerContext value={DRAWER}>
+            <MobileStripFormContext value={PHONE_FORM}>
+              <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+            </MobileStripFormContext>
+          </TaskListInDrawerContext>
           {EDGE === "left" ? content : margin}
         </RootDndProvider>
       </FixtureOrganizationContext>

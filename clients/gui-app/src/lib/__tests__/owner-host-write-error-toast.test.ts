@@ -644,7 +644,7 @@ function generic(): HostRpcError {
 const STILL_WORKING_ONE =
   "1 is still working: wait for it to go idle, or stop it, then archive. Stopping ends a turn, not a running subagent or a scheduled wake.";
 const BACKGROUND_ONE =
-  "1 has background items still running, which archiving won't stop: wait for them to finish, or stop them from its chat.";
+  "1 has background items still running, which archiving won't stop: wait for them to finish, or stop them in its conversation.";
 
 const ARTIFACT_DELETE_COPY: OwnerHostBatchWriteCopy = {
   single: "Couldn't delete artifact.",
@@ -862,7 +862,7 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
 
     const [message] = noticesRaised();
     expect(message).toBe(
-      "Archived 1 of 5 selected agents. 4 couldn't be archived. 2 are still working: wait for them to go idle, or stop them, then archive. Stopping ends a turn, not a running subagent or a scheduled wake. 2 have background items still running, which archiving won't stop: wait for them to finish, or stop them from their chats.",
+      "Archived 1 of 5 selected agents. 4 couldn't be archived. 2 are still working: wait for them to go idle, or stop them, then archive. Stopping ends a turn, not a running subagent or a scheduled wake. 2 have background items still running, which archiving won't stop: wait for them to finish, or stop them in their conversations.",
     );
     expect(message).not.toContain("This agent");
   });
@@ -978,7 +978,7 @@ describe("batch notice spec (traycerai/traycer#2546, round 10): one test per row
     [[agentBusyInBackground], BACKGROUND_ONE],
     [
       [agentBusyInBackground, agentBusyInBackground],
-      "2 have background items still running, which archiving won't stop: wait for them to finish, or stop them from their chats.",
+      "2 have background items still running, which archiving won't stop: wait for them to finish, or stop them in their conversations.",
     ],
     [[targetNotLocal], "1 runs on another host: archive it from that host."],
     [

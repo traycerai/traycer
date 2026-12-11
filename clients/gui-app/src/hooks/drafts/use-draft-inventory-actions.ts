@@ -25,6 +25,11 @@ import {
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -90,6 +95,7 @@ export function useDraftInventoryActions(
   const navigate = useNavigate();
   const binding = useHostBinding();
   const surfaceClient = useHostClientForHostId(hostId);
+  const takeWritePress = useWritePress();
   const { copyWith } = useClipboardCopy({
     resetMs: 1500,
     onSuccess: () => toast.success("Copied"),
@@ -149,9 +155,12 @@ export function useDraftInventoryActions(
 
   const deleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      // The account the delete is made as: its Undo is that account's alone.
+      const press = takeWritePress();
       const outcome = deleteDraftRow(row, {
         surfaceHostId: hostId,
         surfaceClient,
+        press,
         ownerClient:
           row.kind === "landing"
             ? surfaceClient
@@ -186,7 +195,12 @@ export function useDraftInventoryActions(
         action: {
           label: "Undo",
           onClick: () => {
-            if (!undo()) {
+            // A click that lands before the change has closed the toast.
+            if (writePressEnded(press)) {
+              expiry?.expire();
+              return;
+            }
+            if (!undo(takeWritePress())) {
               expiry?.expire();
               toast("Undo skipped. You typed something new here.");
               return;
@@ -200,7 +214,7 @@ export function useDraftInventoryActions(
         },
       });
     },
-    [binding, hostId, surfaceClient, surface],
+    [binding, hostId, surfaceClient, surface, takeWritePress],
   );
 
   return useMemo(
@@ -226,6 +240,7 @@ function deleteDraftRow(
   context: {
     readonly surfaceHostId: string | null;
     readonly surfaceClient: HostClient<HostRpcRegistry> | null;
+    readonly press: WritePress;
     readonly ownerClient: HostClient<HostRpcRegistry> | null;
   },
 ): DraftRowDeleteOutcome {
@@ -254,5 +269,6 @@ function deleteDraftRow(
   return deleteNewChatDraftRow(
     { epicId: row.epicId, draftId: row.id, ownerHostId: row.ownerHostId },
     ownerClient,
+    context.press,
   );
 }

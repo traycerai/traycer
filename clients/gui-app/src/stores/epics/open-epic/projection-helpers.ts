@@ -6,6 +6,8 @@ import {
   type ArtifactHead,
   type ArtifactObjectRef,
 } from "@traycer/protocol/persistence/epic/artifacts";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 /**
  * Pure projection + Y.Doc-mutation helpers shared between the projector
  * and the store's mutation actions. No React, no zustand, no module
@@ -27,7 +29,11 @@ import {
  *   }
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import type { ChatRecordOrigin } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  ChatOldHistory,
+  ChatRecordOrigin,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -428,8 +434,43 @@ export function chatProjectionsEq(
     // value it had before the answer arrived.
     a.docResident === b.docResident &&
     a.pendingMove === b.pendingMove &&
-    chatRunSettingsEq(a.settings, b.settings)
+    chatRunSettingsEq(a.settings, b.settings) &&
+    chatBotFactsEq(a, b)
   );
+}
+
+/**
+ * The mascot changes on a live row, so it is in the gate; the thread facts are
+ * fixed at creation but arrive with the first row that states them, which may
+ * follow one that did not.
+ */
+function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
+  return (
+    chatAppearanceKey(a.appearance) === chatAppearanceKey(b.appearance) &&
+    a.threadOf === b.threadOf &&
+    a.anchorMessageId === b.anchorMessageId &&
+    a.anchorAt === b.anchorAt &&
+    a.chatKind === b.chatKind &&
+    chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory)
+  );
+}
+
+function chatOldHistoryKey(oldHistory: ChatOldHistory | undefined): string {
+  if (oldHistory === undefined) return "";
+  return oldHistory.state === "folded"
+    ? `folded:${oldHistory.messageId}:${String(oldHistory.at)}`
+    : oldHistory.state;
+}
+
+function chatAppearanceKey(appearance: ChatAppearance | undefined): string {
+  if (appearance === undefined) return "";
+  return JSON.stringify([
+    appearance.mark?.shape ?? null,
+    appearance.color,
+    appearance.eyewear ?? null,
+    appearance.accessory ?? null,
+    appearance.createdColor ?? null,
+  ]);
 }
 
 function chatRunSettingsEq(
@@ -656,6 +697,12 @@ export function chatProjectionFromRecord(
       ? (record.archivedAt ?? record.updatedAt)
       : null,
     pendingMove: record.pendingMove,
+    appearance: record.appearance,
+    threadOf: record.threadOf,
+    anchorMessageId: record.anchorMessageId,
+    anchorAt: record.anchorAt,
+    chatKind: record.chatKind,
+    oldHistory: record.oldHistory,
   };
 }
 
@@ -926,15 +973,20 @@ function collectRawTreeRecords(
   chats: ChatsSlice,
 ): ReadonlyArray<RawTreeRecord> {
   const out: RawTreeRecord[] = [];
+  // Read as the task panel reads a chat; a chat on a deleted artifact, which
+  // these slices do not name, is unsettled here as there, so it keeps "chat".
+  const census = censusOf({
+    chatIds: chats.allIds,
+    artifactIds: artifacts.allIds,
+  });
   for (const id of chats.allIds) {
     const chat = chats.byId[id];
     out.push({
       id,
       parentIdRaw: chat.parentId,
-      // Durable Agent tree row: an untitled Chat-interface Agent falls back to
-      // "Untitled agent", not "Untitled chat". `type` stays the structural
-      // "chat" interface discriminator.
-      title: displayTitle(chat.title, "agent"),
+      // An untitled row is named by its kind: "New bot", "New thread",
+      // "Untitled agent". `type` stays the structural "chat" discriminator.
+      title: displayTitle(chat.title, chatTitleKind(chat, census)),
       type: "chat",
       status: null,
       createdAt: chat.createdAt,
@@ -1293,7 +1345,7 @@ export type AddableArtifactType =
 export const NEW_ARTIFACT_TITLES: Readonly<
   Record<AddableArtifactType, string>
 > = {
-  chat: "New chat",
+  chat: "New agent",
   spec: "New spec",
   ticket: "New ticket",
   story: "New story",

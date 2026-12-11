@@ -4,6 +4,8 @@ import {
   definitiveInvalidatesPublishedHead,
   type ChatPublicationDefinitiveReason,
 } from "@/lib/chats/chat-publication-definitive";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Whether a host can serve the fork this dialog is about to send, decided from
@@ -93,23 +95,59 @@ export function chatForkTargetSupport(
  * Per-host refusal words for the picker, built from the negotiated versions of
  * every host it lists.
  *
- * `sourceHostId` is exempt on purpose: a same-host fork sends no hint and needs
- * no v1.1 - it is the shape every host that can serve this dialog at all has
- * always understood. Gating the source row would disable the ONE row that is
- * always correct, on a build fact that does not apply to it.
+ * `sourceHostId` is exempt from the build check on purpose: a same-host fork
+ * sends no hint and needs no v1.1 - it is the shape every host that can serve
+ * this dialog at all has always understood. Gating the source row on it would
+ * disable the ONE row that is always correct, on a build fact that does not
+ * apply to it.
+ *
+ * A host in `olderHostIds` runs an older Traycer, and a chat started there
+ * takes no message from here: its row needs an update, the source's included.
  */
 export function chatForkHostRefusals(input: {
   readonly versionByHostId: ReadonlyMap<string, NegotiatedMethodVersion>;
   readonly sourceHostId: string | null;
+  readonly olderHostIds: ReadonlySet<string>;
 }): ReadonlyMap<string, string> {
   const refusals = new Map<string, string>();
   for (const [hostId, version] of input.versionByHostId) {
+    if (input.olderHostIds.has(hostId)) {
+      refusals.set(hostId, CHAT_FORK_NEEDS_UPDATE_WORD);
+      continue;
+    }
     if (hostId === input.sourceHostId) continue;
     const support = chatForkTargetSupport(version);
     if (support.kind !== "refused") continue;
     refusals.set(hostId, support.word);
   }
   return refusals;
+}
+
+/**
+ * The host a fork dialog opens on: the host-switch gesture's own pick, else
+ * the source chat's. When the source's runs an older Traycer, this window's
+ * computer instead, if the picker lists and allows it and it does not.
+ */
+export function chatForkInitialHostId(input: {
+  readonly initialHostId: string | null;
+  readonly sourceHostId: string;
+  readonly windowHostId: string | null;
+  readonly listedHostIds: ReadonlyArray<string>;
+  readonly onlyHostIds: ReadonlySet<string> | null;
+  readonly olderHostIds: ReadonlySet<string>;
+}): string {
+  if (input.initialHostId !== null) return input.initialHostId;
+  const { sourceHostId, windowHostId, onlyHostIds, olderHostIds } = input;
+  if (
+    !olderHostIds.has(sourceHostId) ||
+    windowHostId === null ||
+    olderHostIds.has(windowHostId) ||
+    !input.listedHostIds.includes(windowHostId) ||
+    (onlyHostIds !== null && !onlyHostIds.has(windowHostId))
+  ) {
+    return sourceHostId;
+  }
+  return windowHostId;
 }
 
 /**
@@ -150,7 +188,7 @@ export const CROSS_HOST_SHALLOW_FORK_NOTICE =
   "The fork copies the transcript; the provider session stays on the source computer.";
 
 export const CHAT_FORK_SECOND_CHAT_NOTICE =
-  "Makes a second chat there. This one stays where it is.";
+  "Creates a second bot there. This one stays where it is.";
 
 export type ChatForkExplanation = {
   readonly id: string;
@@ -160,11 +198,13 @@ export type ChatForkExplanation = {
 /** Visible when the fork is taken from the latest point, not from one turn. */
 export function chatForkLatestDescription(input: {
   readonly crossHost: boolean;
+  /** The source chat's kind, which the sentence names it by. */
+  readonly chatKind: ChatTitleKind;
 }): string {
   const snapshot = input.crossHost
     ? "The fork uses the latest usable cloud backup available when you click Fork. Work still in progress may not be included."
     : "The fork uses the latest saved checkpoint available when you click Fork.";
-  return `${snapshot} The original agent continues working.`;
+  return `${snapshot} The original ${chatNoun(input.chatKind)} continues working.`;
 }
 
 /**
@@ -339,8 +379,9 @@ export type ChatForkTargetVerdict =
    */
   | { readonly kind: "boundarySyncing"; readonly notice: string };
 
-export const CHAT_NOT_BACKED_UP_NOTICE =
-  "This chat hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
+export function chatNotBackedUpNotice(chatKind: ChatTitleKind): string {
+  return `This ${chatNoun(chatKind)} hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.`;
+}
 
 /**
  * Describes a WAIT, not a retry.
@@ -363,11 +404,13 @@ export const BOUNDARY_SYNCING_NOTICE =
  * four. Each says what is actually true of its own reason instead, and names
  * the one thing that COULD change it where such a thing exists.
  */
-export const CHAT_DELETED_NOTICE =
-  "This agent was deleted on its host, so its history can't be forked to another computer.";
+function chatDeletedNotice(noun: string): string {
+  return `This ${noun} was deleted on its host, so its history can't be forked to another computer.`;
+}
 
-export const CHAT_LINEAGE_SUPERSEDED_NOTICE =
-  "Another copy of this agent took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.";
+function chatLineageSupersededNotice(noun: string): string {
+  return `Another copy of this ${noun} took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.`;
+}
 
 /**
  * Honest about the one recovery that exists. The publisher will not retry
@@ -375,24 +418,28 @@ export const CHAT_LINEAGE_SUPERSEDED_NOTICE =
  * clears it — but a host restart can, and the user is the person who can do
  * that.
  */
-export const CHAT_BACKUP_HALTED_NOTICE =
-  "This agent's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.";
+function chatBackupHaltedNotice(noun: string): string {
+  return `This ${noun}'s cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.`;
+}
 
 /**
  * A reason a newer host named that this build has no copy for. Says only what
  * this client actually knows — the backup will not finish and waiting will not
  * help — rather than guessing at a cause.
  */
-export const CHAT_BACKUP_UNAVAILABLE_NOTICE =
-  "This agent's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.";
+function chatBackupUnavailableNotice(noun: string): string {
+  return `This ${noun}'s cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.`;
+}
 
 export function chatPublicationDefinitiveNotice(
   reason: ChatPublicationDefinitiveReason,
+  chatKind: ChatTitleKind,
 ): string {
-  if (reason === "chat-deleted") return CHAT_DELETED_NOTICE;
-  if (reason === "lineage-superseded") return CHAT_LINEAGE_SUPERSEDED_NOTICE;
-  if (reason === "backup-halted") return CHAT_BACKUP_HALTED_NOTICE;
-  return CHAT_BACKUP_UNAVAILABLE_NOTICE;
+  const noun = chatNoun(chatKind);
+  if (reason === "chat-deleted") return chatDeletedNotice(noun);
+  if (reason === "lineage-superseded") return chatLineageSupersededNotice(noun);
+  if (reason === "backup-halted") return chatBackupHaltedNotice(noun);
+  return chatBackupUnavailableNotice(noun);
 }
 
 /**
@@ -419,15 +466,16 @@ export type ChatForkRemoteClassState =
 
 export function chatForkRemoteClassState(
   publication: ChatForkPublicationState,
+  chatKind: ChatTitleKind,
 ): ChatForkRemoteClassState {
   if (publication.kind === "definitivelyUnavailable") {
     return {
       kind: "unavailable",
-      notice: chatPublicationDefinitiveNotice(publication.reason),
+      notice: chatPublicationDefinitiveNotice(publication.reason, chatKind),
     };
   }
   if (publication.kind === "unpublished") {
-    return { kind: "unpublished", notice: CHAT_NOT_BACKED_UP_NOTICE };
+    return { kind: "unpublished", notice: chatNotBackedUpNotice(chatKind) };
   }
   if (publication.kind === "boundaryUncovered") {
     return { kind: "syncing", notice: BOUNDARY_SYNCING_NOTICE };
@@ -470,6 +518,8 @@ export function chatForkTargetVerdict(input: {
   readonly isCrossHost: boolean;
   readonly version: NegotiatedMethodVersion;
   readonly publication: ChatForkPublicationState;
+  /** The source chat's kind, which the notices name it by. */
+  readonly chatKind: ChatTitleKind;
 }): ChatForkTargetVerdict {
   // A same-host fork is served from the source host's own store tier, so it
   // needs neither the V12 contract nor any publication at all. It stays
@@ -483,13 +533,19 @@ export function chatForkTargetVerdict(input: {
   if (input.publication.kind === "definitivelyUnavailable") {
     return {
       kind: "chatUnavailable",
-      notice: chatPublicationDefinitiveNotice(input.publication.reason),
+      notice: chatPublicationDefinitiveNotice(
+        input.publication.reason,
+        input.chatKind,
+      ),
     };
   }
   // Known and universal next: no choice of target can make an unpublished
   // chat readable, so it outranks a per-host build fact even a known one.
   if (input.publication.kind === "unpublished") {
-    return { kind: "chatUnpublished", notice: CHAT_NOT_BACKED_UP_NOTICE };
+    return {
+      kind: "chatUnpublished",
+      notice: chatNotBackedUpNotice(input.chatKind),
+    };
   }
   const support = chatForkTargetSupport(input.version);
   if (support.kind === "refused") {
