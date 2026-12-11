@@ -459,7 +459,7 @@ function TerminalRow(props: TerminalRowProps) {
                   data-terminal-host-id={hostId}
                   data-terminal-status={runtimeStatus}
                   className={cn(
-                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:h-11 pointer-coarse:pr-12",
+                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:h-11 pointer-coarse:pr-13",
                     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
                     isDragging && "cursor-grabbing opacity-60",
                     isActive
