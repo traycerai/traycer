@@ -178,7 +178,8 @@ function CourierBubbleLineContent(props: {
 
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
+ * just landed. A person's bubble draws Edit after its More, so a second entry,
+ * which makes More a menu, has to keep Edit ahead of that menu.
  */
 export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
