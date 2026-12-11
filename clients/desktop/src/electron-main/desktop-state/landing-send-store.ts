@@ -535,6 +535,14 @@ export class LandingSendStore {
     return this.readyState().claimedHandoffs;
   }
 
+  claimedHandoffsForRead(): ReadonlyMap<string, ClaimedHandoff> | null {
+    return this.retirementReady() &&
+      this.options.ledger.clearFence() !== null &&
+      this.accountEvidenceReady()
+      ? this.readyState().claimedHandoffs
+      : null;
+  }
+
   /**
    * The subsequent handoff write has its own durable answer. Its normal
    * ledger now wins the key and this copy can leave with our next write.
@@ -1259,6 +1267,25 @@ export class LandingSendStore {
         return this.confirmDelete(request, state);
       case "stamp":
         return this.stamp(request, windowId, copies, state);
+      case "check-claim": {
+        const { stamp, draftId } = request;
+        const held = state.stamps.get(draftId);
+        const authorized =
+          this.options.ledger.clearFence() !== null &&
+          this.isCurrentDraftAccount(stamp.accountId) &&
+          !this.isRetiredAccount(stamp.accountId) &&
+          !state.clearedStampIds.has(draftId) &&
+          held?.epicId === stamp.epicId &&
+          held.sentAt === stamp.sentAt &&
+          held.accountId === stamp.accountId &&
+          held.hostId === stamp.hostId &&
+          held.fingerprint === stamp.fingerprint &&
+          state.claimedHandoffs.has(landingHandoffKey(stamp));
+        return unchanged({
+          kind: authorized ? "stamped" : "changed",
+          view: this.viewOf(state),
+        });
+      }
       case "settle":
         return this.settle(request, state, windowId);
     }
@@ -2907,11 +2934,9 @@ export class LandingSendStore {
     )
       return { kind: "legacy" };
     const fence = this.options.ledger.clearFence();
-    if (
-      fence === null ||
-      fence.revision !== request.clearRevision ||
-      !this.isCurrentDraftAccount(request.stamp.accountId)
-    )
+    if (fence === null || fence.revision !== request.clearRevision)
+      return { kind: "stale" };
+    if (!this.isCurrentDraftAccount(request.stamp.accountId))
       return { kind: "changed" };
     const { handoff, stamp } = request;
     if (!claimMatchesStamp(request)) return { kind: "changed" };
@@ -3027,7 +3052,10 @@ export class LandingSendStore {
     const clearedStampIds = new Set(state.clearedStampIds);
     const cleared = clearedStampIds.delete(request.draftId);
     const claimedHandoffs = new Map(state.claimedHandoffs);
-    claimedHandoffs.delete(landingHandoffKey(stamp));
+    // The deadline driver still has to CAS the pending handoff to failed.
+    // An explicit give-up with no later writer may discard its seed here.
+    if (request.outcome === "given-up")
+      claimedHandoffs.delete(landingHandoffKey(stamp));
     if (
       !this.commit(
         { ...state, stamps, clearedStampIds, claimedHandoffs },

@@ -158,6 +158,7 @@ import {
 } from "@/lib/epics/held-landing-sends";
 import {
   desktopLandingSends,
+  landingClaimStillDispatchable,
   readLandingSendStamps,
   selectLandingSendStamp,
   useLandingSendStamps,
@@ -934,13 +935,22 @@ export function useLandingComposerActions(
             // The deadline driver still owns the stamped Send.
           }
         };
-        const canStartOwnedCreate = (): boolean => {
+        const canStartOwnedCreate = (ownerYielded: boolean): boolean => {
           if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
           const stamp = landingSend.stamp;
-          const view = currentLandingStampView(stamp, combined);
+          const view = currentLandingStampView(
+            attempt.draftId,
+            stamp,
+            combined,
+            ownerYielded,
+          );
+          if (view === false) {
+            stopBeforeDispatch();
+            return false;
+          }
           const currentStamp = selectLandingSendStamp(
             { view },
             attempt.draftId,
@@ -967,9 +977,12 @@ export function useLandingComposerActions(
           }
           return true;
         };
-        const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
+        const dispatchWithOwner = (
+          owner: LandingOwnerTeam | null,
+          ownerYielded: boolean,
+        ): void => {
           try {
-            if (!canStartOwnedCreate()) return;
+            if (!canStartOwnedCreate(ownerYielded)) return;
 
             // A message this device did not save is not sent; the draft stays, and
             // nothing is remembered for an epic that is never created.
@@ -1427,9 +1440,12 @@ export function useLandingComposerActions(
         }
         ownerContinuationOwnsLaunch = true;
         if (owner instanceof Promise) {
-          void owner.then(dispatchWithOwner, stopBeforeDispatch);
+          void owner.then(
+            (resolved) => dispatchWithOwner(resolved, true),
+            stopBeforeDispatch,
+          );
         } else {
-          dispatchWithOwner(owner);
+          dispatchWithOwner(owner, false);
         }
       } finally {
         if (!ownerContinuationOwnsLaunch) launchIds.close();
@@ -2474,13 +2490,16 @@ function stampViewIsUnreadable(
  * window stamped first already shows as sending; any other refusal is said.
  */
 function currentLandingStampView(
+  draftId: string,
   stamp: LandingSend["stamp"],
   combined: boolean,
-): LandingSendsView | null {
+  ownerYielded: boolean,
+): LandingSendsView | null | false {
   if (stamp === null) return null;
-  return combined
-    ? useLandingSendStamps.getState().view
-    : readLandingSendStamps();
+  if (!combined) return readLandingSendStamps();
+  if (ownerYielded && !landingClaimStillDispatchable(draftId, stamp))
+    return false;
+  return useLandingSendStamps.getState().view;
 }
 
 type ComposerLandingSend = {
@@ -2538,7 +2557,12 @@ function finishComposerLandingSend(
   canReport: boolean,
 ): LandingSend | null {
   if (sending.kind === "send") return sending.send;
-  if (canReport && sending.reason !== "sending") reportMessageNotSaved();
+  if (
+    canReport &&
+    (sending.reason === "changed" || sending.reason === "unavailable")
+  ) {
+    reportMessageNotSaved();
+  }
   draftRuntimeRegistry.complete(attempt);
   return null;
 }

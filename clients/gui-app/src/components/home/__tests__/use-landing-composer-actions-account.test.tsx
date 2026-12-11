@@ -21,9 +21,13 @@ import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type {
   LandingSendSettlement,
+  LandingSendClaim,
+  LandingSendClaimResponse,
   LandingSendStamp,
+  LandingSendsRequest,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
@@ -31,6 +35,7 @@ import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import {
   installDesktopLandingSends,
+  type LandingSendsBridge,
   type LandingSendSettleResult,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
@@ -209,6 +214,51 @@ function waitForMainLandingStamp(draftId: string): Promise<LandingSendStamp> {
   return admitted.promise;
 }
 
+function holdDurableLandingClaimAck(bridge: LandingSendsBridge): {
+  readonly claimed: Promise<LandingSendClaim>;
+  readonly syncKinds: LandingSendsRequest["kind"][];
+  readonly acknowledge: () => void;
+} {
+  if (desktopSends === null)
+    throw new Error("desktop landing sends main is not installed");
+  const main = desktopSends;
+  const requestClaim = Promise.withResolvers<LandingSendClaim>();
+  const reply = Promise.withResolvers<void>();
+  const syncKinds: LandingSendsRequest["kind"][] = [];
+  const call = bridge.call.bind(bridge);
+  bridge.call = (request) => {
+    syncKinds.push(request.kind);
+    return call(request);
+  };
+  bridge.claim = (request) => {
+    const answer = main.store.claim(
+      request,
+      "account-switch",
+      {
+        fingerprint: (windowId, draftId) => {
+          const draft = main.windows
+            .get(windowId)
+            .landingDrafts.find((entry) => entry.id === draftId);
+          return draft === undefined
+            ? null
+            : landingDraftContentFingerprint(draft.content);
+        },
+        recovered: (draftId, fingerprint) =>
+          main.windows.hasDurableRecoveryDraft(draftId, fingerprint),
+      },
+      () => "allowed",
+    );
+    if (answer.kind !== "claimed") return Promise.resolve(answer);
+    requestClaim.resolve(request);
+    return reply.promise.then((): LandingSendClaimResponse => answer);
+  };
+  return {
+    claimed: requestClaim.promise,
+    syncKinds,
+    acknowledge: () => reply.resolve(),
+  };
+}
+
 function holdLandingProjectionFlush(): {
   readonly started: Promise<void>;
   readonly reject: (error: Error) => void;
@@ -302,7 +352,7 @@ describe("home Send across an account change", () => {
     vi.useRealTimers();
   });
 
-  async function installLandingSendsMain(): Promise<void> {
+  async function installLandingSendsMain() {
     const main = await LandingSendsTestMain.start(null);
     desktopSends = main;
     const preload = main.openWindow("account-switch");
@@ -316,6 +366,7 @@ describe("home Send across an account change", () => {
     preload.onSnapshot(applyLandingDraftDesktopProjection);
     useLandingDraftStore.getState().createDraftWithId("owner-read-send", null);
     await flushLandingDraftProjection();
+    return preload;
   }
 
   function holdOwnerRead(hostId: string): {
@@ -816,6 +867,115 @@ describe("home Send across an account change", () => {
         description: "Your message couldn't be saved. Try again.",
       }),
     );
+  });
+
+  it("waits for the durable claim ACK before creating without sync stamp readback", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    const preload = await installLandingSendsMain();
+    const held = holdDurableLandingClaimAck(preload.landingSends);
+    const { send, settled } = mountLanding(host);
+
+    send(editorHandleForPrompt(PROMPT));
+    const request = await held.claimed;
+    expect(host.sent()).toEqual([]);
+    expect(desktopSends?.stamps()[request.draftId]).toEqual(request.stamp);
+    expect(
+      desktopSends?.store.claimedHandoffs().get(request.handoff.key),
+    ).toEqual({
+      accountId: request.stamp.accountId,
+      value: request.handoff.value,
+    });
+    expect(held.syncKinds).not.toContain("stamp");
+    expect(held.syncKinds).not.toContain("list");
+
+    await act(async () => {
+      held.acknowledge();
+      await waitFor(() => expect(settled).toHaveBeenCalledWith(true));
+    });
+
+    expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
+    expect(held.syncKinds).not.toContain("stamp");
+    expect(held.syncKinds).not.toContain("list");
+  });
+
+  it("does not create when Clear lands after a durable claim but before its ACK", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    const preload = await installLandingSendsMain();
+    const held = holdDurableLandingClaimAck(preload.landingSends);
+    const { send, settled } = mountLanding(host);
+
+    send(editorHandleForPrompt(PROMPT));
+    const request = await held.claimed;
+    expect(host.sent()).toEqual([]);
+    expect(desktopSends?.store.claimedHandoffs().has(request.handoff.key)).toBe(
+      true,
+    );
+
+    if (desktopSends === null)
+      throw new Error("desktop landing sends main is not installed");
+    await desktopSends.service.clear({ requestId: "clear-before-claim-ack" });
+    expect(desktopSends.store.claimedHandoffs().has(request.handoff.key)).toBe(
+      false,
+    );
+    held.acknowledge();
+    await waitFor(() => expect(settled).toHaveBeenCalledWith(false));
+
+    expect(host.sent()).toEqual([]);
+    expect(held.syncKinds).not.toContain("stamp");
+    expect(held.syncKinds).not.toContain("list");
+  });
+
+  it("checks main after owner lookup when Clear is committed but its notice is held", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    const preload = await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const held = holdDurableLandingClaimAck(preload.landingSends);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+
+    send(editorHandleForPrompt(PROMPT));
+    await ownerRead.started;
+    const request = await held.claimed;
+    expect(host.sent()).toEqual([]);
+
+    held.acknowledge();
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(1),
+    );
+    expect(host.sent()).toEqual([]);
+
+    if (desktopSends === null)
+      throw new Error("desktop landing sends main is not installed");
+    desktopSends.hold("account-switch");
+    await desktopSends.service.clear({ requestId: "clear-held-claim-notice" });
+    expect(desktopSends.store.claimedHandoffs().has(request.handoff.key)).toBe(
+      false,
+    );
+    expect(
+      useLandingSendStamps.getState().view?.stamps[request.draftId],
+    ).toEqual(request.stamp);
+    expect(host.sent()).toEqual([]);
+
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+    });
+
+    expect(held.syncKinds).toContain("check-claim");
+    expect(held.syncKinds).not.toContain("stamp");
+    expect(held.syncKinds).not.toContain("list");
+    expect(host.sent()).toEqual([]);
   });
 
   it("waits for the original owner read, refuses a competing stamp, then creates on time", async () => {

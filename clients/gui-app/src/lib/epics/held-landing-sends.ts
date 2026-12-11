@@ -162,7 +162,7 @@ export type LandingSendStart =
   /** Nothing goes: another Send of the draft, or main did not save it. */
   | {
       readonly kind: "refused";
-      readonly reason: "sending" | "changed" | "unavailable";
+      readonly reason: "sending" | "changed" | "stale" | "unavailable";
     };
 
 /** A Send that goes as before, with nothing to settle. */

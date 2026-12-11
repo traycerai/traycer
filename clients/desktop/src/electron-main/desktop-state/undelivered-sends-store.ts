@@ -564,8 +564,14 @@ export class UndeliveredSendsStore {
     if (changed.length === 0) return true;
     const landingClaims = this.landingClaims();
     for (const key of removed) {
-      const claim = landingClaims.get(key);
-      if (claim !== undefined && !this.retiredEntry(key, claim.value)) {
+      const claim = landingClaims?.get(key);
+      const old = entries.get(key) ?? "";
+      if (
+        (claim !== undefined && !this.retiredEntry(key, claim.value)) ||
+        (landingClaims === null &&
+          !this.retiredEntry(key, old) &&
+          failedHandoffExpiresAt(key, old) !== null)
+      ) {
         entries.set(key, UNDELIVERED_SEND_TOMBSTONE);
       } else {
         entries.delete(key);
@@ -661,14 +667,20 @@ export class UndeliveredSendsStore {
     this.rewrite = null;
   }
 
-  private landingClaims: () => ReadonlyMap<string, { readonly value: string }> =
-    () => new Map();
+  private landingClaims: () => ReadonlyMap<
+    string,
+    { readonly value: string }
+  > | null = () => new Map();
   private unprovenLandingClaims = new Set<string>();
 
   bindLandingClaims(
-    read: () => ReadonlyMap<string, { readonly value: string }>,
+    read: () => ReadonlyMap<string, { readonly value: string }> | null,
   ): void {
     this.landingClaims = read;
+  }
+
+  landingClaimSourceChanged(): void {
+    this.emit([UNDELIVERED_SEND_STORE_NAMES[0]]);
   }
 
   admitLandingClaim(
@@ -704,7 +716,7 @@ export class UndeliveredSendsStore {
     entries: ReadonlyMap<string, string>,
   ): ReadonlyMap<string, string> {
     const claims = this.landingClaims();
-    if (claims.size === 0) return entries;
+    if (claims === null || claims.size === 0) return entries;
     const merged = new Map(entries);
     for (const [key, { value }] of claims) {
       if (!merged.has(key) && !this.retiredEntry(key, value))
@@ -725,7 +737,11 @@ export class UndeliveredSendsStore {
    * held, which makes image collection hold.
    */
   rootHashes(): Iterable<string> {
-    if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
+    if (
+      !this.accountEvidenceReady() ||
+      this.state.kind !== "ready" ||
+      this.landingClaims() === null
+    ) {
       throw new Error("undelivered sends are not readable");
     }
     return undeliveredSendImageHashes(
@@ -863,6 +879,9 @@ export class UndeliveredSendsStore {
     if (fence === null || ready.kind !== "ready") {
       return unavailable(ready.kind === "held" ? ready.reason : "not read yet");
     }
+    const landingClaims = this.landingClaims();
+    if (landingClaims === null && touchesInitialHandoff(request))
+      return unavailable("landing Send claims are not readable");
     const liveEntries = this.withLandingClaims(ready.entries);
     switch (request.kind) {
       case "list": {
@@ -928,7 +947,7 @@ export class UndeliveredSendsStore {
         // owner and their image roots.
         const entries = new Map(applied.entries);
         const changed = new Set(applied.changedKeys);
-        for (const key of this.landingClaims().keys()) {
+        for (const key of landingClaims?.keys() ?? []) {
           if (!changed.has(key) && !ready.entries.has(key)) entries.delete(key);
         }
         const committed = this.commit(
@@ -962,7 +981,7 @@ export class UndeliveredSendsStore {
         // afterwards proves nothing.
         if (committed.kind === "unproven") {
           for (const key of changed)
-            if (this.landingClaims().has(key))
+            if (landingClaims?.has(key) === true)
               this.unprovenLandingClaims.add(key);
           return {
             ...undecided("the change could not be proven saved"),
@@ -1818,6 +1837,18 @@ export class UndeliveredSendsStore {
       }
     }
   }
+}
+
+function touchesInitialHandoff(request: UndeliveredSendsRequest): boolean {
+  const name = UNDELIVERED_SEND_STORE_NAMES[0];
+  if (request.kind === "list") return request.name === name;
+  if (request.kind === "get")
+    return undeliveredSendStoreOf(request.key) === name;
+  return request.writes.some((write) =>
+    "key" in write
+      ? undeliveredSendStoreOf(write.key) === name
+      : write.name === name,
+  );
 }
 
 function isQuarantinedFile(name: string): boolean {

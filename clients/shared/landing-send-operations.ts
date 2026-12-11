@@ -284,6 +284,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
    * the sending window's own copy in main is the content being sent.
    */
   z.strictObject({
+    kind: z.literal("check-claim"),
+    draftId: idSchema,
+    stamp: stampSchema,
+  }),
+  z.strictObject({
     kind: z.literal("stamp"),
     draftId: idSchema,
     stamp: stampSchema,
@@ -404,7 +409,9 @@ export type LandingSendClaimResponse =
       readonly view: LandingSendsView;
       readonly clearRevision: number;
     }
-  | { readonly kind: "legacy" | "sending" | "changed" | "unavailable" };
+  | {
+      readonly kind: "legacy" | "sending" | "changed" | "stale" | "unavailable";
+    };
 
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }

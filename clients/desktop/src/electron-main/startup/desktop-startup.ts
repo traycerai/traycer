@@ -826,7 +826,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     ledger: desktopStateService,
   });
-  undeliveredSends.bindLandingClaims(() => landingSends.claimedHandoffs());
+  undeliveredSends.bindLandingClaims(() =>
+    landingSends.claimedHandoffsForRead(),
+  );
   landingSends.bindPromotedHandoffs((key) =>
     undeliveredSends.hasPromotedLandingClaim(key),
   );
@@ -850,8 +852,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       error: loggableError(error),
     });
   });
-  undeliveredSends.load();
   landingSends.load();
+  undeliveredSends.load();
   // A send not yet delivered keeps its images; unread or held, collection holds.
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),

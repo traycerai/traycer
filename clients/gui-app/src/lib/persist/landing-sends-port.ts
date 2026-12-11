@@ -826,9 +826,9 @@ export function claimLandingSend(
   return main.claim({ draftId, stamp, handoff, clearRevision }).then(
     (answer) => {
       if (bridge !== main || clearRevision !== appliedDraftClear)
-        return { kind: "changed" };
+        return { kind: "stale" };
       if (answer.kind === "claimed") {
-        if (answer.clearRevision !== clearRevision) return { kind: "changed" };
+        if (answer.clearRevision !== clearRevision) return { kind: "stale" };
         // A broadcast received while this invoke was in flight may be newer.
         if (useLandingSendStamps.getState().view === previousView)
           hearView(answer.view, false);
@@ -837,11 +837,22 @@ export function claimLandingSend(
           draftId,
         );
         if (current?.epicId !== stamp.epicId || current.sentAt !== stamp.sentAt)
-          return { kind: "changed" };
+          return { kind: "stale" };
       }
       return answer;
     },
     (): LandingSendClaimResponse => ({ kind: "unavailable" }),
+  );
+}
+
+/** An owner lookup can outlive a Clear whose notice has not reached us. */
+export function landingClaimStillDispatchable(
+  draftId: string,
+  stamp: LandingSendStamp,
+): boolean {
+  return (
+    requireBridge().call({ kind: "check-claim", draftId, stamp }).kind ===
+    "stamped"
   );
 }
 

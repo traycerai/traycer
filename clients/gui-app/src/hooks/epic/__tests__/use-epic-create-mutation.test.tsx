@@ -50,6 +50,7 @@ interface MakeTaskInput {
   readonly updatedAt: number;
   readonly repos: readonly string[];
   readonly workspaces: readonly TaskWorkspaceInput[];
+  readonly permission?: NonNullable<TaskLight["epic"]>["permission"];
 }
 
 interface CreateEpicMutationContext {
@@ -170,7 +171,7 @@ function makeTask(input: MakeTaskInput): TaskLight {
         createdBy: input.createdBy,
         version: "1",
       },
-      permission: null,
+      permission: input.permission ?? null,
       repos: input.repos.map((repo) => {
         const [owner, repoName] = repo.split("/");
         return {
@@ -688,7 +689,21 @@ describe("useEpicCreateForClient confirmed chat attachment", () => {
     };
     const response = {
       roomInfo: null,
-      task: null,
+      task: makeTask({
+        id: "epic-confirmed",
+        title: "Created",
+        createdBy: "user-1",
+        updatedAt: 1,
+        permission: {
+          accessType: "direct",
+          role: "owner",
+          userId: "user-1",
+          grantedBy: "user-1",
+          grantedAt: 1,
+        },
+        repos: [],
+        workspaces: [],
+      }),
       initialTurnStarted: false,
     } satisfies ResponseOfMethod<HostRpcRegistry, "epic.create">;
     const createReply =
@@ -768,17 +783,38 @@ describe("useEpicCreateForClient confirmed chat attachment", () => {
       ...makeFoldedCreateRequest({ kind: "team", teamId: "team-1" }),
       attachConfirmedChat,
     };
-    const success: ResponseOfMethod<HostRpcRegistry, "epic.create"> = {
+    const success = {
       roomInfo: null,
-      task: null,
+      task: makeTask({
+        id: "epic-confirmed",
+        title: "Team task",
+        createdBy: "user-1",
+        updatedAt: 1,
+        permission: {
+          accessType: "organization",
+          role: "editor",
+          organizationId: "team-1",
+          grantedBy: "user-1",
+          grantedAt: 1,
+        },
+        repos: [],
+        workspaces: [],
+      }),
       initialTurnStarted: false,
-    };
-    await resolveResponse(
-      success,
-      teamVariables,
-      () => Promise.resolve(success),
-      currentWritePress(),
-    );
+    } satisfies ResponseOfMethod<HostRpcRegistry, "epic.create">;
+    for (const [request, response] of [
+      [teamVariables, success],
+      [personalVariables, success],
+      [personalVariables, { ...success, task: null }],
+      [personalVariables, { ...success, initialTurnStarted: null }],
+    ] as const) {
+      await resolveResponse(
+        response,
+        request,
+        () => Promise.resolve(response),
+        currentWritePress(),
+      );
+    }
 
     expect(attachConfirmedChat).not.toHaveBeenCalled();
   });

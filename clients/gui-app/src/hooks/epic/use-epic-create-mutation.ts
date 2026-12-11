@@ -109,9 +109,9 @@ function attachConfirmedPersonalChat(
   if (
     attachConfirmedChat === undefined ||
     variables.owner?.kind === "team" ||
-    chat?.initialMessage?.messageId === undefined ||
+    chat?.initialMessage?.sender.type !== "user" ||
     chat.hostId !== hostId ||
-    (result.task?.epic?.light?.id ?? epic.id) !== epic.id
+    !isConfirmedPersonalTask(result, epic.id, chat.initialMessage.sender.userId)
   )
     return;
 
@@ -121,6 +121,22 @@ function attachConfirmedPersonalChat(
     // The create is durable. Its tile can still open in the usual way.
     appLogger.warn("Could not attach chat on the create reply", {});
   }
+}
+
+function isConfirmedPersonalTask(
+  result: ResponseOfMethod<HostRpcRegistry, "epic.create">,
+  epicId: string,
+  userId: string,
+): boolean {
+  const created = result.task?.epic;
+  const permission = created?.permission;
+  return (
+    typeof result.initialTurnStarted === "boolean" &&
+    created?.light?.id === epicId &&
+    permission?.accessType === "direct" &&
+    permission.role === "owner" &&
+    permission.userId === userId
+  );
 }
 
 /**
