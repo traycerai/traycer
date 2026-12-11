@@ -790,10 +790,14 @@ quote.
 ### Reactions (chat-sync 1.20)
 
 A tool block for the bot's `traycer_react` call may carry an optional
-`personReaction`: the id of the person's message it reacts to and the emoji
-(one of a fixed set), or `null` for a cleared reaction. The host stamps it only
-on a call it accepted. A chat's later stamp on the same message replaces its
-earlier one.
+`personReaction`: the id of the person's message it reacts to and the emoji,
+or `null` for a cleared reaction. The host stamps it only on a call it
+accepted. A chat's later stamp on the same message replaces its earlier one.
+
+The emoji is a short string on the wire and in storage, not an enumeration:
+the fixed set (`PERSON_REACTION_EMOJI`) is enforced where a reaction is
+written, and a reader that meets an emoji it does not know keeps the record
+valid and draws nothing for it. A later emoji therefore needs no reader floor.
 
 `chat.subscribe` 1.53 carries it on rows in full snapshots, tails and ranges
 and on `tool_call.completed`. Every line through 1.52 keeps its frozen
@@ -803,8 +807,16 @@ which its preserved variant re-emits verbatim.
 
 The person's own reaction to a bot's send changes no persisted shape: it is a
 user row whose content is exactly one `personReaction` node (attributes: the
-assistant row, the send's tool block, the emoji or `null`) with the emoji as
-its text, so every reader keeps it and one that does not know the node shows
-the emoji. The row skeleton may flag such a row `personReaction: true`; the
-skeleton resume digest encodes the flag only when present, so a reader that
-strips it agrees on every other row.
+assistant row, the send's tool block, the emoji or `null`) whose only text is
+the emoji itself, so every reader keeps it and one that does not know the node
+shows the same emoji. A reader cannot vouch for the node's target or author:
+a client resolves the target and requires a person sender.
+
+The row skeleton's `personReaction: true` flag exists on `chat.subscribe` 1.53
+only: every line through 1.52 binds the frozen pre-flag skeleton entry, chunk
+and `indexChanged` frames, and the host removes the flag for them. The skeleton
+resume digest encodes the flag only when present, and the host digests
+entries as projected for the negotiated line, so a 1.52 client and a 1.53 host
+agree on every block. A resume against a skeleton built without the flag (an
+older-pinned producer) disagrees on blocks holding a reaction row and fails
+safe by re-streaming from the first such block.

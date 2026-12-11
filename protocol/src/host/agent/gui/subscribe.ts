@@ -161,6 +161,7 @@ import {
   chatAccumulatedChangeChunkSchema,
   chatAccumulatedChangeChunkSchemaPreHtml,
   chatIndexChangeSchema,
+  chatIndexChangeSchemaV153,
   chatLoadRangeRequestSchema,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -173,6 +174,7 @@ import {
   chatRangeResponseSchemaPreShellHost,
   chatRecordSchema as chatRecordSchemaLive,
   chatSkeletonChunkSchema,
+  chatSkeletonChunkSchemaV153,
   chatTranscriptDerivedSchema,
   chatTranscriptDerivedSchemaPreSetupPlacement,
   chatTranscriptWindowSchema,
@@ -6842,6 +6844,21 @@ const chatSubscribeIndexChangedServerFrameSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * The skeleton frames `chat.subscribe@1.53` ships: entries that may carry
+ * `personReaction`. Every older line binds the two frames above, frozen.
+ */
+const chatSubscribeSkeletonChunkServerFrameSchemaV153 = lazySchema(() =>
+  chatSubscribeSkeletonChunkServerFrameSchemaV119.extend({
+    chunk: chatSkeletonChunkSchemaV153,
+  }),
+);
+const chatSubscribeIndexChangedServerFrameSchemaV153 = lazySchema(() =>
+  chatSubscribeIndexChangedServerFrameSchema.extend({
+    changes: z.array(chatIndexChangeSchemaV153),
+  }),
+);
+
 const chatSubscribeRangeServerFrameSchemaPreMessageDelivery = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9388,20 +9405,30 @@ function composeOpenChatWindowedServerFrameSchema<
   ManagedCommandsChanged extends
     | typeof chatSubscribeManagedCommandsChangedServerFrameSchema
     | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+  SkeletonChunk extends
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
+  IndexChanged extends
+    | typeof chatSubscribeIndexChangedServerFrameSchema
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV153,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
   range: Range;
   runtimeEvent: RuntimeEvent;
   managedCommandsChanged: ManagedCommandsChanged;
+  /** The skeleton chunk frame: the frozen one through 1.52, 1.53's with `personReaction`. */
+  skeletonChunk: SkeletonChunk;
+  /** The `indexChanged` frame, frozen as {@link SkeletonChunk} is. */
+  indexChanged: IndexChanged;
 }) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
       snapshot: parts.snapshot,
     }),
-    chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    parts.skeletonChunk,
     chatSubscribeAccumulatedChangesServerFrameSchema,
-    chatSubscribeIndexChangedServerFrameSchema,
+    parts.indexChanged,
     chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
       range: parts.range,
     }),
@@ -9427,6 +9454,8 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 /**
@@ -9445,6 +9474,8 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreSandbox,
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9459,6 +9490,8 @@ const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreRemoteShell,
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9479,6 +9512,8 @@ const openChatSubscribeWindowedServerFrameSchemaV151 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreQuotedPerson,
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9500,6 +9535,8 @@ const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchemaPrePersonReaction,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchema,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9522,6 +9559,8 @@ const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9538,6 +9577,8 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
