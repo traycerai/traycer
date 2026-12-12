@@ -841,6 +841,59 @@ test.describe("desktop 1000x900", () => {
   });
 });
 
+async function openLine(page: Page, subject: Subject): Promise<void> {
+  expect(
+    await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+  ).toBe(true);
+  await subject.bubble.tap({ position: { x: 30, y: 10 } });
+  await expectActionsShown(subject.actions);
+  await nextFrames(page, 4);
+}
+
+/** A real touch at a point, which lands on whatever is there. */
+async function touchAt(
+  page: Page,
+  x: number,
+  y: number,
+  testInfo: TestInfo,
+): Promise<ReadonlyArray<string>> {
+  await page.evaluate(() => {
+    window.__events = [];
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      document.addEventListener(
+        type,
+        (event) => {
+          const t = event.target instanceof Element ? event.target : null;
+          window.__events?.push(
+            `${type}:${t?.tagName ?? "?"}:${t?.getAttribute("aria-label") ?? t?.getAttribute("data-slot") ?? ""}`,
+          );
+        },
+        true,
+      );
+    }
+  });
+  await page.touchscreen.tap(x, y);
+  const events = await page.evaluate(() => window.__events ?? []);
+  testInfo.annotations.push({
+    type: "events",
+    description: JSON.stringify(events),
+  });
+  await nextFrames(page, 4);
+  return events;
+}
+
+/** What `elementFromPoint` finds at a point sits inside `locator`. */
+async function hitIsIn(
+  locator: Locator,
+  x: number,
+  y: number,
+): Promise<boolean> {
+  return locator.evaluate(
+    (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
+    { x, y },
+  );
+}
+
 test.describe("phone 390x844", () => {
   test.use({
     viewport: { width: 390, height: 844 },
@@ -876,6 +929,28 @@ test.describe("phone 390x844", () => {
       expect(await room()).toBeGreaterThan(roomBefore);
     });
   }
+  test("a tap on the decided approval under an opened line opens the approval", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const trigger = nextOf(subject).getByRole("button").first();
+    await openLine(page, subject);
+
+    const box = await boxOf(trigger);
+    const x = box.left + 30;
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+
+    // The press and the release both land on the approval's own button.
+    expect(events).toEqual([
+      "pointerdown:BUTTON:Approved 1 request",
+      "mousedown:BUTTON:Approved 1 request",
+      "mouseup:BUTTON:Approved 1 request",
+      "click:BUTTON:Approved 1 request",
+    ]);
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  });
 });
 
 test.describe("tablet 820x1180, touch", () => {
@@ -887,59 +962,6 @@ test.describe("tablet 820x1180, touch", () => {
     hasTouch: true,
     isMobile: true,
   });
-
-  async function openLine(page: Page, subject: Subject): Promise<void> {
-    expect(
-      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
-    ).toBe(true);
-    await subject.bubble.tap({ position: { x: 30, y: 10 } });
-    await expectActionsShown(subject.actions);
-    await nextFrames(page, 4);
-  }
-
-  /** A real touch at a point, which lands on whatever is there. */
-  async function touchAt(
-    page: Page,
-    x: number,
-    y: number,
-    testInfo: TestInfo,
-  ): Promise<ReadonlyArray<string>> {
-    await page.evaluate(() => {
-      window.__events = [];
-      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
-        document.addEventListener(
-          type,
-          (event) => {
-            const t = event.target instanceof Element ? event.target : null;
-            window.__events?.push(
-              `${type}:${t?.tagName ?? "?"}:${t?.getAttribute("aria-label") ?? t?.getAttribute("data-slot") ?? ""}`,
-            );
-          },
-          true,
-        );
-      }
-    });
-    await page.touchscreen.tap(x, y);
-    const events = await page.evaluate(() => window.__events ?? []);
-    testInfo.annotations.push({
-      type: "events",
-      description: JSON.stringify(events),
-    });
-    await nextFrames(page, 4);
-    return events;
-  }
-
-  /** What `elementFromPoint` finds at a point sits inside `locator`. */
-  async function hitIsIn(
-    locator: Locator,
-    x: number,
-    y: number,
-  ): Promise<boolean> {
-    return locator.evaluate(
-      (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
-      { x, y },
-    );
-  }
 
   test("the actions are the line under the bubble: closed at rest, opened in place by a tap", async ({
     page,
