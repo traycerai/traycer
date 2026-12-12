@@ -21,6 +21,7 @@ import type { ApplyHostOptions } from "../../installer/apply";
 const fixture = vi.hoisted(() => ({
   home: "",
   busyError: null as Error | null,
+  foreground: false,
 }));
 const mutationFixture = vi.hoisted(() => ({
   shutdown: null as ApplyHostOptions["shutdown"] | null,
@@ -31,6 +32,18 @@ vi.mock("node:os", async (importOriginal) => {
   return {
     ...actual,
     homedir: () => fixture.home || actual.tmpdir(),
+  };
+});
+
+vi.mock("../../host/live-supervisor-run", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/live-supervisor-run")>();
+  return {
+    ...actual,
+    readLiveSupervisorRun: async () =>
+      fixture.foreground
+        ? { supervisorPid: process.pid, admission: "foreground" as const }
+        : null,
   };
 });
 
@@ -223,6 +236,7 @@ afterEach(async () => {
   const home = fixture.home;
   fixture.home = "";
   fixture.busyError = null;
+  fixture.foreground = false;
   await rm(home, { recursive: true, force: true });
 });
 
@@ -258,7 +272,7 @@ describe("Desktop's selected staged apply", () => {
       })(context());
     }
 
-    it("keeps the automatic resume while busy, then applies when idle and leaves activation to Desktop", async () => {
+    it("keeps the automatic resume while busy, then applies when idle without an available handoff", async () => {
       const home = hostHomeDir(ENVIRONMENT);
       const parked = await readUpdateAttemptRecord(home);
       await expect(packagedApply(false)).rejects.toMatchObject({
@@ -274,8 +288,8 @@ describe("Desktop's selected staged apply", () => {
         outcome: "applied",
         record: { version: TARGET_VERSION },
         runningActivated: false,
+        desktopActivationHandoff: "not-activated",
       });
-      expect(result.data).not.toHaveProperty("desktopActivationHandoff");
       expect(await readFile(installRecord().executablePath, "utf8")).toBe(
         "staged host",
       );
@@ -283,6 +297,32 @@ describe("Desktop's selected staged apply", () => {
         kind: "valid",
         value: { execution: "terminal", phase: "superseded" },
       });
+    });
+
+    it("preserves the matching park when a foreground supervisor appears before the locked apply", async () => {
+      fixture.busyError = null;
+      const home = hostHomeDir(ENVIRONMENT);
+      const parked = await readUpdateAttemptRecord(home);
+      const installed = await readHostInstallRecord(ENVIRONMENT);
+      const stage = await readHostStagedRecord(ENVIRONMENT);
+      fixture.foreground = true;
+
+      await expect(packagedApply(false)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+        details: { supervisorPid: process.pid, hostPid: null },
+      });
+      expect(await readHostInstallRecord(ENVIRONMENT)).toEqual(installed);
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(home)).toEqual(parked);
+      expect(await readFile(installRecord().executablePath, "utf8")).toBe(
+        "installed host",
+      );
+      expect(
+        await readFile(
+          join(hostStagedDir(ENVIRONMENT), "traycer-host"),
+          "utf8",
+        ),
+      ).toBe("staged host");
     });
 
     it("preserves a pause for a different installation of the same version", async () => {

@@ -2007,7 +2007,6 @@ export class HostController {
         args[1] === "activation-handoff" ||
         (args[1] === "apply" &&
           args.includes("--no-service") &&
-          args.includes("--respect-hold") &&
           args.includes("--desktop-staged-target"))
           ? { [DESKTOP_HOST_REMOVAL_STATE_PATH_ENV]: hostRemovalStatePath() }
           : null,
@@ -5707,6 +5706,15 @@ export class HostController {
           false,
         );
       } catch (err) {
+        if (
+          err instanceof TraycerCliError &&
+          err.code === HOST_UPDATE_ATTEMPT_ACTIVE_CODE
+        ) {
+          return {
+            kind: "activation-unconfirmed",
+            outcome: await this.failedAfterServiceCycle<ApplyStagedOk>(err),
+          };
+        }
         return this.failedStagedApplyActivation(
           describeError(err),
           respectHold,
@@ -5814,6 +5822,12 @@ export class HostController {
           target.installGeneration === result.installGeneration
         ) {
           this.idleActivationHandoffListener?.(target);
+          if (!respectHold) {
+            return {
+              kind: "deferred",
+              message: HOST_UPDATE_NOTICES.restartWhenIdle,
+            };
+          }
         }
         return IDLE_ACTIVATION_ARMED;
       }
@@ -5822,6 +5836,12 @@ export class HostController {
         raw.desktopActivationHandoff === "not-activated"
       ) {
         const activated = raw.desktopActivationHandoff === "activated";
+        if (!activated && !respectHold) {
+          return {
+            kind: "deferred",
+            message: HOST_UPDATE_NOTICES.waitingToActivate,
+          };
+        }
         if (activated) {
           const publication = await this.publishHandoffActivation();
           if (publication.kind !== "ok") {
@@ -5841,6 +5861,25 @@ export class HostController {
         raw.desktopActivationHandoff === "failed" &&
         typeof raw.desktopActivationHandoffError === "string"
       ) {
+        // The swap committed, but a new owner may have won the next lock.
+        // Keep the refusal typed even though the apply child exited cleanly.
+        const code = raw.desktopActivationHandoffCode;
+        if (
+          code === HOST_UPDATE_ATTEMPT_ACTIVE_CODE ||
+          code === HOST_NOT_SERVICE_RUN_CODE ||
+          code === HOST_RUN_UNCONFIRMED_CODE
+        ) {
+          const message =
+            code === HOST_UPDATE_ATTEMPT_ACTIVE_CODE
+              ? updateAttemptNotice(raw.desktopActivationHandoffDetails)
+              : code === HOST_NOT_SERVICE_RUN_CODE
+                ? HOST_NOT_SERVICE_RUN_MESSAGE
+                : HOST_RUN_UNCONFIRMED_DETAIL;
+          return {
+            kind: "activation-unconfirmed",
+            outcome: await this.deferredAfterServiceCycle(message),
+          };
+        }
         return {
           kind: "activation-unconfirmed",
           outcome: await this.installedNotConverged(

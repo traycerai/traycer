@@ -1605,7 +1605,7 @@ async function selectClaim(
     throw cliError({
       code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
       message: "a host update attempt is in progress",
-      details: { environment: args.environment },
+      details: { environment: args.environment, phase: record.phase },
       exitCode: 75,
     });
   }

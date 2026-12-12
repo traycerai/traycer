@@ -24,7 +24,7 @@ import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import { readHostInstallRecord } from "../manifest/host-install";
 import { createRegistryYankLookup } from "../registry/client";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type {
   CommandContext,
@@ -122,7 +122,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     // Set when the actuator is about to stop the host or swap its bytes, which
     // is what separates an apply that changed nothing from one that failed.
-    const progress = { disturbed: false };
+    const progress = { disturbed: false, resumedWithoutService: false };
     const home = hostHomeDir(ctx.runtime.environment);
     const facts = {
       command: "host apply" as const,
@@ -146,6 +146,8 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           | "not-activated"
           | "failed";
         readonly desktopActivationHandoffError?: string;
+        readonly desktopActivationHandoffCode?: string | null;
+        readonly desktopActivationHandoffDetails?: { readonly phase: string };
         readonly desktopActivationTarget?: Extract<
           DesktopActivationHandoffOutcome,
           { readonly outcome: "armed" }
@@ -154,11 +156,12 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       if (
         reported.outcome === "applied" &&
         args.noService &&
-        args.respectHold &&
+        (args.respectHold || progress.resumedWithoutService) &&
         args.desktopStagedTarget !== undefined
       ) {
         try {
-          // Only launch hands off the restart. Update now activates in Desktop.
+          // A resumed update already promised an automatic retry. Bind it
+          // to the new install if work arrives between the swap and stop.
           const result = await submitDesktopActivationHandoff(
             ctx,
             reported.record.version,
@@ -184,6 +187,14 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           handoff = {
             desktopActivationHandoff: "failed",
             desktopActivationHandoffError: facts.message,
+            desktopActivationHandoffCode: facts.code,
+            ...(err instanceof CliError &&
+            err.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE &&
+            typeof err.details?.phase === "string"
+              ? {
+                  desktopActivationHandoffDetails: { phase: err.details.phase },
+                }
+              : {}),
           };
           ctx.runtime.logger.warn(
             "Desktop host activation handoff did not settle after the apply",
@@ -270,7 +281,7 @@ function lastAttemptOf(reported: ApplyHostOutcome): {
 async function runHostApply(
   ctx: CommandContext,
   args: HostApplyArgs,
-  progress: { disturbed: boolean },
+  progress: { disturbed: boolean; resumedWithoutService: boolean },
 ): Promise<ApplyHostOutcome> {
   const desktopTarget = args.desktopStagedTarget;
   const fingerprint = args.expectedStageFingerprint;
@@ -422,7 +433,11 @@ async function runHostApply(
       : {
           targetVersion: desktopTarget,
           stageFingerprint: fingerprint,
-          noService: args.noService,
+          onResumeWithoutService: args.noService
+            ? () => {
+                progress.resumedWithoutService = true;
+              }
+            : null,
           respectHold: args.respectHold,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };

@@ -29,6 +29,7 @@ import {
   HOST_UPDATE_NOTICES,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
 } from "@traycer-clients/shared/platform/host-service-notices";
+import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { MenuCommandListener } from "@/components/layout/bridges/menu-command-listener";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
@@ -1154,20 +1155,18 @@ describe("<MenuCommandListener />", () => {
       const runnerHost: FakeRunnerHost = Object.assign(createRunnerHost(menu), {
         hostManagement: management,
       });
+      const queryClient = makeQueryClient();
+      queryClient.setQueryData(
+        runnerQueryKeys.hostControllerStatus(management),
+        status,
+      );
       render(
-        <QueryClientProvider client={makeQueryClient()}>
+        <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={runnerHost}>
             <MenuCommandListener />
           </RunnerHostProvider>
         </QueryClientProvider>,
       );
-      await waitFor(() => {
-        expect(management.getHostControllerStatus).toHaveBeenCalled();
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-
       act(() => {
         menu.emit("host.installUpdate");
       });

@@ -4,6 +4,8 @@
 export const HOST_UPDATE_NOTICES = {
   waitingForWork: "The host update is waiting for current work to finish.",
   waitingToActivate: "The host update is waiting for a restart.",
+  restartWhenIdle:
+    "The host will restart to finish the update when current work ends.",
   inProgress: "A host update is already in progress.",
 } as const;
 

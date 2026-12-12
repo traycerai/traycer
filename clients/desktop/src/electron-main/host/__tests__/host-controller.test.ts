@@ -482,6 +482,7 @@ import {
 import {
   createPendingActivationIdleMonitor,
   IDLE_ACTIVATION_ARMED,
+  type BoundIdleTarget,
 } from "../pending-activation-idle-monitor";
 import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
@@ -4703,17 +4704,25 @@ describe("platform matrix", () => {
     });
   });
 
-  type LaunchApplyHandoff =
-    | { readonly desktopActivationHandoff: "armed" }
+  type ApplyHandoff =
+    | {
+        readonly desktopActivationHandoff: "armed";
+        readonly desktopActivationTarget?: BoundIdleTarget;
+      }
     | { readonly desktopActivationHandoff: "activated" }
     | { readonly desktopActivationHandoff: "not-activated" }
     | { readonly desktopActivationHandoff: "unsupported" }
     | {
         readonly desktopActivationHandoff: "failed";
         readonly desktopActivationHandoffError: string;
+        readonly desktopActivationHandoffCode?: string;
+        readonly desktopActivationHandoffDetails?: { readonly phase: string };
       };
 
-  function stagePackagedMacLaunchApply(handoff: LaunchApplyHandoff): void {
+  function stagePackagedMacApply(
+    trigger: "launch" | "manual",
+    handoff: ApplyHandoff,
+  ): void {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -4726,10 +4735,13 @@ describe("platform matrix", () => {
     );
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
       if (!opts.args.includes("apply")) return { data: {} };
+      expect(opts.args.includes("--respect-hold")).toBe(trigger === "launch");
+      expect(opts.env).toEqual({
+        TRAYCER_DESKTOP_HOST_REMOVAL_STATE_PATH: hostRemovalStatePath(),
+      });
       expect(opts.args).toEqual(
         expect.arrayContaining([
           "--no-service",
-          "--respect-hold",
           "--expected-stage-fingerprint",
           "stage-1.8.0",
           "--desktop-staged-target",
@@ -5144,7 +5156,7 @@ describe("platform matrix", () => {
   });
 
   it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
-    stagePackagedMacLaunchApply({ desktopActivationHandoff: "armed" });
+    stagePackagedMacApply("launch", { desktopActivationHandoff: "armed" });
     const controller = newController("production");
 
     const outcome = await controller.applyStaged("launch", false);
@@ -5162,8 +5174,34 @@ describe("platform matrix", () => {
     ).toEqual(["download", "apply"]);
   });
 
+  it("delivers the committed generation's armed handoff after Update now without a restart dialog", async () => {
+    const target = {
+      kind: "host" as const,
+      attemptId: "attempt-1",
+      generation: 1,
+      sequence: 1,
+      installGeneration: "installed-generation-1.8.0",
+    };
+    stagePackagedMacApply("manual", {
+      desktopActivationHandoff: "armed",
+      desktopActivationTarget: target,
+    });
+    const controller = newController("production");
+    const listener = vi.fn();
+    controller.onIdleActivationHandoff(listener);
+
+    expect(await controller.applyStaged("manual", false)).toEqual({
+      kind: "deferred",
+      message: HOST_UPDATE_NOTICES.restartWhenIdle,
+    });
+    expect(listener).toHaveBeenCalledExactlyOnceWith(target);
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+
   it("accepts the activation completed by the capable launch apply without another cycle", async () => {
-    stagePackagedMacLaunchApply({ desktopActivationHandoff: "activated" });
+    stagePackagedMacApply("launch", { desktopActivationHandoff: "activated" });
     const controller = newController("production");
 
     const outcome = await controller.applyStaged("launch", false);
@@ -5188,7 +5226,7 @@ describe("platform matrix", () => {
   it.each(["unsupported", "not-activated"] as const)(
     "does not retry an explicit launch-apply handoff that settled as %s",
     async (handoff) => {
-      stagePackagedMacLaunchApply({ desktopActivationHandoff: handoff });
+      stagePackagedMacApply("launch", { desktopActivationHandoff: handoff });
       const controller = newController("production");
 
       const outcome = await controller.applyStaged("launch", false);
@@ -5213,7 +5251,7 @@ describe("platform matrix", () => {
   );
 
   it("does not launch another activation cycle after the launch apply reports a handoff failure", async () => {
-    stagePackagedMacLaunchApply({
+    stagePackagedMacApply("launch", {
       desktopActivationHandoff: "failed",
       desktopActivationHandoffError: "stop authority changed",
     });
@@ -5232,6 +5270,22 @@ describe("platform matrix", () => {
         .mocked(streamBundledTraycerCliJson)
         .mock.calls.map(([request]) => request.args[1]),
     ).toEqual(["download", "apply"]);
+  });
+
+  it("defers a typed activation handoff refusal without exposing its diagnostic", async () => {
+    stagePackagedMacApply("launch", {
+      desktopActivationHandoff: "failed",
+      desktopActivationHandoffError: "raw handoff diagnostic",
+      desktopActivationHandoffCode: "E_HOST_UPDATE_ATTEMPT_ACTIVE",
+      desktopActivationHandoffDetails: { phase: "waiting-to-activate" },
+    });
+    const controller = newController("production");
+
+    expect(await controller.applyStaged("launch", false)).toMatchObject({
+      kind: "deferred",
+      message: "The host update is waiting for a restart.",
+    });
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
   });
 
   describe("the record an apply leaves", () => {
@@ -9877,7 +9931,7 @@ describe("applyStagedCliOwned stamping decision (fixup B9)", () => {
     );
   });
 
-  it("V4: stamps an applied null-runtime generation using the apply command's attested generation", async () => {
+  function stageNullRuntimeApply(): HostController {
     const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -9885,14 +9939,6 @@ describe("applyStagedCliOwned stamping decision (fixup B9)", () => {
     });
     writeStagedRecord("production", "1.8.0", null);
     writePidMetadata("production", { version: "1.8.0", pid: process.pid });
-    const stampCalls: (readonly string[])[] = [];
-    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
-      if (args.includes("stamp-runtime")) {
-        stampCalls.push(args);
-        return { outcome: "stamped" };
-      }
-      return availableSnapshotFixture("1.8.0", ["1.8.0"]);
-    });
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
       if (opts.args.includes("download")) return { data: {} };
       return {
@@ -9905,6 +9951,19 @@ describe("applyStagedCliOwned stamping decision (fixup B9)", () => {
       };
     });
 
+    return controller;
+  }
+
+  it("V4: stamps an applied null-runtime generation using the apply command's attested generation", async () => {
+    const controller = stageNullRuntimeApply();
+    const stampCalls: (readonly string[])[] = [];
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (args.includes("stamp-runtime")) {
+        stampCalls.push(args);
+        return { outcome: "stamped" };
+      }
+      return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+    });
     const outcome = await controller.applyStaged("manual", false);
 
     expect(outcome.kind).toBe("ok");
@@ -9917,6 +9976,29 @@ describe("applyStagedCliOwned stamping decision (fixup B9)", () => {
     }
     expect(stampCalls[0]?.[generationIndex + 1]).toBe(
       "apply-command-generation",
+    );
+  });
+
+  it("defers with the activation notice when stamping meets an active update attempt", async () => {
+    const controller = stageNullRuntimeApply();
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (args.includes("stamp-runtime")) {
+        throw Object.assign(
+          new TraycerCliError(
+            "E_HOST_UPDATE_ATTEMPT_ACTIVE",
+            "raw stamp diagnostic",
+          ),
+          { details: { phase: "waiting-to-activate" } },
+        );
+      }
+      return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+    });
+    expect(await controller.applyStaged("manual", false)).toEqual({
+      kind: "deferred",
+      message: "The host update is waiting for a restart.",
+    });
+    expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.arrayContaining(["host", "stamp-runtime"]),
     );
   });
 

@@ -52,6 +52,7 @@ import {
 } from "../manifest/host-install";
 import type { ApplyHostOutcome } from "../installer/apply";
 import { assertHostNotBusy } from "./busy-check";
+import { refuseForegroundHostRun } from "./foreground-host-run";
 import { decideUpdateExecutorCohort } from "./update-executor-cohort";
 import {
   observeAttemptRecoveryEvidence,
@@ -231,7 +232,7 @@ async function commitCliExecutorRecoveryMutation(
 export interface DesktopStagedApply {
   readonly targetVersion: string;
   readonly stageFingerprint: string;
-  readonly noService: boolean;
+  readonly onResumeWithoutService: (() => void) | null;
   readonly respectHold: boolean;
   readonly acceptStoreFormatLoss: boolean;
 }
@@ -276,36 +277,28 @@ export function runDesktopStagedApply(
             exitCode: 75,
           });
         }
-        // A bytes-only apply skips the service's idle check. Keep the pause
-        // for the host's idle reconciler while work is still running, so a
-        // click cannot trade an automatic resume for a manual restart.
-        if (previous !== null && staged.noService) {
-          try {
-            await assertHostNotBusy(environment);
-          } catch (err) {
-            if (
-              err instanceof CliError &&
-              err.code === CLI_ERROR_CODES.HOST_BUSY
-            ) {
-              throw nonterminalCliAttemptError(
-                options.reason,
-                "yield",
-                previous,
-              );
-            }
-            throw err;
-          }
-        }
         let outcome: ApplyHostOutcome;
         try {
+          // The bytes-only actuator skips both checks. A terminal can take
+          // ownership after Desktop's preflight, before we hold these locks.
+          if (previous !== null && staged.onResumeWithoutService !== null) {
+            await refuseForegroundHostRun("host apply", environment, "desktop");
+            await assertHostNotBusy(environment);
+          }
           outcome = await apply(capability);
         } catch (err) {
           if (
+            !(err instanceof CliError) ||
+            err.code !== CLI_ERROR_CODES.HOST_BUSY
+          )
+            throw err;
+          if (previous !== null && staged.onResumeWithoutService !== null) {
+            throw nonterminalCliAttemptError(options.reason, "yield", previous);
+          }
+          if (
             previous === null &&
             installed !== null &&
-            installGeneration !== null &&
-            err instanceof CliError &&
-            err.code === CLI_ERROR_CODES.HOST_BUSY
+            installGeneration !== null
           ) {
             await parkDesktopStagedApply(
               options,
@@ -331,6 +324,7 @@ export function runDesktopStagedApply(
           }).catch(() => undefined);
           // On a storage failure, stock continue still checks the replaced
           // install generation before acting. Return the committed outcome.
+          staged.onResumeWithoutService?.();
         }
         return outcome;
       },
