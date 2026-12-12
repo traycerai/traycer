@@ -260,6 +260,11 @@ export function stagedChatAgentReadiness(
 }
 
 /** What a surface's send hands to its task. */
+/** The id of the agent a send creates, the same on every retry and reload. */
+export function pendingSandboxSendChatId(sendId: string): string {
+  return uuidv5(`pending-sandbox-send:${sendId}:chat`, uuidv5.URL);
+}
+
 export interface PendingSandboxSendInput {
   /** The surface whose stage the send takes. */
   readonly fromSurfaceKey: string;

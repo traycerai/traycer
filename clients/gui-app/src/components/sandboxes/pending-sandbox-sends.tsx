@@ -182,6 +182,7 @@ import {
   returnPendingSandboxSendToSandbox,
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
+  pendingSandboxSendChatId,
   requestedAgentReadiness,
   stagedChatAgentReadiness,
   type ReturnedPendingSandboxSend,
@@ -1739,7 +1740,7 @@ function deliverPendingSend(input: {
     chatId:
       send.request.kind === "message"
         ? send.request.chatId
-        : uuidv5(`pending-sandbox-send:${send.id}:chat`, uuidv5.URL),
+        : pendingSandboxSendChatId(send.id),
     settings,
     ...(input.opencodeLine === null
       ? {}
@@ -1815,7 +1816,7 @@ function deliverPendingFork(input: {
     hostId,
     parentId: request.parentId,
     title: request.title,
-    chatId: uuidv5(`pending-sandbox-send:${send.id}:chat`, uuidv5.URL),
+    chatId: pendingSandboxSendChatId(send.id),
     settings,
     ...(input.opencodeLine === null
       ? {}

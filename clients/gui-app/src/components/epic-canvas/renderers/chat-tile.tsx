@@ -2194,6 +2194,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const threadHeader = useHasThreadHeader(view.node.id, tileChatOwner);
   const floatingToggleInset = useCourierDetailedViewToggleInset(
     view.node.id,
+    view.snapshotLoaded,
     hasMessages,
   );
   const viewToggleInset = threadHeader ? "" : floatingToggleInset;
@@ -3068,6 +3069,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   {threadHeader ? null : (
                     <CourierDetailedViewToggle
                       chatId={view.node.id}
+                      loaded={view.snapshotLoaded}
                       hasMessages={hasMessages}
                     />
                   )}
