@@ -18,6 +18,7 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
+import { calendarWindowStart } from "@/lib/usage-analytics/day-window";
 
 const REFRESH_MS = 300_000;
 
@@ -42,13 +43,14 @@ function foreground(): boolean {
 function windowAt(
   window: Window,
   now: number,
+  timezone: string,
 ): { fromAtMs: number; toAtMs: number } {
   if (window.kind === "hours")
     return { fromAtMs: now - window.hours * 3_600_000, toAtMs: now };
-  const start = new Date(now);
-  start.setDate(start.getDate() - window.days + 1);
-  start.setHours(0, 0, 0, 0);
-  return { fromAtMs: start.getTime(), toAtMs: now + 1 };
+  return {
+    fromAtMs: calendarWindowStart(window.days, timezone, now),
+    toAtMs: now + 1,
+  };
 }
 
 export function useSandboxResourcesQuery(input: {
@@ -93,7 +95,7 @@ export function useSandboxResourcesQuery(input: {
     cacheKeyIdentity,
     buildRequest: (request) => ({
       ...request,
-      ...windowAt(input.window, Date.now()),
+      ...windowAt(input.window, Date.now(), request.timezone),
     }),
     preflight: () => {
       cloudVerdictPreflight("host.usage.sandboxResources")();
