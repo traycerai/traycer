@@ -15,6 +15,7 @@ import type {
 import { placeWords } from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
+  NO_FILE_CHANGES,
   NO_PREVIEW,
   REMOVES_SKILL,
   movesBetween,
@@ -116,6 +117,11 @@ function ReadComparison(props: {
       )}
       {chosen === undefined && shift === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
+      ) : null}
+      {movesOnly(props.before, props.after) ? (
+        <p className="rounded-md border border-border/60 py-6 text-center text-ui-xs text-muted-foreground">
+          {NO_FILE_CHANGES}
+        </p>
       ) : null}
       {chosen === undefined ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -243,6 +249,23 @@ function versionShiftLine(
       : movesBetween(before.places.map(placeText), after.places.map(placeText)),
   ].filter((sentence) => sentence !== null);
   return sentences.length === 0 ? null : sentences.join(" ");
+}
+
+/**
+ * The later version changes where the skill applies and no file, as a
+ * widening does. Its name lives in `SKILL.md`, so it is not renamed either.
+ */
+export function movesOnly(
+  before: SkillVersion | null,
+  after: SkillVersion,
+): boolean {
+  return (
+    before !== null &&
+    !before.gone &&
+    !after.gone &&
+    changedSkillFiles(before, after).length === 0 &&
+    !samePlaces(before.places, after.places)
+  );
 }
 
 function samePlaces(

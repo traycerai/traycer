@@ -46,6 +46,15 @@ export type Place =
       readonly name: string | null;
     };
 
+type Widening =
+  | {
+      readonly kind: "factory";
+      readonly taskId: string;
+      readonly name: string;
+    }
+  | { readonly kind: "environment" }
+  | { readonly kind: "all_users" };
+
 export type WaitingChange = {
   readonly version: string;
   readonly environment: {
@@ -75,6 +84,7 @@ export type ListedSkill = {
     readonly places: readonly Place[];
     readonly changedAt: number;
     readonly usedInstead: string | null;
+    readonly wider: readonly Widening[];
   } | null;
   readonly waiting: readonly WaitingChange[];
 };
@@ -148,6 +158,7 @@ export function listedSkill(
       places: [WHOLE_ENVIRONMENT],
       changedAt: minutesAgo(10),
       usedInstead: null,
+      wider: [],
     },
     waiting: [],
     ...fields,

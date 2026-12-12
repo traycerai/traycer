@@ -32,6 +32,22 @@ const placeSchema = z.discriminatedUnion("kind", [
 ]);
 export type SkillPlace = z.infer<typeof placeSchema>;
 
+/**
+ * A wider place the person may widen a skill to from here: the task its bots
+ * are in, the whole environment, or all users. A task is offered only when
+ * the person can open it, so it always has a name.
+ */
+const wideningSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("factory"),
+    taskId: z.string(),
+    name: z.string(),
+  }),
+  z.object({ kind: z.literal("environment") }),
+  z.object({ kind: z.literal("all_users") }),
+]);
+export type SkillWidening = z.infer<typeof wideningSchema>;
+
 const ownerSchema = z.object({
   kind: z.enum(["team", "user"]),
   name: z.string().nullable(),
@@ -57,12 +73,14 @@ const inUseSchema = z.object({
   name: z.string(),
   /** Null for a version saved before descriptions were kept; may hold line breaks. */
   description: z.string().nullable(),
-  /** Only the places that apply in this environment. */
+  /** The places it is delivered by in this environment. */
   places: z.tuple([placeSchema], placeSchema),
   /** When the content in use last changed; a decline does not move it. */
   changedAt: z.number(),
   /** Set when this skill wins for no agent it reaches: the listed skill used instead. */
   usedInstead: z.string().nullable(),
+  /** Where the person may widen it to from here, narrowest first; empty at its widest. */
+  wider: z.array(wideningSchema),
 });
 export type SkillInUse = z.infer<typeof inUseSchema>;
 

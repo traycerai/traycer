@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal, XIcon } from "lucide-react";
-import { SkillPlaceChip } from "@/components/settings/skill-store/skill-place-chip";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -45,6 +44,7 @@ import {
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistoryTab } from "./skill-history-tab";
+import { SkillHeaderPlaceChip } from "./skill-widen-menu";
 
 /**
  * The place chip is the first tab stop, so the dialog can be opened from the
@@ -63,8 +63,9 @@ function focusPanelRatherThanPlaceChip(event: Event): void {
 
 /**
  * One skill over the list: its files and its History, and for its reviewer
- * the Frozen switch and Remove. Every control follows the skill's `reviewer`
- * flag alone.
+ * the Frozen switch and Remove. Those controls follow the skill's `reviewer`
+ * flag alone. The place chip widens it for anyone the store offers a wider
+ * place.
  */
 export function SkillDialog(props: {
   readonly environmentId: string;
@@ -171,10 +172,9 @@ function SkillHeader(props: {
           <InfoTip label={FROZEN_LOCK_TOOLTIP} mark="lock" side="top" />
         ) : null}
         <div className="max-w-full min-w-0">
-          <SkillPlaceChip
-            places={props.skill.inUse.places}
-            owner={props.skill.owner}
-            keyboard
+          <SkillHeaderPlaceChip
+            environmentId={props.environmentId}
+            skill={props.skill}
           />
         </div>
       </div>

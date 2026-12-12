@@ -45,6 +45,7 @@ function shellWithOneSkill(options: {
         places: [{ kind: "environment" }],
         changedAt: Date.now() - 600_000,
         usedInstead: null,
+        wider: [],
       },
       waiting: options.waiting
         ? [

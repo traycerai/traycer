@@ -18,6 +18,8 @@ import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
+  type SkillWidening,
+  type SkillWithCopy,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -324,4 +326,64 @@ function settledResult(
   if (settlement.choice === "accept")
     return { version: settlement.change.version };
   return skill.shared === null ? { gone: true } : { version: skill.shared };
+}
+
+/**
+ * A skill its place chip offers to widen: the store offered wider places, and
+ * no change the person can see waits on it. The reviewer widens the shared
+ * copy directly. A member widens the copy in use here, which is the version
+ * their environment holds while nothing of theirs waits.
+ */
+export interface WidenableSkill {
+  readonly skillId: string;
+  readonly name: string;
+  readonly base: string;
+}
+
+/** The skill as Widen takes it, or null where its chip offers no widening. */
+export function widenableSkill(skill: SkillWithCopy): WidenableSkill | null {
+  if (skill.waiting.length > 0 || skill.inUse.wider.length === 0) return null;
+  const base = skill.reviewer ? skill.shared : skill.inUse.version;
+  if (base === null) return null;
+  return { skillId: skill.skillId, name: skill.inUse.name, base };
+}
+
+/** Widen: the skill applies at `to`, which replaces the narrower places it covers. */
+export function useSkillWiden(
+  environmentId: string,
+  skill: WidenableSkill,
+): UseMutationResult<SkillWriteResult, Error, SkillWidening> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "widen"),
+    (to: SkillWidening) => ({
+      operation: {
+        kind: "widen",
+        skillId: skill.skillId,
+        base: skill.base,
+        to:
+          to.kind === "factory"
+            ? { kind: "factory", taskId: to.taskId }
+            : { kind: to.kind },
+        reason: "Widened",
+      },
+      failure: `Couldn't widen ${skill.name}.`,
+      notice: widenedNotice,
+    }),
+  );
+}
+
+/** A widening that waits for the reviewer anywhere was sent for approval. */
+function widenedNotice(answer: SkillWritten): string | null {
+  switch (answer.outcome) {
+    case "live":
+      return "Widened";
+    case "live_here":
+    case "waiting":
+      return "Sent for approval";
+    case "frozen":
+    case "unfrozen":
+      return null;
+  }
 }

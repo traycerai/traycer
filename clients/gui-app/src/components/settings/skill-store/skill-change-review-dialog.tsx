@@ -36,7 +36,7 @@ import {
   useComparedVersions,
   type ComparedVersions,
 } from "@/hooks/skill-store/use-skill-store-reads";
-import { SkillVersionComparison } from "./skill-version-comparison";
+import { SkillVersionComparison, movesOnly } from "./skill-version-comparison";
 
 /**
  * One waiting change against the skill's shared copy: Now on the left,
@@ -117,6 +117,10 @@ export function SkillChangeReviewDialog(props: {
               skill={props.skill}
               change={props.change}
               restores={restoresSkill(versions, props.change)}
+              movesOnly={
+                versions.kind === "read" &&
+                movesOnly(versions.before, versions.after)
+              }
             />
           ) : null}
         </div>
@@ -154,18 +158,22 @@ export function SkillChangeReviewDialog(props: {
 /**
  * A change made where the skill is not frozen is already in use there, and a
  * decision settles every change waiting on the skill, not only this one.
- * Accepting a live proposal of a skill that was removed brings it back.
+ * Accepting a live proposal of a skill that was removed brings it back. A
+ * change that only moves the skill, as a widening does, gets no line about
+ * use: declining it moves the skill back rather than removing it.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   /** The versions have been read, and accepting this change restores the skill. */
   readonly restores: boolean;
+  /** The versions have been read, and this change moves the skill and changes no file. */
+  readonly movesOnly: boolean;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
   return (
     <>
-      {props.skill.frozen ? null : (
+      {props.skill.frozen || props.movesOnly ? null : (
         <p className="text-muted-foreground">
           {alreadyInUseLine(props.change.environment)}
         </p>

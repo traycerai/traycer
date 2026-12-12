@@ -45,6 +45,7 @@ function skillWith(
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
       usedInstead: null,
+      wider: [],
     },
     waiting,
     ...fields,
@@ -325,6 +326,7 @@ describe("deciding", () => {
             places: [{ kind: "environment" }],
             changedAt: Date.now(),
             usedInstead: null,
+            wider: [],
           },
         }),
       ];

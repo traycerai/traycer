@@ -56,6 +56,7 @@ function notes(fields: Partial<ListedSkill>): ListedSkill {
       places: [{ kind: "environment" }],
       changedAt: TEN_MINUTES_AGO,
       usedInstead: null,
+      wider: [],
     },
     ...fields,
   });
@@ -544,6 +545,7 @@ describe("every failure is said with what failed and why", () => {
           places: [{ kind: "environment" }],
           changedAt: TEN_MINUTES_AGO,
           usedInstead: null,
+          wider: [],
         },
       }),
     );

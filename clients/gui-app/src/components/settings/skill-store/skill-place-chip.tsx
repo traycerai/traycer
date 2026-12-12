@@ -1,12 +1,17 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
+import { ChevronDown } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { Badge } from "@/components/ui/badge";
+import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type {
   SkillInUse,
   SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import { placeChipWords } from "@/lib/skill-store/skill-store-words";
+import {
+  placeChipWords,
+  type PlaceWords,
+} from "@/lib/skill-store/skill-store-words";
 
 /**
  * Where a skill applies, as a row and the skill's own header show it, worded
@@ -27,7 +32,6 @@ export function SkillPlaceChip(props: {
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const words = placeChipWords(props.places, props.owner, personal);
-  const extraNames = props.places.length > 1 ? words.tooltip : null;
   return (
     <TooltipWrapper
       label={words.tooltip}
@@ -42,11 +46,53 @@ export function SkillPlaceChip(props: {
         tabIndex={props.keyboard ? 0 : undefined}
         className="max-w-full min-w-0 shrink"
       >
-        <span className="min-w-0 truncate">{words.text}</span>
-        {extraNames === null ? null : (
-          <span className="sr-only"> {extraNames}</span>
-        )}
+        <PlaceChipLabel words={words} places={props.places} />
       </Badge>
     </TooltipWrapper>
+  );
+}
+
+/**
+ * The header chip of a skill the person can widen: the same chip and
+ * tooltip, with a chevron, as the trigger of the Widen to menu it sits in.
+ */
+export function SkillPlaceMenuChip(props: {
+  readonly places: SkillInUse["places"];
+  readonly owner: SkillOwner;
+  /** Where the keyboard returns once the widening question closes. */
+  readonly ref: Ref<HTMLButtonElement>;
+}): ReactNode {
+  const personal = useConfigurationIsPersonal();
+  const words = placeChipWords(props.places, props.owner, personal);
+  return (
+    <DropdownMenuTrigger asChild>
+      <TooltipWrapper
+        label={words.tooltip}
+        side="top"
+        sideOffset={undefined}
+        align="end"
+      >
+        <Badge asChild variant="muted" className="max-w-full min-w-0 shrink">
+          <button type="button" ref={props.ref}>
+            <PlaceChipLabel words={words} places={props.places} />
+            <ChevronDown data-icon="inline-end" aria-hidden />
+          </button>
+        </Badge>
+      </TooltipWrapper>
+    </DropdownMenuTrigger>
+  );
+}
+
+function PlaceChipLabel(props: {
+  readonly words: PlaceWords;
+  readonly places: SkillInUse["places"];
+}): ReactNode {
+  return (
+    <>
+      <span className="min-w-0 truncate">{props.words.text}</span>
+      {props.places.length > 1 ? (
+        <span className="sr-only"> {props.words.tooltip}</span>
+      ) : null}
+    </>
   );
 }

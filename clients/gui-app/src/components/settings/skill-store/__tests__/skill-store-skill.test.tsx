@@ -42,6 +42,7 @@ function shellWithFiles(
         places: [{ kind: "environment" }],
         changedAt: minutesAgo(10),
         usedInstead: null,
+        wider: [],
       },
     }),
   ];
