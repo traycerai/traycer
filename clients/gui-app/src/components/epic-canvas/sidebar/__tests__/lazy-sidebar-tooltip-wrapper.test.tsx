@@ -73,6 +73,38 @@ describe("LazySidebarTooltipWrapper under a finger's tap", () => {
   });
 });
 
+describe("LazySidebarTooltipWrapper after a touch that was cancelled", () => {
+  it("mounts its tooltip on the next keyboard focus, as a press with no click does not keep it away", () => {
+    render(
+      <TooltipProvider>
+        <LazySidebarTooltipWrapper
+          label="x"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <button type="button" data-testid="leaf">
+            leaf
+          </button>
+        </LazySidebarTooltipWrapper>
+      </TooltipProvider>,
+    );
+    const button = screen.getByTestId("leaf");
+
+    // A scroll takes the finger over: down, then a cancel, and no click.
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    fireEvent.pointerCancel(button, { pointerType: "touch" });
+    // Later the keyboard focuses the button, with no pointer behind it.
+    act(() => {
+      button.focus();
+    });
+
+    // Mounting the tooltip replaces the button, keeping the focus on its new node.
+    expect(button.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByTestId("leaf"));
+  });
+});
+
 interface TooltipLeafProps {
   readonly label: string;
   readonly side: "top";

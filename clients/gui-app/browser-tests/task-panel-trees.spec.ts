@@ -165,23 +165,36 @@ function openedTiles(page: Page): Promise<ReadonlyArray<string>> {
 }
 
 /** The open menu's box lies fully inside the window. */
-async function expectOnScreen(
-  page: Page,
-  width: number,
-  height: number,
-): Promise<void> {
+async function expectOnScreen(page: Page): Promise<void> {
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   await settled(page);
   const box = await boxOf(menu);
+  const viewport = await page.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
   expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(width);
   expect(box.y).toBeGreaterThanOrEqual(0);
-  expect(box.y + box.height).toBeLessThanOrEqual(height);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  // Moved to fit, not squeezed to it: nothing in the menu is cut short.
+  const clipped = await menu.evaluate((node) =>
+    [node, ...node.querySelectorAll("*")]
+      .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+      .map((el) => `${el.tagName} ${el.textContent.trim().slice(0, 30)}`),
+  );
+  expect(clipped).toEqual([]);
 }
 
-/** A touch press held past the menu's long-press delay, then released. */
-async function longPress(target: Locator): Promise<void> {
+/**
+ * A touch press held until the menu it opens is up, then released. `whileHeld`
+ * runs with the menu up and the finger still down.
+ */
+async function longPress(
+  target: Locator,
+  whileHeld: (() => Promise<void>) | null,
+): Promise<void> {
   const box = await boxOf(target);
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const init = {
@@ -192,8 +205,8 @@ async function longPress(target: Locator): Promise<void> {
     clientY: point.y,
   };
   await target.dispatchEvent("pointerdown", init);
-  // The press is held until the menu it opens is up.
   await expect(target.page().getByRole("menu")).toBeVisible();
+  if (whileHeld !== null) await whileHeld();
   await target.dispatchEvent("pointerup", init);
 }
 
@@ -461,7 +474,7 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "artifacts", true, 16);
 
-      await longPress(row(page, TICKET));
+      await longPress(row(page, TICKET), null);
 
       // The menu is the row's own "…" dropdown.
       await expect(menuOf(page, TICKET)).toHaveAttribute(
@@ -483,7 +496,7 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "agents", true, 16);
 
-      await longPress(row(page, WORKER));
+      await longPress(row(page, WORKER), null);
 
       await expect(menuOf(page, WORKER)).toHaveAttribute(
         "aria-expanded",
@@ -499,14 +512,42 @@ for (const width of [360, 390] as const) {
       expect(await openedTiles(page)).toEqual([]);
     });
 
+    test("a touch contextmenu that arrives after the long press leaves its … menu open", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts", true, 16);
+
+      await longPress(row(page, TICKET), async () => {
+        // Android raises its own contextmenu for a long press, after ours.
+        await row(page, TICKET).evaluate((node) => {
+          node.dispatchEvent(
+            new PointerEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              pointerType: "touch",
+              button: 2,
+            }),
+          );
+        });
+      });
+
+      await expect(menuOf(page, TICKET)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await expect(page.getByRole("menu")).toBeVisible();
+      expect(await closeCount(page)).toBe(0);
+      expect(await openedTiles(page)).toEqual([]);
+    });
+
     test("an artifact's long-press menu lies inside the screen", async ({
       page,
     }) => {
       await openTree(page, "artifacts", true, 16);
 
-      await longPress(row(page, TICKET));
+      await longPress(row(page, TICKET), null);
 
-      await expectOnScreen(page, width, 844);
+      await expectOnScreen(page);
     });
 
     test("an agent's long-press menu lies inside the screen", async ({
@@ -514,9 +555,9 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "agents", true, 16);
 
-      await longPress(row(page, WORKER));
+      await longPress(row(page, WORKER), null);
 
-      await expectOnScreen(page, width, 844);
+      await expectOnScreen(page);
     });
 
     for (const font of [16, 15] as const) {
@@ -637,7 +678,7 @@ for (const width of [360, 390] as const) {
 
         await page.getByRole("button", { name, exact: true }).tap();
 
-        await expectOnScreen(page, width, 844);
+        await expectOnScreen(page);
       });
     }
 
