@@ -384,6 +384,8 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
+  // A published copy's chip keeps the lock whatever chat it copies: it is
+  // read-only, and its tab's status says so too.
   if (isPublishedChatTileRef(props.node)) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
@@ -496,6 +498,7 @@ function ArtifactNodeDragOverlay(props: {
         <ChatTabDragMark
           epicId={props.epicId}
           chatId={props.node.id}
+          hostId={props.node.hostId}
           fallback={icon}
         />
       ) : (
@@ -513,6 +516,7 @@ function ArtifactNodeDragOverlay(props: {
 function ChatTabDragMark(props: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly hostId: string;
   readonly fallback: ReactNode;
 }) {
   const handle = getOpenEpicRegistry().peek(props.epicId);
@@ -520,7 +524,11 @@ function ChatTabDragMark(props: {
   return (
     <EpicSessionContext value={handle}>
       <TaskChatMark
-        chat={{ chatId: props.chatId, ownerUserId: null }}
+        chat={{
+          chatId: props.chatId,
+          ownerUserId: null,
+          hostId: props.hostId,
+        }}
         className="size-3.5"
         fallback={props.fallback}
       />

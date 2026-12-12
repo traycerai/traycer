@@ -3,11 +3,13 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
  * The chat a surface names. A live chat is `ownerUserId: null`; a published
- * copy names the person who published it.
+ * copy names the person who published it. `hostId` is the host that serves
+ * the chat, or `null` where the surface does not know it.
  */
 export interface TaskChatTabIdentity {
   readonly chatId: string;
   readonly ownerUserId: string | null;
+  readonly hostId: string | null;
 }
 
 /**
@@ -34,9 +36,10 @@ export type TaskChatMarkState = Pick<
  * mascot, whoever owns it; a thread the thread mark; an agent, by its stated
  * kind or by its place under another chat of the task, the worker mark.
  *
- * A published copy is drawn only from its own record: a row under the same id
- * written by someone else (the viewer's own chat it was forked from) is
- * another chat, and gives `null`.
+ * A chat is drawn only from its own record. A row under the same id on
+ * another host than the one the surface names (a chat cloned to another
+ * host keeps its id), or, for a published copy, written by someone else (the
+ * viewer's own chat it was forked from), is another chat, and gives `null`.
  *
  * Anything else is `null`, the surface's ordinary icon and never a mascot: a
  * row not loaded, an artifact's chat, a chat whose parent the task has not
@@ -51,6 +54,13 @@ export function taskChatMarkKind(
 ): TaskChatMarkKind | null {
   const record = chatRow(state.chats.byId, chat.chatId);
   if (record === null) return null;
+  if (
+    chat.hostId !== null &&
+    record.hostId !== null &&
+    record.hostId !== chat.hostId
+  ) {
+    return null;
+  }
   if (chat.ownerUserId !== null && record.userId !== chat.ownerUserId) {
     return null;
   }
