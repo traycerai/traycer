@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   courierBotDoing,
   courierWorkingLineState,
@@ -10,6 +11,8 @@ import {
 import type {
   ChatMessage,
   CommandSegment,
+  FileChangeSegment,
+  PlanSegmentModel,
   MessageSegment,
   SubagentSegment,
   ToolSegment,
@@ -107,6 +110,64 @@ function streaming(kind: "reasoning" | "text", isStreaming: boolean) {
       } satisfies MessageSegment);
 }
 
+function fileChange(isStreaming: boolean): FileChangeSegment {
+  return {
+    id: "file-1",
+    kind: "file_change",
+    filePath: "/repo/src/app.ts",
+    operation: "edit",
+    diffSource: "snapshot",
+    beforeHash: null,
+    afterHash: null,
+    additions: 0,
+    deletions: 0,
+    sourceBlockIds: ["file-1"],
+    reason: "snapshot",
+    isStreaming,
+    endState: null,
+    parentId: null,
+  };
+}
+
+function fileChangeGroup(
+  files: ReadonlyArray<FileChangeSegment>,
+): MessageSegment {
+  return {
+    id: "group-1",
+    kind: "file_change_group",
+    files,
+    artifacts: [],
+    checkpointManifest: null,
+    hasLaterOverlappingChanges: false,
+  };
+}
+
+function plan(isStreaming: boolean): PlanSegmentModel {
+  return {
+    id: "plan-1",
+    kind: "plan",
+    planId: "plan-1",
+    planStatus: "awaiting_approval",
+    harnessId: "claude",
+    source: {
+      harnessId: "claude",
+      sessionId: "session-1",
+      turnId: "turn-1",
+      kind: "approval-plan",
+    },
+    title: null,
+    summary: null,
+    markdownPreview: "",
+    fullContentRef: null,
+    steps: [],
+    actions: [],
+    approvalId: null,
+    supersededByPlanId: null,
+    isStreaming,
+    contentIdentity: "plan-1",
+  };
+}
+
 function compaction(status: "streaming" | "completed"): MessageSegment {
   return {
     id: "compaction-1",
@@ -148,6 +209,18 @@ describe("courierBotDoing: the step in flight", () => {
     ["streaming reasoning", [streaming("reasoning", true)], "thinking"],
     ["streaming text", [streaming("text", true)], "thinking"],
     ["a running command", [command(true)], "runningCommand"],
+    ["a streaming file change", [fileChange(true)], "editing"],
+    [
+      "a file change group with one file streaming",
+      [fileChangeGroup([fileChange(false), fileChange(true)])],
+      "editing",
+    ],
+    [
+      "a file change group with none streaming",
+      [fileChangeGroup([fileChange(false)])],
+      "working",
+    ],
+    ["a streaming plan", [plan(true)], "thinking"],
     ["a running subagent", [subagent(true)], "runningSubagent"],
     ["a compaction", [compaction("streaming")], "compacting"],
     ["a retry notice", [notice("streaming", "retry")], "retrying"],
@@ -173,64 +246,154 @@ describe("courierBotDoing: the step in flight", () => {
   ];
 
   it.each(cases)("%s", (_name, segments, expected) => {
-    expect(courierBotDoing([running(segments)])).toBe(expected);
+    expect(courierBotDoing([running(segments)], null)).toBe(expected);
   });
 });
 
 describe("courierBotDoing: which segment and which row", () => {
   it("takes the latest segment in flight over an earlier one", () => {
     expect(
-      courierBotDoing([
-        running([streaming("reasoning", true), tool("Grep", {})]),
-      ]),
+      courierBotDoing(
+        [running([streaming("reasoning", true), tool("Grep", {})])],
+        null,
+      ),
     ).toBe("searching");
   });
 
   it("falls back to an earlier streaming segment when the trailing tool is done", () => {
     expect(
-      courierBotDoing([
-        running([
-          streaming("reasoning", true),
-          tool("Grep", { isStreaming: false, status: "completed" }),
-        ]),
-      ]),
+      courierBotDoing(
+        [
+          running([
+            streaming("reasoning", true),
+            tool("Grep", { isStreaming: false, status: "completed" }),
+          ]),
+        ],
+        null,
+      ),
     ).toBe("thinking");
   });
 
   it("is working when nothing is in flight", () => {
     expect(
-      courierBotDoing([
-        running([
-          streaming("reasoning", false),
-          tool("Grep", { isStreaming: false, status: "completed" }),
-        ]),
-      ]),
+      courierBotDoing(
+        [
+          running([
+            streaming("reasoning", false),
+            tool("Grep", { isStreaming: false, status: "completed" }),
+          ]),
+        ],
+        null,
+      ),
     ).toBe("working");
   });
 
   it("is working before the row has any segment", () => {
-    expect(courierBotDoing([running([])])).toBe("working");
+    expect(courierBotDoing([running([])], null)).toBe("working");
   });
 
   it("is stopping while the row is stopping, whatever is in flight", () => {
-    expect(courierBotDoing([row([tool("Bash", {})], "stopping")])).toBe(
+    expect(courierBotDoing([row([tool("Bash", {})], "stopping")], null)).toBe(
       "stopping",
     );
   });
 
   it("is working when no assistant row is running", () => {
     expect(
-      courierBotDoing([makeMessage(0, "user"), row([tool("Bash", {})], null)]),
+      courierBotDoing(
+        [makeMessage(0, "user"), row([tool("Bash", {})], null)],
+        null,
+      ),
     ).toBe("working");
   });
 
   it("reads the last running assistant row, not an earlier one", () => {
     expect(
-      courierBotDoing([
-        running([tool("Bash", {})]),
-        { ...running([tool("Grep", {})]), id: "message-2" },
-      ]),
+      courierBotDoing(
+        [
+          running([tool("Bash", {})]),
+          { ...running([tool("Grep", {})]), id: "message-2" },
+        ],
+        null,
+      ),
     ).toBe("searching");
+  });
+});
+
+describe("courierBotDoing: an edit in the rendered shape", () => {
+  it("reads Editing files for a streaming file change, even with an older command still running", () => {
+    expect(
+      courierBotDoing([running([command(true), fileChange(true)])], null),
+    ).toBe("editing");
+  });
+});
+
+describe("courierBotDoing: a steered turn split over several rows", () => {
+  const TURN = "turn-steered";
+  const EARLIER_TURN = "turn-earlier";
+
+  function slice(
+    turnKey: string,
+    part: number,
+    segments: ReadonlyArray<MessageSegment>,
+    runState: ChatMessage["runState"],
+  ): ChatMessage {
+    return {
+      ...row(segments, runState),
+      id: `${assistantRowId(turnKey)}:part:${String(part)}`,
+    };
+  }
+
+  const steer = makeMessage(5, "user");
+
+  it("finds a command still running in the turn's earlier slice", () => {
+    const messages = [
+      slice(TURN, 0, [command(true)], null),
+      steer,
+      slice(TURN, 1, [], "running"),
+    ];
+
+    expect(courierBotDoing(messages, TURN)).toBe("runningCommand");
+  });
+
+  it("does not match the earlier slice without the active turn id", () => {
+    const messages = [
+      slice(TURN, 0, [command(true)], null),
+      steer,
+      slice(TURN, 1, [], "running"),
+    ];
+
+    expect(courierBotDoing(messages, null)).toBe("working");
+  });
+
+  it("lets the latest step in the running row win over the earlier slice's", () => {
+    const messages = [
+      slice(TURN, 0, [command(true)], null),
+      steer,
+      slice(TURN, 1, [tool("Read", {})], "running"),
+    ];
+
+    expect(courierBotDoing(messages, TURN)).toBe("reading");
+  });
+
+  it("ignores a streaming step in an earlier turn's row", () => {
+    const messages = [
+      slice(EARLIER_TURN, 0, [command(true)], null),
+      makeMessage(6, "user"),
+      slice(TURN, 0, [], "running"),
+    ];
+
+    expect(courierBotDoing(messages, TURN)).toBe("working");
+  });
+
+  it("is stopping when the running row is stopping, whatever an earlier slice has", () => {
+    const messages = [
+      slice(TURN, 0, [command(true)], null),
+      steer,
+      slice(TURN, 1, [], "stopping"),
+    ];
+
+    expect(courierBotDoing(messages, TURN)).toBe("stopping");
   });
 });
 

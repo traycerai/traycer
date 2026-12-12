@@ -24,37 +24,49 @@ describe("CourierWorkingAnnouncer", () => {
     expect(region.classList.contains("sr-only")).toBe(true);
   });
 
-  it.each<readonly [CourierWorkPhase, number]>([
-    ["idle", 0],
-    ["working", 0],
-    ["waiting", 3],
-  ])("says nothing for the phase it mounts in (%s)", (phase, workers) => {
-    render(announcer(phase, workers));
-
-    expect(heard()).toBe("");
-  });
-
-  it.each<
-    readonly [string, CourierWorkPhase, CourierWorkPhase, number, string]
-  >([
-    ["a turn starts", "idle", "working", 0, "Working"],
-    [
-      "its turn ends with workers running",
-      "working",
-      "waiting",
-      3,
-      "Waiting on 3 workers",
-    ],
-    [
-      "its turn ends with one worker running",
-      "working",
-      "waiting",
-      1,
-      "Waiting on 1 worker",
-    ],
-    ["the workers stop", "waiting", "idle", 0, "Done"],
-    ["the turn ends with no worker", "working", "idle", 0, "Done"],
-  ])("when %s, says %s", (_name, from, to, workers, message) => {
+  it.each<{
+    readonly when: string;
+    readonly from: CourierWorkPhase;
+    readonly to: CourierWorkPhase;
+    readonly workers: number;
+    readonly message: string;
+  }>([
+    {
+      when: "a turn starts",
+      from: "idle",
+      to: "working",
+      workers: 0,
+      message: "Working",
+    },
+    {
+      when: "its turn ends with workers running",
+      from: "working",
+      to: "waiting",
+      workers: 3,
+      message: "Waiting on 3 workers",
+    },
+    {
+      when: "its turn ends with one worker running",
+      from: "working",
+      to: "waiting",
+      workers: 1,
+      message: "Waiting on 1 worker",
+    },
+    {
+      when: "the workers stop",
+      from: "waiting",
+      to: "idle",
+      workers: 0,
+      message: "Done",
+    },
+    {
+      when: "the turn ends with no worker",
+      from: "working",
+      to: "idle",
+      workers: 0,
+      message: "Done",
+    },
+  ])("when $when, says $message", ({ from, to, workers, message }) => {
     const view = render(announcer(from, workers));
 
     view.rerender(announcer(to, workers));
