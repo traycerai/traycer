@@ -1,4 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -13,7 +18,8 @@ import {
   TEST_HOST_ID,
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { openBotTab, showTaskPanel } from "../task-panel-open";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { openBotTab, openTaskChat, showTaskPanel } from "../task-panel-open";
 
 const viewport = vi.hoisted(() => ({ mobile: false }));
 
@@ -133,6 +139,117 @@ describe("openBotTab", () => {
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "threads", tabs: [THREAD.id] },
+    ]);
+  });
+});
+
+describe("openTaskChat", () => {
+  const BOT = "chat-bot-main";
+
+  afterEach(coolAllEpics);
+
+  /** The open task: a bot with a thread, an agent, and a chat still being moved in. */
+  function openTask(): string {
+    warmEpic(TASK_ID, [
+      chatProjection(BOT, { chatKind: "bot", hostId: TEST_HOST_ID }),
+      chatProjection("chat-bot-second", {
+        chatKind: "bot",
+        hostId: TEST_HOST_ID,
+        title: "Second",
+      }),
+      chatProjection("chat-t", {
+        chatKind: "thread",
+        threadOf: BOT,
+        hostId: TEST_HOST_ID,
+        title: "Thread T",
+      }),
+      chatProjection("chat-a", {
+        chatKind: "agent",
+        parentId: BOT,
+        hostId: TEST_HOST_ID,
+        title: "Agent A",
+      }),
+      chatProjection("chat-moving", {
+        chatKind: "agent",
+        parentId: BOT,
+        hostId: TEST_HOST_ID,
+        pendingMove: true,
+      }),
+    ]);
+    const tabId = openTaskTab();
+    useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT_A);
+    return tabId;
+  }
+
+  function frontOf(tabId: string, role: string): string | undefined {
+    const canvas = canvasOf(tabId);
+    const pane =
+      canvas.root === null
+        ? undefined
+        : collectPanes(canvas.root).find((entry) => entry.role === role);
+    return pane?.activeTabId === null || pane === undefined
+      ? undefined
+      : canvas.tilesByInstanceId[pane.activeTabId]?.id;
+  }
+
+  it("opens a bot as a tab of the bots pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-bot-second");
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id, "chat-bot-second"] },
+    ]);
+  });
+
+  it("opens a thread as a tab of the threads pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-t");
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-t"] },
+    ]);
+  });
+
+  it("opens an agent as its own tab of the threads pane, leaving the bot in front in its pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-a");
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-a"] },
+    ]);
+    expect(frontOf(tabId, "bots")).toBe(BOT_A.id);
+    expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("focuses the agent's tab already open rather than opening a second", () => {
+    const tabId = openTask();
+    openTaskChat(TASK_ID, "chat-a");
+    useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD);
+    expect(frontOf(tabId, "threads")).toBe(THREAD.id);
+
+    openTaskChat(TASK_ID, "chat-a");
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-a", THREAD.id] },
+    ]);
+    expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("opens nothing for a chat the task does not hold, one still being moved in, or a task that is not open", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-nowhere");
+    openTaskChat(TASK_ID, "chat-moving");
+    openTaskChat("task-not-open", "chat-a");
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
     ]);
   });
 });
