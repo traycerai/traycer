@@ -1,7 +1,10 @@
 import { act, cleanup, renderHook, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  COURIER_PERSON_RECIPIENT,
+  botGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -41,15 +44,6 @@ vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
   isEpicCanvasTileInstanceLive: () => true,
 }));
 
-// The rows' own drawing is not the claim: which rows the list draws is.
-vi.mock("@/components/chat/chat-message", () => ({
-  ChatMessage: function MockChatMessage(props: {
-    message: ChatMessage;
-  }): ReactElement {
-    return <div data-testid={`mock-message-${props.message.id}`} />;
-  },
-}));
-
 beforeEach(installOldHistoryEnvironment);
 
 afterEach(() => {
@@ -58,7 +52,7 @@ afterEach(() => {
 });
 
 /**
- * The bots view over the REAL session store: the list's viewport report goes
+ * The bots view over the REAL session store, with its real rows: the list's viewport report goes
  * to the store, the store plans and asks for what the list shows, and the
  * host's answers come back through the store's own range handling. The claim
  * in each case is what the store is asked to load, and what then is drawn.
@@ -565,9 +559,7 @@ describe("the bots view over the session store", () => {
     );
     await refresh();
 
-    expect(
-      screen.queryByTestId("mock-message-assistant:first-send"),
-    ).not.toBeNull();
+    expect(screen.queryByText("All done.")).not.toBeNull();
     opened.handle.dispose();
   });
 
@@ -643,7 +635,188 @@ describe("the bots view over the session store", () => {
     answer(opened, request, ["m-react"], [reaction]);
     await refresh();
 
-    expect(screen.queryByTestId("mock-message-m-react")).not.toBeNull();
+    expect(
+      document.querySelector('[data-message-id="m-react"]'),
+    ).not.toBeNull();
+    opened.handle.dispose();
+  });
+});
+
+describe("a new bot's greeting, then a peer's message the bots view hides, then a failed reply", () => {
+  const GREETING_ID = botGreetingMessageId(CHAT_ID);
+
+  function greetingInstruction(): Message {
+    return {
+      role: "user",
+      messageId: GREETING_ID,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        displayName: "Traycer",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "agent",
+        content: doc("Greet the person."),
+        fromAgentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp: 1,
+      sessionAnchor: null,
+    };
+  }
+
+  function peerMessage(): Message {
+    const base = greetingInstruction();
+    if (base.role !== "user" || base.message.kind !== "agent") {
+      throw new Error("expected an agent message");
+    }
+    return {
+      ...base,
+      messageId: "peer-msg",
+      sender: { ...base.sender, agentId: "peer-agent" },
+      message: {
+        ...base.message,
+        content: doc("A peer's message"),
+        fromAgentId: "peer-agent",
+      },
+      timestamp: 4,
+    };
+  }
+
+  /** A bot turn with internal prose that ended on a failure. */
+  function failedTurn(): Message {
+    const base = silentTurn("failed", 6);
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    return {
+      ...base,
+      blocks: [
+        ...base.blocks,
+        {
+          type: "error",
+          blockId: "error-failed",
+          status: "completed",
+          timestamp: 7,
+          message: "provider blew up",
+          recoverable: false,
+          code: null,
+          failure: null,
+        },
+      ],
+    };
+  }
+
+  function agentEntry(rowId: string, createdAt: number): RowSkeletonEntry {
+    return personEntry(rowId, createdAt, { sentByAgent: true });
+  }
+
+  /** The greeting and its successful turn are loaded and drawn. */
+  function openGreeted(): { opened: Opened; refresh: () => Promise<void> } {
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      snapshot({
+        rowCount: 2,
+        tailFromOrdinal: 0,
+        tail: [greetingInstruction(), sendTurn("greeted", 3)],
+      }),
+    );
+    callbacks.onSkeletonChunk(
+      skeletonChunk([
+        agentEntry(GREETING_ID, 1),
+        turnEntry("greeted", 3, "d-greeted"),
+      ]),
+    );
+    return { opened, refresh: mountOverStore(opened) };
+  }
+
+  /** A same-epoch snapshot whose tail holds only the failed turn at ordinal
+   *  3, and the whole index: ordinal 2, the peer's message, stays cold. */
+  function refreshWithOnlyTheFailedTurn(opened: Opened): void {
+    const callbacks = opened.callbacks();
+    act(() => {
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 4,
+          tailFromOrdinal: 3,
+          tail: [failedTurn()],
+        }),
+      );
+      callbacks.onSkeletonChunk(
+        skeletonChunk([
+          agentEntry(GREETING_ID, 1),
+          turnEntry("greeted", 3, "d-greeted"),
+          agentEntry("peer-msg", 4),
+          turnEntry("failed", 6, "d-failed"),
+        ]),
+      );
+    });
+  }
+
+  async function expectPeerRowLoadsAndErrorShows(
+    opened: Opened,
+    refresh: () => Promise<void>,
+    mark: number,
+  ): Promise<void> {
+    await refresh();
+    // Until the peer's message loads, the failure reads as the greeting's.
+    expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
+      (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+    );
+    if (request === undefined) throw new Error("no request for ordinal 2");
+    const stored: ReadonlyArray<readonly [string, Message]> = [
+      [GREETING_ID, greetingInstruction()],
+      ["assistant:greeted", sendTurn("greeted", 3)],
+      ["peer-msg", peerMessage()],
+    ];
+    const served = stored.slice(
+      request.fromOrdinal,
+      Math.min(request.toOrdinal, 2) + 1,
+    );
+    answer(
+      opened,
+      request,
+      served.map(([rowId]) => rowId),
+      served.map(([, record]) => record),
+    );
+    await refresh();
+
+    // The error is the failed turn's own, not the greeting's: it shows, and
+    // the peer's message that told the two apart is not drawn itself.
+    expect(screen.queryByText("The bot couldn't reply.")).not.toBeNull();
+    expect(document.querySelector('[data-message-id="peer-msg"]')).toBeNull();
+  }
+
+  it("asks for the peer's message after a plain refresh, so the failed reply shows", async () => {
+    const { opened, refresh } = openGreeted();
+    const mark = opened.requests.length;
+
+    refreshWithOnlyTheFailedTurn(opened);
+
+    await expectPeerRowLoadsAndErrorShows(opened, refresh, mark);
+    opened.handle.dispose();
+  });
+
+  it("asks for it after the stream drops and resumes, so the failed reply shows", async () => {
+    const { opened, refresh } = openGreeted();
+    const mark = opened.requests.length;
+
+    act(() => {
+      opened.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    });
+    act(() => {
+      opened.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    refreshWithOnlyTheFailedTurn(opened);
+
+    await expectPeerRowLoadsAndErrorShows(opened, refresh, mark);
     opened.handle.dispose();
   });
 });

@@ -7,6 +7,7 @@ import {
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
 import {
+  courierGreetingEndRowId,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -352,6 +353,36 @@ describe("courierHidesUnloadedRow agrees with the projection of the same record"
 
   it("leaves a row that is not a user row to its body", () => {
     expect(courierHidesUnloadedRow(skeletonEntry("t-1"))).toBe(false);
+  });
+});
+
+describe("courierGreetingEndRowId", () => {
+  const greeting = entryOf(agentRecord(botGreetingMessageId("chat-1"), 1));
+
+  it("is null when the index does not open with the greeting instruction", () => {
+    expect(courierGreetingEndRowId([entryOf(P0), entryOf(P2)])).toBeNull();
+    expect(courierGreetingEndRowId([])).toBeNull();
+    expect(courierGreetingEndRowId([undefined, entryOf(P0)])).toBeNull();
+  });
+
+  it("is the first user row after the greeting, even one another agent sent, skipping assistant rows", () => {
+    expect(
+      courierGreetingEndRowId([
+        greeting,
+        skeletonEntry("t-1"),
+        entryOf(AGENT),
+        entryOf(P2),
+      ]),
+    ).toBe("a-1");
+    expect(
+      courierGreetingEndRowId([greeting, skeletonEntry("t-1"), entryOf(P2)]),
+    ).toBe("p-2");
+  });
+
+  it("is null while no user row follows the greeting yet", () => {
+    expect(
+      courierGreetingEndRowId([greeting, skeletonEntry("t-1"), undefined]),
+    ).toBeNull();
   });
 });
 
