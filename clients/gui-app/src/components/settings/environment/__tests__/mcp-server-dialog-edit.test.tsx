@@ -75,6 +75,8 @@ describe("The MCP server dialog", () => {
         },
         { wrapper: withAppQueryClient(harness, queryClient) },
       );
+      // The harness wrapper mounts its children once its sign-in is ingested.
+      await waitFor(() => expect(result.current).not.toBeNull());
       const request = mcpServerSave(
         {
           ...initialMcpServerForm(null),

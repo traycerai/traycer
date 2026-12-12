@@ -686,7 +686,8 @@ export async function connectConfigurationMcpServer(
     const reason = errorBodyCode(answer.body);
     if (
       reason === "connector_credential_conflict" ||
-      reason === "oauth_client_unconfigured"
+      reason === "oauth_client_unconfigured" ||
+      reason === "revision_conflict"
     ) {
       return { authorizationUrl: null, reason };
     }
@@ -740,13 +741,19 @@ export async function disconnectConfigurationMcpServer(
   cloud: EnvironmentCloud,
   environmentId: string,
   serverId: string,
+  fence: RenderedMcpServerFence | null,
 ): Promise<void> {
   parseSettings(
     await sendSettings(
       cloud,
       "POST",
       `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/disconnect`,
-      null,
+      fence === null
+        ? null
+        : {
+            catalogueId: fence.catalogueId,
+            actionSnapshot: fence.actionSnapshot,
+          },
     ),
     authnMcpServerResponseSchema,
   );

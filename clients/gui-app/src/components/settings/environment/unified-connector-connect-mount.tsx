@@ -5,7 +5,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
+import {
+  invalidateBotConnectorSettings,
+  returnedServiceConnected,
+} from "@/hooks/environment/use-direct-connector-action";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -79,6 +82,26 @@ export function UnifiedConnectorConnectMount(): null {
     },
     invalidateBotConnectorSettings: () => {
       void invalidateBotConnectorSettings(queries);
+    },
+    watchReturn: (environmentId, catalogueId, current) => {
+      const returned = (): void => {
+        window.removeEventListener("focus", returned);
+        const cloud = cloudSource?.() ?? null;
+        if (cloud === null) return;
+        void returnedServiceConnected(
+          cloud,
+          environmentId,
+          catalogueId,
+          current,
+        ).then((connected) => {
+          if (!connected || !current() || !cloud.onOriginSignIn()) return;
+          void queries.invalidateQueries({
+            queryKey: connectorServicesScopeKey(environmentId, viewerId),
+          });
+          void invalidateBotConnectorSettings(queries);
+        });
+      };
+      window.addEventListener("focus", returned);
     },
   }));
   useEffect(() => {

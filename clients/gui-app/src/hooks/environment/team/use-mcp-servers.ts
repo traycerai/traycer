@@ -1,4 +1,9 @@
-import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import type {
+  QueryClient,
+  UseMutationResult,
+  UseQueryResult,
+} from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
@@ -26,6 +31,9 @@ import type {
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
+import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   onPressedSignIn,
@@ -85,6 +93,7 @@ type ConnectorAction =
       entry: ConnectorCatalogueEntry;
       name: string;
       fence: RenderedMcpServerFence | null;
+      current: () => boolean;
     }
   | {
       kind: "connect";
@@ -92,7 +101,12 @@ type ConnectorAction =
       serverId: string;
       fence: RenderedMcpServerFence | null;
     }
-  | { kind: "disconnect"; environmentId: string; serverId: string };
+  | {
+      kind: "disconnect";
+      environmentId: string;
+      serverId: string;
+      fence: RenderedMcpServerFence | null;
+    };
 
 interface ConnectorActionResult {
   authorizationUrl: string | null;
@@ -100,82 +114,210 @@ interface ConnectorActionResult {
   serverId: string | null;
 }
 
+const CONNECT_REFUSED = "Couldn't connect. Try again.";
+
+interface CreatedToolsServer {
+  readonly catalogueId: string;
+  readonly serverId: string;
+}
+
+interface McpConnectTarget {
+  readonly environmentId: string;
+  readonly serverId: string;
+  readonly fence: RenderedMcpServerFence | null;
+}
+
+/** The tools row create just produced. Its snapshot is the only connect fence. */
+async function connectCreatedServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  created: CreatedToolsServer,
+  current: () => boolean,
+): Promise<RenderedMcpServerFence | null> {
+  if (!current() || !cloud.onOriginSignIn()) return null;
+  let listed;
+  try {
+    listed = await listConfigurationConnectors(cloud, environmentId);
+  } catch {
+    return null;
+  }
+  if (!current() || !cloud.onOriginSignIn()) return null;
+  const row = listed.connectors.find(
+    (item) =>
+      item.catalogueId === created.catalogueId &&
+      item.tools?.serverId === created.serverId,
+  );
+  if (row === undefined) return null;
+  return {
+    catalogueId: row.catalogueId,
+    actionSnapshot: row.actionSnapshot,
+  };
+}
+
+async function finishMcpConnect(
+  cloud: EnvironmentCloud,
+  target: McpConnectTarget,
+  handOver: EnvironmentHandOver,
+): Promise<ConnectorActionResult> {
+  const connected = await connectConfigurationMcpServer(
+    cloud,
+    target.environmentId,
+    target.serverId,
+    target.fence,
+  );
+  if (connected.reason === null && connected.authorizationUrl === null) {
+    await handOver(target.environmentId);
+  }
+  return {
+    authorizationUrl: connected.authorizationUrl,
+    reason: connected.reason,
+    serverId: target.serverId,
+  };
+}
+
+function pressStillCurrent(
+  cloud: EnvironmentCloud,
+  current: () => boolean,
+): boolean {
+  return current() && cloud.onOriginSignIn();
+}
+
+async function createConnectorServer(
+  cloud: EnvironmentCloud,
+  action: Extract<ConnectorAction, { kind: "create" }>,
+  handOver: EnvironmentHandOver,
+): Promise<ConnectorActionResult> {
+  if (!pressStillCurrent(cloud, action.current)) {
+    return { authorizationUrl: null, reason: CONNECT_REFUSED, serverId: null };
+  }
+  const saved =
+    action.entry.signIn !== "none"
+      ? await createConfigurationOAuthMcpServer(
+          cloud,
+          action.environmentId,
+          action.name,
+          action.entry.url,
+          action.entry.id,
+          action.fence,
+        )
+      : await putConfigurationMcpServer(
+          cloud,
+          {
+            environmentId: action.environmentId,
+            serverId: null,
+            name: action.name,
+            transport: "http",
+            url: action.entry.url,
+            command: null,
+            args: [],
+            env: [],
+            toolToggles: {},
+            offFor: [],
+            credential: { kind: "none" },
+          },
+          null,
+          action.fence,
+        );
+  if (saved.outcome !== "saved") {
+    return {
+      authorizationUrl: null,
+      reason: saved.reason ?? saved.outcome,
+      serverId: null,
+    };
+  }
+  const serverId = saved.serverId;
+  if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
+  if (action.entry.signIn === "none") {
+    await handOver(action.environmentId);
+    return { authorizationUrl: null, reason: null, serverId };
+  }
+  if (!pressStillCurrent(cloud, action.current)) {
+    return { authorizationUrl: null, reason: CONNECT_REFUSED, serverId };
+  }
+  const fence =
+    action.fence === null
+      ? null
+      : await connectCreatedServer(
+          cloud,
+          action.environmentId,
+          { catalogueId: action.entry.id, serverId },
+          action.current,
+        );
+  if (action.fence !== null && fence === null) {
+    return { authorizationUrl: null, reason: CONNECT_REFUSED, serverId };
+  }
+  if (!pressStillCurrent(cloud, action.current)) {
+    return { authorizationUrl: null, reason: CONNECT_REFUSED, serverId };
+  }
+  return finishMcpConnect(
+    cloud,
+    { environmentId: action.environmentId, serverId, fence },
+    handOver,
+  );
+}
+
 async function performConnectorAction(
   cloud: EnvironmentCloud,
   action: ConnectorAction,
   handOver: EnvironmentHandOver,
 ): Promise<ConnectorActionResult> {
-  let serverId: string | null =
-    action.kind === "create" ? null : action.serverId;
-  if (action.kind === "create") {
-    const saved =
-      action.entry.signIn !== "none"
-        ? await createConfigurationOAuthMcpServer(
-            cloud,
-            action.environmentId,
-            action.name,
-            action.entry.url,
-            action.entry.id,
-            action.fence,
-          )
-        : await putConfigurationMcpServer(
-            cloud,
-            {
-              environmentId: action.environmentId,
-              serverId: null,
-              name: action.name,
-              transport: "http",
-              url: action.entry.url,
-              command: null,
-              args: [],
-              env: [],
-              toolToggles: {},
-              offFor: [],
-              credential: { kind: "none" },
-            },
-            null,
-            action.fence,
-          );
-    if (saved.outcome !== "saved")
-      return {
-        authorizationUrl: null,
-        reason: saved.reason ?? saved.outcome,
-        serverId: null,
-      };
-    serverId = saved.serverId;
-    if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
-    if (action.entry.signIn === "none") {
-      await handOver(action.environmentId);
-      return { authorizationUrl: null, reason: null, serverId };
-    }
-  }
-  if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
   if (action.kind === "disconnect") {
     await disconnectConfigurationMcpServer(
       cloud,
       action.environmentId,
-      serverId,
+      action.serverId,
+      action.fence,
     );
     await handOver(action.environmentId);
-    return { authorizationUrl: null, reason: null, serverId };
+    return {
+      authorizationUrl: null,
+      reason: null,
+      serverId: action.serverId,
+    };
   }
-  const connected = await connectConfigurationMcpServer(
-    cloud,
-    action.environmentId,
-    serverId,
-    action.fence,
-  );
-  if (connected.reason === null && connected.authorizationUrl === null)
-    await handOver(action.environmentId);
-  return {
-    authorizationUrl: connected.authorizationUrl,
-    reason: connected.reason,
-    serverId,
-  };
+  if (action.kind === "connect") {
+    return finishMcpConnect(
+      cloud,
+      {
+        environmentId: action.environmentId,
+        serverId: action.serverId,
+        fence: action.fence,
+      },
+      handOver,
+    );
+  }
+  return createConnectorServer(cloud, action, handOver);
+}
+
+/**
+ * A guarded write's settle, refusal included, waits for the combined read to
+ * render again, so a manual retry can only send a snapshot read after it.
+ */
+async function refreshGuardedServices(
+  queries: QueryClient,
+  environmentId: string,
+  viewerId: string,
+  fence: RenderedMcpServerFence | null,
+): Promise<void> {
+  if (fence === null) return;
+  await queries.invalidateQueries({
+    queryKey: connectorServicesScopeKey(environmentId, viewerId),
+  });
+}
+
+/** The mutation observer keeps its first callbacks, so the viewer is read at settle time. */
+function useServicesViewerId(): { readonly current: string } {
+  const viewerId = useCloudChatViewerId();
+  const viewerIdRef = useRef(viewerId);
+  useEffect(() => {
+    viewerIdRef.current = viewerId;
+  }, [viewerId]);
+  return viewerIdRef;
 }
 
 export function useConnectorAction() {
   const queries = useQueryClient();
+  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
@@ -201,19 +343,25 @@ export function useConnectorAction() {
       if (
         result.reason !== null ||
         result.authorizationUrl !== null ||
-        action.kind === "disconnect" ||
         action.fence === null
       ) {
         return;
       }
       await invalidateBotConnectorSettings(queries);
     },
-    onSettled: (_result, _error, action) =>
+    onSettled: async (_result, _error, action) => {
       invalidateConfigurationReads(
         queries,
         action.environmentId,
         MCP_SERVER_READS,
-      ),
+      );
+      await refreshGuardedServices(
+        queries,
+        action.environmentId,
+        viewerId.current,
+        action.fence,
+      );
+    },
     onError: (error, action) =>
       toastFromHostError(
         error,
@@ -294,6 +442,7 @@ export function useConfigurationMcpServerSave(
   McpServerSave
 > {
   const queries = useQueryClient();
+  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
@@ -354,6 +503,14 @@ export function useConfigurationMcpServerSave(
         request.environmentId,
         MCP_SERVER_READS,
       ),
+    onSettled: async (_result, _error, { request, fence }) => {
+      await refreshGuardedServices(
+        queries,
+        request.environmentId,
+        viewerId.current,
+        fence,
+      );
+    },
     onError: (error) => {
       toastFromHostError(error, SAVE_FAILED);
     },
@@ -398,6 +555,7 @@ export function useConfigurationMcpServerMutations() {
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
   const queries = useQueryClient();
+  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
@@ -442,11 +600,18 @@ export function useFencedMcpServerRemove() {
             },
           ),
       ),
-    onSettled: (_result, _error, request) =>
+    onSettled: async (_result, _error, request) => {
       invalidateConfigurationReads(
         queries,
         request.environmentId,
         MCP_SERVER_READS,
-      ),
+      );
+      await refreshGuardedServices(
+        queries,
+        request.environmentId,
+        viewerId.current,
+        request.fence,
+      );
+    },
   });
 }

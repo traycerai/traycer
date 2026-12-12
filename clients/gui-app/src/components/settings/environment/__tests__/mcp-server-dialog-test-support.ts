@@ -20,11 +20,12 @@ import {
   type FakeEnvironmentAuthn,
 } from "./environment-authn-test-support";
 import {
-  mountTeamPage as mountTeamHarness,
+  mountSignedInTeamPage as mountTeamHarness,
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
   setTeamEnvironmentCloudOverride,
+  TEAM_TEST_VIEWER,
   windowHostScopeMock,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
@@ -46,7 +47,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
