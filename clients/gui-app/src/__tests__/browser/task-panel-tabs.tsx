@@ -237,10 +237,13 @@ function artifact(
   id: string,
   title: string,
   age: number,
-  kind: ArtifactProjection["kind"],
-  parentId: string | null,
-  layout: "folder" | "file",
+  place: {
+    readonly kind: ArtifactProjection["kind"];
+    readonly parentId: string | null;
+    readonly layout: "folder" | "file";
+  },
 ): ArtifactProjection {
+  const { kind, parentId, layout } = place;
   return {
     id,
     kind,
@@ -257,22 +260,16 @@ function artifact(
 }
 
 const ARTIFACTS = [
-  artifact(
-    "task-panel-tabs-plan",
-    "Release plan",
-    3_600_000,
-    "spec",
-    null,
-    "folder",
-  ),
-  artifact(
-    "task-panel-tabs-notes",
-    "Rollout notes",
-    7_200_000,
-    "spec",
-    null,
-    "folder",
-  ),
+  artifact("task-panel-tabs-plan", "Release plan", 3_600_000, {
+    kind: "spec",
+    parentId: null,
+    layout: "folder",
+  }),
+  artifact("task-panel-tabs-notes", "Rollout notes", 7_200_000, {
+    kind: "spec",
+    parentId: null,
+    layout: "folder",
+  }),
 ];
 
 // `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
@@ -281,29 +278,21 @@ const ARTIFACTS = [
 const WITH_TREE =
   new URLSearchParams(window.location.search).get("tree") === "1";
 const TREE_ARTIFACTS = [
-  artifact(
-    "task-panel-tabs-ticket",
-    "Ship checklist",
-    3_000_000,
-    "ticket",
-    "task-panel-tabs-plan",
-    "folder",
-  ),
-  artifact(
-    "task-panel-tabs-sub",
-    "Verify the staging build",
-    2_900_000,
-    "ticket",
-    "task-panel-tabs-ticket",
-    "folder",
-  ),
+  artifact("task-panel-tabs-ticket", "Ship checklist", 3_000_000, {
+    kind: "ticket",
+    parentId: "task-panel-tabs-plan",
+    layout: "folder",
+  }),
+  artifact("task-panel-tabs-sub", "Verify the staging build", 2_900_000, {
+    kind: "ticket",
+    parentId: "task-panel-tabs-ticket",
+    layout: "folder",
+  }),
   artifact(
     "task-panel-tabs-long",
     "A very long artifact title that has to be cut well before the row's controls begin",
     9_000_000,
-    "spec",
-    null,
-    "folder",
+    { kind: "spec", parentId: null, layout: "folder" },
   ),
 ];
 const TREE_CHATS = {

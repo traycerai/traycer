@@ -2549,7 +2549,9 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
           excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
         />
       )}
-      {props.mode === "search" || surface?.addBot == null ? null : (
+      {props.mode === "search" ||
+      surface === null ||
+      surface.addBot === null ? null : (
         <SurfaceAddBotButton addBot={surface.addBot} />
       )}
       <ChatHeaderMoreMenu
