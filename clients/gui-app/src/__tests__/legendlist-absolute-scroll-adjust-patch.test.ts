@@ -2791,6 +2791,117 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      {
+        change: "incompatible width only",
+        width: 1000,
+        height: 235,
+        positionPass: "none",
+        adjustment: -295,
+      },
+      {
+        change: "incompatible width only",
+        width: 1000,
+        height: 235,
+        positionPass: "after",
+        adjustment: -295,
+      },
+      {
+        change: "compatible width only",
+        width: 899.25,
+        height: 235,
+        positionPass: "none",
+        adjustment: -50,
+      },
+      {
+        change: "compatible width only",
+        width: 899.25,
+        height: 235,
+        positionPass: "after",
+        adjustment: -50,
+      },
+      {
+        change: "new width and extent",
+        width: 1000,
+        height: 230,
+        positionPass: "none",
+        adjustment: -50,
+      },
+      {
+        change: "new width and extent",
+        width: 1000,
+        height: 230,
+        positionPass: "after",
+        adjustment: -50,
+      },
+      {
+        change: "incompatible width only",
+        width: 1000,
+        height: 235,
+        positionPass: "before",
+        adjustment: -295,
+      },
+      {
+        change: "compatible width only",
+        width: 899.25,
+        height: 235,
+        positionPass: "before",
+        adjustment: -50,
+      },
+    ])(
+      `${file} handles a newer batch with $change, position pass $positionPass`,
+      ({ width, height, positionPass, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 240, 900);
+        apply(ctx, "r7", 240, undefined);
+        apply(ctx, "r7", 240, 900.375);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        expect(lock.pendingWidthReflow).toMatchObject({
+          position: 700,
+          cross: 900,
+        });
+        apply(ctx, "r7", 235, 899.625);
+        if (positionPass === "before")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", height, width);
+        if (positionPass === "after") {
+          state.positions[6] = 450;
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        }
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        if (positionPass !== "after") {
+          state.positions[7] = 550;
+          state.positions[8] = 785;
+        }
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
