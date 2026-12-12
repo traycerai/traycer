@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -42,6 +42,23 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
     );
 }
 
+const LINE = '[data-testid="courier-bubble-line"]';
+
+/** Opens a bubble's action line: by pointing at it, or by focus where there is no hover. */
+async function openActions(row: Locator, touch: boolean): Promise<void> {
+  const bubble = row.locator(PERSON_BUBBLE);
+  if (touch) await bubble.focus();
+  else await bubble.hover();
+}
+
+async function edges(
+  target: Locator,
+): Promise<{ readonly left: number; readonly right: number }> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("the element has no layout box");
+  return { left: box.x, right: box.x + box.width };
+}
+
 for (const layout of LAYOUTS) {
   test.describe(layout.name, () => {
     test.use({
@@ -82,6 +99,56 @@ for (const layout of LAYOUTS) {
       await expect(page.locator(MASCOT)).toHaveCount(4);
       await expect(page.locator(AVATAR)).toHaveCount(2);
       await expect(page.locator(STRIP)).toContainText("Dana Okafor");
+    });
+
+    test("puts the teammate's action line on the left and the viewer's on the right, and offers Edit only on the viewer's message after the teammate's", async ({
+      page,
+    }) => {
+      await openFixture(page, false);
+
+      const teammate = page.locator('[data-message-id="message-7"]');
+      const viewer = page.locator('[data-message-id="message-8"]');
+      await openActions(teammate, layout.touch);
+      const teammateLine = teammate.locator(LINE);
+      const teammateBubble = teammate.locator(PERSON_BUBBLE);
+      for (const name of [
+        "Reply",
+        "Create thread",
+        "Message details",
+        "Copy text",
+      ]) {
+        await expect(teammateLine.getByRole("button", { name })).toBeVisible();
+      }
+      await expect(
+        teammateLine.getByRole("button", { name: "Edit" }),
+      ).toHaveCount(0);
+      expect(
+        Math.abs(
+          (await edges(teammateLine)).left - (await edges(teammateBubble)).left,
+        ),
+      ).toBeLessThanOrEqual(2);
+
+      await openActions(viewer, layout.touch);
+      const viewerLine = viewer.locator(LINE);
+      await expect(
+        viewerLine.getByRole("button", { name: "Edit" }),
+      ).toBeVisible();
+      expect(
+        Math.abs(
+          (await edges(viewerLine)).right -
+            (await edges(viewer.locator(PERSON_BUBBLE))).right,
+        ),
+      ).toBeLessThanOrEqual(2);
+
+      // The viewer's earlier message has the teammate's below it.
+      const earlier = page.locator('[data-message-id="message-5"]');
+      await openActions(earlier, layout.touch);
+      await expect(
+        earlier.locator(LINE).getByRole("button", { name: "Reply" }),
+      ).toBeVisible();
+      await expect(
+        earlier.locator(LINE).getByRole("button", { name: "Edit" }),
+      ).toHaveCount(0);
     });
 
     test("fits the width", async ({ page }) => {

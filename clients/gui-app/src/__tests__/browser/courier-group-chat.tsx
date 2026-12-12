@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -10,6 +11,13 @@ import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
+import {
+  useChatMessageActions,
+  type ChatMessageActionsInput,
+} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { fakeChatActions } from "@/components/epic-canvas/renderers/__tests__/use-chat-message-actions-fixtures";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import {
@@ -25,6 +33,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -149,6 +158,53 @@ const LINES: ReadonlyArray<Line> = [
   { who: "bot", sends: ["Published. The notes are on the release page."] },
 ];
 
+function personMessageId(index: number): string {
+  return `person-${String(index)}`;
+}
+
+function plainContent(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+/** The transcript the rows came from, as the chat's message actions read it. */
+function openTranscript(): ReadonlyArray<OpenMessage> {
+  return LINES.flatMap((line, index): OpenMessage[] =>
+    line.who === "bot"
+      ? []
+      : [
+          {
+            role: "user",
+            messageId: personMessageId(index),
+            sender: {
+              type: "user",
+              userId: line.who === "viewer" || SOLO ? VIEWER_ID : TEAMMATE_ID,
+            },
+            message: {
+              kind: "user",
+              content: plainContent(line.text),
+              browserAnnotations: [],
+            },
+            timestamp: START + index * 2 * MINUTE,
+            sessionAnchor: null,
+          },
+        ],
+  );
+}
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "gpt-5-codex",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "epic",
+  profileId: null,
+};
+
 function conversation(): ChatMessage[] {
   return LINES.map((line, index) => {
     const at = START + index * 2 * MINUTE;
@@ -166,9 +222,10 @@ function conversation(): ChatMessage[] {
     const row: ChatMessage = {
       ...makeMessageAt(index, "user", at),
       content: line.text,
+      persistentMessageId: personMessageId(index),
       structuredContent:
         quoted === null || quoted.who === "bot" || line.quotes === undefined
-          ? null
+          ? plainContent(line.text)
           : {
               type: "doc",
               content: [
@@ -261,6 +318,50 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
+function messageActionsInput(
+  transcript: ReadonlyArray<OpenMessage>,
+): ChatMessageActionsInput {
+  return {
+    dispatchUi: () => undefined,
+    activeInlineEdit: null,
+    canModifyMessages: true,
+    canAct: true,
+    messageDelivery: null,
+    setupCardShown: false,
+    workingRowShown: false,
+    interviewDeliveryRetryProtocolSupported: false,
+    currentComposerSettings: SETTINGS,
+    editSettings: SETTINGS,
+    slashCatalog: null,
+    mentionRoots: [],
+    fallbackToGlobalMentionRoots: false,
+    isActive: true,
+    currentEpicId: EPIC_ID,
+    node: { id: CHAT_ID, instanceId: INSTANCE_ID, name: BOT_NAME },
+    chatTitle: null,
+    chatParentId: null,
+    messages: transcript,
+    events: [],
+    transcriptWindow: null,
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Vera Viewer",
+      email: "viewer@example.com",
+    },
+    chatActions: fakeChatActions(() => null),
+    pendingActions: {},
+    acceptedActions: {},
+    confirmingDeleteMessageId: null,
+    setForkTarget: () => undefined,
+    worktreeBinding: null,
+    revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
+    queuedCount: 0,
+    getDraftBlobBridgeSupported: () => false,
+  };
+}
+
 function Conversation(): ReactNode {
   const [messages] = useState<ChatMessage[]>(conversation);
   const subagentDrillIn = useSubagentDrillIn(true);
@@ -268,6 +369,10 @@ function Conversation(): ReactNode {
     setInstanceLive(INSTANCE_ID, true);
   }, []);
   const noop = useCallback(() => undefined, []);
+  const [transcript] = useState(openTranscript);
+  // The chat's real message actions, as the chat tile gives them to the list.
+  const [actionsInput] = useState(() => messageActionsInput(transcript));
+  const { messageActionsFor } = useChatMessageActions(actionsInput);
   // What the chat tile provides, so a reply's quote draws as its strip.
   const quoteJump = useChatQuoteJumpValue({
     enabled: true,
@@ -307,7 +412,7 @@ function Conversation(): ReactNode {
                 hydrationSequence={0}
                 coldRewrittenMessageIds={new Set()}
                 backgroundItems={undefined}
-                getMessageActions={() => null}
+                getMessageActions={messageActionsFor}
                 nextStepActions={null}
                 instanceId={INSTANCE_ID}
                 visible
@@ -326,6 +431,11 @@ function Conversation(): ReactNode {
     </CourierSkinContext>
   );
 }
+
+// A bot's bubbles offer Create thread once its computer takes thread creation.
+recordNegotiatedHostManifest(HOST_ID, {
+  "epic.createChat": { major: 1, minor: 6 },
+});
 
 useAuthStore.setState({
   status: "signed-in",
