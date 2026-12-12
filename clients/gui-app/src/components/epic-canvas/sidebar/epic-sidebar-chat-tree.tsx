@@ -1143,23 +1143,27 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     [props.workingIds, revealPending, scopeIds, tree, workingPicked],
   );
   // Serving a reveal makes it stick, by the rows this tree draws: "All bots"
-  // when the bot picked does not hold the chat, "Working" off when the chat
-  // is not among the working rows. A choice that already shows it stays.
+  // when the bot picked does not hold the chat, then "Working" off when the
+  // chat is not among the working rows of what is left shown. A choice that
+  // already shows it stays.
   const onRevealServed = useCallback(
     (chatId: string) => {
-      if (pickedBot !== null) {
-        const local = bots.localRowsOf(pickedBot);
+      let keptBot = pickedBot;
+      if (keptBot !== null) {
         const holds =
-          (local?.has(chatId) ?? false) ||
+          (bots.localRowsOf(keptBot)?.has(chatId) ?? false) ||
           bots
-            .cloudRowsOf(pickedBot)
+            .cloudRowsOf(keptBot)
             .some((chat) => chat.identity.chatId === chatId);
-        if (!holds) pickBot(tabId, { bot: null, anchor: frontAnchor });
+        if (!holds) {
+          keptBot = null;
+          pickBot(tabId, { bot: null, anchor: frontAnchor });
+        }
       }
       if (workingPicked) {
         const kept = workingRowsIn(
           props.workingIds,
-          pickedBot === null ? null : bots.localRowsOf(pickedBot),
+          keptBot === null ? null : bots.localRowsOf(keptBot),
           tree,
         );
         if (kept === null || !kept.has(chatId)) setWorking(tabId, false);
