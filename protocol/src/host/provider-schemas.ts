@@ -1846,8 +1846,8 @@ export type ProvidersSetProfileEnabledResponse = z.infer<
  * Store an API key against ONE profile.
  *
  * Deliberately a new method rather than a `profileId` on the released
- * `providers.setApiKey`: that method is in `RELEASED_FLOOR_METHOD_NAMES`, so a
- * request field is projected AWAY when the peer is on the floor line, and a
+ * `providers.setApiKey`: that method has shipped, so a request field is
+ * projected AWAY when the peer is on its released line, and a
  * key meant for one managed account would land in the provider-wide store and
  * authenticate every other profile with it. A scope that must not be lost in
  * translation cannot ride as a field on a released request - it has to be the

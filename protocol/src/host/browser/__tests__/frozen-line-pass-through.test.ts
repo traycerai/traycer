@@ -6,12 +6,14 @@ import type {
   BrowserSessionsClientFrameV24,
   BrowserSessionsClientFrameV25,
   BrowserSessionsClientFrameV26,
+  BrowserSessionsClientFrameV27,
   BrowserSessionsServerFrame,
   BrowserSessionsServerFrameV21,
   BrowserSessionsServerFrameV23,
   BrowserSessionsServerFrameV24,
   BrowserSessionsServerFrameV25,
   BrowserSessionsServerFrameV26,
+  BrowserSessionsServerFrameV27,
 } from "@traycer/protocol/host/browser/contracts";
 import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/frozen-line-keys";
 
@@ -26,9 +28,20 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsClientFrame,
+      BrowserSessionsClientFrameV27,
+      Extract<
+        BrowserSessionsClientFrame["kind"],
+        BrowserSessionsClientFrameV27["kind"]
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV27,
       BrowserSessionsClientFrameV26,
       Exclude<
-        BrowserSessionsClientFrame["kind"],
+        Extract<
+          BrowserSessionsClientFrameV27["kind"],
+          BrowserSessionsClientFrameV26["kind"]
+        >,
         | "primaryProfileDelta"
         | "remotePartitionCookiesDelta"
         | "forgetRemotePartitionCookies"
@@ -71,9 +84,17 @@ type KeysPassedToAFrozenLineThatItLacks =
     >
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsServerFrame,
-      BrowserSessionsServerFrameV26,
+      BrowserSessionsServerFrameV27,
       Extract<
         BrowserSessionsServerFrame["kind"],
+        BrowserSessionsServerFrameV27["kind"]
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsServerFrameV27,
+      BrowserSessionsServerFrameV26,
+      Extract<
+        BrowserSessionsServerFrameV27["kind"],
         BrowserSessionsServerFrameV26["kind"]
       >
     >

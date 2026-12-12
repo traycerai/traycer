@@ -5,6 +5,7 @@
  * `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
+  address,
   answers,
   CHAT,
   ChatLowerDock,
@@ -29,9 +30,31 @@ import {
 } from "./chat-tile-startup-handoff-test-support";
 import { use, useLayoutEffect, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { DesktopWindowsBridge } from "@/lib/windows/types";
+
+// The desktop move IPC is the boundary between the source and destination
+// renderers. The source still runs its real move and record-removal code.
+const desktopMove = vi.hoisted(() => ({
+  bridge: null as Pick<
+    DesktopWindowsBridge,
+    "requestOpenEpicInNewWindow"
+  > | null,
+}));
+vi.mock("@/lib/windows/desktop-epic-ownership", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/windows/desktop-epic-ownership")
+  >()),
+  getDesktopEpicOwnershipBridge: () => desktopMove.bridge,
+}));
 
 installChatTileStartupHandoffHooks();
 
@@ -53,21 +76,165 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
-  it("does not restore unconfirmed text into a new window editor", async () => {
+  it("moves a pending chat immediately, releases the source record and opens on the saved draft", async () => {
+    const { useEpicOpenInNewWindowFlow } =
+      await import("@/components/layout/hooks/use-epic-open-in-new-window");
+    const { StableTileSurfaceHost } =
+      await import("@/components/epic-canvas/surface-host/stable-tile-surface-host");
+    const { publishTileSurfaceEnvironment } =
+      await import("@/components/epic-canvas/surface-host/tile-surface-environment-registry");
+    const { buildSyntheticTileSurfaceEnvironment } =
+      await import("@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture");
+    const { SelectedRestoredChatDraftContext } =
+      await import("@/lib/composer/restored-chat-draft");
+    const { WindowsBridgeContext } =
+      await import("@/providers/windows-bridge-context");
+    const { pane } =
+      await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
+    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+    const { useTabsStore } = await import("@/stores/tabs/store");
+
+    const { viewTabId, tileInstanceId } = TILE;
+    const hostId = RESTORED_BINDING.hostId;
+    useEpicCanvasStore.setState({
+      tabsById: {
+        [viewTabId]: { tabId: viewTabId, epicId: EPIC, name: "Task" },
+      },
+      canvasByTabId: {
+        [viewTabId]: {
+          root: pane("pane-1", [tileInstanceId]),
+          activePaneId: "pane-1",
+          tilesByInstanceId: {
+            [tileInstanceId]: {
+              id: CHAT,
+              instanceId: tileInstanceId,
+              type: "chat",
+              name: "Chat",
+              hostId,
+            },
+          },
+          sizesByGroupId: {},
+        },
+      },
+      openTabOrder: [viewTabId],
+      activeTabId: viewTabId,
+    });
+    const ref = { kind: "epic" as const, id: viewTabId };
+    useTabsStore.getState().ensurePresent(ref);
+    useTabsStore.getState().focusRef(ref);
+    const slot = buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+      identity: {
+        instanceId: tileInstanceId,
+        tileKind: "chat",
+        contentId: CHAT,
+        epicId: EPIC,
+        hostId,
+      },
+      placement: { epicId: EPIC, viewTabId, paneId: "pane-1", hostId },
+    });
+    publishTileSurfaceEnvironment({
+      ...slot,
+      services: { ...slot.services, openEpicHandle: null },
+    });
+
+    const requestMove = vi
+      .fn<DesktopWindowsBridge["requestOpenEpicInNewWindow"]>()
+      .mockResolvedValue({ result: "moved", windowId: "destination" });
+    desktopMove.bridge = { requestOpenEpicInNewWindow: requestMove };
+    onTestFinished(() => {
+      desktopMove.bridge = null;
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+    });
+
+    const savedContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "saved draft" }] },
+      ],
+    };
+    const store = draftStore.useComposerDraftStore;
+    store.getState().setSnapshot(address, savedContent, null);
+
+    function SourceWindow() {
+      const { requestOpenInNewWindow } = useEpicOpenInNewWindowFlow();
+      return (
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider delayDuration={0}>
+            <button
+              type="button"
+              onClick={() =>
+                requestOpenInNewWindow({
+                  epicId: EPIC,
+                  tabId: viewTabId,
+                  title: "Task",
+                })
+              }
+            >
+              Open in New Window
+            </button>
+            <WindowsBridgeContext
+              value={{
+                bridge: null,
+                hasHydrated: true,
+                restoredChat: { tile: TILE, localHostId: hostId },
+              }}
+            >
+              <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
+                <StableTileSurfaceHost renderRecordBody={() => null} />
+              </SelectedRestoredChatDraftContext>
+            </WindowsBridgeContext>
+          </TooltipProvider>
+        </QueryClientProvider>
+      );
+    }
+
     const user = userEvent.setup();
-    const windowBefore = render(restoredPlacementUi("pending", false, null));
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: SourceWindow,
+        notFoundComponent: () => null,
+      }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    const source = render(<RouterProvider router={router} />);
     const original = await screen.findByRole("textbox");
+    const recordId = `stable-tile-surface-record-${tileInstanceId}`;
+    expect(screen.getByTestId(recordId).contains(original)).toBe(true);
+    expect(original.textContent).toBe("saved draft");
     await user.click(original);
     await user.keyboard("old window only");
     expect(original.textContent).toContain("old window only");
-    windowBefore.unmount();
 
-    render(restoredPlacementUi("pending", false, null));
-    const next = await screen.findByRole("textbox");
-    expect(next).not.toBe(original);
-    expect(next.textContent).not.toContain("old window only");
-    expect(savedDraft()).toBeUndefined();
-    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    await user.click(
+      screen.getByRole("button", { name: "Open in New Window" }),
+    );
+    await waitFor(() => expect(screen.queryByTestId(recordId)).toBeNull());
+    expect(requestMove.mock.calls).toEqual([[EPIC, "Task", viewTabId]]);
+    expect(original.isConnected).toBe(false);
+    expect(draftStore.readStoredComposerDraftContent(address)).toEqual(
+      savedContent,
+    );
+
+    // Model a fresh renderer reading the saved record at startup. The source
+    // stays mounted so the removal above cannot be caused by this new editor.
+    const { storage } = store.persist.getOptions();
+    assert(storage !== undefined);
+    store.persist.setOptions({
+      storage: { ...storage, setItem: () => undefined },
+    });
+    try {
+      store.setState(store.getInitialState(), true);
+    } finally {
+      store.persist.setOptions({ storage });
+    }
+    await store.persist.rehydrate();
+    expect(savedDraft()?.content).toEqual(savedContent);
+    const destination = render(restoredPlacementUi("pending", false, null));
+    expect((await destination.findByRole("textbox")).textContent).toBe(
+      "saved draft",
+    );
+    expect(source.queryByTestId(recordId)).toBeNull();
   });
 
   it("keeps a confirmed editor and lower row mounted while its pane is hidden", async () => {

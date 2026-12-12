@@ -77,6 +77,19 @@ afterEach(() => {
 });
 
 describe("<ChatProgressIcon />", () => {
+  it("describes a previous run's retirement in the progress tooltip", () => {
+    const handle = createHandle();
+    handle.store.setState({
+      runStatus: "running",
+      retirementHold: { kind: "previous_run" },
+    });
+    mockSessionState.existingHandle = handle;
+    renderIcon();
+    expect(tooltipTextNear(screen.getByTestId(RUNNING_TEST_ID))).toBe(
+      "Waiting for the previous run to stop.",
+    );
+  });
+
   it("shows a running spinner for an active chat without an opened session handle", () => {
     mockSessionState.activityTiers.set(CHAT_ID, "turn");
 
