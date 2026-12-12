@@ -341,3 +341,67 @@ test.describe("a new task on a phone", () => {
     expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
   });
 });
+
+// A composer taller than its row (a long draft in a short window) runs past
+// the page, so the start page scrolls and Send and the folder row can be
+// reached. At a normal height nothing overflows, so nothing scrolls.
+const SURFACE = `${VISIBLE} .landing-appearance-surface`;
+const SHORT_DESKTOP = { width: 1280, height: 500 } as const;
+
+const ScrollSchema = z.object({
+  clientHeight: z.number(),
+  scrollHeight: z.number(),
+});
+
+async function expectFullyInViewport(
+  target: Locator,
+  viewportHeight: number,
+): Promise<void> {
+  await expect(target).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await target.boundingBox();
+      if (box === null) return false;
+      return box.y >= 0 && box.y + box.height <= viewportHeight;
+    })
+    .toBe(true);
+}
+
+test.describe("a new task on a short desktop window", () => {
+  test.use({ viewport: SHORT_DESKTOP });
+
+  test("scrolls so Send and Add folder can be reached under a long draft", async ({
+    page,
+  }) => {
+    await openStartPage(page);
+    await typeTallDraft(page.locator(EDITOR));
+    const send = page.locator(VISIBLE).getByRole("button", { name: "Send" });
+    const addFolder = page
+      .locator(VISIBLE)
+      .getByRole("button", { name: "Add folder" });
+
+    // Wheel over the page's left margin, outside the editor that scrolls on
+    // its own.
+    await page.mouse.move(20, SHORT_DESKTOP.height / 2);
+    await page.mouse.wheel(0, 2000);
+
+    await expectFullyInViewport(send, SHORT_DESKTOP.height);
+    await expectFullyInViewport(addFolder, SHORT_DESKTOP.height);
+  });
+});
+
+test.describe("a new task at a normal desktop height", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("has nothing to scroll with an empty box", async ({ page }) => {
+    await openStartPage(page);
+
+    const surface = ScrollSchema.parse(
+      await page.locator(SURFACE).evaluate((node) => ({
+        clientHeight: node.clientHeight,
+        scrollHeight: node.scrollHeight,
+      })),
+    );
+    expect(surface.scrollHeight).toBe(surface.clientHeight);
+  });
+});

@@ -395,11 +395,11 @@ describe("the names a draft's task and first bot are created with", () => {
     });
   });
 
-  it("stay untitled for a new task, even when it is sent as a factory's choice label", () => {
+  it("stay untitled for a new task, even when its words match a former task choice", () => {
     signIn("user-1");
     const draftId = openPersonal("task");
 
-    expect(introDraftNames(draftId, CHOICE.label)).toEqual({
+    expect(introDraftNames(draftId, "Fix a bug")).toEqual({
       task: "",
       bot: "",
     });

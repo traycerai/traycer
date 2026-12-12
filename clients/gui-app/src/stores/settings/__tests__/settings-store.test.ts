@@ -1101,7 +1101,7 @@ describe("useSettingsStore", () => {
   });
 
   it("persists and rehydrates showGreeting/showRecentHistory independently via their setters", async () => {
-    useSettingsStore.getState().setShowGreeting(false);
+    useSettingsStore.getState().setShowGreeting(true);
     useSettingsStore.getState().setShowRecentHistory(false);
     const persisted = window.localStorage.getItem("traycer-gui-app:settings");
     if (persisted === null) throw new Error("expected persisted settings");
@@ -1114,19 +1114,19 @@ describe("useSettingsStore", () => {
       ).state,
     ).toEqual(
       expect.objectContaining({
-        showGreeting: false,
+        showGreeting: true,
         showRecentHistory: false,
       }),
     );
 
-    useSettingsStore.setState({ showGreeting: true, showRecentHistory: true });
+    useSettingsStore.setState({ showGreeting: false, showRecentHistory: true });
     // `setState` writes through the persist middleware too, clobbering the
     // just-captured storage with the reset values - restore it before
     // rehydrating.
     window.localStorage.setItem("traycer-gui-app:settings", persisted);
     await useSettingsStore.persist.rehydrate();
 
-    expect(useSettingsStore.getState().showGreeting).toBe(false);
+    expect(useSettingsStore.getState().showGreeting).toBe(true);
     expect(useSettingsStore.getState().showRecentHistory).toBe(false);
   });
 

@@ -214,6 +214,7 @@ describe("the landing surface's new factory", () => {
     expect(screen.queryByTestId("home-hero")).toBeNull();
     expect(screen.queryByTestId("current-tasks-section")).toBeNull();
     expect(screen.queryByTestId("home-view-history")).toBeNull();
+    expect(screen.queryByRole("button", CUSTOMIZE)).toBeNull();
   });
 
   it("changes to the factory greeting when the draft is marked as a factory after it is drawn, without remounting the composer", () => {
