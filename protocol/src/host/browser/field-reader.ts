@@ -96,13 +96,27 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     }
     return { element, x, y, scaleX, scaleY };
   };
-  const editable = (element) => element && !element.disabled && !element.readOnly && (element.localName === "input" || element.localName === "textarea" || element.isContentEditable);
-  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-") || (element.localName === "div" && element.tabIndex >= 0));
+  const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
+  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-") || ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName));
+  // Line breaks, replaced elements and block layout do not map to textContent offsets.
+  const mappableContent = (element) => {
+    const inline = ["a", "b", "code", "em", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"];
+    for (const child of element.querySelectorAll("*")) {
+      if (!inline.includes(child.localName) || child.getAttribute("contenteditable")?.toLowerCase() === "false") return false;
+      const display = child.ownerDocument.defaultView.getComputedStyle(child).display;
+      if (display && display !== "inline" && display !== "contents") return false;
+    }
+    return true;
+  };
+  const contentSelection = (element) => {
+    const selection = element.ownerDocument.getSelection();
+    return selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode) ? selection : null;
+  };
   const watched = new WeakSet();
   const watch = (doc) => {
     if (watched.has(doc)) return;
     watched.add(doc);
-    doc.addEventListener("focusout", (event) => { if (!running && event.composedPath()[0] === target) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
@@ -117,17 +131,17 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       mode = element ? classify(element) : "keys";
       composingStart = composingEnd = null;
     }
-    if (element && (!editable(element) || classify(element) === "keys")) mode = "keys";
+    if (element) mode = editable(element) ? classify(element) : "keys";
     let text = "", start = 0, end = 0, windowStart = 0;
     if (element && mode === "mirrored") {
       if (element.isContentEditable) {
-        text = element.textContent || "";
-        const selection = element.ownerDocument.getSelection();
-        if (selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode)) {
+        const selection = contentSelection(element);
+        if (mappableContent(element) && selection) {
+          text = element.textContent || "";
           const range = selection.getRangeAt(0), before = range.cloneRange();
           before.selectNodeContents(element); before.setEnd(range.startContainer, range.startOffset);
           start = before.toString().length; end = start + range.toString().length;
-        }
+        } else { mode = "keys"; composingStart = composingEnd = null; }
       } else {
         text = element.value;
         start = element.selectionStart ?? 0; end = element.selectionEnd ?? start;
@@ -198,7 +212,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
     return select(target, input.selectionStart, input.selectionEnd);
   };
-  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored";
+  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored" && editable(target) && classify(target) === "mirrored" && (!target.isContentEditable || (mappableContent(target) && !!contentSelection(target)));
   const prepareEdit = (edit) => {
     const sample = read(false);
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
