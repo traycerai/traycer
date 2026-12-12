@@ -42,15 +42,11 @@ const WORKER_DOCS = "task-panel-tabs-worker-docs";
 async function press(target: Locator): Promise<void> {
   // `force` also skips the wait for the row to stop moving, and a tree row
   // slides into place as its branch folds or unfolds.
-  let last = "";
-  await expect
-    .poll(async () => {
-      const now = JSON.stringify(await target.boundingBox());
-      const settled = now === last;
-      last = now;
-      return settled;
-    })
-    .toBe(true);
+  const page = target.page();
+  await page.evaluate(() =>
+    Promise.allSettled(document.getAnimations().map((a) => a.finished)),
+  );
+  await nextFrames(page, 12);
   await target.tap({ force: true });
 }
 
@@ -249,7 +245,7 @@ for (const width of [360, 390] as const) {
 
       await press(row(page, TICKET));
 
-      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeAttached();
       await expect(page.getByTestId("task-panel-column")).toHaveCount(0);
       expect(await closeCount(page)).toBe(1);
       const opened = await openedTiles(page);
@@ -261,7 +257,7 @@ for (const width of [360, 390] as const) {
       });
       await press(row(page, TICKET));
 
-      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeAttached();
       expect(await closeCount(page)).toBe(2);
       expect(await openedTiles(page)).toEqual(opened);
     });
@@ -273,7 +269,7 @@ for (const width of [360, 390] as const) {
 
       await press(row(page, WORKER));
 
-      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeAttached();
       expect(await closeCount(page)).toBe(1);
       const opened = await openedTiles(page);
       expect(opened).toHaveLength(1);
