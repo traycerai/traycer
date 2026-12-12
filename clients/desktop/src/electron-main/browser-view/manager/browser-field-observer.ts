@@ -22,6 +22,15 @@ interface FieldSubscriber {
   readonly ready: (supported: boolean) => void;
   readonly failed: () => void;
   readySent: boolean;
+  lastDocumentToken: string | null;
+  lastSampleSeq: number;
+  activation: number;
+}
+
+interface ReaderStart {
+  readonly context: number;
+  readonly attachment: number;
+  stopRequested: boolean;
 }
 
 export interface BrowserFieldSubscription {
@@ -44,6 +53,8 @@ export class BrowserFieldObserver {
   private installed = false;
   private running = false;
   private navigating = false;
+  private readonly starts = new Set<ReaderStart>();
+  private readonly stops = new Map<string, Promise<void>>();
 
   constructor(private readonly session: BrowserDebugSession) {}
 
@@ -58,6 +69,9 @@ export class BrowserFieldObserver {
       ready,
       failed,
       readySent: false,
+      lastDocumentToken: null,
+      lastSampleSeq: -1,
+      activation: 0,
     };
     this.subscribers.add(subscriber);
     if (this.lease === null) {
@@ -88,8 +102,10 @@ export class BrowserFieldObserver {
           return;
         }
         subscriber.enabled = enabled;
+        subscriber.activation += 1;
         this.controlGeneration += 1;
         this.signalInvalidated();
+        if (!enabled && !this.hasEnabledSubscriber()) this.stopCurrentReader();
         this.schedule();
       },
       release: () => {
@@ -98,26 +114,21 @@ export class BrowserFieldObserver {
           this.controlGeneration += 1;
           this.signalInvalidated();
         }
+        if (!this.hasEnabledSubscriber()) this.stopCurrentReader();
+        if (this.subscribers.size === 0) {
+          // A START can still be awaiting its reply. Its STOP is already sent;
+          // do not let that reply hold final teardown indefinitely.
+          this.generation += 1;
+          this.signalInvalidated();
+          this.work = Promise.resolve();
+        }
         this.schedule();
       },
     };
   }
 
   navigationStarted(): void {
-    if (this.context !== null && this.running) {
-      // The old document can remain alive if navigation is cancelled. Stop
-      // its reader before dropping the context, even if every capture leaves.
-      void this.session
-        .sendCommand(
-          "Runtime.evaluate",
-          {
-            contextId: this.context,
-            expression: BROWSER_FIELD_READER_STOP,
-          },
-          undefined,
-        )
-        .catch(() => undefined);
-    }
+    this.stopCurrentReader();
     this.navigating = true;
     this.generation += 1;
     this.signalInvalidated();
@@ -163,21 +174,8 @@ export class BrowserFieldObserver {
     const lease = this.lease;
     if (lease === null || generation !== this.generation) return;
     if (this.subscribers.size === 0) {
-      if (this.context !== null && this.running) {
-        try {
-          await this.session.sendCommand(
-            "Runtime.evaluate",
-            {
-              contextId: this.context,
-              expression: BROWSER_FIELD_READER_STOP,
-            },
-            undefined,
-          );
-        } catch {
-          // A detached guest no longer has a running reader.
-        }
-        if (generation === this.generation) this.running = false;
-      }
+      this.stopCurrentReader();
+      while (this.stops.size > 0) await Promise.all(this.stops.values());
       if (this.subscribers.size !== 0 || generation !== this.generation) return;
       this.running = false;
       this.unlistenBinding?.();
@@ -255,30 +253,104 @@ export class BrowserFieldObserver {
       await this.publishCurrent(this.context, generation);
       return;
     }
-    if (enabled === this.running) return;
-    const transition = await this.session.sendCommand(
-      "Runtime.evaluate",
-      {
-        contextId: this.context,
-        expression: enabled
-          ? BROWSER_FIELD_READER_START
-          : BROWSER_FIELD_READER_STOP,
-      },
-      undefined,
-    );
+    const context = this.context;
+    const attachment = this.contextAttachment;
+    if (attachment === null) return;
+    if (!enabled && !this.running) {
+      const pending = this.stops.get(this.readerKey(context, attachment));
+      if (pending !== undefined) await pending;
+      return;
+    }
+    if (!enabled) {
+      await this.stopReader(context, attachment);
+      if (generation === this.generation && this.context === context)
+        this.running = false;
+      return;
+    }
+    const priorStop = this.stops.get(this.readerKey(context, attachment));
+    if (priorStop !== undefined) await priorStop;
+    if (
+      generation !== this.generation ||
+      this.context !== context ||
+      this.contextAttachment !== attachment ||
+      !this.hasEnabledSubscriber()
+    )
+      return;
+    const start: ReaderStart = { context, attachment, stopRequested: false };
+    this.starts.add(start);
+    let transition: unknown;
+    try {
+      transition = await this.session.sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: BROWSER_FIELD_READER_START,
+        },
+        undefined,
+      );
+    } catch (error) {
+      if (start.stopRequested || generation !== this.generation) return;
+      throw error;
+    } finally {
+      this.starts.delete(start);
+    }
+    if (start.stopRequested || generation !== this.generation) return;
     if (isRecord(transition) && transition.exceptionDetails !== undefined)
       throw new Error("The field reader could not change observation");
-    if (generation === this.generation) {
-      this.running = enabled;
-      if (enabled && this.hasEnabledSubscriber())
-        await this.publishCurrent(this.context, generation);
+    this.running = true;
+    if (this.hasEnabledSubscriber())
+      await this.publishCurrent(context, generation);
+  }
+
+  private readerKey(context: number, attachment: number): string {
+    return `${attachment}:${context}`;
+  }
+
+  private stopCurrentReader(): void {
+    const context = this.context;
+    const attachment = this.contextAttachment;
+    if (context === null || attachment === null) return;
+    const starting = [...this.starts].some(
+      (start) => start.context === context && start.attachment === attachment,
+    );
+    if (!this.running && !starting) return;
+    void this.stopReader(context, attachment);
+    this.running = false;
+  }
+
+  private stopReader(context: number, attachment: number): Promise<void> {
+    for (const start of this.starts) {
+      if (start.context === context && start.attachment === attachment)
+        start.stopRequested = true;
     }
+    const key = this.readerKey(context, attachment);
+    const existing = this.stops.get(key);
+    if (existing !== undefined) return existing;
+    if (this.session.attachment() !== attachment) return Promise.resolve();
+    const stopped = this.session
+      .sendCommand(
+        "Runtime.evaluate",
+        { contextId: context, expression: BROWSER_FIELD_READER_STOP },
+        undefined,
+      )
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+    this.stops.set(key, stopped);
+    void stopped.then(() => {
+      if (this.stops.get(key) === stopped) this.stops.delete(key);
+    });
+    return stopped;
   }
 
   private async publishCurrent(
     context: number,
     generation: number,
   ): Promise<void> {
+    const recipients = [...this.subscribers]
+      .filter((subscriber) => subscriber.enabled)
+      .map((subscriber) => ({ subscriber, activation: subscriber.activation }));
     const result = await this.session.sendCommand(
       "Runtime.evaluate",
       {
@@ -296,8 +368,13 @@ export class BrowserFieldObserver {
     );
     if (!sample.success)
       throw new Error("The field reader returned an invalid sample");
-    for (const subscriber of this.subscribers)
-      if (subscriber.enabled) subscriber.sample(sample.data);
+    for (const { subscriber, activation } of recipients) {
+      if (
+        this.subscribers.has(subscriber) &&
+        subscriber.activation === activation
+      )
+        this.deliver(subscriber, sample.data);
+    }
   }
 
   async apply(
@@ -445,30 +522,10 @@ export class BrowserFieldObserver {
       !current() ||
       !isRecord(prepared) ||
       !isRecord(prepared.result) ||
-      !isRecord(prepared.result.value) ||
-      typeof prepared.result.value.deleteSelection !== "boolean"
+      prepared.result.value !== true
     )
       return result("target-changed");
     if (!(await matches())) return result("target-changed");
-    if (prepared.result.value.deleteSelection) {
-      const key = {
-        key: "Backspace",
-        code: "Backspace",
-        windowsVirtualKeyCode: 8,
-      };
-      await this.session.sendCommand(
-        "Input.dispatchKeyEvent",
-        { type: "keyDown", ...key },
-        undefined,
-      );
-      await this.session.sendCommand(
-        "Input.dispatchKeyEvent",
-        { type: "keyUp", ...key },
-        undefined,
-      );
-      if (!(await matches())) return result("target-changed");
-    }
-    if (!current()) return { outcome: "target-changed", sample: null };
     if (operation.composing) {
       await this.session.sendCommand(
         "Input.imeSetComposition",
@@ -479,7 +536,12 @@ export class BrowserFieldObserver {
         },
         undefined,
       );
-    } else {
+    } else if (
+      operation.text !== "" ||
+      operation.deleteBefore !== 0 ||
+      operation.deleteAfter !== 0 ||
+      operation.replaceComposing
+    ) {
       await this.session.sendCommand(
         "Input.insertText",
         { text: operation.text },
@@ -513,9 +575,24 @@ export class BrowserFieldObserver {
       );
       if (!parsed.success) return;
       for (const subscriber of this.subscribers)
-        if (subscriber.enabled) subscriber.sample(parsed.data);
+        this.deliver(subscriber, parsed.data);
     } catch {
       // Invalid binding payloads do not become field observations.
     }
+  }
+
+  private deliver(
+    subscriber: FieldSubscriber,
+    sample: BrowserFieldReaderSample,
+  ): void {
+    if (!subscriber.enabled) return;
+    if (
+      subscriber.lastDocumentToken === sample.documentToken &&
+      sample.sampleSeq <= subscriber.lastSampleSeq
+    )
+      return;
+    subscriber.lastDocumentToken = sample.documentToken;
+    subscriber.lastSampleSeq = sample.sampleSeq;
+    subscriber.sample(sample);
   }
 }
