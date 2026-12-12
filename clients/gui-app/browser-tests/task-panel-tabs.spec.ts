@@ -198,7 +198,9 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
     await expect(item).toBeVisible();
     // The layout height: the menu's opening scale would shave the drawn box.
     expect(
-      await item.evaluate((node) => node.offsetHeight),
+      await item.evaluate((node) =>
+        node instanceof HTMLElement ? node.offsetHeight : 0,
+      ),
     ).toBeGreaterThanOrEqual(44);
   });
 
