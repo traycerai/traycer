@@ -7779,27 +7779,31 @@ describe("artifact tree on a mounting surface", () => {
     ).not.toContain("h-11");
   });
 
-  it("opens a finger's long press as the row's own … menu", () => {
+  it("opens a finger's long press as the row's own … menu", async () => {
     vi.useFakeTimers();
-    try {
-      renderArtifactsOnSurface(mountedArtifactSurface({}));
-      const trigger = screen.getByTestId("epic-sidebar-more-spec-root");
-      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+    const trigger = screen.getByTestId("epic-sidebar-more-spec-root");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
-      fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
-        pointerType: "touch",
-        clientX: 60,
-        clientY: 120,
-      });
-      act(() => {
-        vi.advanceTimersByTime(700);
-      });
+    fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
+      pointerType: "touch",
+      clientX: 60,
+      clientY: 120,
+    });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    vi.useRealTimers();
 
+    await waitFor(() => {
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
-      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    // A menu abandoned open under fake timers would corrupt the next test's.
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
   });
 
   it("opens a mouse right-click as the context menu at the pointer", () => {
