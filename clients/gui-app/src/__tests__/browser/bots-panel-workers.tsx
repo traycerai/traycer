@@ -48,6 +48,7 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -197,6 +198,16 @@ function makeMeta(): SnapshotMetaEpic {
     hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
+
+// A thread row is the person's once someone is signed in. The chats name no
+// owner and no starter, so each counts as theirs through the viewer owning it.
+useAuthStore.setState({
+  profile: {
+    userId: "bots-panel-viewer",
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,

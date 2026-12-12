@@ -11,6 +11,7 @@ function thread(
   return {
     chat: taskChatRowOf(
       chatProjection(id, { chatKind: "thread", createdAt, updatedAt }),
+      {},
     ),
     botId: "bot",
     working: false,
