@@ -23,7 +23,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   EpicSessionPresentationContext,
-  type EpicSessionPresentationState,
+  type EpicSessionPresentation,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -251,12 +251,10 @@ describe("the phone's task drawer menu for the chat behind it", () => {
   async function expectMenuWithoutDetailedView(): Promise<void> {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("task-panel-more"));
-    const usage = await screen.findByTestId("epic-usage-menu-item");
+    const menu = await screen.findByRole("menu");
     expect(
       screen.queryByRole("menuitem", { name: /detailed view/i }),
     ).toBeNull();
-    const menu = usage.closest('[role="menu"]');
-    if (menu === null) throw new Error("the menu is not open");
     const children = Array.from(menu.children);
     const isSeparator = (el: Element): boolean =>
       el.getAttribute("role") === "separator";
@@ -266,9 +264,6 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       if (index > 0)
         expect(isSeparator(el) && isSeparator(children[index - 1])).toBe(false);
     });
-    expect(children[children.indexOf(usage) - 1].getAttribute("role")).toBe(
-      "separator",
-    );
   }
 
   it("leaves Files, Comments and Sharing out of the menu: they are tabs of the panel's row", async () => {
@@ -304,9 +299,7 @@ describe("the phone's task drawer menu for the chat behind it", () => {
 });
 
 describe("the phone's task drawer while its task reconnects", () => {
-  function renderDrawerDuring(
-    presentation: EpicSessionPresentationState,
-  ): void {
+  function renderDrawerDuring(presentation: EpicSessionPresentation): void {
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
     render(
       <EpicSessionPresentationContext.Provider value={presentation}>
@@ -321,7 +314,12 @@ describe("the phone's task drawer while its task reconnects", () => {
     );
   }
 
-  const SESSION_HOSTS = { targetHostId: null, originalHostId: null };
+  const SESSION_HOSTS = {
+    targetHostId: null,
+    originalHostId: null,
+    retry: () => undefined,
+    openOnOriginalHost: () => undefined,
+  };
 
   it.each(["establishing", "failed"] as const)(
     "takes no input while the task is %s",

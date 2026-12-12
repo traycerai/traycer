@@ -201,6 +201,12 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
 }));
+// Whether the window keeps the desktop's own menus, which leaves the phone
+// header undrawn.
+const desktopChrome = vi.hoisted(() => ({ menus: false }));
+vi.mock("@/components/layout/header/use-desktop-menu-bar-active", () => ({
+  useDesktopMenuBarActive: () => desktopChrome.menus,
+}));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => true,
   isMobileViewport: () => true,
@@ -410,6 +416,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     shell.dispose();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    desktopChrome.menus = false;
     useMobileTaskPanelStore.setState({ openTabId: null });
     useMobileSwitcherStore.setState({ openTabId: null, mountCountByTabId: {} });
     useLeftPanelStore.setState({
@@ -607,6 +614,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   describe("the task's drawer under the desktop chrome", () => {
     it("is drawn by the tile bar, so a swipe or a comment tap has a drawer to open", () => {
       setPhoneLayoutOnly(false);
+      desktopChrome.menus = true;
       renderView();
       expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
 
