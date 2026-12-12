@@ -1,17 +1,31 @@
 import type { ReactNode } from "react";
+import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
+import { SectionHeaderTitle } from "@/components/layout/section-header-title";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
+import type { TaskListSection } from "./task-list-grouping";
+
+const SECTION_ICON: Readonly<Record<TaskListSection["bucket"], LucideIcon>> = {
+  personal: User,
+  team: Users,
+  local: Monitor,
+  shared: Share2,
+};
 
 /**
- * A task list section's heading. A computer's group says beside its name,
- * muted, that its computer is connecting or unavailable, in the account
- * row's words, so its tasks read as not answered rather than gone: they stay
- * under it while it cannot answer. Nothing while it is connected, and
- * nothing for any other group (`hostId` `null`).
+ * A task list section's title, as the task sidebar titles its sections: the
+ * environment's icon, its name in capitals and how many open tabs it holds.
+ * A computer's group says after them, muted, that its computer is connecting
+ * or unavailable, in the account row's words, so its tasks read as not
+ * answered rather than gone: they stay under it while it cannot answer.
+ * Nothing while it is connected, and nothing for any other group (`hostId`
+ * `null`).
  */
 export function TaskListSectionHeading(props: {
   readonly heading: string;
+  readonly bucket: TaskListSection["bucket"];
   readonly hostId: string | null;
+  readonly count: number;
 }): ReactNode {
   const lease = useHostLease(props.hostId);
   const health =
@@ -19,21 +33,29 @@ export function TaskListSectionHeading(props: {
   const word =
     health === "pending" || health === "down" ? HOST_HEALTH_WORD[health] : null;
   return (
-    <div className="flex h-6 shrink-0 items-center gap-1 px-2 text-ui-xs text-muted-foreground">
-      <span className="truncate">{props.heading}</span>
-      {word === null ? null : (
+    <SectionHeaderTitle
+      icon={SECTION_ICON[props.bucket]}
+      title={props.heading}
+      count={
         <>
-          <span aria-hidden className="shrink-0 text-muted-foreground/70">
-            ·
-          </span>
           <span
-            data-testid="task-list-section-host-word"
-            className="shrink-0 text-muted-foreground/70"
+            aria-hidden
+            className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
           >
-            {word}
+            {props.count}
           </span>
+          <span className="sr-only">{`, ${String(props.count)} open`}</span>
+          {word === null ? null : (
+            <span
+              data-testid="task-list-section-host-word"
+              className="shrink-0 truncate text-ui-xs text-muted-foreground/70"
+            >
+              {word}
+            </span>
+          )}
         </>
-      )}
-    </div>
+      }
+      subtitle={null}
+    />
   );
 }

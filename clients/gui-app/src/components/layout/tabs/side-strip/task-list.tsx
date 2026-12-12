@@ -3,11 +3,10 @@ import {
   useEffect,
   useId,
   useMemo,
-  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronRight, CircleHelp, Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
@@ -17,8 +16,17 @@ import { NewConversationActionsHost } from "@/components/task-bots/new-conversat
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import { TaskListSectionHeading } from "./task-list-section-heading";
-import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import {
+  startNewFactory,
+  startNewTask,
+} from "@/components/task-bots/new-conversation-actions";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   botsForPane,
@@ -45,10 +53,7 @@ import {
   useLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
-import {
-  useSideTabStripStore,
-  type TaskListCategoryId,
-} from "@/stores/layout/side-tab-strip-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
   useNeedsYouPrompts,
   type NeedsYouPrompt,
@@ -61,7 +66,6 @@ import { blockDropEdge, rowDropSide, stripDropLine } from "../strip-drop-line";
 import type { TabStripController } from "../tab-strip-controller";
 import { stripRowsOf } from "../tab-strip-rows";
 import { useStripScroller } from "../use-strip-scroller";
-import { openNewFactory } from "./open-new-factory";
 import {
   dropIndicatorOf,
   type DropIndicator,
@@ -71,20 +75,16 @@ import { SideStripItem } from "./side-strip-item";
 import { moveFocusByArrow, useSideStripHandlers } from "./side-strip-handlers";
 import {
   SIDE_STRIP_LIST_CLASS,
-  SIDE_STRIP_SECTION_HEADER_CLASS,
-  TASK_LIST_ENVIRONMENT_ROWS_CLASS,
-  TASK_LIST_FLUSH_ROWS_CLASS,
+  TASK_LIST_SECTION_ROWS_CLASS,
 } from "./side-strip-tokens";
 import { SideTabGroupBlock } from "./side-tab-group-block";
 import { SideTabGroupLabel } from "./side-tab-group-label";
 import {
   groupTaskList,
   tickedEnvironmentIds,
-  type TaskListCategory,
   type TaskListModel,
   type TaskListSection,
 } from "./task-list-grouping";
-import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
@@ -111,14 +111,16 @@ interface RowContext {
 }
 
 /**
- * The window's open tabs as the task list: each tab a row, under Factories or
- * Tasks and the environment its task is in, in the strip's own order within
- * each. Closing a tab removes its row; a task opened anywhere else gets one.
+ * The window's open tabs as the task list: each tab a row, in a section for
+ * the environment its task is in, the section's factories first and then its
+ * tasks, each in the strip's own order. Closing a tab removes its row; a
+ * task opened anywhere else gets one.
  *
- * Each environment's rows are a lane of the strip's drag: a row reorders
- * among its section's rows, and the strip order it writes is the one every
- * other tab presentation reads. The drawn order is published for the
- * tab-number and next/previous shortcuts, and numbers the Alt-digit badges.
+ * A section's factories and its tasks are each a lane of the strip's drag: a
+ * row reorders among the rows of its kind in its section, and the strip order
+ * it writes is the one every other tab presentation reads. The drawn order is
+ * published for the tab-number and next/previous shortcuts, and numbers the
+ * Alt-digit badges.
  */
 export function TaskList(props: {
   readonly controller: TabStripController;
@@ -129,10 +131,9 @@ export function TaskList(props: {
   const excludedEnvironmentIds = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
-  const factoriesFolded = useSideTabStripStore(
-    (state) => state.factoriesFolded,
+  const foldedSectionKeys = useSideTabStripStore(
+    (state) => state.foldedSectionKeys,
   );
-  const tasksFolded = useSideTabStripStore((state) => state.tasksFolded);
   const tickedIds = useMemo(
     () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
     [environments, excludedEnvironmentIds],
@@ -201,14 +202,9 @@ export function TaskList(props: {
     });
     return map;
   }, [openEpicIds, workingCounts]);
-  const foldedFor = useCallback(
-    (kind: TaskListCategory["kind"]): boolean =>
-      kind === "factory" ? factoriesFolded : tasksFolded,
-    [factoriesFolded, tasksFolded],
-  );
   const drawn = useMemo(
-    () => drawnSections(model, foldedFor, controller.activeItemId),
-    [controller.activeItemId, foldedFor, model],
+    () => drawnSections(model, foldedSectionKeys, controller.activeItemId),
+    [controller.activeItemId, foldedSectionKeys, model],
   );
   const { keys, offsets } = useMemo(() => visualOrderOf(drawn), [drawn]);
   useEffect(() => {
@@ -245,7 +241,6 @@ export function TaskList(props: {
     extraRef: null,
   });
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
-  const [explainingFactories, setExplainingFactories] = useState(false);
   const context: RowContext = {
     controller,
     handlers,
@@ -278,24 +273,12 @@ export function TaskList(props: {
         "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
       )}
     >
-      {model.categories.map((category) => (
-        <TaskListCategoryRows
-          key={category.kind}
-          category={category}
-          folded={foldedFor(category.kind)}
-          drawn={drawn.filter((section) => section.kind === category.kind)}
+      {drawn.map((section, index) => (
+        <TaskListSectionBlock
+          key={section.key}
+          section={section}
+          first={index === 0}
           context={context}
-          onToggleFold={() => {
-            useSideTabStripStore
-              .getState()
-              .setCategoryFolded(
-                storeCategoryId(category.kind),
-                !foldedFor(category.kind),
-              );
-          }}
-          onExplainFactories={() => {
-            setExplainingFactories(true);
-          }}
         />
       ))}
       <NewConversationActionsHost targets={newTargets} />
@@ -304,42 +287,55 @@ export function TaskList(props: {
         taskIdsByHost={facts.unkindedIdsByHost}
         userId={facts.viewerId}
       />
-      {/* Here rather than in the card, which goes once a factory is listed. */}
-      <FactoryExplainerDialog
-        open={explainingFactories}
-        onOpenChange={setExplainingFactories}
-      />
     </div>
   );
 }
 
-/** One section's rows as the list draws them, with the category it is in. */
+/**
+ * A section as the list draws it: folded, only the active tab's row, so the
+ * person still sees where they are.
+ */
 interface DrawnSection {
-  readonly kind: TaskListCategory["kind"];
-  readonly section: TaskListSection<TaskListTabRow>;
+  readonly key: string;
+  readonly heading: string;
+  readonly bucket: TaskListSection["bucket"];
+  readonly hostId: string | null;
+  readonly folded: boolean;
+  /** How many rows the section holds, drawn or not. */
+  readonly count: number;
+  readonly factories: readonly TaskListTabRow[];
+  readonly tasks: readonly TaskListTabRow[];
+  /** The rows the fold hides, which the header's mark stands for. */
+  readonly hidden: readonly TaskListTabRow[];
 }
 
-/**
- * The sections each category draws: all of them, or in a folded category
- * only the active tab's row, so the person still sees where they are.
- */
 function drawnSections(
   model: TaskListModel<TaskListTabRow>,
-  foldedFor: (kind: TaskListCategory["kind"]) => boolean,
+  foldedKeys: readonly string[],
   activeItemId: string | null,
 ): readonly DrawnSection[] {
-  const drawn: DrawnSection[] = [];
-  for (const category of model.categories) {
-    const folded = foldedFor(category.kind);
-    for (const section of category.sections) {
-      const rows = folded
-        ? section.rows.filter((row) => row.itemId === activeItemId)
-        : section.rows;
-      if (folded && rows.length === 0) continue;
-      drawn.push({ kind: category.kind, section: { ...section, rows } });
-    }
-  }
-  return drawn;
+  return model.sections.map((section) => {
+    const folded = foldedKeys.includes(section.key);
+    const shown = (rows: readonly TaskListTabRow[]) =>
+      folded ? rows.filter((row) => row.itemId === activeItemId) : rows;
+    const factories = shown(section.factories);
+    const tasks = shown(section.tasks);
+    return {
+      key: section.key,
+      heading: section.heading,
+      bucket: section.bucket,
+      hostId: section.hostId,
+      folded,
+      count: section.factories.length + section.tasks.length,
+      factories,
+      tasks,
+      hidden: folded
+        ? [...section.factories, ...section.tasks].filter(
+            (row) => !factories.includes(row) && !tasks.includes(row),
+          )
+        : [],
+    };
+  });
 }
 
 /** The drawn tabs' keys in order, and the tabs drawn before each item. */
@@ -349,8 +345,8 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
 } {
   const keys: string[] = [];
   const offsets = new Map<string, number>();
-  for (const { section } of sections) {
-    for (const row of section.rows) {
+  for (const section of sections) {
+    for (const row of [...section.factories, ...section.tasks]) {
       offsets.set(row.itemId, keys.length);
       keys.push(...row.memberTabs.map((tab) => tabRefKey(tab)));
     }
@@ -358,120 +354,98 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
   return { keys, offsets };
 }
 
-/** The heading's count as words: "4 open tasks", "1 open factory". */
-function openCountWords(kind: "factory" | "task", count: number): string {
-  if (kind === "factory") {
-    return `${String(count)} open ${count === 1 ? "factory" : "factories"}`;
-  }
-  return `${String(count)} open ${count === 1 ? "task" : "tasks"}`;
-}
-
-function TaskListCategoryRows(props: {
-  readonly category: TaskListCategory<TaskListTabRow>;
-  readonly folded: boolean;
-  readonly drawn: readonly DrawnSection[];
+/**
+ * One environment's section, as the task sidebar draws its stacked
+ * sections: a header that folds it and starts something in it, then its
+ * factories and its tasks, each a drag lane of its own. A line parts it from
+ * the section above.
+ */
+function TaskListSectionBlock(props: {
+  readonly section: DrawnSection;
+  readonly first: boolean;
   readonly context: RowContext;
-  readonly onToggleFold: () => void;
-  readonly onExplainFactories: () => void;
 }): ReactNode {
-  const { category, context } = props;
-  // In the drawer an empty Factories group is its heading alone, whose ?
-  // opens what the card says: on a phone the card would take a quarter of the
-  // screen every time the list opens.
-  const explainsInHeading =
-    useTaskListInDrawer() &&
-    category.kind === "factory" &&
-    category.count === 0;
+  const { section, context } = props;
   return (
-    <>
-      <TaskListCategoryHeader
-        category={category}
-        folded={props.folded}
-        context={context}
-        explainsInHeading={explainsInHeading}
-        onToggleFold={props.onToggleFold}
-        onExplainFactories={props.onExplainFactories}
-      />
-      {props.folded || category.count > 0 || explainsInHeading ? null : (
-        <TaskListEmptyCard
-          kind={category.kind}
-          onExplainFactories={props.onExplainFactories}
-        />
+    <div
+      data-task-list-section={section.key}
+      className={cn(
+        "flex flex-col gap-0.5",
+        !props.first && "mt-1 border-t border-border/60",
       )}
-      {props.drawn.map(({ section }) => (
-        <TaskListSectionRows
-          key={section.key}
-          section={section}
-          heading={props.folded ? null : section.heading}
-          context={context}
-        />
-      ))}
-    </>
+    >
+      <TaskListSectionHeader section={section} context={context} />
+      <TaskListLaneRows
+        rows={section.factories}
+        lane={`${section.key}:factory`}
+        context={context}
+      />
+      <TaskListLaneRows
+        rows={section.tasks}
+        lane={`${section.key}:task`}
+        context={context}
+      />
+    </div>
   );
 }
 
-/** A category's header row: its name and count that fold it, its mark while folded, and its buttons. */
-function TaskListCategoryHeader(props: {
-  readonly category: TaskListCategory<TaskListTabRow>;
-  readonly folded: boolean;
+/**
+ * A section's header: its fold, which carries its name and count, its mark
+ * while folded, and its "+".
+ */
+function TaskListSectionHeader(props: {
+  readonly section: DrawnSection;
   readonly context: RowContext;
-  readonly explainsInHeading: boolean;
-  readonly onToggleFold: () => void;
-  readonly onExplainFactories: () => void;
 }): ReactNode {
-  const { category, context } = props;
-  const needsYou = category.sections.some((section) =>
-    section.rows.some((row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0),
+  const { section, context } = props;
+  const needsYou = section.hidden.some(
+    (row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0,
   );
-  const working = category.sections.some((section) =>
-    section.rows.some((row) => (context.workingById.get(row.id) ?? 0) > 0),
+  const working = section.hidden.some(
+    (row) => (context.workingById.get(row.id) ?? 0) > 0,
   );
-  const name = category.kind === "factory" ? "Factories" : "Tasks";
-  const showLabel = props.folded
-    ? `Show ${name.toLowerCase()}`
-    : `Hide ${name.toLowerCase()}`;
-  const countId = useId();
   const markId = useId();
   // Folded, the header's mark stands for its rows, and describes the toggle.
-  const marked = props.folded && (needsYou || working);
+  const marked = needsYou || working;
   const box = useTaskListInDrawer()
-    ? DRAWER_CATEGORY_HEADER_BOX
-    : STRIP_CATEGORY_HEADER_BOX;
+    ? DRAWER_SECTION_HEADER_BOX
+    : STRIP_SECTION_HEADER_BOX;
   return (
-    <div className={cn("flex items-center", box.row)}>
+    <div
+      className={cn(
+        "@container flex shrink-0 items-center gap-1 ps-1.5 pe-1",
+        box.row,
+      )}
+    >
       <button
         type="button"
-        className={cn(
-          SIDE_STRIP_SECTION_HEADER_CLASS,
-          "w-auto min-w-0",
-          box.name,
-        )}
-        aria-expanded={!props.folded}
-        aria-label={showLabel}
-        aria-describedby={marked ? `${countId} ${markId}` : countId}
-        onClick={props.onToggleFold}
+        className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-start outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-expanded={!section.folded}
+        aria-describedby={marked ? markId : undefined}
+        onClick={() => {
+          useSideTabStripStore
+            .getState()
+            .setSectionFolded(section.key, !section.folded);
+        }}
       >
-        <span className="truncate">{name}</span>
-        {/* A count, not a word of the label: none of the label's weight,
-            tracking or colour, and a step apart from it. */}
-        <span
-          aria-hidden
-          className="ms-0.5 shrink-0 font-normal tracking-normal text-muted-foreground tabular-nums"
-        >
-          {category.count}
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-3 transition-transform",
+              !section.folded && "rotate-90",
+            )}
+          />
         </span>
-        <span id={countId} className="sr-only">
-          {openCountWords(category.kind, category.count)}
-        </span>
-        {props.folded ? (
-          <ChevronRight className="size-3 shrink-0" aria-hidden />
-        ) : (
-          <ChevronDown className="size-3 shrink-0" aria-hidden />
-        )}
+        <TaskListSectionHeading
+          heading={section.heading}
+          bucket={section.bucket}
+          hostId={section.hostId}
+          count={section.count}
+        />
       </button>
-      {/* Unfolded, the rows carry their own marks; folded, this one stands for the rows it hides. */}
-      {props.folded ? (
-        <span className="ms-auto flex shrink-0 items-center px-1.5">
+      {marked ? (
+        <span className="flex shrink-0 items-center px-1">
           <TaskListFoldMark needsYou={needsYou} working={working} />
           <TaskListFoldMarkWords
             id={markId}
@@ -480,113 +454,95 @@ function TaskListCategoryHeader(props: {
           />
         </span>
       ) : null}
-      <TaskListCategoryButtons
-        kind={category.kind}
-        folded={props.folded}
-        explains={props.explainsInHeading}
-        buttonClassName={box.add}
-        onToggleFold={props.onToggleFold}
-        onExplainFactories={props.onExplainFactories}
-      />
+      <TaskListSectionNew section={section} buttonClassName={box.add} />
     </div>
   );
 }
 
 /**
- * A category header's buttons: the ? that explains factories where the
- * header stands for an empty Factories group, then the + that starts one. The
- * first of them takes the row's free space while the category is unfolded.
+ * A section's "+": New task and New factory in its environment. A computer's
+ * group starts only a task, as a factory is never kept on one computer, and
+ * "Shared with me" is no place to start anything.
  */
-function TaskListCategoryButtons(props: {
-  readonly kind: TaskListCategory["kind"];
-  readonly folded: boolean;
-  readonly explains: boolean;
+function TaskListSectionNew(props: {
+  readonly section: DrawnSection;
   readonly buttonClassName: string;
-  readonly onToggleFold: () => void;
-  readonly onExplainFactories: () => void;
 }): ReactNode {
-  const newLabel = props.kind === "factory" ? "New factory" : "New task";
-  const startNew =
-    props.kind === "task"
-      ? () => {
-          startNewTask({ replace: false });
-        }
-      : openNewFactory;
-  return (
-    <>
-      {props.explains ? (
-        <TooltipWrapper
-          label={EXPLAIN_FACTORIES_LABEL}
-          side="bottom"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <button
-            type="button"
-            className={cn(
-              CATEGORY_HEADER_ICON_BUTTON_CLASS,
-              props.buttonClassName,
-              !props.folded && "ms-auto",
-            )}
-            aria-label={EXPLAIN_FACTORIES_LABEL}
-            aria-haspopup="dialog"
-            onClick={props.onExplainFactories}
-          >
-            <CircleHelp className="size-3.5" aria-hidden />
-          </button>
-        </TooltipWrapper>
-      ) : null}
+  const { section } = props;
+  if (section.bucket === "shared") return null;
+  const startTask = (): void => {
+    startNewTask({ replace: false, environmentId: section.key });
+  };
+  const button = (label: string, onClick: (() => void) | undefined) => (
+    <button
+      type="button"
+      className={cn(SECTION_HEADER_ICON_BUTTON_CLASS, props.buttonClassName)}
+      aria-label={label}
+      onClick={onClick}
+    >
+      <Plus className="size-3.5" aria-hidden />
+    </button>
+  );
+  if (section.bucket === "local") {
+    const label = `New task in ${section.heading}`;
+    return (
       <TooltipWrapper
-        label={newLabel}
+        label={label}
         side="bottom"
         sideOffset={undefined}
         align={undefined}
       >
-        <button
-          type="button"
-          className={cn(
-            CATEGORY_HEADER_ICON_BUTTON_CLASS,
-            props.buttonClassName,
-            !props.folded && !props.explains && "ms-auto",
-          )}
-          aria-label={newLabel}
-          onClick={() => {
-            if (props.folded) props.onToggleFold();
-            startNew();
+        {button(label, startTask)}
+      </TooltipWrapper>
+    );
+  }
+  const label = `New in ${section.heading}`;
+  return (
+    <DropdownMenu>
+      <TooltipWrapper
+        label={label}
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          {button(label, undefined)}
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent align="end" className="w-max min-w-40">
+        <DropdownMenuItem onSelect={startTask}>New task</DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            startNewFactory(section.key);
           }}
         >
-          <Plus className="size-3.5" aria-hidden />
-        </button>
-      </TooltipWrapper>
-    </>
+          New factory
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-const EXPLAIN_FACTORIES_LABEL = "What is a factory?";
-
-/** A category header's icon buttons: its + and, in the drawer, its ?. */
-const CATEGORY_HEADER_ICON_BUTTON_CLASS =
+/** A section header's "+". */
+const SECTION_HEADER_ICON_BUTTON_CLASS =
   "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
 
-/** A category header's classes: on its row, on its name, and on its buttons. */
-interface CategoryHeaderBox {
+/** A section header's classes: on its row, and on its "+". */
+interface SectionHeaderBox {
   readonly row: string;
-  readonly name: string;
   readonly add: string;
 }
 
-const STRIP_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
-  row: "",
-  name: "",
+const STRIP_SECTION_HEADER_BOX: SectionHeaderBox = {
+  row: "h-9",
   add: "size-6",
 };
 /**
- * In the phone's drawer, a 34px row 6px below what is above it, its name and
- * its buttons each 30px so all stay inside the row's line.
+ * In the phone's drawer, a 34px row 6px below what is above it, its "+"
+ * 30px so it stays inside the row's line.
  */
-const DRAWER_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
+const DRAWER_SECTION_HEADER_BOX: SectionHeaderBox = {
   row: "mt-1.5 h-8.5",
-  name: "h-7.5 py-0",
   add: "size-7.5",
 };
 
@@ -629,26 +585,27 @@ function segmentsOf(
 }
 
 /**
- * One environment's rows under its heading. A tab dragged inside the section
- * reorders among the rows it draws, so its drop line counts them and no other
- * section shows one; any other drag (a tile dropped on the list) lands by
- * strip index.
+ * One lane's rows: a section's factories, or its tasks. A tab dragged inside
+ * the lane reorders among the rows it draws, so its drop line counts them and
+ * no other lane shows one; any other drag (a tile dropped on the list) lands
+ * by strip index.
  */
-function TaskListSectionRows(props: {
-  readonly section: TaskListSection<TaskListTabRow>;
-  readonly heading: string | null;
+function TaskListLaneRows(props: {
+  readonly rows: readonly TaskListTabRow[];
+  readonly lane: string;
   readonly context: RowContext;
 }): ReactNode {
-  const { section, context } = props;
+  const { rows: laneRows, lane, context } = props;
   const { controller } = context;
-  const draggedPosition = section.rows.findIndex(
+  if (laneRows.length === 0) return null;
+  const draggedPosition = laneRows.findIndex(
     (row) => row.itemId === context.draggedItemId,
   );
   const dropLine =
     draggedPosition < 0
       ? null
       : stripDropLine(
-          section.rows.map((row) => row.group?.groupId ?? null),
+          laneRows.map((row) => row.group?.groupId ?? null),
           controller.dropIndicatorIndex,
           controller.dropGroupId,
           draggedPosition,
@@ -660,17 +617,17 @@ function TaskListSectionRows(props: {
           row.stripIndex,
           controller.headerItemIds.length - 1,
         )
-      : rowDropSide(dropLine, section.rows.indexOf(row));
+      : rowDropSide(dropLine, laneRows.indexOf(row));
   const item = (row: TaskListTabRow): ReactNode => (
     <TaskListRowItem
       key={row.itemId}
       row={row}
-      lane={section.key}
+      lane={lane}
       dropIndicator={dropIndicatorOfRow(row)}
       context={context}
     />
   );
-  const rows = segmentsOf(section.rows).map((segment) => {
+  const rows = segmentsOf(laneRows).map((segment) => {
     if (segment.kind === "row") return item(segment.row);
     return (
       <SideTabGroupBlock
@@ -678,7 +635,7 @@ function TaskListSectionRows(props: {
         groupId={segment.start.groupId}
         color={segment.start.group.color}
         collapsed={null}
-        lane={section.key}
+        lane={lane}
         dropEdge={blockDropEdge(dropLine, segment.start.groupId)}
         header={
           <SideTabGroupLabel
@@ -692,29 +649,10 @@ function TaskListSectionRows(props: {
       </SideTabGroupBlock>
     );
   });
-  // One parent whether the heading is drawn or not, so a second group
-  // appearing or going keeps the rows mounted, with their focus and any
-  // rename in progress.
   return (
-    <>
-      {props.heading === null ? null : (
-        <TaskListSectionHeading
-          heading={props.heading}
-          hostId={section.hostId}
-        />
-      )}
-      {/* Under its heading, the guide says whose rows these are. */}
-      <div
-        data-strip-section
-        className={
-          props.heading === null
-            ? TASK_LIST_FLUSH_ROWS_CLASS
-            : TASK_LIST_ENVIRONMENT_ROWS_CLASS
-        }
-      >
-        {rows}
-      </div>
-    </>
+    <div data-strip-section className={TASK_LIST_SECTION_ROWS_CLASS}>
+      {rows}
+    </div>
   );
 }
 
@@ -995,8 +933,4 @@ function conversationOf(
     }
   }
   return id;
-}
-
-function storeCategoryId(kind: TaskListCategory["kind"]): TaskListCategoryId {
-  return kind === "factory" ? "factories" : "tasks";
 }

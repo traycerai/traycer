@@ -2,22 +2,21 @@ import { useMemo } from "react";
 import {
   TASK_LIST_BADGE_COLORS,
   TASK_LIST_PERSONAL_ID,
+  TASK_LIST_SHARED_KEY,
   type TaskListBadgeColor,
   type TaskListEnvironmentOption,
-  type TaskListGroupInput,
   type TaskListModel,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import type {
-  IntroDraftEnvironment,
-  IntroDraftKind,
-  IntroDraftSpec,
-} from "./intro-drafts";
+import type { IntroDraftEnvironment, IntroDraftSpec } from "./intro-drafts";
 
-/** Where the list's New task and New factory start. */
+/** Where the list's New factory starts. */
 export interface NewConversationTargets {
-  readonly task: IntroDraftSpec;
-  /** `null` when only Local is ticked: a factory can't be kept only on this computer. */
-  readonly factory: IntroDraftSpec | null;
+  /**
+   * A new factory under `environmentId`, or with `null` under the first
+   * ticked environment that is not a computer's group; `null` where none can
+   * be: a factory can't be kept only on one computer.
+   */
+  readonly factory: (environmentId: string | null) => IntroDraftSpec | null;
   /** The colour a new factory in an environment takes, from the list as drawn. */
   readonly factoryBadgeColor: (environmentId: string) => TaskListBadgeColor;
   /** The environment whose section lists a task, or `null`. */
@@ -25,10 +24,10 @@ export interface NewConversationTargets {
 }
 
 /**
- * A new task starts under the first ticked environment, and a new factory
- * under the first ticked one that is not Local: a task kept only on this
- * computer cannot be a factory. Whether the computer can make one is decided
- * where the factory is created.
+ * A new factory starts under the environment it was asked for, and with none
+ * named under the first ticked one that is not a computer's group: a task
+ * kept only on one computer cannot be a factory. Whether the computer can
+ * make one is decided where the factory is created.
  */
 export function useNewConversationTargets(input: {
   readonly model: TaskListModel;
@@ -37,25 +36,37 @@ export function useNewConversationTargets(input: {
 }): NewConversationTargets {
   const { model, environments, tickedIds } = input;
   return useMemo(() => {
-    const ticked = environments.filter((environment) =>
-      tickedIds.has(environment.id),
-    );
-    const factoryEnvironment =
-      ticked.find((environment) => environment.bucket !== "local") ?? null;
     const factoryBadgeColor = (environmentId: string): TaskListBadgeColor =>
       nextFactoryBadgeColor(
-        factorySectionRows(model, environmentId).map((row) => row.badgeColor),
+        (
+          model.sections.find((section) => section.key === environmentId)
+            ?.factories ?? []
+        ).map((row) => row.badgeColor),
       );
+    const factoryEnvironment = (
+      environmentId: string | null,
+    ): TaskListEnvironmentOption | null => {
+      const environment =
+        environmentId === null
+          ? environments.find(
+              (option) => tickedIds.has(option.id) && option.bucket !== "local",
+            )
+          : environments.find((option) => option.id === environmentId);
+      return environment === undefined || environment.bucket === "local"
+        ? null
+        : environment;
+    };
     return {
-      task: newTaskSpec(environments, tickedIds),
-      factory:
-        factoryEnvironment === null
+      factory: (environmentId) => {
+        const environment = factoryEnvironment(environmentId);
+        return environment === null
           ? null
           : {
               kind: "factory",
-              environment: introEnvironment(factoryEnvironment),
-              badgeColor: factoryBadgeColor(factoryEnvironment.id),
-            },
+              environment: introEnvironment(environment),
+              badgeColor: factoryBadgeColor(environment.id),
+            };
+      },
       factoryBadgeColor,
       taskEnvironmentId: (taskId) => listedTaskEnvironmentId(model, taskId),
     };
@@ -71,12 +82,19 @@ export function newTaskSpec(
   environments: readonly TaskListEnvironmentOption[],
   tickedIds: ReadonlySet<string>,
 ): IntroDraftSpec {
-  const taskEnvironment =
+  return newTaskSpecIn(
     environments.find((environment) => tickedIds.has(environment.id)) ??
-    environments.find(
-      (environment) => environment.id === TASK_LIST_PERSONAL_ID,
-    ) ??
-    null;
+      environments.find(
+        (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+      ) ??
+      null,
+  );
+}
+
+/** A new task under `taskEnvironment`, or under Personal for `null`. */
+export function newTaskSpecIn(
+  taskEnvironment: TaskListEnvironmentOption | null,
+): IntroDraftSpec {
   return {
     kind: "task",
     environment:
@@ -87,31 +105,18 @@ export function newTaskSpec(
   };
 }
 
-/** The factories the list draws under `environmentId`. */
-function factorySectionRows(
-  model: TaskListModel,
-  environmentId: string,
-): readonly TaskListGroupInput[] {
-  const key = draftSectionKey("factory", environmentId);
-  return (
-    model.categories
-      .find((category) => category.kind === "factory")
-      ?.sections.find((section) => section.key === key)?.rows ?? []
-  );
-}
-
 function listedTaskEnvironmentId(
   model: TaskListModel,
   taskId: string,
 ): string | null {
-  for (const category of model.categories) {
-    for (const section of category.sections) {
-      if (!section.rows.some((row) => row.id === taskId)) continue;
-      const environmentId = section.key.slice(category.kind.length + 1);
-      return environmentId === "shared" ? null : environmentId;
-    }
-  }
-  return null;
+  const section = model.sections.find(
+    (candidate) =>
+      candidate.factories.some((row) => row.id === taskId) ||
+      candidate.tasks.some((row) => row.id === taskId),
+  );
+  return section === undefined || section.key === TASK_LIST_SHARED_KEY
+    ? null
+    : section.key;
 }
 
 /**
@@ -143,9 +148,4 @@ function introEnvironment(
     ownerId: environment.ownerId,
     hostId: environment.hostId,
   };
-}
-
-/** The list section a row of `kind` under `environmentId` is drawn in. */
-function draftSectionKey(kind: IntroDraftKind, environmentId: string): string {
-  return `${kind}:${environmentId}`;
 }

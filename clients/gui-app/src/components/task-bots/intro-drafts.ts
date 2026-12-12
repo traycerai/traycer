@@ -135,7 +135,9 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 /**
  * Open the person's new task or factory: the open draft of that kind when
  * there is one, else a fresh draft marked with `spec`: `provisional` when
- * `spec` was read before the environment directory answered.
+ * `spec` was read before the environment directory answered. An open draft
+ * with nothing in it yet moves to `spec`'s environment; one the person has
+ * written in stays where it was started.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
@@ -145,6 +147,16 @@ export function openIntroDraft(
 ): void {
   const existing = openIntroDraftId(spec.kind);
   if (existing !== null) {
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => candidate.id === existing);
+    if (
+      draft !== undefined &&
+      draft.intro?.environment.id !== spec.environment.id &&
+      isLandingDraftEmpty(draft)
+    ) {
+      markIntroDraft(existing, spec, provisional);
+    }
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
   }
