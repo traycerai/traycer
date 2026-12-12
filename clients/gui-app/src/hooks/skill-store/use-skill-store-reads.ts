@@ -187,27 +187,19 @@ export function skillListQueryOptions(
 }
 
 /**
- * A list read that starts now: one already on its way is dropped rather than
- * joined, so its older answer never lands. Resolves with this read's answer,
- * or `undefined` when it failed or was itself dropped for a later read before
- * it answered. Never a list read before the call.
+ * A list read of its own, started now and kept out of the list's shared
+ * entry: no read already on its way can answer for it, and no write's
+ * refresh can drop it. Resolves with its answer, or `undefined` when it
+ * fails.
  */
 export function useFreshSkillListRead(
   environmentId: string,
 ): () => Promise<SkillListAnswer | undefined> {
-  const { userId } = useSkillStoreViewer();
-  const queryClient = useQueryClient();
+  const { auth, userId } = useSkillStoreViewer();
   return async () => {
-    const queryKey = skillStoreQueryKeys.list(userId, environmentId);
-    const before = queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0;
-    await queryClient.refetchQueries(
-      { queryKey, exact: true },
-      { cancelRefetch: true },
-    );
-    const read = queryClient.getQueryState<SkillListAnswer>(queryKey);
-    return read?.status === "success" && read.dataUpdateCount > before
-      ? read.data
-      : undefined;
+    if (auth === null || userId === null) return undefined;
+    // A failed confirmation opens nothing, whatever the failure.
+    return readSkillList(auth, userId, environmentId).catch(() => undefined);
   };
 }
 

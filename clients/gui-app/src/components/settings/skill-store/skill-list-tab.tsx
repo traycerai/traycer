@@ -25,6 +25,7 @@ import {
   type SkillListAnswer,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
@@ -39,6 +40,7 @@ import {
   sayChangedWhileLooking,
 } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   skillReviewStillAsked,
   type SkillReviewIntent,
@@ -56,6 +58,7 @@ import {
   type SkillRow,
   type WaitingLine,
 } from "./skill-list-model";
+import { ReviewHistoryEntry } from "./review-history-entry";
 import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { SkillDialog } from "./skill-dialog";
 import { SkillPlaceChip } from "./skill-place-chip";
@@ -182,6 +185,10 @@ function SkillList(props: {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
   const close = (): void => setOpen(null);
+  // A phone whose Back steps through history, rather than asking the app.
+  const phone = useIsMobileViewport();
+  const systemBack = useRunnerHostOrNull()?.systemBack ?? null;
+  const backStepsHistory = phone && systemBack === null;
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
@@ -246,6 +253,9 @@ function SkillList(props: {
           change={shownOver.change}
           onClose={close}
         />
+      ) : null}
+      {shownOver?.kind === "review" && backStepsHistory ? (
+        <ReviewHistoryEntry onBack={close} />
       ) : null}
     </div>
   );

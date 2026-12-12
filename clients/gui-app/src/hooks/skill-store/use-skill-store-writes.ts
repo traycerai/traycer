@@ -1,4 +1,5 @@
 import {
+  matchQuery,
   useQueryClient,
   type MutationKey,
   type UseMutateFunction,
@@ -122,9 +123,14 @@ function useSkillStoreWrite<TVariables>(
       });
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
-      // leaves what was already shown.
+      // leaves what was already shown. Every list a screen shows is read
+      // again too, whatever its environment: the drop may have taken the
+      // read one was still waiting on.
+      const changing = skillStoreQueryKeys.changing(userId, environmentId);
       const reread = queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.changing(userId, environmentId),
+        predicate: (query) =>
+          isSkillListOf(userId, query.queryKey) ||
+          matchQuery({ queryKey: changing }, query),
       });
       // The bell's items come from every configuration's list, and the same
       // change shows in a team's list and in Personal: a new round reads them
