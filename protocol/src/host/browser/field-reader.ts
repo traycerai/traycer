@@ -67,7 +67,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
   };
   const active = () => {
-    let root = document, element = root.activeElement, x = 0, y = 0;
+    let root = document, element = root.activeElement, x = 0, y = 0, scaleX = 1, scaleY = 1;
     while (element) {
       if (element.shadowRoot && element.shadowRoot.activeElement) {
         root = element.shadowRoot;
@@ -79,8 +79,12 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
           const child = element.contentDocument;
           if (!child || !child.activeElement) break;
           const bounds = element.getBoundingClientRect();
-          x += bounds.left + element.clientLeft;
-          y += bounds.top + element.clientTop;
+          const frameScaleX = element.offsetWidth ? bounds.width / element.offsetWidth : 1;
+          const frameScaleY = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
+          x += (bounds.left + element.clientLeft * frameScaleX) * scaleX;
+          y += (bounds.top + element.clientTop * frameScaleY) * scaleY;
+          scaleX *= frameScaleX;
+          scaleY *= frameScaleY;
           root = child;
           element = child.activeElement;
           continue;
@@ -88,7 +92,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       }
       break;
     }
-    return { element, x, y };
+    return { element, x, y, scaleX, scaleY };
   };
   const editable = (element) => element && !element.disabled && !element.readOnly && (element.localName === "input" || element.localName === "textarea" || element.isContentEditable);
   const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-"));
@@ -96,8 +100,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   const watch = (doc) => {
     if (watched.has(doc)) return;
     watched.add(doc);
-    doc.addEventListener("compositionstart", () => { const sample = read(); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
-    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
+    doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
+    doc.addEventListener("compositionupdate", (event) => { if (!running) { composingStart = composingEnd = null; return; } if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
   };
   const read = () => {
@@ -141,7 +145,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       text, windowStart, selectionStart: start, selectionEnd: end,
       composingStart: mode === "mirrored" ? composingStart : null,
       composingEnd: mode === "mirrored" ? composingEnd : null,
-      rect: bounds ? { x: bounds.x + focus.x, y: bounds.y + focus.y, width: bounds.width, height: bounds.height } : null,
+      rect: bounds ? { x: bounds.x * focus.scaleX + focus.x, y: bounds.y * focus.scaleY + focus.y, width: bounds.width * focus.scaleX, height: bounds.height * focus.scaleY } : null,
     };
   };
   const tick = () => {
@@ -150,15 +154,10 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (sample !== previous) { previous = sample; globalThis.${BROWSER_FIELD_READER_BINDING}(sample); }
     animation = requestAnimationFrame(tick);
   };
-  const prepareEdit = (edit) => {
-    const sample = read();
-    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
-    if (edit.replaceComposing && composingStart !== null) return { deleteSelection: false };
-    const element = target;
+  const select = (element, from, to) => {
     const length = element.isContentEditable ? (element.textContent || "").length : element.value.length;
-    const end = Math.min(length, sample.selectionEnd);
-    const from = Math.max(0, end - edit.deleteBefore);
-    const to = Math.min(length, end + edit.deleteAfter);
+    from = Math.max(0, Math.min(length, from));
+    to = Math.max(from, Math.min(length, to));
     if (element.isContentEditable) {
       const doc = element.ownerDocument;
       const locate = (offset) => {
@@ -174,16 +173,32 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       const range = doc.createRange();
       range.setStart(startNode, startOffset); range.setEnd(endNode, endOffset);
       const selection = doc.getSelection();
-      if (!selection) return null;
+      if (!selection) return false;
       selection.removeAllRanges(); selection.addRange(range);
     } else {
       element.setSelectionRange(from, to);
     }
+    return true;
+  };
+  const setSelection = (input) => {
+    const sample = read();
+    if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
+    return select(target, input.selectionStart, input.selectionEnd);
+  };
+  const prepareEdit = (edit) => {
+    const sample = read();
+    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
+    if (edit.replaceComposing && composingStart !== null) return { deleteSelection: false };
+    const length = target.isContentEditable ? (target.textContent || "").length : target.value.length;
+    const end = Math.min(length, sample.selectionEnd);
+    const from = Math.max(0, end - edit.deleteBefore);
+    const to = Math.min(length, end + edit.deleteAfter);
+    if (!select(target, from, to)) return null;
     return { deleteSelection: from !== to };
   };
   watch(document);
   globalThis.traycerFieldReader = {
-    read, prepareEdit,
+    read, prepareEdit, setSelection,
     start() { if (!running) { running = true; previous = ""; tick(); } },
     stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
   };
