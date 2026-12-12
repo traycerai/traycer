@@ -747,21 +747,20 @@ function TaskBotRow(props: {
               {title}
             </span>
           ) : (
-            <button
-              type="button"
-              // Its overlay covers the row, so the row's hover is this
-              // button's: what the bot asks shows here, over the label too.
-              title={needsYouTitle(bot.state, powers)}
-              className={cn(
-                "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
-                cursorClass,
-              )}
-              onClick={() => {
-                openBotTab(epicId, bot.chat, props.sessionHostId);
-              }}
-            >
-              {title}
-            </button>
+            <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+              <button
+                type="button"
+                className={cn(
+                  "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                  cursorClass,
+                )}
+                onClick={() => {
+                  openBotTab(epicId, bot.chat, props.sessionHostId);
+                }}
+              >
+                {title}
+              </button>
+            </NeedsYouRowTooltip>
           )}
         </div>
         <TaskBotRowLine bot={bot} activity={activity} powers={powers} />
@@ -1023,13 +1022,37 @@ function TaskBotRowLine(props: {
   );
 }
 
-/** What a bot asks of the person, as its row's hover title; none otherwise. */
-function needsYouTitle(
-  state: TaskBotState,
-  powers: ChatPowers,
-): string | undefined {
-  if (powers !== "full" || state.needsYou === null) return undefined;
+/** What a bot asks of the person, for its row's tooltip; `null` otherwise. */
+function needsYouLabel(state: TaskBotState, powers: ChatPowers): string | null {
+  if (powers !== "full" || state.needsYou === null) return null;
   return `Needs you: ${needsYouAsk(state.needsYou)}`;
+}
+
+/**
+ * What the bot asks, over its row while the row is hovered or its name holds
+ * focus. The name's overlay covers the whole row, so the row's hover is the
+ * name's, and the Needs you label beneath it cannot take a hover of its own.
+ * Always mounted, held closed while there is nothing to say, so the name is
+ * never remounted (and never loses focus) when the bot starts or stops
+ * waiting on the person.
+ */
+function NeedsYouRowTooltip(props: {
+  readonly label: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <TooltipWrapper
+      label={props.label ?? "Needs you"}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+      open={props.label !== null && open}
+      onOpenChange={setOpen}
+    >
+      {props.children}
+    </TooltipWrapper>
+  );
 }
 
 /** Why a bot's row is read-only or set aside, in place of its state line. */

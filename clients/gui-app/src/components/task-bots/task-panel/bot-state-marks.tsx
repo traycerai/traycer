@@ -4,6 +4,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk } from "./task-thread-state";
@@ -14,8 +15,9 @@ import { needsYouAsk } from "./task-thread-state";
  * label while it waits on the person, then the Failed chip while a failure is
  * unread. Any of the labels shows beside any activity. No count anywhere.
  *
- * What it asks is the label's hover title and, for a screen reader, part of
- * the label's own text, so it needs no action of its own.
+ * What it asks is the label's tooltip and, for a screen reader, part of the
+ * label's own text, so it needs no action of its own. In a Bots panel row,
+ * whose name covers the row, the row's own tooltip says it instead.
  */
 export function BotStateMarks(props: {
   readonly state: TaskBotState;
@@ -42,15 +44,21 @@ export function BotStateMarks(props: {
         </span>
       </span>
       {ask === null ? null : (
-        <span
-          data-testid="bot-needs-you-label"
-          title={`Needs you: ${ask}`}
-          className="flex shrink-0 items-center gap-1 text-warning-foreground"
+        <TooltipWrapper
+          label={`Needs you: ${ask}`}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <NeedsYouDot />
-          Needs you
-          <span className="sr-only">{`: ${ask}`}</span>
-        </span>
+          <span
+            data-testid="bot-needs-you-label"
+            className="flex shrink-0 items-center gap-1 text-warning-foreground"
+          >
+            <NeedsYouDot />
+            Needs you
+            <span className="sr-only">{`: ${ask}`}</span>
+          </span>
+        </TooltipWrapper>
       )}
       {state.failed ? (
         <span className="flex shrink-0">

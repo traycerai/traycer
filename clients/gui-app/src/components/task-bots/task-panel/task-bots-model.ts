@@ -643,13 +643,7 @@ function botState(
       break;
     }
   }
-  const activity: TaskBotActivity = ids.some((id) =>
-    input.activity.turn.has(id),
-  )
-    ? "working"
-    : ids.some((id) => input.activity.working.has(id))
-      ? "waiting"
-      : "idle";
+  const activity = runActivity(ids, input.activity);
   // Each working worker counts once, wherever it runs.
   const activeWorkers = new Set(
     runs
@@ -662,6 +656,16 @@ function botState(
     failed: runs.some((run) => input.failedIds.has(run.id)),
     activeWorkers,
   };
+}
+
+/** Working while any of `ids` is in a turn, else waiting while any works. */
+function runActivity(
+  ids: ReadonlyArray<string>,
+  activity: EpicAgentActivity,
+): TaskBotActivity {
+  if (ids.some((id) => activity.turn.has(id))) return "working";
+  if (ids.some((id) => activity.working.has(id))) return "waiting";
+  return "idle";
 }
 
 function roleOf(chat: TaskChatRow, census: TaskChatCensus): TaskChatRole {
