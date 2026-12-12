@@ -1,4 +1,7 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  COURIER_PERSON_RECIPIENT,
+  isBotGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -116,13 +119,16 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
  * Whether the bot view never draws a row, from its index entry alone, before
  * its body loads: a message another agent sent, which
  * {@link projectCourierTranscript} drops unless it is the person's answer to
- * a request. Every other row is decided by its body.
+ * a request. Every other row is decided by its body, and so is a new bot's
+ * greeting instruction: never drawn, but the projection reads it to draw the
+ * greeting turn after it, so it keeps its placeholder and loads.
  */
 export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
   return (
     entry.role === "user" &&
     entry.sentByAgent === true &&
-    requestIdOfAnswerMessage(entry.rowId) === null
+    requestIdOfAnswerMessage(entry.rowId) === null &&
+    !isBotGreetingMessageId(entry.rowId)
   );
 }
 
