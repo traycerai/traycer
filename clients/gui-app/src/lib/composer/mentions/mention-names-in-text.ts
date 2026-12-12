@@ -1,7 +1,5 @@
 import { createLegacyMentionAttachment } from "@/lib/composer/mentions/legacy";
 import { MENTION_TOKEN_REGEX } from "@/lib/composer/segments";
-import type { MentionAttachment } from "@/lib/composer/types";
-import { basenameOfPath } from "@/lib/path";
 
 /**
  * The names a task open in this window gives the things a mention points at,
@@ -14,13 +12,15 @@ export interface MentionNameLookup {
 }
 
 /**
- * `text` with each mention written into it as its token (`@chat:<task>/<chat>`,
- * `@src/app.ts`), as a message's plain text holds one, read as the name its
- * chip shows instead: `@` and the agent's, task's or artifact's title, or a
- * file's or folder's own name. A mention whose name is not known here reads as
- * what it is (`@agent`), never as an id. Punctuation that ends the sentence
- * after a token stays as text (`trailingTextOf`). `outside`, when given,
- * rewrites the text around the names and never a name itself.
+ * `text` with each mention written into it as its token (`@chat:<task>/<chat>`),
+ * as a message's plain text holds one, read as the name its chip shows instead:
+ * `@` and the agent's, task's or artifact's title, a pull request's or issue's
+ * repository and number, a branch or a commit. A mention whose name is not
+ * known here reads as what it is (`@agent`), never as an id. Only a token whose
+ * kind its prefix names is read: any other `@` word, a file or folder among
+ * them, stays as written. Punctuation that ends the sentence after a token
+ * stays as text. `outside`, when given, rewrites the text around the tokens
+ * and never a token or a name itself.
  */
 export function mentionNamesInText(
   text: string,
@@ -33,8 +33,12 @@ export function mentionNamesInText(
   let from = 0;
   for (const match of text.matchAll(MENTION_TOKEN_REGEX)) {
     const start = match.index + match[1].length;
-    const { name, trailing } = mentionText(match[2], lookup);
-    result += `${plain(text.slice(from, start))}@${name}${plain(trailing)}`;
+    const mention = mentionText(match[2], lookup);
+    const written =
+      mention === null
+        ? `@${match[2]}`
+        : `@${mention.name}${plain(mention.trailing)}`;
+    result += `${plain(text.slice(from, start))}${written}`;
     from = match.index + match[0].length;
   }
   return result + plain(text.slice(from));
@@ -46,8 +50,9 @@ export function mentionedEpicIds(text: string): ReadonlyArray<string> {
   const ids = new Set<string>();
   for (const match of text.matchAll(MENTION_TOKEN_REGEX)) {
     const path = match[2];
-    for (const candidate of [path, withoutTrailingText(path)]) {
-      const mention = createLegacyMentionAttachment(candidate);
+    if (recordWord(path) === null) continue;
+    for (const token of [path, withoutTrailingText(path)]) {
+      const mention = createLegacyMentionAttachment(token);
       if ("epicId" in mention) ids.add(mention.epicId);
     }
   }
@@ -55,121 +60,105 @@ export function mentionedEpicIds(text: string): ReadonlyArray<string> {
 }
 
 /**
- * The token kinds that name a task's record. Their ids are minted from
- * letters, digits, `-` and `_`, so anything else at a token's end is the
- * sentence's.
+ * What a token of each kind that names a task's record reads as while its
+ * name is not known here.
  */
-const RECORD_TOKEN =
-  /^(?:epic|chat|terminal-agent|terminal|bot|browser-tab|spec|ticket|story|review|html|canvas|file-artifact):/u;
+const RECORD_WORDS: Readonly<Record<string, string>> = {
+  chat: "agent",
+  "terminal-agent": "agent",
+  epic: "task",
+  terminal: "terminal",
+  bot: "bot",
+  "browser-tab": "tab",
+  spec: "artifact",
+  ticket: "artifact",
+  story: "artifact",
+  review: "artifact",
+  html: "artifact",
+  canvas: "artifact",
+  "file-artifact": "artifact",
+};
+
+/**
+ * A record's id is minted from letters, digits, `-` and `_`, so anything else
+ * at its token's end is the sentence's.
+ */
 const RECORD_TRAILING_TEXT = /[^A-Za-z0-9_-]+$/u;
 
-/**
- * Sentence punctuation after a path. A file's or folder's name can end in a
- * bracket, so only these are taken back as text.
- */
-const PATH_TRAILING_TEXT = /[.,;:!?]+$/u;
+/** A GitHub token ends at its reference's number; its name is `repo#12`. */
+const GITHUB_TOKEN = /^github-(?:pr|issue):\S*?([^/\s]+#\d+)/u;
+const GIT_BRANCH_TOKEN = /^git:branch:(.+?)([.,;:!?]*)$/u;
+const GIT_COMMIT_TOKEN = /^git:commit:([0-9a-f]+)([.,;:!?]*)$/u;
+const GIT_WORKING_TREE_TOKEN = /^git:working-tree([.,;:!?]*)$/u;
 
-/** A GitHub token ends at its reference's number. */
-const GITHUB_TOKEN = /^github-(?:pr|issue):\S*?#\d+/u;
-
-/**
- * What follows a token in the sentence rather than belonging to it: a token
- * runs to the next space, so `@chat:<task>/<chat>,` carries the comma.
- */
-function trailingTextOf(path: string): string {
-  const github = GITHUB_TOKEN.exec(path);
-  if (github !== null) return path.slice(github[0].length);
-  const trailing = RECORD_TOKEN.test(path)
-    ? RECORD_TRAILING_TEXT
-    : PATH_TRAILING_TEXT;
-  return trailing.exec(path)?.[0] ?? "";
+/** A token as its name, and the text after it that is the sentence's. */
+interface MentionText {
+  readonly name: string;
+  readonly trailing: string;
 }
 
-function withoutTrailingText(path: string): string {
-  return path.slice(0, path.length - trailingTextOf(path).length);
-}
-
-/**
- * A token as its name, and the text after it that is the sentence's. A
- * record found by the token as written keeps it all, so an id is never cut
- * short.
- */
+/** `null` for a token of no kind read here, which stays as written. */
 function mentionText(
   path: string,
   lookup: MentionNameLookup,
-): { readonly name: string; readonly trailing: string } {
-  const exact = mentionName(createLegacyMentionAttachment(path), lookup);
-  const trailing = trailingTextOf(path);
-  if (exact.found || trailing.length === 0) {
-    return { name: exact.name, trailing: "" };
+): MentionText | null {
+  const github = GITHUB_TOKEN.exec(path);
+  if (github !== null) {
+    return { name: github[1], trailing: path.slice(github[0].length) };
   }
-  const token = createLegacyMentionAttachment(withoutTrailingText(path));
-  return { name: mentionName(token, lookup).name, trailing };
-}
-
-/** A mention's name, and whether a task open here named it. */
-interface MentionName {
-  readonly name: string;
-  readonly found: boolean;
-}
-
-function mentionName(
-  mention: MentionAttachment,
-  lookup: MentionNameLookup,
-): MentionName {
-  switch (mention.contextType) {
-    case "chat":
-    case "terminal-agent": {
-      const chatId = mention.chatId ?? mention.terminalAgentId;
-      return named(
-        chatId === null ? null : lookup.chatTitle(mention.epicId, chatId),
-        "agent",
-      );
-    }
-    case "epic":
-      return named(lookup.taskTitle(mention.epicId), "task");
-    case "terminal":
-      return named(null, "terminal");
-    case "bot":
-      return named(null, "bot");
-    case "browser-tab":
-      return named(null, "tab");
-    case "file":
-    case "folder":
-      return named(null, pathMentionName(mention.path));
-    default: {
-      if (!("artifactId" in mention) || mention.artifactId === null) {
-        return named(null, pathMentionName(mention.path));
-      }
-      return named(
-        lookup.artifactTitle(mention.epicId, mention.artifactId),
-        "artifact",
-      );
-    }
+  const branch = GIT_BRANCH_TOKEN.exec(path);
+  if (branch !== null) return { name: branch[1], trailing: branch[2] };
+  const commit = GIT_COMMIT_TOKEN.exec(path);
+  if (commit !== null) {
+    return { name: commit[1].slice(0, 7), trailing: commit[2] };
   }
-}
-
-/** `title` when a task named the record, else `fallback`. */
-function named(title: string | null, fallback: string): MentionName {
-  return title === null
-    ? { name: fallback, found: false }
-    : { name: title, found: true };
+  const workingTree = GIT_WORKING_TREE_TOKEN.exec(path);
+  if (workingTree !== null) {
+    return { name: "uncommitted changes", trailing: workingTree[1] };
+  }
+  const word = recordWord(path);
+  return word === null ? null : recordText(path, word, lookup);
 }
 
 /**
- * A token that names no task's record: a file or folder by its own name, a
- * GitHub pull request or issue by its repository and number, a branch or
- * commit by itself, and the working tree's changes as such.
+ * A record token as its name. One found as written keeps it all, so an id is
+ * never cut short; otherwise the sentence's punctuation after the token stays
+ * text after the name.
  */
-function pathMentionName(path: string): string {
-  const github = /^github-(?:pr|issue):.*?([^/\s]+#\d+)/u.exec(path);
-  if (github !== null) return github[1];
-  if (path.startsWith("git:")) {
-    const branch = /^git:branch:(.+)$/u.exec(path);
-    if (branch !== null) return branch[1];
-    const commit = /^git:commit:(.+)$/u.exec(path);
-    if (commit !== null) return commit[1].slice(0, 7);
-    return "uncommitted changes";
+function recordText(
+  path: string,
+  word: string,
+  lookup: MentionNameLookup,
+): MentionText {
+  const exact = recordTitle(path, lookup);
+  if (exact !== null) return { name: exact, trailing: "" };
+  const token = withoutTrailingText(path);
+  return {
+    name: recordTitle(token, lookup) ?? word,
+    trailing: path.slice(token.length),
+  };
+}
+
+/** What a record token reads as unnamed, or `null` for any other token. */
+function recordWord(path: string): string | null {
+  const kind = /^([a-z-]+):/u.exec(path)?.[1] ?? "";
+  return Object.hasOwn(RECORD_WORDS, kind) ? RECORD_WORDS[kind] : null;
+}
+
+function withoutTrailingText(path: string): string {
+  const trailing = RECORD_TRAILING_TEXT.exec(path)?.[0] ?? "";
+  return path.slice(0, path.length - trailing.length);
+}
+
+/** The title a task open here gives the record a token names. */
+function recordTitle(path: string, lookup: MentionNameLookup): string | null {
+  const mention = createLegacyMentionAttachment(path);
+  if (!("epicId" in mention)) return null;
+  if (mention.contextType === "epic") return lookup.taskTitle(mention.epicId);
+  const chatId = mention.chatId ?? mention.terminalAgentId;
+  if (chatId !== null) return lookup.chatTitle(mention.epicId, chatId);
+  if (mention.artifactId !== null) {
+    return lookup.artifactTitle(mention.epicId, mention.artifactId);
   }
-  return basenameOfPath(path) || path;
+  return null;
 }

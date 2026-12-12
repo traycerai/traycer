@@ -18,8 +18,8 @@ import {
 /**
  * At the top of the message box while the person is replying to a message:
  * who sent it, on its own line in the bot's colour, and one line of it, each
- * mention in it read as its name, with a cancel. Escape in the message box cancels it too, once nothing in the box
- * has taken the key.
+ * mention in it read as its name, with a cancel. Escape in the message box
+ * cancels it too, once nothing in the box has taken the key.
  */
 export function CourierReplyBar(props: {
   readonly hostId: string | null;
