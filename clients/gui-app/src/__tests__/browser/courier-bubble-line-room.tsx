@@ -74,6 +74,14 @@ const VIEW_TAB_ID = "courier-bubble-line-room-tab";
 const INSTANCE_ID = "courier-bubble-line-room-instance";
 const VIEWER_ID = "courier-bubble-line-room-viewer";
 const BOT_NAME = "Release helper";
+/**
+ * `?group=1`: a teammate also writes in the chat, so it is a group chat: the
+ * bot's rows and the teammate's stand beside a face column, and the
+ * teammate's first message under their name.
+ */
+const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
+const TEAMMATE_ID = "courier-bubble-line-room-teammate";
+const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Noon, so a few minutes either way stay on one local day. */
@@ -232,6 +240,10 @@ function botRow(
 /** The agent's turn still running: not completed, and its row ends on its last send. */
 const RUNNING_ROW_INDEX = 20;
 const WAITING_ROW_INDEX = 21;
+const TEAMMATE_ROW_INDEX = 22;
+/** Rows set between the "Later" row and the link row, by their ids. */
+const SHORT_BOT_ROW_INDEX = 24;
+const SHORT_PERSON_ROW_INDEX = 25;
 
 function runningRow(at: number, sends: number): ChatMessage {
   return {
@@ -239,13 +251,19 @@ function runningRow(at: number, sends: number): ChatMessage {
     completedAt: null,
     runState: "running",
     persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
-    segments: RUNNING_NAMES.slice(0, sends).map((name) =>
-      bubble(`running-${name}`, at, say(`Run ${name}`)),
+    segments: RUNNING_SENDS.slice(0, sends).map((send) =>
+      bubble(`running-${send.name}`, at, send.text),
     ),
   };
 }
 
-const RUNNING_NAMES = ["one", "two", "three", "four"] as const;
+/** Short sends, whose time stands close under the text. */
+const RUNNING_SENDS = [
+  { name: "one", text: "OK" },
+  { name: "two", text: "Yes" },
+  { name: "three", text: "Hi" },
+  { name: "four", text: "Done" },
+] as const;
 
 const SVG =
   "data:image/svg+xml;base64," +
@@ -332,6 +350,12 @@ function conversation(): ChatMessage[] {
     botRow(17, later + MINUTE_MS, [
       bubble("later", later + MINUTE_MS, say("Later")),
     ]),
+    // A short bot bubble and a short person bubble: their time stands right
+    // under the text, in a bubble the pill is wider than.
+    botRow(SHORT_BOT_ROW_INDEX, later + MINUTE_MS + 30_000, [
+      bubble("short-bot", later + MINUTE_MS + 30_000, "Okay."),
+    ]),
+    personRow(SHORT_PERSON_ROW_INDEX, later + MINUTE_MS + 40_000, "Sure."),
     // A link in the bubble's last line, then a decided approval of the turn.
     botRow(18, later + 2 * MINUTE_MS, [
       bubble(
@@ -357,6 +381,30 @@ function conversation(): ChatMessage[] {
       ),
       statusLabel: WAITING_STATUS_LABEL,
     },
+    ...(GROUP ? groupRows(later + 6 * MINUTE_MS) : []),
+  ];
+}
+
+/** A teammate's message and the bot's answer to it, which opens with its mascot. */
+function groupRows(at: number): ChatMessage[] {
+  return [
+    {
+      ...personRow(
+        TEAMMATE_ROW_INDEX,
+        at,
+        "Teammate one: can you also check that the changelog matches the release notes, and tell me which packages still need a follow-up?",
+      ),
+      senderUserId: TEAMMATE_ID,
+      senderLabel: TEAMMATE_NAME,
+    },
+    botRow(TEAMMATE_ROW_INDEX + 1, at + MINUTE_MS, [
+      bubble(
+        "group-reply",
+        at + MINUTE_MS,
+        "Reply to teammate: the changelog matches, and no package needs a follow-up.",
+      ),
+      decidedApproval("decided-approval-group", "bun run build"),
+    ]),
   ];
 }
 

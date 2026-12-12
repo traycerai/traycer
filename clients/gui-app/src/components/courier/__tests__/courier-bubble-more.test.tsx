@@ -198,7 +198,6 @@ describe("on a phone", () => {
       <CourierBubbleLine
         place="below"
         align="end"
-        gapOnly={false}
         actions={
           <CourierBubbleActions
             scope={SCOPE}
@@ -237,9 +236,9 @@ describe("on a phone", () => {
       screen
         .getByRole("button", { name: "Copy text" })
         .getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
     expect(
       screen.getByRole("button", { name: "Reply" }).getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
   });
 });

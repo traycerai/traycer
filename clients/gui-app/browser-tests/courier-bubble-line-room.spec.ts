@@ -37,7 +37,7 @@ interface BubbleCase {
   readonly next: ((page: Page) => Locator) | null;
   /**
    * How far the pill may reach into the next item's box. An item of the same
-   * turn sits 8px below, so the pill hangs 12px and reaches 4px into its empty top; the rest
+   * turn sits 8px below, which the pill's 8px hang just reaches; the rest
    * are a row away.
    */
   readonly maxBoxOverlap: number;
@@ -49,15 +49,32 @@ interface BubbleCase {
   readonly stamp: string | null;
 }
 
-const ANY_BUBBLE =
-  '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]';
-const IN_TURN_OVERLAP = 4;
-/** The pill hangs 12px under a bubble, 8px under a running turn's last send. */
-const COMPLETED_HANG = 12;
-const RUNNING_HANG = 8;
+const ANY_BUBBLE_IN_GROUP = '[data-courier-bubble], [tabindex="-1"]';
+const IN_TURN_OVERLAP = 0;
+/** The pill hangs 8px under every bubble, running or completed. */
+const PILL_HANG = 8;
 
+/**
+ * The element that holds a bubble and its actions. `text` is the bubble's
+ * opening words; a short bubble whose words other bubbles contain is named by
+ * its block (`block:<id>`, a bot's send) or its row (`row:<message id>`).
+ */
+function groupOf(page: Page, text: string): Locator {
+  const groups = page.locator(".group\\/courier-bubble");
+  if (text.startsWith("block:")) {
+    const id = text.slice("block:".length);
+    return groups.filter({ has: page.locator(`[data-block-id="${id}"]`) });
+  }
+  if (text.startsWith("row:")) {
+    const id = text.slice("row:".length);
+    return page.locator(`[data-message-id="${id}"] .group\\/courier-bubble`);
+  }
+  return groups.filter({ hasText: text });
+}
+
+/** A bot's bubble or a person's, found as {@link groupOf} finds its group. */
 function bubbleBox(page: Page, text: string): Locator {
-  return page.locator(ANY_BUBBLE).filter({ hasText: text });
+  return groupOf(page, text).locator(ANY_BUBBLE_IN_GROUP).first();
 }
 
 function nextBubble(text: string): (page: Page) => Locator {
@@ -70,7 +87,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Oneline:",
     next: (page) => page.getByTestId("courier-answered-question"),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -80,7 +97,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-2"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -89,7 +106,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Pair first:",
     next: nextBubble("Pair second:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -98,7 +115,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Pair second:",
     next: nextBubble("Next bot:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -107,7 +124,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Next bot:",
     next: nextBubble("Code:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -116,7 +133,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Code:",
     next: nextBubble("Table:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -125,7 +142,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Table:",
     next: nextBubble("Image:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -134,7 +151,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Image:",
     next: nextBubble("Quote:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -143,7 +160,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Quote:",
     next: nextBubble("List:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -152,7 +169,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "List:",
     next: nextBubble("Last bot:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -161,7 +178,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Last bot:",
     next: nextBubble("Person short:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -170,7 +187,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person short:",
     next: nextBubble("Line 0 of a long message"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -179,7 +196,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Line 0 of a long message",
     next: nextBubble("Person wrapped:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -188,7 +205,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person wrapped:",
     next: nextBubble("End:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -198,7 +215,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-16"] > span').first(),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -207,7 +224,7 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Person one:",
     next: nextBubble("Oneline:"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
@@ -220,17 +237,35 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-18"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
   {
     name: "person's bubble with a 'Ran on' footer, then a running turn",
     text: "Person footer:",
-    next: nextBubble("Run one:"),
+    next: nextBubble("block:running-one"),
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: true,
+    stamp: null,
+  },
+  {
+    name: "a short bot bubble, its time right under the text",
+    text: "block:short-bot",
+    next: nextBubble("row:message-25"),
+    maxBoxOverlap: 0,
+    hang: PILL_HANG,
+    footer: false,
+    stamp: null,
+  },
+  {
+    name: "a short person bubble, then a bubble with a link",
+    text: "row:message-25",
+    next: nextBubble("Link:"),
+    maxBoxOverlap: 0,
+    hang: PILL_HANG,
+    footer: false,
     stamp: null,
   },
   {
@@ -238,40 +273,63 @@ const NEW_CASES: ReadonlyArray<BubbleCase> = [
     text: "Person waiting:",
     next: null,
     maxBoxOverlap: 0,
-    hang: COMPLETED_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: "Sent · waiting for Release helper",
   },
   {
     name: "running turn, first send, then its second",
-    text: "Run one:",
-    next: nextBubble("Run two:"),
+    text: "block:running-one",
+    next: nextBubble("block:running-two"),
     maxBoxOverlap: 0,
-    hang: RUNNING_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
   {
     name: "running turn, second send, then its third",
-    text: "Run two:",
-    next: nextBubble("Run three:"),
+    text: "block:running-two",
+    next: nextBubble("block:running-three"),
     maxBoxOverlap: 0,
-    hang: RUNNING_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
   {
     name: "running turn, its last send so far, then a waiting message",
-    text: "Run three:",
+    text: "block:running-three",
     next: nextBubble("Person waiting:"),
     maxBoxOverlap: 0,
-    hang: RUNNING_HANG,
+    hang: PILL_HANG,
     footer: false,
     stamp: null,
   },
 ];
 
 const ALL_CASES: ReadonlyArray<BubbleCase> = [...CASES, ...NEW_CASES];
+
+/** In the group chat (`?group=1`): a teammate's bubble and the bot's answer beside its mascot. */
+const GROUP_CASES: ReadonlyArray<BubbleCase> = [
+  {
+    name: "a teammate's bubble under their name, then the bot's answer",
+    text: "Teammate one:",
+    next: nextBubble("Reply to teammate:"),
+    maxBoxOverlap: 0,
+    hang: PILL_HANG,
+    footer: false,
+    stamp: null,
+  },
+  {
+    name: "the bot's bubble beside its mascot, then its decided approval",
+    text: "Reply to teammate:",
+    next: (page) =>
+      page.locator('[data-message-id="message-23"] [data-activity-group]'),
+    maxBoxOverlap: IN_TURN_OVERLAP,
+    hang: PILL_HANG,
+    footer: false,
+    stamp: null,
+  },
+];
 
 function caseNamed(text: string): BubbleCase {
   const found = ALL_CASES.find((candidate) => candidate.text === text);
@@ -284,16 +342,19 @@ const PERSON_CASE = caseNamed("Person wrapped:");
 const LINK_CASE = caseNamed("Link:");
 const APPROVAL_CASE = caseNamed("Answered:");
 const FOOTER_CASE = caseNamed("Person footer:");
-const RUNNING_CASE = caseNamed("Run two:");
+const RUNNING_CASE = caseNamed("block:running-two");
 /** The last row of the conversation: the list rests on it when it opens. */
 const LAST_CASE = caseNamed("Person waiting:");
 
 /**
- * Every row's height at rest, as `main` draws them without the pill (caeb8b00ad
+ * Every row's height at rest, as `main` draws them without the pill (445434d45e
  * with only this fixture and spec on it, at the sandbox's and CI's fonts): the
  * pill takes no room, so no row may differ. Rows by their key.
  */
-const ROW_HEIGHTS: Record<"desktop" | "phone", Record<string, number>> = {
+const ROW_HEIGHTS: Record<
+  "desktop" | "phone" | "group",
+  Record<string, number>
+> = {
   desktop: {
     "message-0": 118,
     "message-1": 108,
@@ -316,10 +377,43 @@ const ROW_HEIGHTS: Record<"desktop" | "phone", Record<string, number>> = {
     "message-17": 100,
     "message-18": 128,
     "message-19": 96,
-    "message-20": 82,
-    "message-20#running-three": 92,
-    "message-20#running-two": 82,
+    "message-20": 58,
+    "message-20#running-three": 68,
+    "message-20#running-two": 58,
     "message-21": 76,
+    "message-24": 76,
+    "message-25": 76,
+  },
+  group: {
+    "message-0": 118,
+    "message-1": 108,
+    "message-2": 118,
+    "message-3": 100,
+    "message-3#pair-second": 100,
+    "message-4": 100,
+    "message-5": 206,
+    "message-6": 280.6,
+    "message-7": 188,
+    "message-8": 133,
+    "message-9": 148,
+    "message-10": 100,
+    "message-11": 76,
+    "message-12": 216,
+    "message-13": 100,
+    "message-14": 100,
+    "message-15": 76,
+    "message-16": 118,
+    "message-17": 100,
+    "message-18": 128,
+    "message-19": 96,
+    "message-20": 58,
+    "message-20#running-three": 68,
+    "message-20#running-two": 58,
+    "message-21": 76,
+    "message-22": 120,
+    "message-23": 128,
+    "message-24": 76,
+    "message-25": 76,
   },
   phone: {
     "message-0": 131,
@@ -343,10 +437,12 @@ const ROW_HEIGHTS: Record<"desktop" | "phone", Record<string, number>> = {
     "message-17": 106,
     "message-18": 149,
     "message-19": 85,
-    "message-20": 106,
-    "message-20#running-three": 137,
-    "message-20#running-two": 106,
+    "message-20": 58,
+    "message-20#running-three": 65,
+    "message-20#running-two": 58,
     "message-21": 89,
+    "message-24": 65,
+    "message-25": 65,
   },
 };
 
@@ -355,13 +451,22 @@ const RUNNING_ROW_INDEX = 20;
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
-async function openFixture(page: Page): Promise<void> {
-  await page.goto(fixture("courier-bubble-line-room"));
+async function openAt(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-bubble-line-room")}${query}`);
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
   await nextFrames(page, 10);
+}
+
+async function openFixture(page: Page): Promise<void> {
+  await openAt(page, "");
+}
+
+/** The same conversation with a teammate writing in it: a group chat. */
+async function openGroupFixture(page: Page): Promise<void> {
+  await openAt(page, "?group=1");
 }
 
 interface Box {
@@ -454,12 +559,8 @@ interface Subject {
 async function subjectOf(page: Page, bubbleCase: BubbleCase): Promise<Subject> {
   // The group is the bubble's own element for a person's message, so the
   // bubble is found inside it.
-  const group = page
-    .locator(".group\\/courier-bubble")
-    .filter({ hasText: bubbleCase.text });
-  const bubble = group
-    .locator('[data-courier-bubble], [tabindex="-1"]')
-    .first();
+  const group = groupOf(page, bubbleCase.text);
+  const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
   const next = bubbleCase.next === null ? null : bubbleCase.next(page);
   // The list opens at its end, where only the last rows are mounted.
   const scroller = page.locator(SCROLLER);
@@ -523,6 +624,14 @@ interface PillReading {
   readonly belowRow: number;
   /** How far the pill's bottom hangs below its bubble's bottom edge. */
   readonly hang: number;
+  /** The row's face and name elements (mascot, avatar, name line) the pill was checked against. */
+  readonly authorElements: number;
+  /** How many of them the pill's box intersects. */
+  readonly authorIntersections: number;
+  /** The pill's left edge and right edge, from the bubble's left edge. */
+  readonly pillLeftIn: number;
+  readonly pillRightIn: number;
+  readonly bubbleWidth: number;
   /** How far the pill's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
   readonly footerOverlap: number;
 }
@@ -631,6 +740,18 @@ async function readPill(
         : p.bottom - Math.min(...tops);
     }
     const following = readNext(nextElement);
+    // The face column's mascot or avatar and a teammate's name line.
+    const rowEl = group.closest("[data-row-key]");
+    const authorRects: DOMRect[] = [];
+    if (rowEl !== null) {
+      for (const el of rowEl.querySelectorAll(
+        '[data-testid^="bot-mascot-"], [data-testid="person-avatar"], [data-courier-author] span.truncate',
+      )) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) authorRects.push(rect);
+      }
+    }
+    const bubbleRect = bubble.getBoundingClientRect();
     const row = group.closest("[data-row-key]");
     return {
       ownContentOverlap: ownBottomOverlap,
@@ -638,8 +759,19 @@ async function readPill(
       nextBoxOverlap: following.boxOverlap,
       belowRow:
         row === null ? 0 : p.bottom - row.getBoundingClientRect().bottom,
-      hang: p.bottom - bubble.getBoundingClientRect().bottom,
+      hang: p.bottom - bubbleRect.bottom,
       footerOverlap: footerOverlapOf(),
+      authorElements: authorRects.length,
+      authorIntersections: authorRects.filter(
+        (r) =>
+          r.right > p.left &&
+          r.left < p.right &&
+          r.bottom > p.top &&
+          r.top < p.bottom,
+      ).length,
+      pillLeftIn: p.left - bubbleRect.left,
+      pillRightIn: p.right - bubbleRect.left,
+      bubbleWidth: bubbleRect.width,
     };
   }, next);
 }
@@ -648,7 +780,7 @@ async function expectPillClear(
   subject: Subject,
   bubbleCase: BubbleCase,
   testInfo: TestInfo,
-): Promise<void> {
+): Promise<PillReading> {
   // A target that does not resolve throws here: it must fail, not pass unchecked.
   const next =
     subject.next === null ? null : await subject.next.elementHandle();
@@ -677,6 +809,7 @@ async function expectPillClear(
     expect(reading.footerOverlap).toBeGreaterThan(Number.NEGATIVE_INFINITY);
     expect(reading.footerOverlap).toBeLessThanOrEqual(0.5);
   }
+  return reading;
 }
 
 async function picture(
@@ -783,7 +916,7 @@ test.describe("desktop 1000x900", () => {
     expect(Object.keys(heightsBefore)).toHaveLength(3);
 
     await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
-    await expect(bubbleBox(page, "Run four:")).toBeVisible();
+    await expect(bubbleBox(page, "block:running-four")).toBeVisible();
     await nextFrames(page, 10);
 
     const heightsAfter = await heightsOfRowsOf(page, runningId);
@@ -800,12 +933,19 @@ test.describe("desktop 1000x900", () => {
 
     // Every part, the earlier ones and the new last, keeps its pill in its row.
     const afterCases: ReadonlyArray<BubbleCase> = [
-      { ...RUNNING_CASE, text: "Run one:", next: nextBubble("Run two:") },
-      { ...RUNNING_CASE, next: nextBubble("Run three:") },
-      { ...caseNamed("Run three:"), next: nextBubble("Run four:") },
       {
-        ...caseNamed("Run three:"),
-        text: "Run four:",
+        ...RUNNING_CASE,
+        text: "block:running-one",
+        next: nextBubble("block:running-two"),
+      },
+      { ...RUNNING_CASE, next: nextBubble("block:running-three") },
+      {
+        ...caseNamed("block:running-three"),
+        next: nextBubble("block:running-four"),
+      },
+      {
+        ...caseNamed("block:running-three"),
+        text: "block:running-four",
         next: nextBubble("Person waiting:"),
       },
     ];
@@ -845,6 +985,39 @@ test.describe("desktop 1000x900", () => {
       expect(await atEnd()).toBeLessThanOrEqual(1);
     }
   });
+});
+
+test.describe("group chat, desktop 1000x900", () => {
+  test.use({ viewport: { width: 1000, height: 900 } });
+
+  test("every row keeps the height it has without the pill", async ({
+    page,
+  }) => {
+    await openGroupFixture(page);
+    expect(await restingRowHeights(page)).toEqual(ROW_HEIGHTS.group);
+  });
+
+  for (const bubbleCase of GROUP_CASES) {
+    test(`hover: ${bubbleCase.name}`, async ({ page }, testInfo) => {
+      await openGroupFixture(page);
+      const subject = await subjectOf(page, bubbleCase);
+      await expect(subject.pill).toHaveCSS("position", "absolute");
+      const rowsBefore = await rowBoxes(page);
+
+      await hoverBubble(subject);
+      await expectActionsShown(subject.actions);
+      await nextFrames(page, 4);
+
+      const reading = await expectPillClear(subject, bubbleCase, testInfo);
+      // By the bubble's left corner, inside its left half, clear of the face
+      // column and the name line that stand beside and above the bubble.
+      expect(reading.pillLeftIn).toBeGreaterThanOrEqual(0);
+      expect(reading.pillRightIn).toBeLessThanOrEqual(reading.bubbleWidth / 2);
+      expect(reading.authorElements).toBeGreaterThan(0);
+      expect(reading.authorIntersections).toBe(0);
+      expect(await rowBoxes(page)).toEqual(rowsBefore);
+    });
+  }
 });
 
 async function openLine(page: Page, subject: Subject): Promise<void> {
@@ -1177,6 +1350,76 @@ test.describe("tablet 820x1180, touch", () => {
       }
 
       // What follows keeps its own top: a point on its first text is its own.
+      const textTop = await next.evaluate((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+          if ((t.textContent ?? "").trim() === "") continue;
+          const range = document.createRange();
+          range.selectNodeContents(t);
+          const rect = range.getClientRects().item(0);
+          if (rect !== null) {
+            return { x: rect.left + rect.width / 2, y: rect.top + 1 };
+          }
+        }
+        throw new Error("the next item draws no text");
+      });
+      expect(await hitIsIn(next, textTop.x, textTop.y)).toBe(true);
+    });
+  }
+  for (const bubbleCase of GROUP_CASES) {
+    test(`group chat: the touch line opens under the bubble, clear of its author: ${bubbleCase.name}`, async ({
+      page,
+    }) => {
+      await openGroupFixture(page);
+      const subject = await subjectOf(page, bubbleCase);
+      const next = nextOf(subject);
+      await openLine(page, subject);
+
+      // Starts at the bubble's left edge, as the bubble does, in the content
+      // column, so the face column beside it is never reached.
+      const line = await boxOf(subject.pill);
+      const bubble = await boxOf(subject.bubble);
+      expect(line.left - bubble.left).toBeGreaterThanOrEqual(-1);
+      expect(line.left - bubble.left).toBeLessThanOrEqual(12);
+      const authors = await subject.group.evaluate((group, box) => {
+        const row = group.closest("[data-row-key]");
+        const rects: Array<{
+          left: number;
+          right: number;
+          top: number;
+          bottom: number;
+        }> = [];
+        for (const el of row?.querySelectorAll(
+          '[data-testid^="bot-mascot-"], [data-testid="person-avatar"], [data-courier-author] span.truncate',
+        ) ?? []) {
+          const r = el.getBoundingClientRect();
+          rects.push({
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+          });
+        }
+        return {
+          count: rects.length,
+          hits: rects.filter(
+            (r) =>
+              r.right > box.left &&
+              r.left < box.right &&
+              r.bottom > box.top &&
+              r.top < box.bottom,
+          ).length,
+        };
+      }, line);
+      expect(authors.count).toBeGreaterThan(0);
+      expect(authors.hits).toBe(0);
+
+      // The line stays in its row, and what follows is still its own to tap.
+      const row = await boxOf(
+        subject.group.locator("xpath=ancestor::*[@data-row-key][1]"),
+      );
+      expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+      expect(line.bottom).toBeLessThanOrEqual((await boxOf(next)).top + 0.01);
       const textTop = await next.evaluate((el) => {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
