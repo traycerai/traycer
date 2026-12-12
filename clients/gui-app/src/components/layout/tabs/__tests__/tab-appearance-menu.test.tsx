@@ -65,16 +65,20 @@ interface OrganizationFixtureState {
 }
 
 // The Factory row reads the task list and the host's methods, which this file
-// does not stand up; its own cases are in task-labels-submenu.test.tsx and
+// does not stand up; its own cases are in organization-revision2.test.tsx (the submenu) and
 // use-epic-get-task-contexts-query.test.tsx. Here it only marks where the tab
 // menu puts it.
 vi.mock("@/components/task-bots/factory-label", async () => {
   const { ContextMenuCheckboxItem } =
     await import("@/components/ui/context-menu");
   return {
-    FactoryLabelItem: (props: { readonly taskId: string }) => (
+    FactoryLabelItem: (props: {
+      readonly taskId: string;
+      readonly rightsUnknown: boolean;
+    }) => (
       <ContextMenuCheckboxItem checked={false}>
         Factory of {props.taskId}
+        {props.rightsUnknown ? " (rights unknown)" : ""}
       </ContextMenuCheckboxItem>
     ),
   };
@@ -383,7 +387,6 @@ describe("tab appearance and grouping controls", () => {
     const retry = await screen.findByRole("menuitem", {
       name: /Couldn't load task organization\. Retry/i,
     });
-    expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
     expect(screen.queryByText("Tab appearance")).toBeNull();
 
     fireEvent.click(retry);
@@ -406,6 +409,44 @@ describe("tab appearance and grouping controls", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: /Retry/i })).toBeNull();
     refetchQueries.mockRestore();
+  });
+
+  it("keeps Labels beside Retry when the task's details fail to load, with nothing editable", async () => {
+    const mine = {
+      ownerId: "user-1",
+      labelId: "mine",
+      kind: "custom",
+      systemKey: null,
+      name: "Mine",
+      color: "#112233",
+      version: "0",
+    } as const;
+    organizationState.organization = organizationFixture({
+      ...accountView([]),
+      catalog: [mine],
+      taskLabels: { "epic-a": { labels: [], removed: [] } },
+    });
+    organizationState.loadTaskContext.mockRejectedValue(
+      new Error("task context failed"),
+    );
+    renderMenu(false);
+    await screen.findByRole("menuitem", {
+      name: /Couldn't load task organization\. Retry/i,
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+
+    expect(
+      screen.getByRole("menuitemcheckbox", {
+        name: "Factory of epic-a (rights unknown)",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("menuitemcheckbox", { name: "Mine" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(labelsCanEdit()).toBe(false);
   });
 
   describe("the account's groups, whatever the task's lookup says", () => {

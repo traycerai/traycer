@@ -401,6 +401,7 @@ describe("organization Revision 2", () => {
             canEdit
             title="Task"
             factoryLabel={false}
+            rightsUnknown={false}
             onEditGroup={null}
           />
         </ContextMenuContent>
@@ -944,6 +945,7 @@ describe("TaskOrganizationMenu while the host connection is not ready", () => {
             canEdit
             title="Task"
             factoryLabel={false}
+            rightsUnknown={false}
             onEditGroup={null}
           />
         </ContextMenuContent>
@@ -1053,6 +1055,7 @@ describe("a task's Labels submenu", () => {
             canEdit={canEdit}
             title="Task"
             factoryLabel={false}
+            rightsUnknown={false}
             onEditGroup={null}
           />
         </ContextMenuContent>
