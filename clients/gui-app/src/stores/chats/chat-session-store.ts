@@ -6981,14 +6981,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A subscriber may replan before shared-budget eviction runs. Keep the
       // boundary until the tail lands, even if the first plan made progress.
       if (planned.fromOrdinal >= servedPrefix.toOrdinal) return planned;
-      // A jump or question can start waiting for a row in the lost prefix
-      // while the last row is in flight. Required rows are protected too.
-      let target = planned.toOrdinal - 1;
+      // Resume at the first unserved row so sibling slices still share one
+      // response. A jump or question in the lost prefix takes priority and
+      // is protected from eviction for as long as it is required.
+      const resumeAt = Math.min(servedPrefix.toOrdinal, planned.toOrdinal - 1);
+      let target = resumeAt;
       for (const ordinal of required) {
         if (ordinal >= planned.fromOrdinal && ordinal < target)
           target = ordinal;
       }
-      return { fromOrdinal: target, toOrdinal: target + 1 };
+      return {
+        fromOrdinal: target,
+        toOrdinal: target < resumeAt ? target + 1 : planned.toOrdinal,
+      };
     };
 
     const resetHydration = (): void => {
@@ -7014,29 +7019,35 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
-    const keepHydrationWait = (range: OrdinalRange, epoch: number): boolean => {
-      const matches = (request: HydrationRequest): boolean =>
-        request.epoch === epoch &&
-        request.range.fromOrdinal === range.fromOrdinal &&
-        request.range.toOrdinal === range.toOrdinal;
+    const keepHydrationWait = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+    ): boolean => {
+      const active = inFlightHydrationRequest;
       if (
-        inFlightHydrationRequest !== null &&
-        matches(inFlightHydrationRequest)
+        active !== null &&
+        active.epoch === transcript.epoch &&
+        active.range.fromOrdinal === range.fromOrdinal &&
+        active.range.toOrdinal === range.toOrdinal
       )
         return true;
       const tail = pendingTail;
       if (
         tail === null ||
-        !matches(tail) ||
+        tail.epoch !== transcript.epoch ||
+        range.toOrdinal !== transcript.rowCount ||
+        tail.range.toOrdinal !== range.toOrdinal ||
         tail.deadline <= performance.now() ||
         recovery.rangeAnswerIsStale({
           requestId: tail.requestId,
-          fromOrdinal: range.fromOrdinal,
-          servedCount: 1,
+          fromOrdinal: tail.range.fromOrdinal,
+          servedCount: tail.range.toOrdinal - tail.range.fromOrdinal,
         })
       )
         return false;
-      awaitHydration(tail);
+      // The start may have moved as spans were seated or evicted. A live
+      // request through the same end still owns that tail until it answers.
+      if (tail !== active) awaitHydration(tail);
       return true;
     };
 
@@ -7053,7 +7064,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       const next = nextHydrationRange(state);
       if (next === null) return;
-      if (keepHydrationWait(next, transcriptWindow.epoch)) return;
+      if (keepHydrationWait(next, transcriptWindow)) return;
       const requestId = uuidv4();
       const request = {
         requestId,
@@ -7061,7 +7072,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         range: next,
         deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
       };
-      if (next.fromOrdinal === transcriptWindow.rowCount - 1) {
+      if (next.toOrdinal === transcriptWindow.rowCount) {
         pendingTail = request;
       }
       awaitHydration(request);

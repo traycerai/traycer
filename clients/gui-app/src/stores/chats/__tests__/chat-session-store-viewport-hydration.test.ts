@@ -636,8 +636,19 @@ describe("chat session viewport hydration: review fixes", () => {
     "required-first",
     "incomplete",
     "deadline",
+    "four-row siblings",
   ])("advances past an evicted prefix (%s)", (mode) => {
     const shared = mode === "shared process budget";
+    const siblings = mode === "four-row siblings";
+    const rowIds = siblings
+      ? [
+          "row-0",
+          "assistant:turn-1",
+          "assistant:turn-2:part:0",
+          "assistant:turn-2:part:1",
+        ]
+      : ["row-0", "assistant:turn-1", "assistant:turn-2"];
+    const rowCount = rowIds.length;
     const textBytes = shared
       ? 2 * 1024 * 1024
       : TRANSCRIPT_WINDOW_MAX_BYTES + 1024;
@@ -652,10 +663,9 @@ describe("chat session viewport hydration: review fixes", () => {
       harness
         .callbacks()
         .onWindowedSnapshot(
-          snapshot({ rowCount: 3, tailFromOrdinal: 3, tailMessages: [] }),
+          snapshot({ rowCount, tailFromOrdinal: rowCount, tailMessages: [] }),
         );
-      const chunk = skeletonChunk(0, 3, true);
-      const rowIds = ["row-0", "assistant:turn-1", "assistant:turn-2"];
+      const chunk = skeletonChunk(0, rowCount, true);
       harness.callbacks().onSkeletonChunk({
         ...chunk,
         chunk: {
@@ -670,7 +680,7 @@ describe("chat session viewport hydration: review fixes", () => {
 
       expect(harness.rangeRequests[0]).toMatchObject({
         fromOrdinal: 0,
-        toOrdinal: 2,
+        toOrdinal: rowCount - 1,
       });
       const first = rangeWithMessages(
         harness,
@@ -685,7 +695,7 @@ describe("chat session viewport hydration: review fixes", () => {
       expect(harness.rangeRequests).toHaveLength(2);
       expect(harness.rangeRequests[1]).toMatchObject({
         fromOrdinal: 1,
-        toOrdinal: 2,
+        toOrdinal: rowCount - 1,
       });
 
       const assistant = (turnId: string, text: string): Message => ({
@@ -747,11 +757,16 @@ describe("chat session viewport hydration: review fixes", () => {
       expect(harness.rangeRequests).toHaveLength(3);
       expect(harness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 2,
-        toOrdinal: 2,
+        toOrdinal: rowCount - 1,
       });
 
       if (!shared && mode !== "local window") {
-        const last = rangeWithMessages(harness, 2, [rowIds[2]], []);
+        const last = rangeWithMessages(
+          harness,
+          2,
+          rowIds.slice(2),
+          siblings ? [assistant("turn-2", "x".repeat(2 * 1024 * 1024))] : [],
+        );
         const incompleteLast = {
           ...last,
           range: {
@@ -787,6 +802,23 @@ describe("chat session viewport hydration: review fixes", () => {
         expect(harness.rangeRequests).toHaveLength(4);
         if (mode === "required-first") {
           harness.callbacks().onRange(incompleteLast);
+          expect(harness.rangeRequests).toHaveLength(4);
+        }
+        if (siblings) {
+          harness.callbacks().onRange({
+            ...last,
+            range: { ...last.range, reachedEnd: true },
+          });
+          expect(harness.handle.store.getState().messages).toContainEqual(
+            expect.objectContaining({ messageId: "turn-2" }),
+          );
+          expect(
+            harness.handle.store
+              .getState()
+              .transcriptWindow.spans.some((span) =>
+                rowIds.slice(2).every((id) => span.rowIds.includes(id)),
+              ),
+          ).toBe(true);
           expect(harness.rangeRequests).toHaveLength(4);
         }
         if (mode === "deadline") {

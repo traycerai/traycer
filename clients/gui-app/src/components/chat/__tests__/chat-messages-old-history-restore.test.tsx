@@ -415,6 +415,50 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   expect(scroller().dataset.scrollMode).toBe("free-scrolling");
 });
 
+const tool: ChatMessage = {
+  ...bubbleRow(31, "", CUT_AT + 31, false),
+  segments: [
+    { ...sendTool("tool-only", ""), toolName: "Bash", agentMessageSend: null },
+  ],
+};
+
+async function scrollToLiveListEnd(
+  node: HTMLElement,
+  readingId: string,
+): Promise<void> {
+  // In jsdom the scroller normally has a fixed 36,000px content height.
+  // Clamp to the live list plus its two 40px spacers, as a browser would.
+  const content = rowOf(readingId)?.closest<HTMLElement>(
+    '[style*="absolute"]',
+  )?.parentElement;
+  if (!content) throw new Error("no list content geometry");
+  let position = node.scrollTop;
+  Object.defineProperties(node, {
+    scrollHeight: {
+      configurable: true,
+      get: () => Number.parseFloat(content.style.height) + 80,
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => {
+        position = Math.max(
+          0,
+          Math.min(position, node.scrollHeight - node.clientHeight),
+        );
+        return position;
+      },
+      set: (value: number) => {
+        position = value;
+      },
+    },
+  });
+  await act(async () => {
+    node.scrollTop = node.scrollHeight - node.clientHeight;
+    fireEvent.scroll(node);
+    await advanceLegendListTime(100);
+  });
+}
+
 it.each(["refresh", "direct rebase with a tool tail"])(
   "keeps a visible bot reader above a cold reply during a %s",
   async (transition) => {
@@ -422,16 +466,6 @@ it.each(["refresh", "direct rebase with a tool tail"])(
     const { ordinal, reply, rows, withoutReply, index, before, after } =
       coldReplyScene();
     const readingId = "message-27";
-    const tool: ChatMessage = {
-      ...bubbleRow(31, "", CUT_AT + 31, false),
-      segments: [
-        {
-          ...sendTool("large-tool", ""),
-          toolName: "Bash",
-          agentMessageSend: null,
-        },
-      ],
-    };
     const deliveredRows = rebase ? [...rows, tool] : rows;
     setLegendListMessageRowHeightOverrides(new Map([[readingId, 1_200]]));
     const view = mount({
@@ -456,37 +490,7 @@ it.each(["refresh", "direct rebase with a tool tail"])(
     });
     await letTheRestoreRun();
     view.update({ scrollRequest: null });
-    // In jsdom the scroller normally has a fixed 36,000px content height.
-    // Clamp to the live list plus its two 40px spacers, as a browser would.
-    const content = rowOf(readingId)?.closest<HTMLElement>(
-      '[style*="absolute"]',
-    )?.parentElement;
-    if (!content) throw new Error("no list content geometry");
-    let position = node.scrollTop;
-    Object.defineProperties(node, {
-      scrollHeight: {
-        configurable: true,
-        get: () => Number.parseFloat(content.style.height) + 80,
-      },
-      scrollTop: {
-        configurable: true,
-        get: () => {
-          position = Math.max(
-            0,
-            Math.min(position, node.scrollHeight - node.clientHeight),
-          );
-          return position;
-        },
-        set: (value: number) => {
-          position = value;
-        },
-      },
-    });
-    await act(async () => {
-      node.scrollTop = node.scrollHeight - node.clientHeight;
-      fireEvent.scroll(node);
-      await advanceLegendListTime(100);
-    });
+    await scrollToLiveListEnd(node, readingId);
     await act(async () => {
       fireEvent.wheel(node, { deltaY: -60 });
       node.scrollTop -= 60;
@@ -551,6 +555,109 @@ it.each(["refresh", "direct rebase with a tool tail"])(
     expect(node.dataset.scrollMode).toBe("free-scrolling");
   },
 );
+
+it("keeps the visible bot tail steady through a void and empty replacement snapshot", async () => {
+  const rows = [...ROWS, tool];
+  const oldIndex = completeIndex(ROWS);
+  const oldSpan = span(
+    0,
+    ROWS.map((row) => row.id),
+  );
+  const view = mount({
+    ...scene(null, ROWS),
+    transcriptWindow: windowOf({ ...oldIndex, spans: [oldSpan] }),
+  });
+  await letTheRestoreRun();
+  const node = scroller();
+  await scrollToLiveListEnd(node, "message-30");
+  await settle();
+  expect(node.dataset.scrollMode).toBe("following-end");
+  const settledRow = rowOf("message-30");
+  if (settledRow === null) throw new Error("the last row is not mounted");
+  const lastRect = settledRow.getBoundingClientRect();
+  const viewport = node.getBoundingClientRect();
+  expect(lastRect.bottom).toBeGreaterThan(viewport.top);
+  expect(lastRect.top).toBeLessThan(viewport.bottom);
+  const top = lastRect.top - viewport.top;
+  const frames: {
+    top: number | null;
+    placeholder: boolean;
+    mode: string | undefined;
+  }[] = [];
+  let frameId: number;
+  const sample = (): void => {
+    const row = rowOf("message-30");
+    frames.push({
+      top:
+        row === null
+          ? null
+          : row.getBoundingClientRect().top - node.getBoundingClientRect().top,
+      placeholder: screen
+        .queryAllByTestId("chat-transcript-placeholder-row")
+        .some((element) => element.dataset.ordinal === "31"),
+      mode: node.dataset.scrollMode,
+    });
+    frameId = requestAnimationFrame(sample);
+  };
+  frameId = requestAnimationFrame(sample);
+  try {
+    view.update({
+      transcriptWindow: {
+        ...windowOf({
+          rowCount: rows.length,
+          skeleton: [],
+          skeletonComplete: false,
+          invalidated: true,
+          spans: [],
+          staleSpans: [oldSpan],
+          carriedSkeleton: oldIndex.skeleton,
+        }),
+        epoch: 2,
+      },
+    });
+    await settle();
+    view.update({
+      transcriptWindow: {
+        ...windowOf({
+          ...completeIndex(rows),
+          spans: [],
+          staleSpans: [oldSpan],
+        }),
+        epoch: 2,
+      },
+    });
+    await settle();
+    view.update({
+      messages: rows,
+      transcriptWindow: {
+        ...windowOf({
+          ...completeIndex(rows),
+          spans: [
+            span(
+              0,
+              rows.map((row) => row.id),
+            ),
+          ],
+        }),
+        epoch: 2,
+      },
+    });
+    await settle();
+  } finally {
+    cancelAnimationFrame(frameId);
+  }
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames.filter((frame) => frame.placeholder)).toEqual([]);
+  expect(
+    frames.filter(
+      (frame) =>
+        frame.top === null ||
+        Math.abs(frame.top - top) > 2 ||
+        frame.mode !== "following-end",
+    ),
+  ).toEqual([]);
+  expect(screen.queryByTestId(`mock-message-${tool.id}`)).toBeNull();
+});
 
 describe("the first render of a chat whose saved place is in the closed fold", () => {
   it("does not park at the tail and starts from the fold, on a windowed transcript", () => {

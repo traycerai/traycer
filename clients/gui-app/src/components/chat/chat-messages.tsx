@@ -458,8 +458,16 @@ function useBotTailStart(
   // The list belongs to the mounted chat. A replacement index can keep
   // the previous rows on screen while loading a new tail, even across
   // epochs. Reserve their space up to the length of the new transcript.
-  const [held, setHeld] = useState(start);
-  const boundary = Math.min(rowCount, Math.max(start, held));
+  // A void announces a new length before any range can be planned. If
+  // mounted mid-void, only the carried index describes the previous list.
+  const waitingForIndex = populated && transcript?.invalidated;
+  const [held, setHeld] = useState(
+    waitingForIndex ? transcript.carriedSkeleton.length : start,
+  );
+  const boundary = Math.min(
+    rowCount,
+    waitingForIndex ? held : Math.max(start, held),
+  );
   if (held !== boundary) setHeld(boundary);
   return boundary;
 }
