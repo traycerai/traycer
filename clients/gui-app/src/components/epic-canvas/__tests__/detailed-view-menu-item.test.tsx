@@ -47,6 +47,7 @@ const THREAD_ID = "thread";
 
 afterEach(() => {
   cleanup();
+  setCourierDetailedView(THREAD_ID, false);
   disposeAllChatSessions();
   coolAllEpics();
 });
