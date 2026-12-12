@@ -55,19 +55,6 @@ async function holdFinger(
   };
 }
 
-/** The click a lifted finger leaves on the element under it. */
-async function clickAt(
-  page: Page,
-  point: { readonly x: number; readonly y: number },
-): Promise<void> {
-  await page.evaluate((at) => {
-    const target = document.elementFromPoint(at.x, at.y);
-    target?.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true }),
-    );
-  }, point);
-}
-
 /** A point on a row's title: not its card button, and a place a click opens the task. */
 async function titlePoint(
   page: Page,
@@ -143,8 +130,8 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       const point = await titlePoint(page, OTHER_TASK, null);
       const finger = await holdFinger(page, point, 900);
       await expect(page.getByRole("menu").first()).toBeVisible();
+      // Chrome follows a held touch's lift with the click of its own.
       await finger.lift();
-      await clickAt(page, point);
       await nextFrames(page, 10);
 
       await expect(page.getByRole("menu").first()).toBeVisible();
