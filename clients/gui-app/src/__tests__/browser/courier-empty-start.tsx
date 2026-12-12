@@ -90,21 +90,6 @@ const SESSION = openFixtureSession({
   seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
 });
 handleHostIds.set(SESSION, HOST_ID);
-SESSION.store.setState({
-  chats: {
-    allIds: [CHAT_ID],
-    byId: {
-      [CHAT_ID]: chatProjection(CHAT_ID, {
-        title: BOT_NAME,
-        hostId: HOST_ID,
-        userId: VIEWER_ID,
-        chatKind: "bot",
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    },
-  },
-});
 
 const OWNED = {
   hostId: HOST_ID,
