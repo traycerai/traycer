@@ -655,6 +655,7 @@ export function createScreencastController(options: {
    * would be aimed at pixels nobody can see.
    */
   readonly readVideoPainting: () => boolean;
+  readonly readInputHeld?: () => boolean;
   /**
    * Whether the host refuses a press or scroll naming a frame or epoch it no
    * longer presents (`browser.screencast@2.2`), so one the page moved under can
@@ -955,6 +956,14 @@ export function createScreencastController(options: {
     frame: ScreencastInputFrame,
     channel: BrowserInputChannelLabel | null,
   ): void => {
+    if (options.readInputHeld?.() === true && !maySendWhileHeld(frame)) return;
+    sendAllowedWireInput(frame, channel);
+  };
+
+  const sendAllowedWireInput = (
+    frame: ScreencastInputFrame,
+    channel: BrowserInputChannelLabel | null,
+  ): void => {
     if (!inputEnabled || activeArmEpoch === null) return;
     if (isPointerPressStart(frame)) {
       textTargetLost = false;
@@ -1231,6 +1240,7 @@ export function createScreencastController(options: {
 
   const preArm = (): void => {
     if (!inputEnabled) return;
+    if (options.readInputHeld?.() === true) return;
     if (desiredArmEpoch !== null || activeArmEpoch !== null || preArmDenied) {
       return;
     }
@@ -1247,6 +1257,7 @@ export function createScreencastController(options: {
    */
   const armForGesture = (): void => {
     if (!inputEnabled) return;
+    if (options.readInputHeld?.() === true) return;
     // The proxy move can run even after its arm was revoked.
     if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
@@ -1550,6 +1561,7 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
+    if (options.readInputHeld?.() === true) return;
     if (activeArmEpoch !== null) {
       if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -1842,6 +1854,7 @@ export function createScreencastController(options: {
     mirror: MirroredComposition,
     operation: BrowserCompositionOperation,
   ): boolean => {
+    if (options.readInputHeld?.() === true) return false;
     if (
       mirror.phase === "retired" ||
       compositionCapability?.target?.targetToken !==
@@ -2413,6 +2426,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
+    if (options.readInputHeld?.() === true) return;
     let focusIme: PressImeFocus = null;
     let surface: PressSurface | null = null;
     if (!chorded) {
@@ -3468,6 +3482,7 @@ export function createScreencastController(options: {
     abandonPointers,
     handleWheel: (event, surface) => {
       if (!inputEnabled) return;
+      if (options.readInputHeld?.() === true) return;
       // A tile without control that is not showing asks for nothing.
       if (activeArmEpoch === null && !visible) return;
       event.preventDefault();
@@ -3523,6 +3538,7 @@ export function createScreencastController(options: {
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
         if (!inputEnabled) return;
+        if (options.readInputHeld?.() === true) return;
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;
@@ -3540,6 +3556,7 @@ export function createScreencastController(options: {
       },
       onPointerMove: (event) => {
         if (!inputEnabled) return;
+        if (options.readInputHeld?.() === true) return;
         if (
           event.pointerType === "touch" &&
           (nativeTouch !== null || readNativeTouch?.() === true)
@@ -3653,7 +3670,7 @@ export function createScreencastController(options: {
         releaseForwardedKeys(true);
       },
       onKeyDown: (event) => {
-        if (inputEnabled) onImeKeyDown(event);
+        if (inputEnabled && options.readInputHeld?.() !== true) onImeKeyDown(event);
       },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
@@ -3769,6 +3786,20 @@ export function createScreencastController(options: {
       },
     },
   };
+}
+
+function maySendWhileHeld(frame: ScreencastInputFrame): boolean {
+  return (
+    (frame.kind === "keyboard" && frame.type === "keyUp") ||
+    (frame.kind === "pointer" &&
+      (frame.type === "up" ||
+        frame.type === "touchEnd" ||
+        frame.type === "touchCancel")) ||
+    frame.kind === "navigate" ||
+    frame.kind === "goBack" ||
+    frame.kind === "goForward" ||
+    frame.kind === "reload"
+  );
 }
 
 interface RafCoalescer {

@@ -46,6 +46,8 @@ import {
 import {
   browserPeekFrameKey,
   clearLastBrowserPeekFrame,
+  useBrowserPeekFrameGeneration,
+  useBrowserPeekFrameOwner,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
@@ -1234,6 +1236,8 @@ function useRemoteDormantSessionWake(args: {
 }
 
 export function BrowserTabTile(props: BrowserTabTileProps) {
+  const frameGeneration = useBrowserPeekFrameGeneration();
+  useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
   const sessions = useBrowserSessionsContext();
   const attachTab = sessions.attachTab;
   const moveTab = sessions.moveTab;
