@@ -5,7 +5,6 @@ import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy
 /** Visible words of a bot's Channels section. */
 export const BOT_CHANNELS_COPY = {
   section: BOT_CONNECTION_COPY.channels,
-  slack: "Slack",
   connected: "Connected",
   notConnected: "Not connected",
   connect: "Connect",

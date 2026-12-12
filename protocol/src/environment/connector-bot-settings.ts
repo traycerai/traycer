@@ -94,9 +94,23 @@ export const slackHandleSchema = z
     "a retired handle",
   );
 
-/** Slack is offered here, but the bot's environment has no live install. */
-const slackNotConnectedChannelSchema = z.strictObject({
-  provider: z.literal("slack"),
+/** The chat platforms a bot's Channels list, in the order it lists them. */
+const BOT_CHANNEL_PROVIDERS = [
+  "slack",
+  "discord",
+  "telegram",
+  "teams",
+] as const;
+const botChannelProviderSchema = z.enum(BOT_CHANNEL_PROVIDERS);
+export type BotChannelProvider = z.infer<typeof botChannelProviderSchema>;
+
+/**
+ * The platform is offered here, but the bot has no live install of it: for
+ * Slack, Discord and Teams the environment has none; for Telegram this bot
+ * has no Telegram bot yet.
+ */
+const notConnectedChannelSchema = z.strictObject({
+  provider: botChannelProviderSchema,
   state: z.literal("not_connected"),
 });
 
@@ -115,28 +129,65 @@ const slackConnectedChannelSchema = z.strictObject({
   refusal: slackChannelRefusalSchema.nullable(),
 });
 
-export const slackBotChannelSchema = z.discriminatedUnion("state", [
-  slackNotConnectedChannelSchema,
+/** The environment's live Discord or Teams install, as this bot uses it. */
+const installConnectedChannelSchema = z.strictObject({
+  provider: z.enum(["discord", "teams"]),
+  state: z.literal("connected"),
+  installKey: identifier,
+  enabled: z.boolean(),
+});
+
+/**
+ * This bot's own Telegram bot. `handle` is its Telegram username, which
+ * Telegram holds; nothing here names or carries its token.
+ */
+const telegramConnectedChannelSchema = z.strictObject({
+  provider: z.literal("telegram"),
+  state: z.literal("connected"),
+  installKey: identifier,
+  enabled: z.boolean(),
+  handle: z.string().min(1).max(64),
+});
+
+const connectedChannelSchema = z.union([
   slackConnectedChannelSchema,
+  installConnectedChannelSchema,
+  telegramConnectedChannelSchema,
 ]);
-export type SlackBotChannel = z.infer<typeof slackBotChannelSchema>;
+
+const botChannelSchema = z.union([
+  notConnectedChannelSchema,
+  connectedChannelSchema,
+]);
+export type BotChannel = z.infer<typeof botChannelSchema>;
+export type ConnectedBotChannel = z.infer<typeof connectedChannelSchema>;
 export type SlackConnectedChannel = z.infer<typeof slackConnectedChannelSchema>;
 
-/** An empty list means Slack is not offered for this bot; at most one entry otherwise. */
+const channelList = z
+  .array(botChannelSchema)
+  .max(BOT_CHANNEL_PROVIDERS.length)
+  .refine(
+    (channels) =>
+      new Set(channels.map((channel) => channel.provider)).size ===
+      channels.length,
+    "one entry per platform",
+  );
+
+/** An empty list means no platform is offered for this bot; at most one entry per platform otherwise. */
 export const botChannelsResponseSchema = z.strictObject({
-  channels: z.array(slackBotChannelSchema).max(1),
+  channels: channelList,
 });
 /**
  * A variant's keys stay strict: a reader that dropped an unknown key could
  * turn a state this build does not know into one it does.
  */
 export const botChannelsResponseReaderSchema = z.object({
-  channels: z.array(slackBotChannelSchema).max(1),
+  channels: channelList,
 });
 export type BotChannelsResponse = z.infer<typeof botChannelsResponseSchema>;
 
-/** Enabling or renaming names the handle; disabling retires it with null. */
-export const botChannelWriteSchema = connectorBotKeySchema
+/** Slack: enabling or renaming names the handle; disabling retires it with null. */
+const slackChannelWriteSchema = connectorBotKeySchema
   .extend({
     provider: z.literal("slack"),
     installKey: identifier,
@@ -147,16 +198,63 @@ export const botChannelWriteSchema = connectorBotKeySchema
     (write) => write.enabled === (write.handle !== null),
     "an enabled channel names a handle; a disabled one names none",
   );
+
+/** Telegram, and any disable: turning the bot on or off for its install. */
+const installChannelWriteSchema = connectorBotKeySchema.extend({
+  provider: z.enum(["discord", "telegram", "teams"]),
+  installKey: identifier,
+  enabled: z.boolean(),
+});
+
+/**
+ * Enabling the bot on Discord names the one channel it answers in, an
+ * option's key; the server holds that channel for this bot.
+ */
+const discordEnableWriteSchema = connectorBotKeySchema.extend({
+  provider: z.literal("discord"),
+  installKey: identifier,
+  enabled: z.literal(true),
+  scopeKey: identifier,
+});
+
+/**
+ * Enabling the bot on Teams names the team, then the one channel of it the
+ * bot answers in. Other bots can also bind the same channel.
+ */
+const teamsEnableWriteSchema = connectorBotKeySchema.extend({
+  provider: z.literal("teams"),
+  installKey: identifier,
+  enabled: z.literal(true),
+  teamKey: identifier,
+  scopeKey: identifier,
+});
+
+export const botChannelWriteSchema = z.union([
+  slackChannelWriteSchema,
+  discordEnableWriteSchema,
+  teamsEnableWriteSchema,
+  installChannelWriteSchema.refine(
+    (write) => write.provider === "telegram" || !write.enabled,
+    "enabling Discord or Teams names its channel",
+  ),
+]);
 export type BotChannelWrite = z.infer<typeof botChannelWriteSchema>;
 
-/** A write answers only once Slack holds (or has retired) the handle. */
+/**
+ * A write answers only once the platform holds (or has dropped) the bot:
+ * for Slack, once Slack holds or has retired the handle.
+ */
 export const botChannelAnswerSchema = z.strictObject({
-  channel: slackConnectedChannelSchema.refine(
-    (channel) =>
-      channel.enabled === (channel.handle !== null) &&
-      channel.enabled === (channel.groupId !== null),
-    "an answered channel is settled",
-  ),
+  channel: z.union([
+    slackConnectedChannelSchema.refine(
+      (channel) =>
+        channel.enabled === (channel.handle !== null) &&
+        channel.enabled === (channel.groupId !== null),
+      "an answered channel is settled",
+    ),
+    installConnectedChannelSchema,
+    telegramConnectedChannelSchema,
+  ]),
 });
 export const botChannelAnswerReaderSchema = z.object({
   channel: botChannelAnswerSchema.shape.channel,
@@ -173,3 +271,15 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 /** The 409 codes a versioned write answers when the version it read is no longer current. */
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
+
+/**
+ * `POST /api/connector-bindings/channels/telegram/claim` answers the link
+ * that asks Telegram to make this bot its own Telegram bot; the person
+ * confirms in Telegram. Only a Telegram link is followed.
+ */
+export const botTelegramClaimAnswerSchema = z.strictObject({
+  url: z.url({ protocol: /^https$/, hostname: /^t\.me$/ }).max(2_048),
+});
+export const botTelegramClaimAnswerReaderSchema = z.object({
+  url: botTelegramClaimAnswerSchema.shape.url,
+});

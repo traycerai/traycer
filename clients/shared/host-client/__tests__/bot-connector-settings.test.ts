@@ -244,6 +244,22 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.body).toEqual(write);
   });
 
+  it("claims a Telegram bot with POST and the bot key as the body", async () => {
+    const answer = { url: "https://t.me/claim?start=abc" };
+    const { transport, sent } = transportAnswering(json(200, answer));
+
+    expect(await call(transport, { op: "channels.claim", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: { op: "channels.claim", ...answer },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/channels/telegram/claim",
+    );
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(BOT);
+  });
+
   it("reads the audience by the bot's key and writes it with the read version", async () => {
     const answer = { audience: "environment", updatedAt: STAMP };
     const read = transportAnswering(json(200, { ...answer, extra: 1 }));
@@ -476,6 +492,31 @@ describe("botConnectorSettingsViaHttp answers for another subject", () => {
       }),
     ).toEqual({ kind: "unavailable" });
   });
+
+  it("refuses a channel update answer for another provider", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        channel: {
+          provider: "teams",
+          state: "connected",
+          installKey: "M1",
+          enabled: true,
+        },
+      }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "discord",
+          installKey: "D1",
+          enabled: false,
+        },
+      }),
+    ).toEqual({ kind: "unavailable" });
+  });
 });
 
 describe("botConnectorSettingsViaHttp channel write answers", () => {
@@ -542,6 +583,26 @@ describe("botConnectorSettingsViaHttp channel write answers", () => {
       expect(sent).toHaveLength(0);
     },
   );
+});
+
+describe("botConnectorSettingsViaHttp non-Slack channel refusals", () => {
+  it("treats a Slack refusal body on a Discord write as unavailable", async () => {
+    const { transport } = transportAnswering(
+      json(409, { code: "handle_taken" }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "discord",
+          installKey: "D1",
+          enabled: false,
+        },
+      }),
+    ).toEqual({ kind: "unavailable" });
+  });
 });
 
 describe("botConnectorSettingsViaHttp malformed requests", () => {

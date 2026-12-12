@@ -14,6 +14,7 @@ import {
   MENTION_ONLY,
   BUSY,
   STAMP,
+  binding,
   storedPicture,
   createServer,
   opsOf,
@@ -106,6 +107,282 @@ describe("Channels section visibility", () => {
     expect(navigateMock).toHaveBeenCalledWith("mcp-servers");
     expect(opsOf(server, "bindings.list")).toHaveLength(0);
     expect(opsOf(server, "options.list")).toHaveLength(0);
+  });
+});
+
+describe("multiple channel providers", () => {
+  it("renders all offered rows in the server order with the existing words", async () => {
+    const server = createServer({
+      channels: [
+        NOT_CONNECTED_SLACK,
+        { provider: "discord", state: "not_connected" },
+        { provider: "telegram", state: "not_connected" },
+        { provider: "teams", state: "not_connected" },
+      ],
+    });
+    mount(server, EDITABLE);
+
+    const region = await sectionLoaded();
+    const labels = within(region).getAllByText(/Slack|Discord|Telegram|Teams/);
+    expect(labels.map((label) => label.lastChild?.textContent)).toEqual([
+      "Slack",
+      "Discord",
+      "Telegram",
+      "Teams",
+    ]);
+    expect(within(region).getAllByText("Not connected")).toHaveLength(4);
+    expect(
+      within(region).getAllByRole("button", { name: "Connectors" }),
+    ).toHaveLength(3);
+    expect(
+      within(region).getByRole("button", { name: "Connect" }),
+    ).not.toBeNull();
+  });
+
+  it("claims Telegram, opens the returned link, and polls until the entry connects", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = createServer({
+      channels: [
+        NOT_CONNECTED_SLACK,
+        { provider: "telegram", state: "not_connected" },
+      ],
+    });
+    const user = userEvent.setup({
+      advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
+    });
+    const view = mount(server, EDITABLE);
+    await sectionLoaded();
+
+    await user.click(buttonNamed("Connect"));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.claim")).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(view.runnerHost.openedExternalLinks).toEqual([
+        server.state.claimUrl,
+      ]),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "channels.list").length).toBeGreaterThan(1),
+    );
+    expect(screen.getAllByText("Not connected")).toHaveLength(2);
+    expect(opsOf(server, "channels.claim")).toEqual([
+      { op: "channels.claim", bot: BOT },
+    ]);
+
+    server.state.channels = [
+      NOT_CONNECTED_SLACK,
+      {
+        provider: "telegram",
+        state: "connected",
+        installKey: "TG1",
+        enabled: true,
+        handle: "triage_bot",
+      },
+    ];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await screen.findByText("@triage_bot");
+    const count = opsOf(server, "channels.list").length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(opsOf(server, "channels.list")).toHaveLength(count);
+  });
+
+  it("reads Teams choices by team cursor and connects the picked scope without replacing Slack", async () => {
+    const slack = { ...ENABLED_SLACK };
+    const teams = {
+      provider: "teams",
+      state: "connected",
+      installKey: "M1",
+      enabled: false,
+    } as const;
+    const server = createServer({
+      channels: [slack, teams],
+      optionsByCursor: {
+        root: [
+          { key: "team:alpha", label: "Alpha" },
+          { key: "team:beta", label: "Beta" },
+        ],
+        "team:alpha": [{ key: "channel:A1", label: "announcements" }],
+        "team:beta": [{ key: "channel:B1", label: "general" }],
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const region = await sectionLoaded();
+
+    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await screen.findByRole("option", { name: /announcements/ });
+    expect(screen.getByText("Alpha")).not.toBeNull();
+    expect(screen.getByText("Beta")).not.toBeNull();
+    const teamsOptions = opsOf(server, "options.list").filter(
+      (request) =>
+        request.op === "options.list" && request.query.provider === "teams",
+    );
+    expect(
+      teamsOptions.map((request) =>
+        request.op === "options.list" ? (request.query.cursor ?? null) : null,
+      ),
+    ).toEqual([null, "team:alpha", "team:beta"]);
+
+    await user.click(screen.getByRole("option", { name: /general/ }));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "channels.update")).toEqual([
+      {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "teams",
+          installKey: "M1",
+          enabled: true,
+          teamKey: "team:beta",
+          scopeKey: "channel:B1",
+        },
+      },
+    ]);
+    expect(server.state.channels).toEqual([slack, { ...teams, enabled: true }]);
+    expect(handleInput().value).toBe("triage-bot");
+    expect(within(region).getAllByText("Connected")).toHaveLength(2);
+  });
+
+  it("reads Discord as one flat channel list and writes only its scope key", async () => {
+    const discord = {
+      provider: "discord",
+      state: "connected",
+      installKey: "D1",
+      enabled: false,
+    } as const;
+    const server = createServer({
+      channels: [discord],
+      options: [
+        { key: "channel:C1", label: "general" },
+        { key: "channel:C2", label: "support" },
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const region = await sectionLoaded();
+
+    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(await screen.findByRole("option", { name: /support/ }));
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "options.list")).toEqual([
+      {
+        op: "options.list",
+        query: {
+          ...BOT,
+          provider: "discord",
+          installKey: "D1",
+          scopeKind: "channel",
+        },
+      },
+    ]);
+    expect(opsOf(server, "channels.update")).toEqual([
+      {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "discord",
+          installKey: "D1",
+          enabled: true,
+          scopeKey: "channel:C2",
+        },
+      },
+    ]);
+  });
+
+  it("shows Telegram's handle and disconnects using the minimal install write", async () => {
+    const server = createServer({
+      channels: [
+        {
+          provider: "telegram",
+          state: "connected",
+          installKey: "TG1",
+          enabled: true,
+          handle: "triage_bot",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const region = (mount(server, EDITABLE), await sectionLoaded());
+
+    expect(within(region).getByText("@triage_bot")).not.toBeNull();
+    await user.click(
+      within(region).getByRole("button", { name: "Disconnect" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "channels.update")).toEqual([
+      {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "telegram",
+          installKey: "TG1",
+          enabled: false,
+        },
+      },
+    ]);
+  });
+
+  it("allows a Teams channel already bound to another bot", async () => {
+    const otherBotBinding = {
+      ...binding("other-bot-binding", "channel:C1", [
+        { kind: "mention", parameters: {} },
+      ]),
+      provider: "teams",
+      installKey: "M1",
+      botChatId: "another-bot",
+    } as const;
+    const server = createServer({
+      channels: [
+        {
+          provider: "teams",
+          state: "connected",
+          installKey: "M1",
+          enabled: false,
+        },
+      ],
+      optionsByCursor: {
+        root: [{ key: "team:alpha", label: "Alpha" }],
+        "team:alpha": [{ key: "channel:C1", label: "general" }],
+      },
+      bindings: [otherBotBinding],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const region = await sectionLoaded();
+    await user.click(within(region).getByRole("button", { name: "Connect" }));
+    await user.click(await screen.findByRole("option", { name: /general/ }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "channels.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "channels.update")).toEqual([
+      {
+        op: "channels.update",
+        write: {
+          ...BOT,
+          provider: "teams",
+          installKey: "M1",
+          enabled: true,
+          teamKey: "team:alpha",
+          scopeKey: "channel:C1",
+        },
+      },
+    ]);
+    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
   });
 });
 

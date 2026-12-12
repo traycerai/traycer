@@ -1,5 +1,6 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import type {
   HarnessOptions,
@@ -12,6 +13,7 @@ import {
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -68,14 +70,17 @@ export function HarnessTree(props: {
   readonly queryClient: QueryClient;
   readonly server: Server;
   readonly options: HarnessOptions;
+  readonly runnerHost: IRunnerHost;
 }): ReactNode {
   return (
     <QueryClientProvider client={props.queryClient}>
-      <BotConnectorSettingsClientContext value={props.server.client}>
-        <BotPictureRoutesContext value={props.options.pictureRoutes}>
-          <Harness {...props.options} />
-        </BotPictureRoutesContext>
-      </BotConnectorSettingsClientContext>
+      <RunnerHostContext value={props.runnerHost}>
+        <BotConnectorSettingsClientContext value={props.server.client}>
+          <BotPictureRoutesContext value={props.options.pictureRoutes}>
+            <Harness {...props.options} />
+          </BotPictureRoutesContext>
+        </BotConnectorSettingsClientContext>
+      </RunnerHostContext>
     </QueryClientProvider>
   );
 }
