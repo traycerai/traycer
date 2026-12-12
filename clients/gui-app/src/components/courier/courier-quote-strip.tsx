@@ -38,8 +38,9 @@ const PRESSABLE = {
  * A reply's quote at the top of its bubble: who wrote the message it answers
  * and that message's first line, each mention in it read as its name. A press
  * takes the reader to the message through the tile's transcript jump, which
- * finds it whether or not it is loaded and flashes it where it lands. Where no message is found for it
- * (`replyQuoteLandingId`), or outside a bot's chat, the strip is only text.
+ * finds it whether or not it is loaded and flashes it where it lands. Where
+ * no message is found for it (`replyQuoteLandingId`), or outside a bot's
+ * chat, the strip is only text.
  */
 export function CourierQuoteStrip(props: {
   /** Whose bubble it tops, which sets its ground. */

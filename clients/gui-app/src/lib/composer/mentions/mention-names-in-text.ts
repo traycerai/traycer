@@ -19,8 +19,8 @@ export interface MentionNameLookup {
  * known here reads as what it is (`@agent`), never as an id. Only a token whose
  * kind its prefix names is read: any other `@` word, a file or folder among
  * them, stays as written. Punctuation that ends the sentence after a token
- * stays as text. `outside`, when given, rewrites the text around the tokens
- * and never a token or a name itself.
+ * stays as text. `outside`, when given, rewrites everything but the names: the
+ * text around them, and an `@` word that is not a mention.
  */
 export function mentionNamesInText(
   text: string,
@@ -36,7 +36,7 @@ export function mentionNamesInText(
     const mention = mentionText(match[2], lookup);
     const written =
       mention === null
-        ? `@${match[2]}`
+        ? plain(`@${match[2]}`)
         : `@${mention.name}${plain(mention.trailing)}`;
     result += `${plain(text.slice(from, start))}${written}`;
     from = match.index + match[0].length;
@@ -81,15 +81,19 @@ const RECORD_WORDS: Readonly<Record<string, string>> = {
 
 /**
  * A record's id is minted from letters, digits, `-` and `_`, so anything else
- * at its token's end is the sentence's.
+ * at its token's end is the sentence's, and so is a possessive `'s`.
  */
-const RECORD_TRAILING_TEXT = /[^A-Za-z0-9_-]+$/u;
+const RECORD_TRAILING_TEXT = /(?:['’]s|[^A-Za-z0-9_-])+$/u;
 
 /** A GitHub token ends at its reference's number; its name is `repo#12`. */
 const GITHUB_TOKEN = /^github-(?:pr|issue):\S*?([^/\s]+#\d+)/u;
-const GIT_BRANCH_TOKEN = /^git:branch:(.+?)([.,;:!?]*)$/u;
-const GIT_COMMIT_TOKEN = /^git:commit:([0-9a-f]+)([.,;:!?]*)$/u;
-const GIT_WORKING_TREE_TOKEN = /^git:working-tree([.,;:!?]*)$/u;
+/**
+ * After a git token, the sentence's punctuation and markdown's closing marks
+ * are the text's, not the branch's.
+ */
+const GIT_BRANCH_TOKEN = /^git:branch:(.+?)([.,;:!?*_~`]*)$/u;
+const GIT_COMMIT_TOKEN = /^git:commit:([0-9a-f]+)([.,;:!?*_~`]*)$/u;
+const GIT_WORKING_TREE_TOKEN = /^git:working-tree([.,;:!?*_~`]*)$/u;
 
 /** A token as its name, and the text after it that is the sentence's. */
 interface MentionText {
