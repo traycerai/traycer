@@ -964,6 +964,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.update.check": "target-host",
   "host.update.continue": "target-host",
   "host.update.install": "target-host",
+  "host.usage.sandboxResources": "target-host",
   "host.usage.sandboxSummary": "target-host",
   "host.usage.summary": "addressed-peer",
   "lifecycle.claimShutdown": "target-host",

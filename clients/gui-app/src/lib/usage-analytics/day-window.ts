@@ -1,5 +1,44 @@
 const FALLBACK_TIME_ZONE = "UTC";
 
+/** The first instant of the oldest calendar day in the requested zone. */
+export function calendarWindowStart(
+  windowDays: number,
+  timeZone: string,
+  nowMs: number,
+): number {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const wallTime = (at: number): number[] => {
+    const parts = formatter.formatToParts(at);
+    return ["year", "month", "day", "hour", "minute", "second"].map((type) =>
+      Number(parts.find((part) => part.type === type)?.value),
+    );
+  };
+  const [year, month, day] = wallTime(nowMs);
+  const midnight = Date.UTC(year, month - 1, day - windowDays + 1);
+  const offsetAt = (at: number): number => {
+    const [y, m, d, h, min, s] = wallTime(at);
+    return Date.UTC(y, m - 1, d, h, min, s) - at;
+  };
+  // A transition can repeat or skip midnight; begin with the earlier offset,
+  // then resolve the actual offset at the candidate instant.
+  const earlierOffset = offsetAt(midnight - 86_400_000);
+  const first = midnight - earlierOffset;
+  const actualOffset = offsetAt(first);
+  if (actualOffset === earlierOffset) return first;
+  const second = midnight - actualOffset;
+  if (offsetAt(second) === actualOffset) return second;
+  return Math.max(first, second);
+}
+
 /**
  * `en-CA` numeric formatting gives an ISO-shaped `YYYY-MM-DD`, matching the
  * shared aggregator's `bucket.day` format exactly. A zone name the runtime
