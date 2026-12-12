@@ -2941,7 +2941,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       cardRunTime: new Map(),
       group: false,
       authorStart: new Set(),
-      otherPersonRows: new Set(),
+      otherPersonRows: new Map(),
       unreadFrom: null,
     };
 

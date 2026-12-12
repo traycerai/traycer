@@ -1007,7 +1007,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         cardRunTime: new Map(),
         group: false,
         authorStart: new Set(),
-        otherPersonRows: new Set(),
+        otherPersonRows: new Map(),
         unreadFrom: null,
       },
     });
@@ -1051,7 +1051,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         cardRunTime: new Map(),
         group: false,
         authorStart: new Set(),
-        otherPersonRows: new Set(),
+        otherPersonRows: new Map(),
         unreadFrom: null,
       },
       pullRequestCards: {

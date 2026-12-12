@@ -290,7 +290,7 @@ describe("the answer message Traycer sends the agent", () => {
               cardRunTime: new Map(),
               group: false,
               authorStart: new Set(),
-              otherPersonRows: new Set(),
+              otherPersonRows: new Map(),
               unreadFrom: null,
             }}
           >
