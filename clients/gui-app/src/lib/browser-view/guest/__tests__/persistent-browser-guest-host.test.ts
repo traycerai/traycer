@@ -1175,6 +1175,50 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
 });
 
 describe("persistent browser guest host", () => {
+  it("acknowledges a remote-holder viewport from the measured guest size immediately", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const owner = Symbol("tile");
+    setOwnedPlacement(owner, {
+      registrationId: REGISTRATION_A,
+      instanceId: INSTANCE_A,
+      viewTabId: "view-1",
+      viewTabKind: "epic",
+      paneId: "pane-1",
+      presented: true,
+      viewport: {
+        width: 800,
+        height: 600,
+        scale: 1,
+        autoFit: true,
+        requestId: null,
+      },
+    });
+    const guest = guestNodes(REGISTRATION_A);
+    setMeasuredGuestSize(guest.webview, 800, 600);
+
+    bridge.emitGuestViewportRequested({
+      requestId: "remote-viewport",
+      registrationId: REGISTRATION_A,
+      revision: 1,
+      width: 800,
+      height: 600,
+      intent: { mode: "fixed", width: 800, height: 600 },
+      zoom: 1,
+      remoteHolder: true,
+    });
+
+    expect(bridge.guestViewportResultCalls).toEqual([
+      expect.objectContaining({
+        requestId: "remote-viewport",
+        registrationId: REGISTRATION_A,
+        revision: 1,
+        applied: true,
+      }),
+    ]);
+  });
+
   describe("guest identity", () => {
     it("keeps the guest identity while applying fixed scale and reset acknowledgements", async () => {
       const bridge = new FakeBrowserViewBridge({});
@@ -1206,6 +1250,7 @@ describe("persistent browser guest host", () => {
         height: 600,
         intent: { mode: "fixed", width: 800, height: 600 },
         zoom: 1,
+        remoteHolder: false,
       });
       setOwnedPlacement(owner, {
         registrationId: REGISTRATION_A,
@@ -1246,6 +1291,7 @@ describe("persistent browser guest host", () => {
         height: 800,
         intent: { mode: "fit" },
         zoom: 1,
+        remoteHolder: false,
       });
       setOwnedPlacement(owner, {
         registrationId: REGISTRATION_A,
@@ -1305,6 +1351,7 @@ describe("persistent browser guest host", () => {
         height: 601,
         intent: { mode: "fixed", width: 801, height: 601 },
         zoom: 1.25,
+        remoteHolder: false,
       });
       setOwnedPlacement(owner, {
         registrationId: REGISTRATION_A,
@@ -1387,6 +1434,7 @@ describe("persistent browser guest host", () => {
         height: 600,
         intent: { mode: "fit" },
         zoom: 1,
+        remoteHolder: false,
       });
       // A window that draws no frames never reports an applied size, so the
       // host keeps the Fit at the request's own revision. A new tab holds the
@@ -1461,6 +1509,7 @@ describe("persistent browser guest host", () => {
         height: 600,
         intent: { mode: "fixed", width: 800, height: 600 },
         zoom: 1,
+        remoteHolder: false,
       });
       expect(bridge.guestViewportResultCalls).toHaveLength(0);
       expect(guest.webview.style.width).toBe("640px");
@@ -1515,6 +1564,7 @@ describe("persistent browser guest host", () => {
         height: 600,
         intent: { mode: "fixed", width: 800, height: 600 },
         zoom: 1,
+        remoteHolder: false,
       });
       expect(manual.webview.style.transform).toBe("scale(2)");
 
@@ -1551,6 +1601,7 @@ describe("persistent browser guest host", () => {
         height: 600,
         intent: { mode: "fit" },
         zoom: 1,
+        remoteHolder: false,
       });
       // A fit request cannot reuse the prior manual presentation. Until the
       // matching React placement arrives, the stale scale remains in place.
@@ -2179,6 +2230,7 @@ describe("persistent browser guest host", () => {
         height: 800,
         intent: { mode: "fit" },
         zoom: 1,
+        remoteHolder: false,
       });
       expect(webview.style.width).toBe("1280px");
       expect(webview.style.height).toBe("800px");

@@ -43,6 +43,30 @@ class ReadbackWebContents extends FakeWebContents {
   }
 }
 
+class ZoomScaledReadbackWebContents extends FakeWebContents {
+  private zoom = 1;
+
+  constructor(private readonly geometry: BrowserViewportGeometry) {
+    super();
+  }
+
+  executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    return Promise.resolve({
+      ...this.geometry,
+      width: this.geometry.width / this.zoom,
+      height: this.geometry.height / this.zoom,
+    });
+  }
+
+  getZoomFactor(): number {
+    return this.zoom;
+  }
+
+  setZoomFactor(zoom: number): void {
+    this.zoom = zoom;
+  }
+}
+
 function createEntry(webContents: BrowserViewWebContents): BrowserViewEntry {
   const key: BrowserViewEntryKey = {
     windowId: "window-1",
@@ -116,6 +140,8 @@ function viewportInput(): BrowserViewElectronViewport {
     revision: 1,
     intent: { mode: "fixed", width: 390, height: 844 },
     geometry,
+    touch: false,
+    remoteHolder: false,
   };
 }
 
@@ -172,10 +198,13 @@ const SCREEN_LOCKED_MESSAGE =
 function createUnacknowledgedViewport(
   readback: BrowserViewportGeometry,
   isScreenLocked: () => boolean,
+  acknowledgePresentations: boolean,
+  customWebContents: BrowserViewWebContents | null,
 ): {
   readonly entry: BrowserViewEntry;
   readonly viewport: BrowserViewViewport;
   readonly presentedIntents: unknown[];
+  readonly drawingHolds: string[];
   readonly releases: string[];
 } {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
@@ -189,27 +218,55 @@ function createUnacknowledgedViewport(
     drawHolds: new BrowserViewDrawHolds(() => false),
   });
   const presentedIntents: unknown[] = [];
+  const drawingHolds: string[] = [];
   const releases: string[] = [];
   const viewport = new BrowserViewViewport(
     entries,
     annotations,
-    (_windowId, channel, payload) => {
+    (windowId, channel, payload) => {
       if (
         channel === RunnerHostEvent.browserViewGuestViewportRequested &&
         typeof payload === "object" &&
         payload !== null &&
         "intent" in payload
-      )
+      ) {
         presentedIntents.push(payload.intent);
+        if (
+          acknowledgePresentations &&
+          "requestId" in payload &&
+          typeof payload.requestId === "string" &&
+          "registrationId" in payload &&
+          typeof payload.registrationId === "string" &&
+          "revision" in payload &&
+          typeof payload.revision === "number"
+        ) {
+          const requestId = payload.requestId;
+          const registrationId = payload.registrationId;
+          const revision = payload.revision;
+          queueMicrotask(() => {
+            viewport.reportPresentation(windowId, {
+              requestId,
+              registrationId,
+              revision,
+              applied: true,
+            });
+          });
+        }
+      }
       return true;
     },
     isScreenLocked,
     () => false,
-    (windowId) => ({ release: () => releases.push(windowId) }),
+    (windowId) => {
+      drawingHolds.push(windowId);
+      return { release: () => releases.push(windowId) };
+    },
   );
-  const entry = createEntry(new ReadbackWebContents(readback, undefined));
+  const entry = createEntry(
+    customWebContents ?? new ReadbackWebContents(readback, undefined),
+  );
   entries.register(entry);
-  return { entry, viewport, presentedIntents, releases };
+  return { entry, viewport, presentedIntents, drawingHolds, releases };
 }
 
 /** Acknowledges every presentation, refusing a Fit and applying a fixed size. */
@@ -418,6 +475,89 @@ describe("BrowserViewViewport", () => {
     expect(webContents.debugger.commands).toEqual([]);
   });
 
+  it("reads back a remote holder viewport without waiting for a drawn frame", async () => {
+    const readback: BrowserViewportGeometry = {
+      width: 720,
+      height: 540,
+      dpr: 2,
+    };
+    const { entry, viewport, presentedIntents, drawingHolds, releases } =
+      createUnacknowledgedViewport(readback, () => true, true, null);
+    await expect(
+      viewport.apply(entry, {
+        ...viewportInput(),
+        intent: { mode: "fit" },
+        geometry: readback,
+        remoteHolder: true,
+      }),
+    ).resolves.toEqual(readback);
+    expect(presentedIntents).toEqual([{ mode: "fit" }]);
+    expect(releases).toEqual([]);
+    expect(drawingHolds).toEqual([]);
+  });
+
+  it("holds remote-holder zoom across navigation while leaving local zoom alone", async () => {
+    const remoteSize: BrowserViewportGeometry = {
+      width: 720,
+      height: 540,
+      dpr: 1,
+    };
+    const remote = createUnacknowledgedViewport(
+      remoteSize,
+      () => false,
+      true,
+      null,
+    );
+    await remote.viewport.apply(remote.entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: remoteSize,
+      remoteHolder: true,
+    });
+    remote.entry.webContents.setZoomFactor(1.25);
+    remote.viewport.holdZoomForNavigation(remote.entry);
+    expect(remote.entry.webContents.getZoomFactor()).toBe(1);
+
+    const local = createUnacknowledgedViewport(
+      remoteSize,
+      () => false,
+      true,
+      null,
+    );
+    await local.viewport.apply(local.entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: remoteSize,
+    });
+    local.entry.webContents.setZoomFactor(1.25);
+    local.viewport.holdZoomForNavigation(local.entry);
+    expect(local.entry.webContents.getZoomFactor()).toBe(1.25);
+  });
+
+  it("restores a changed remote zoom during navigation recovery", async () => {
+    const size: BrowserViewportGeometry = { width: 800, height: 600, dpr: 1 };
+    const webContents = new ZoomScaledReadbackWebContents(size);
+    const remote = createUnacknowledgedViewport(
+      size,
+      () => false,
+      true,
+      webContents,
+    );
+    await remote.viewport.apply(remote.entry, {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: size,
+      remoteHolder: true,
+    });
+
+    webContents.setZoomFactor(2);
+
+    await expect(
+      remote.viewport.refreshAfterNavigation(remote.entry),
+    ).resolves.toBe(true);
+    expect(webContents.getZoomFactor()).toBe(1);
+  });
+
   it("does not wait for a frame while the screen is locked", async () => {
     vi.useFakeTimers();
     const readback: BrowserViewportGeometry = {
@@ -426,7 +566,7 @@ describe("BrowserViewViewport", () => {
       dpr: 1,
     };
     const { entry, viewport, presentedIntents, releases } =
-      createUnacknowledgedViewport(readback, () => true);
+      createUnacknowledgedViewport(readback, () => true, false, null);
     let failure: unknown = null;
     void viewport
       .apply(entry, {
@@ -692,6 +832,8 @@ describe("BrowserViewViewport", () => {
     const { entry, viewport, presentedIntents } = createUnacknowledgedViewport(
       readback,
       () => false,
+      false,
+      null,
     );
     const rejection = expect(
       viewport.apply(entry, {
@@ -744,6 +886,8 @@ describe("BrowserViewViewport", () => {
     const { entry, viewport, presentedIntents } = createUnacknowledgedViewport(
       readback,
       () => true,
+      false,
+      null,
     );
 
     await expect(viewport.apply(entry, viewportInput())).rejects.toThrow(

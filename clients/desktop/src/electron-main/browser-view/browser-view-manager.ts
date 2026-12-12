@@ -565,6 +565,7 @@ export class BrowserViewManager {
             );
           });
       },
+      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
