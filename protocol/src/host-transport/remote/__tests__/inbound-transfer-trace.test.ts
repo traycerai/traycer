@@ -508,8 +508,10 @@ describe("inbound transfer summaries", () => {
     for (const session of sessions.splice(0)) {
       session.close();
     }
-    vi.useRealTimers();
+    // The setTimeout spy wraps the fake clock's timer: restoring it after the
+    // clock is uninstalled would put that dead timer back on the global.
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("logs one complete summary for a chunked body of at least 6 MiB", async () => {
