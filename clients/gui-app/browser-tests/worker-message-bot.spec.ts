@@ -93,10 +93,6 @@ test("Message <bot> brings the worker's bot forward with the worker's chip, once
   await expect(
     page.getByTestId("bots-pane").getByRole("textbox"),
   ).toContainText("Fix the login redirect");
-  // The caret is after the chip: typing continues the line.
-  await page.keyboard.type("now");
-  await expect.poll(() => draftText(page, RELEASE_ID)).toMatch(/@.*\s+now$/);
-
   await page.getByTestId("message-bot-primary").click();
   await expect.poll(() => chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
   await pictures(page, testInfo, "message-bot");
@@ -160,7 +156,7 @@ test("what was typed in the bot stays, and the chip follows it after a space", a
   await pictures(page, testInfo, "message-bot-draft");
 });
 
-test("the bot's message box has focus after Message <bot>", async ({
+test("the bot's message box has focus with the caret after the chip", async ({
   page,
 }) => {
   await open(page, BUILD_ID);
@@ -169,4 +165,7 @@ test("the bot's message box has focus after Message <bot>", async ({
   await expect(
     page.getByTestId("bots-pane").getByRole("textbox"),
   ).toBeFocused();
+  // The caret is after the chip: typing continues the line.
+  await page.keyboard.type("now");
+  await expect.poll(() => draftText(page, RELEASE_ID)).toMatch(/@.*\s+now$/);
 });

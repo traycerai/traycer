@@ -22,6 +22,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { ThemeProvider } from "@/providers/theme-provider";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -458,16 +459,18 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <EpicViewTabContext value={VIEW_TAB_ID}>
-          <TabHostContext value={HOST_ID}>
-            <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground max-md:flex-col">
-              <WorkerTile />
-              <BotsPane />
-            </div>
-          </TabHostContext>
-        </EpicViewTabContext>
-      </EpicSessionContext>
+      <ThemeProvider>
+        <EpicSessionContext value={SESSION}>
+          <EpicViewTabContext value={VIEW_TAB_ID}>
+            <TabHostContext value={HOST_ID}>
+              <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground max-md:flex-col">
+                <WorkerTile />
+                <BotsPane />
+              </div>
+            </TabHostContext>
+          </EpicViewTabContext>
+        </EpicSessionContext>
+      </ThemeProvider>
     </FixtureProviders>
   );
 }
