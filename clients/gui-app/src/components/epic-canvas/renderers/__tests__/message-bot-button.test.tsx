@@ -6,7 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   recordNegotiatedHostManifest,
@@ -36,7 +36,10 @@ import {
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
@@ -46,6 +49,10 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { MessageBotButton } from "../message-bot-button";
 
+const REFUSAL_ANSWER = {
+  chatKind: null,
+  refusal: { code: "CHAT_BEING_UPDATED", reason: "Being updated." },
+};
 const EPIC_ID = "epic-message-bot";
 const LOCAL_HOST = "host-local";
 const REMOTE_HOST = "host-remote";
@@ -151,11 +158,16 @@ function openTiles(): ReadonlyArray<{
   );
 }
 
-function newSessionStore(botId: string, hostId: string, fromPool: boolean) {
+function newSessionStore(
+  epicId: string,
+  botId: string,
+  hostId: string,
+  fromPool: boolean,
+) {
   return createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId,
-    epicId: EPIC_ID,
+    epicId,
     chatId: botId,
     userId: OWNER,
     onAuthError: null,
@@ -178,12 +190,25 @@ function newSessionStore(botId: string, hostId: string, fromPool: boolean) {
 function openSession(botId: string, hostId: string) {
   return getChatSessionRegistry().acquire(
     { epicId: EPIC_ID, chatId: botId, hostId, scopeKey: "message-bot" },
-    () => newSessionStore(botId, hostId, false),
+    () => newSessionStore(EPIC_ID, botId, hostId, false),
   );
 }
 
-/** The session a tab of the bot holds: keyed by the chat and the tab, read from the pool. */
-function openTilePoolSession(botId: string, hostId: string, tile: string) {
+/** The chat's session read from the pool, keyed by the chat alone. */
+function openPoolSession(botId: string, hostId: string) {
+  return getChatSessionRegistry().acquire(
+    { epicId: EPIC_ID, chatId: botId, hostId, scopeKey: "message-bot-pool" },
+    () => newSessionStore(EPIC_ID, botId, hostId, true),
+  );
+}
+
+/** The session a tab of the bot holds: keyed by the chat and the tab. */
+function openTileSession(
+  botId: string,
+  hostId: string,
+  tile: string,
+  fromPool: boolean,
+) {
   return getChatSessionRegistry().acquire(
     {
       epicId: EPIC_ID,
@@ -192,7 +217,20 @@ function openTilePoolSession(botId: string, hostId: string, tile: string) {
       scopeKey: "message-bot-tile",
       tileInstanceId: tile,
     },
-    () => newSessionStore(botId, hostId, true),
+    () => newSessionStore(EPIC_ID, botId, hostId, fromPool),
+  );
+}
+
+/** A session of a chat of another task, as a sibling task's tab holds one. */
+function openOtherTaskSession(chatId: string) {
+  return getChatSessionRegistry().acquire(
+    {
+      epicId: "other-task",
+      chatId,
+      hostId: LOCAL_HOST,
+      scopeKey: "other-task",
+    },
+    () => newSessionStore("other-task", chatId, LOCAL_HOST, false),
   );
 }
 
@@ -361,7 +399,7 @@ describe("Message <bot> reads the destination as the bot's own tab does", () => 
       "a tab's own session of it reads a read-only copy from the pool",
       () => {
         act(() => {
-          openTilePoolSession(REMOTE_BOT_ID, REMOTE_HOST, "tile-remote");
+          openTileSession(REMOTE_BOT_ID, REMOTE_HOST, "tile-remote", true);
         });
       },
     ],
@@ -530,24 +568,39 @@ describe("a bot picked from the menu is read again when the pick runs", () => {
 describe("Message <bot> does no work for updates it does not read", () => {
   const ROUNDS = 10;
 
-  /** Mounts the button over two bots, one of them with an open session, and counts from there. */
+  /**
+   * Mounts the button over two bots, one of them with an open session, and
+   * counts from there: registry passes, session subscriptions, and the reads
+   * of a bot's row (each starts by looking the open task up).
+   */
   function mountCounting() {
     warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const task = getOpenEpicRegistry().peek(EPIC_ID);
+    if (task === null) throw new Error("task not warm");
     const session = openSession(LOCAL_BOT_ID, LOCAL_HOST);
     render(<Mounted />);
-    const lookups = vi.spyOn(getChatSessionRegistry(), "listHandlesForHost");
+    const passes = vi.spyOn(
+      getChatSessionRegistry(),
+      "listHeldSessionsOfChats",
+    );
+    const reads = vi.spyOn(getOpenEpicRegistry(), "peek");
     const resubscribed = vi.spyOn(session.store, "subscribe");
-    return { lookups, resubscribed };
+    return { task, passes, reads, resubscribed };
   }
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
+  /** The lookups of this task by a bot read (each starts by finding the open task). */
+  function readsOfTask(reads: {
+    readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<string>> };
+  }) {
+    return reads.mock.calls.filter(([taskId]) => taskId === EPIC_ID);
+  }
+
   it("reads no bot and binds no session again for task updates that leave its records alone", () => {
-    const { lookups, resubscribed } = mountCounting();
-    const task = getOpenEpicRegistry().peek(EPIC_ID);
-    if (task === null) throw new Error("task not warm");
+    const { task, passes: lookups, resubscribed } = mountCounting();
 
     for (let round = 0; round < ROUNDS; round += 1) {
       act(() => {
@@ -562,7 +615,7 @@ describe("Message <bot> does no work for updates it does not read", () => {
   });
 
   it("reads no bot and binds no session again for canvas updates that leave its tabs alone", () => {
-    const { lookups, resubscribed } = mountCounting();
+    const { passes: lookups, resubscribed } = mountCounting();
 
     for (let round = 0; round < ROUNDS; round += 1) {
       act(() => {
@@ -574,10 +627,60 @@ describe("Message <bot> does no work for updates it does not read", () => {
     expect(resubscribed).not.toHaveBeenCalled();
   });
 
+  it("makes at most one registry pass per session another task acquires or releases, and reads no bot", () => {
+    const { passes, reads, resubscribed } = mountCounting();
+    const registry = getChatSessionRegistry();
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const chatId = `other-chat-${String(round)}`;
+      let other: ChatSessionStoreHandle | null = null;
+      act(() => {
+        other = openOtherTaskSession(chatId);
+      });
+      act(() => {
+        if (other !== null) {
+          registry.releaseHandle("other-task", chatId, LOCAL_HOST, other);
+        }
+      });
+    }
+
+    // One acquire and one release a round, a pass at most for each.
+    expect(passes.mock.calls.length).toBeLessThanOrEqual(ROUNDS * 2);
+    expect(readsOfTask(reads)).toEqual([]);
+    expect(resubscribed).not.toHaveBeenCalled();
+  });
+
+  it("makes no registry pass and reads no bot when the worker or a bot is renamed", () => {
+    const { task, passes, reads, resubscribed } = mountCounting();
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      act(() => {
+        task.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [WORKER_ID]: {
+                ...state.chats.byId[WORKER_ID],
+                title: `Worker ${String(round)}`,
+              },
+              [LOCAL_BOT_ID]: {
+                ...state.chats.byId[LOCAL_BOT_ID],
+                title: `Local ${String(round)}`,
+              },
+            },
+          },
+        }));
+      });
+    }
+
+    expect(passes).not.toHaveBeenCalled();
+    expect(readsOfTask(reads)).toEqual([]);
+    expect(resubscribed).not.toHaveBeenCalled();
+  });
+
   it("does read again when a bot is added to the task", () => {
-    const { lookups } = mountCounting();
-    const task = getOpenEpicRegistry().peek(EPIC_ID);
-    if (task === null) throw new Error("task not warm");
+    const { task, passes: lookups } = mountCounting();
 
     act(() => {
       task.store.setState((state) => ({
@@ -589,5 +692,157 @@ describe("Message <bot> does no work for updates it does not read", () => {
     });
 
     expect(lookups).toHaveBeenCalled();
+  });
+});
+
+describe("Message <bot> counts only the sessions of a bot that something holds", () => {
+  const REFUSAL = REFUSAL_ANSWER;
+
+  it("is not hidden by a session only kept warm after its tab closed, that read a read-only copy", async () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const old = openPoolSession(REMOTE_BOT_ID, REMOTE_HOST);
+    openTileSession(REMOTE_BOT_ID, REMOTE_HOST, "tile-live", false);
+    act(() => {
+      getChatSessionRegistry().releaseHandle(
+        EPIC_ID,
+        REMOTE_BOT_ID,
+        REMOTE_HOST,
+        old,
+      );
+    });
+    // Still in the registry, only no longer held.
+    expect(
+      getChatSessionRegistry().peek(EPIC_ID, REMOTE_BOT_ID, REMOTE_HOST),
+    ).not.toBeNull();
+
+    render(<Mounted />);
+
+    expect(primaryLabel()).toBe("Message Remote helper");
+    await userEvent.click(screen.getByTestId("message-bot-primary"));
+    expect(draftChatIds(REMOTE_BOT_ID)).toEqual([WORKER_ID]);
+  });
+
+  it("is not hidden by a warm session that carries a refusal", () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const old = openSession(REMOTE_BOT_ID, REMOTE_HOST);
+    old.store.setState({ personWrite: REFUSAL });
+    act(() => {
+      getChatSessionRegistry().releaseHandle(
+        EPIC_ID,
+        REMOTE_BOT_ID,
+        REMOTE_HOST,
+        old,
+      );
+    });
+    openTileSession(REMOTE_BOT_ID, REMOTE_HOST, "tile-live", false);
+
+    render(<Mounted />);
+
+    expect(primaryLabel()).toBe("Message Remote helper");
+  });
+
+  it("is offered while one of two held sessions of the bot takes the message", () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const refused = openTileSession(
+      REMOTE_BOT_ID,
+      REMOTE_HOST,
+      "tile-a",
+      false,
+    );
+    refused.store.setState({ personWrite: REFUSAL });
+    openTileSession(REMOTE_BOT_ID, REMOTE_HOST, "tile-b", false);
+
+    render(<Mounted />);
+
+    expect(primaryLabel()).toBe("Message Remote helper");
+  });
+
+  it("is not offered when the only held session of the bot refuses", () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const refused = openSession(REMOTE_BOT_ID, REMOTE_HOST);
+    refused.store.setState({ personWrite: REFUSAL });
+
+    render(<Mounted />);
+
+    expect(primaryLabel()).toBe("Message Local helper");
+  });
+});
+
+describe("Message <bot> lists the held sessions of chats", () => {
+  it("lists only sessions something holds, of the given task and chats", () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const held = openSession(REMOTE_BOT_ID, REMOTE_HOST);
+    const released = openSession(LOCAL_BOT_ID, LOCAL_HOST);
+    act(() => {
+      getChatSessionRegistry().releaseHandle(
+        EPIC_ID,
+        LOCAL_BOT_ID,
+        LOCAL_HOST,
+        released,
+      );
+    });
+    openOtherTaskSession(REMOTE_BOT_ID);
+    const unasked = openSession(WORKER_ID, REMOTE_HOST);
+
+    const listed = getChatSessionRegistry().listHeldSessionsOfChats(
+      EPIC_ID,
+      new Set([REMOTE_BOT_ID, LOCAL_BOT_ID]),
+    );
+
+    expect(listed).toEqual([{ hostId: REMOTE_HOST, session: held }]);
+    expect(listed.map(({ session }) => session)).not.toContain(unasked);
+  });
+});
+
+describe("Message <bot> reads again when a session started before it listened or refuses unheard", () => {
+  it("shows the other bot when a sibling takes the bot's refused session while mounting, before the button listens", () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    function Sibling(): ReactNode {
+      useEffect(() => {
+        const session = openTileSession(
+          REMOTE_BOT_ID,
+          REMOTE_HOST,
+          "tile-sibling",
+          true,
+        );
+        return () => {
+          getChatSessionRegistry().releaseHandle(
+            EPIC_ID,
+            { chatId: REMOTE_BOT_ID, tileInstanceId: "tile-sibling" },
+            REMOTE_HOST,
+            session,
+          );
+        };
+      }, []);
+      return null;
+    }
+
+    render(
+      <>
+        <Sibling />
+        <Mounted />
+      </>,
+    );
+
+    expect(primaryLabel()).toBe("Message Local helper");
+  });
+
+  it("chooses the default again after a press a bot refused with no event to say so", async () => {
+    warm([REMOTE_BOT, LOCAL_BOT, WORKER]);
+    const session = openSession(REMOTE_BOT_ID, REMOTE_HOST);
+    render(<Mounted />);
+    expect(primaryLabel()).toBe("Message Remote helper");
+    // The refusal arrives where nothing the button listens to hears it.
+    const real = session.store.getState();
+    vi.spyOn(session.store, "getState").mockReturnValue({
+      ...real,
+      personWrite: REFUSAL_ANSWER,
+    });
+
+    await userEvent.click(screen.getByTestId("message-bot-primary"));
+
+    expect(draftChatIds(REMOTE_BOT_ID)).toEqual([]);
+    expect(primaryLabel()).toBe("Message Local helper");
+    vi.restoreAllMocks();
   });
 });

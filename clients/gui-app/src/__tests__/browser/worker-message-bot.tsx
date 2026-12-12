@@ -74,11 +74,11 @@ interface WorkerBotProbe {
   readonly front: () => string | null;
   /** Puts `botId` alone in the bots pane, as its front tab, with no drafts. */
   readonly reset: (botId: string, retained: boolean) => void;
-  /** The caret of a bot's editor, as ProseMirror positions. */
   /** Takes a bot's message box off the page, as a tab whose box is not mounted yet. */
   readonly hold: (botId: string) => void;
   /** Brings a held bot's message box back. */
   readonly release: (botId: string) => void;
+  /** The caret of a bot's editor, as ProseMirror positions. */
   readonly caret: (botId: string) => { from: number; to: number } | null;
   /** The bot whose message box holds the focus. */
   readonly focusedBot: () => string | null;
