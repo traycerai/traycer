@@ -55,6 +55,7 @@ export async function withHostMutationErrorBoundary<T>(
   try {
     return await run();
   } catch (error) {
+    if (error instanceof CancelledError) throw error;
     if (isHostRequestControlFlowError(error)) {
       throw new HostControlFlowCancelledError(error.reason);
     }

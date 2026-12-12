@@ -27,6 +27,10 @@ import { hostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import {
+  countedRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
+import {
   recordTaskLoss,
   useTaskLossRegister,
 } from "@/stores/epics/task-loss-register-store";
@@ -1001,31 +1005,32 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
     return response;
   }
 
-  /** The read under test and a barrier read that every sweep re-asks. */
+  /**
+   * The read under test and a barrier read that every sweep re-asks, both
+   * settled: each has published its first answer, as a cache event says.
+   */
   async function settledReads(
     queryClient: QueryClient,
     key: QueryKey,
-    answer: () => Promise<unknown>,
+    answer: () => Promise<GetTaskContextsResponse>,
   ) {
-    const read = mountCountedQuery(queryClient, key, {
-      staleTime: 0,
-      impl: answer,
-    });
-    const barrier = mountCountedQuery(
+    const recorder = recordPublications(queryClient);
+    const read = countedRead<GetTaskContextsResponse>(
       queryClient,
-      capabilitiesKey("/barrier"),
-      {
-        staleTime: 0,
-        impl: () => Promise.resolve({ capabilities: [] }),
-      },
+      key,
+      answer,
+      0,
     );
-    stops.push(read.stop, barrier.stop);
-    await waitUntil(
-      () =>
-        queryClient.getQueryState(key)?.status === "success" &&
-        queryClient.getQueryState(capabilitiesKey("/barrier"))?.status ===
-          "success",
+    const barrierKey = capabilitiesKey("/barrier");
+    const barrier = countedRead<{ capabilities: string[] }>(
+      queryClient,
+      barrierKey,
+      () => Promise.resolve({ capabilities: [] }),
+      0,
     );
+    stops.push(read.stop, barrier.stop, recorder.unsubscribe);
+    await recorder.published(key, 1);
+    await recorder.published(barrierKey, 1);
     return { read, barrier };
   }
 
@@ -1041,8 +1046,8 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
     invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-    await waitUntil(() => barrier.fetches.count === 2);
-    expect(read.fetches.count).toBe(1);
+    await barrier.sent(2);
+    expect(read.fetches()).toBe(1);
     expect(queryClient.getQueryState(presentationKey)?.isInvalidated).toBe(
       false,
     );
@@ -1058,7 +1063,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
     invalidator.invalidateHostScope(HOST_ID, fullReconnect);
 
-    await waitUntil(() => read.fetches.count === 2);
+    await read.sent(2);
   });
 
   const withdrawals: ReadonlyArray<
@@ -1098,7 +1103,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
       invalidator.invalidateHostScope(HOST_ID, options);
 
-      await waitUntil(() => read.fetches.count === 2);
+      await read.sent(2);
     },
   );
 
@@ -1111,7 +1116,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
     invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-    await waitUntil(() => read.fetches.count === 2);
+    await read.sent(2);
   });
 
   it("an unrelated-stream reconnect sweep re-asks a vouched answer that says unknown", async () => {
@@ -1124,7 +1129,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
     invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-    await waitUntil(() => read.fetches.count === 2);
+    await read.sent(2);
   });
 
   it("an unrelated-stream reconnect sweep re-asks a vouched answer whose latest attempt failed", async () => {
@@ -1135,16 +1140,16 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
       Promise.resolve(vouched(source, foundAnswer)),
     );
     read.setImpl(() => Promise.reject(new Error("the host did not answer")));
+    // `refetchQueries` settles with the attempt, which fails and leaves the
+    // read in error with its earlier answer.
     await queryClient.refetchQueries({ queryKey: presentationKey });
-    await waitUntil(
-      () => queryClient.getQueryState(presentationKey)?.status === "error",
-    );
-    expect(read.fetches.count).toBe(2);
+    expect(queryClient.getQueryState(presentationKey)?.status).toBe("error");
+    expect(read.fetches()).toBe(2);
     read.setImpl(() => Promise.resolve(vouched(source, foundAnswer)));
 
     invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-    await waitUntil(() => read.fetches.count === 3);
+    await read.sent(3);
   });
 
   it("an unrelated-stream reconnect sweep still re-asks a vouched found answer under a title or existence batch key", async () => {
@@ -1160,7 +1165,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
     invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-    await waitUntil(() => read.fetches.count === 2);
+    await read.sent(2);
   });
 
   // A task chip learned the task may be lost (or is): the register is the
@@ -1186,7 +1191,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
         invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-        await waitUntil(() => read.fetches.count === 2);
+        await read.sent(2);
       } finally {
         useTaskLossRegister.setState({ byUserId: {} });
       }
@@ -1227,10 +1232,49 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
 
         invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
 
-        await waitUntil(() => barrier.fetches.count === 2);
-        expect(read.fetches.count).toBe(1);
+        await barrier.sent(2);
+        expect(read.fetches()).toBe(1);
       } finally {
         useTaskLossRegister.setState({ byUserId: {} });
+      }
+    },
+  );
+
+  // A vouched answer only stands for a while: past five minutes it is no longer
+  // one the session can speak for, however live and current the session is.
+  // Only the clock is faked, so TanStack's own scheduling stays real and the
+  // signals below are the cache's.
+  it.each([
+    ["older than five minutes is re-asked", 5 * 60_000 + 1_000, true],
+    ["within five minutes is left alone", 4 * 60_000, false],
+  ] as const)(
+    "an unrelated-stream reconnect sweep: a vouched local found answer %s",
+    async (_label, ageMs, reAsked) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const queryClient = createAppQueryClient();
+        const invalidator = createHostQueryInvalidator(queryClient);
+        const source = liveSource();
+        const { read, barrier } = await settledReads(
+          queryClient,
+          presentationKey,
+          () => Promise.resolve(vouched(source, foundAnswer)),
+        );
+        vi.setSystemTime(Date.now() + ageMs);
+
+        invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+        await barrier.sent(2);
+        if (reAsked) {
+          await read.sent(2);
+        } else {
+          expect(read.fetches()).toBe(1);
+          expect(
+            queryClient.getQueryState(presentationKey)?.isInvalidated,
+          ).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
       }
     },
   );
@@ -1248,7 +1292,7 @@ describe("createHostQueryInvalidator / settled task-context answers", () => {
     expect(queryClient.getQueryState(presentationKey)?.isInvalidated).toBe(
       true,
     );
-    expect(read.fetches.count).toBe(1);
+    expect(read.fetches()).toBe(1);
   });
 });
 

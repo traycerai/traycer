@@ -12,6 +12,7 @@ import {
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 /**
@@ -50,6 +51,8 @@ const transport = vi.hoisted(() => {
 /** What the host currently says about a task. A task not named is left out. */
 type Reading = { readonly pinned: boolean } | "unknown" | "denied";
 const world: Partial<Record<string, Reading>> = {};
+/** Tasks the host marks local-homed in its answers. */
+const homed = new Set<string>();
 
 function listTaskLight(epicId: string, pinned: boolean): ListTaskLight {
   return {
@@ -105,7 +108,12 @@ function answerAbout(
     const reading = world[id];
     if (reading !== undefined) entries[id] = reading;
   }
-  return Promise.resolve(response(entries));
+  const answer = response(entries);
+  return Promise.resolve(
+    homed.size === 0
+      ? answer
+      : { ...answer, localHomedTaskIds: taskIds.filter((id) => homed.has(id)) },
+  );
 }
 
 interface SetPinnedWire {
@@ -179,7 +187,13 @@ import {
 import { useEpicSetPinned } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostTaskListRead } from "@/hooks/epic/use-host-task-list-read";
+import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import {
+  recordTaskLoss,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -242,11 +256,14 @@ beforeEach(() => {
   transport.contextUserId = USER_ID;
   pinWrite.hold = false;
   pinWrite.settle = null;
+  useTaskLossRegister.setState({ byUserId: {} });
+  homed.clear();
   for (const id of Object.keys(world)) Reflect.deleteProperty(world, id);
 });
 
 afterEach(() => {
   cleanup();
+  useTaskLossRegister.setState({ byUserId: {} });
   useAuthStore.getState().setSignedOut();
   vi.restoreAllMocks();
 });
@@ -656,8 +673,18 @@ describe("the pin controls after one failed read of a full batch, on the app's q
   );
   const RETRY_AFTER_MS = 1_000;
 
-  /** The first request fails as the host's RPC layer fails it; later ones answer. */
-  function failFirstRequest(): void {
+  function rpcError(): Error {
+    return new HostRpcError({
+      code: "RPC_ERROR",
+      message: "The host did not answer.",
+      requestId: "req-1",
+      method: "epic.getTaskContexts",
+      fatalDetails: null,
+    });
+  }
+
+  /** The first request fails with `firstError`; later ones answer. */
+  function failFirstRequest(firstError: () => Error): void {
     let failed = false;
     vi.spyOn(mockClient, "requestWithSignal").mockImplementation(
       (_method, params) => {
@@ -665,34 +692,34 @@ describe("the pin controls after one failed read of a full batch, on the app's q
         transport.dispatched.push({ taskIds });
         if (failed) return answerAbout(taskIds);
         failed = true;
-        return Promise.reject(
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: "The host did not answer.",
-            requestId: "req-1",
-            method: "epic.getTaskContexts",
-            fatalDetails: null,
-          }),
-        );
+        return Promise.reject(firstError());
       },
     );
   }
 
-  function renderStrip(initialIds: ReadonlyArray<string>) {
+  /** One app client for the whole render, so the hook reads its retry policy. */
+  function renderStrip(
+    initialIds: ReadonlyArray<string>,
+    firstError: () => Error,
+  ) {
     signIn(USER_ID);
     for (const id of ids) world[id] = { pinned: false };
-    failFirstRequest();
-    return renderHook(
-      (taskIds: ReadonlyArray<string>) => useEpicTaskPinnedStates(taskIds),
-      {
-        initialProps: initialIds,
-        wrapper: makeWrapper(createAppQueryClient()),
-      },
-    );
+    failFirstRequest(firstError);
+    const queryClient = createAppQueryClient();
+    return {
+      ...renderHook(
+        (taskIds: ReadonlyArray<string>) => useEpicTaskPinnedStates(taskIds),
+        {
+          initialProps: initialIds,
+          wrapper: makeWrapper(queryClient),
+        },
+      ),
+      queryClient,
+    };
   }
 
   it("retries once, as one request for every task it still shows", async () => {
-    const { result } = renderStrip(ids);
+    const { result } = renderStrip(ids, rpcError);
     await elapse(0);
     expect(asked()).toEqual([ids]);
 
@@ -707,7 +734,7 @@ describe("the pin controls after one failed read of a full batch, on the app's q
   });
 
   it("leaves a task that is no longer shown out of the retry", async () => {
-    const { rerender } = renderStrip(ids);
+    const { rerender } = renderStrip(ids, rpcError);
     await elapse(0);
     expect(asked()).toEqual([ids]);
 
@@ -718,8 +745,64 @@ describe("the pin controls after one failed read of a full batch, on the app's q
     expect(asked()).toEqual([ids, ids.slice(0, 40)]);
   });
 
+  it("asks the whole batch again at once when the host recovers during the wait, and not again at the old deadline", async () => {
+    const { result, queryClient } = renderStrip(ids, rpcError);
+    await elapse(0);
+    expect(asked()).toEqual([ids]);
+
+    await elapse(RETRY_AFTER_MS / 2);
+    act(() => {
+      createHostQueryInvalidator(queryClient).invalidateHostScope(HOST_ID, {
+        refetchActive: true,
+        recovery: "reconnect",
+      });
+    });
+    await elapse(0);
+
+    expect(asked()).toEqual([ids, ids]);
+    expect(result.current.size).toBe(ids.length);
+
+    // Past the deadline the abandoned wait would have fired at.
+    await elapse(RETRY_AFTER_MS);
+    await elapse(10 * 60_000);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      "a host below the minimum version",
+      () =>
+        new HostBelowMinimumError({
+          requestId: "req-1",
+          method: "epic.getTaskContexts",
+        }),
+    ],
+    [
+      "a request the coordinator cancelled",
+      () => new HostRequestControlFlowError("waiter-cancelled"),
+    ],
+  ])(
+    "treats %s as a cancelled read: not retried, and no error left on any task",
+    async (_name, makeError) => {
+      const { result, queryClient } = renderStrip(ids, makeError);
+      await elapse(0);
+      await elapse(10 * 60_000);
+
+      expect(asked()).toEqual([ids]);
+      expect(result.current.size).toBe(0);
+      for (const id of ids) {
+        const state = queryClient.getQueryState(
+          openTaskContextReadKey(HOST_ID, USER_ID, id),
+        );
+        expect(state?.error).toBeNull();
+        expect(state?.status).toBe("pending");
+        expect(state?.fetchStatus).toBe("idle");
+      }
+    },
+  );
+
   it("does not retry once every task is gone", async () => {
-    const { unmount } = renderStrip(ids);
+    const { unmount } = renderStrip(ids, rpcError);
     await elapse(0);
     expect(asked()).toEqual([ids]);
 
@@ -835,5 +918,109 @@ describe("a pin write over a task the host has since failed to decide", () => {
       pinnedKnown: true,
     });
     view.expectListStillRaw();
+  });
+});
+
+describe("a task the account has lost after the pin controls and the list read it", () => {
+  const IDS = ["epic-a", "epic-b", "epic-c"];
+  const DENIED = { status: "unknown", reason: "denied" } as const;
+  const GONE = { status: "confirmed-absent" } as const;
+  const WITHDRAWN = {
+    pinned: false,
+    home: undefined,
+    hostId: null,
+    pinnedKnown: false,
+  };
+
+  async function renderRead() {
+    signIn(USER_ID);
+    for (const id of IDS) {
+      world[id] = { pinned: true };
+      homed.add(id);
+    }
+    const view = renderShared(IDS, newQueryClient());
+    await waitFor(() => {
+      for (const id of IDS) {
+        expect(view.result.current.pins.get(id)).toMatchObject({
+          pinned: true,
+          home: "local",
+          pinnedKnown: true,
+        });
+      }
+      expect(view.result.current.list?.tasks["epic-c"]?.status).toBe("found");
+    });
+    return view;
+  }
+
+  it.each([
+    ["a denial", "denied", DENIED, false],
+    ["a deletion", "gone", GONE, false],
+    ["a denial after a transient unknown", "denied", DENIED, true],
+    ["a deletion after a transient unknown", "gone", GONE, true],
+  ] as const)(
+    "withdraws the pin and the row at once on %s, keeping the other tasks' home markers",
+    async (_label, loss, answer, afterTransientUnknown) => {
+      const view = await renderRead();
+      if (afterTransientUnknown) {
+        world["epic-a"] = "unknown";
+        askAgain(view.queryClient, "epic-a");
+        await waitFor(() => {
+          expect(view.result.current.list?.tasks["epic-a"]).toEqual({
+            status: "unknown",
+            reason: "transport",
+          });
+        });
+        // The retained reading is what the loss has to withdraw.
+        expect(view.result.current.pins.get("epic-a")?.pinned).toBe(true);
+      }
+      const askedBefore = asked();
+
+      act(() => {
+        recordTaskLoss({ hostId: HOST_ID, userId: USER_ID }, ["epic-a"], loss);
+      });
+
+      await waitFor(() => {
+        expect(view.result.current.list?.tasks["epic-a"]).toEqual(answer);
+      });
+      expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+      for (const id of ["epic-b", "epic-c"]) {
+        expect(view.result.current.pins.get(id)).toMatchObject({
+          pinned: true,
+          home: "local",
+          pinnedKnown: true,
+        });
+        expect(view.result.current.list?.tasks[id]?.status).toBe("found");
+      }
+      expect(view.result.current.list?.localHomedTaskIds).toEqual(
+        expect.arrayContaining(["epic-b", "epic-c"]),
+      );
+      expect(asked()).toEqual(askedBefore);
+    },
+  );
+
+  it("withdraws a task only for the account and host that lost it", async () => {
+    const view = await renderRead();
+
+    act(() => {
+      recordTaskLoss({ hostId: HOST_ID, userId: "user-2" }, ["epic-a"], "gone");
+      recordTaskLoss(
+        { hostId: "host-2", userId: USER_ID },
+        ["epic-a"],
+        "denied",
+      );
+      // A loss learned on every host reaches this one.
+      recordTaskLoss({ hostId: null, userId: USER_ID }, ["epic-b"], "gone");
+    });
+
+    await waitFor(() => {
+      expect(view.result.current.list?.tasks["epic-b"]).toEqual(GONE);
+    });
+    expect(view.result.current.pins.get("epic-b")).toEqual(WITHDRAWN);
+    expect(view.result.current.list?.tasks["epic-a"]?.status).toBe("found");
+    expect(view.result.current.pins.get("epic-a")).toMatchObject({
+      pinned: true,
+      home: "local",
+      pinnedKnown: true,
+    });
   });
 });

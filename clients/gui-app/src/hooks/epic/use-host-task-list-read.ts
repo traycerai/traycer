@@ -1,11 +1,14 @@
 import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "./use-epic-get-task-contexts-query";
 import { useEffect, useRef } from "react";
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { mergedTaskContexts } from "@/lib/epics/host-task-reads";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
-import { useOpenTaskContextReads } from "./use-open-task-context-reads";
+import {
+  useOpenTaskContextReads,
+  type OpenTaskReadResult,
+} from "./use-open-task-context-reads";
 
 interface RetrySeries {
   readonly dataUpdates: number;
@@ -31,6 +34,45 @@ export function useHostTaskListRead(
     TASK_CONTEXT_TITLE_STALE_TIME_MS,
     combineTaskListReads,
   );
+
+  // A retained observer does not remount when a sibling is added. At that
+  // boundary also check the age of the answers already visible in the list.
+  // A reorder, a render, or the passage of time alone starts no work.
+  const previousIds = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    const previous = previousIds.current;
+    if (!ready || userId === null) {
+      previousIds.current = null;
+      return;
+    }
+    if (
+      previous !== null &&
+      previous.size === taskIds.length &&
+      taskIds.every((id) => previous.has(id))
+    )
+      return;
+    previousIds.current = new Set(taskIds);
+    if (previous === null) return;
+    const expired = new Set(
+      taskIds.flatMap((id) => {
+        if (!previous.has(id)) return [];
+        const state = queryClient.getQueryState(
+          openTaskContextReadKey(hostId, userId, id),
+        );
+        return state?.status === "success" &&
+          state.fetchStatus === "idle" &&
+          Date.now() - state.dataUpdatedAt >= TASK_CONTEXT_TITLE_STALE_TIME_MS
+          ? [state]
+          : [];
+      }),
+    );
+    if (expired.size > 0) {
+      void queryClient.refetchQueries(
+        { type: "active", predicate: (query) => expired.has(query.state) },
+        { cancelRefetch: false },
+      );
+    }
+  }, [hostId, queryClient, ready, taskIds, userId]);
 
   // One timer for the earliest failed read. errorUpdateCount is cumulative
   // for the cache entry, so count only failures since its last answer.
@@ -100,9 +142,7 @@ export function useHostTaskListRead(
   return answer;
 }
 
-function combineTaskListReads(
-  reads: ReadonlyArray<UseQueryResult<GetTaskContextsResponse>>,
-) {
+function combineTaskListReads(reads: ReadonlyArray<OpenTaskReadResult>) {
   const answers: GetTaskContextsResponse[] = [];
   const failures: Array<{ index: number; at: number; fetching: boolean }> = [];
   reads.forEach((read, index) => {

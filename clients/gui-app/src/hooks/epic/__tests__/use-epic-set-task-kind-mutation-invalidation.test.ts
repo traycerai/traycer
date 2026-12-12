@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { QueryObserver, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { createAppQueryClient } from "@/lib/query-client";
+import {
+  heldRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -33,85 +37,13 @@ describe("a kind change while a task's first read is out", () => {
     queryClient.clear();
   });
 
-  /** One observer on `key` whose every request stays out until answered. */
-  function heldRead(key: readonly unknown[]) {
-    const asked: Array<(answer: GetTaskContextsResponse) => void> = [];
-    const waiters: Array<{ count: number; resolve: () => void }> = [];
-    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
-      queryKey: key,
-      queryFn: () =>
-        new Promise<GetTaskContextsResponse>((resolve) => {
-          asked.push(resolve);
-          for (const waiter of waiters) {
-            if (asked.length >= waiter.count) waiter.resolve();
-          }
-        }),
-      staleTime: Infinity,
-      retry: false,
-    });
-    const stop = observer.subscribe(() => undefined);
-    return {
-      asked,
-      stop,
-      /** Settles once the `count`-th request has been sent. */
-      sent: (count: number): Promise<void> =>
-        asked.length >= count
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              waiters.push({ count, resolve });
-            }),
-    };
-  }
-
-  /** What TanStack publishes to the cache, and a signal for each key's n-th. */
-  function recordPublications() {
-    const published: Array<{ key: string; answer: string }> = [];
-    const waiters: Array<{ key: string; count: number; resolve: () => void }> =
-      [];
-    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      const key = JSON.stringify(event.query.queryKey);
-      published.push({
-        key,
-        answer: Object.keys(
-          (event.action.data as GetTaskContextsResponse).tasks,
-        ).join(","),
-      });
-      const count = published.filter((entry) => entry.key === key).length;
-      for (const waiter of waiters) {
-        if (waiter.key === key && count >= waiter.count) waiter.resolve();
-      }
-    });
-    return {
-      unsubscribe,
-      answersFor: (queryKey: readonly unknown[]): string[] =>
-        published
-          .filter((entry) => entry.key === JSON.stringify(queryKey))
-          .map((entry) => entry.answer),
-      published: (
-        queryKey: readonly unknown[],
-        count: number,
-      ): Promise<void> =>
-        published.filter((entry) => entry.key === JSON.stringify(queryKey))
-          .length >= count
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              waiters.push({
-                key: JSON.stringify(queryKey),
-                count,
-                resolve,
-              });
-            }),
-    };
-  }
-
   /** An answer told apart from another by the id it names. */
   function answerNaming(marker: string): GetTaskContextsResponse {
     return { tasks: { [marker]: { status: "confirmed-absent" } } };
   }
 
   it("replaces the read on every host of the account with a new request, and publishes only what the new request answers", async () => {
-    const recorder = recordPublications();
+    const recorder = recordPublications(queryClient);
     const keys = {
       hostA: openTaskContextReadKey(HOST_A, USER_ID, TASK_ID),
       hostB: openTaskContextReadKey(HOST_B, USER_ID, TASK_ID),
@@ -119,10 +51,13 @@ describe("a kind change while a task's first read is out", () => {
       otherAccount: openTaskContextReadKey(HOST_A, "user-other", TASK_ID),
     };
     const reads = {
-      hostA: heldRead(keys.hostA),
-      hostB: heldRead(keys.hostB),
-      otherTask: heldRead(keys.otherTask),
-      otherAccount: heldRead(keys.otherAccount),
+      hostA: heldRead<GetTaskContextsResponse>(queryClient, keys.hostA),
+      hostB: heldRead<GetTaskContextsResponse>(queryClient, keys.hostB),
+      otherTask: heldRead<GetTaskContextsResponse>(queryClient, keys.otherTask),
+      otherAccount: heldRead<GetTaskContextsResponse>(
+        queryClient,
+        keys.otherAccount,
+      ),
     };
     await Promise.all(Object.values(reads).map((read) => read.sent(1)));
 
@@ -147,16 +82,23 @@ describe("a kind change while a task's first read is out", () => {
     await recorder.published(keys.hostB, 1);
     recorder.unsubscribe();
 
-    expect(recorder.answersFor(keys.hostA)).toEqual(["after-the-change"]);
-    expect(recorder.answersFor(keys.hostB)).toEqual(["after-the-change"]);
-    expect(recorder.answersFor(keys.otherTask)).toEqual(["other-task"]);
-    expect(recorder.answersFor(keys.otherAccount)).toEqual(["other-account"]);
+    const named = (key: readonly unknown[]): string[] =>
+      recorder
+        .dataFor<GetTaskContextsResponse>(key)
+        .map((answer) => Object.keys(answer.tasks).join(","));
+    expect(named(keys.hostA)).toEqual(["after-the-change"]);
+    expect(named(keys.hostB)).toEqual(["after-the-change"]);
+    expect(named(keys.otherTask)).toEqual(["other-task"]);
+    expect(named(keys.otherAccount)).toEqual(["other-account"]);
     for (const read of Object.values(reads)) read.stop();
   });
 
   it("asks nothing when nobody is signed in", async () => {
     useAuthStore.getState().setSignedOut();
-    const read = heldRead(openTaskContextReadKey(HOST_A, USER_ID, TASK_ID));
+    const read = heldRead<GetTaskContextsResponse>(
+      queryClient,
+      openTaskContextReadKey(HOST_A, USER_ID, TASK_ID),
+    );
     await read.sent(1);
 
     invalidateTaskListsAfterKindChange(queryClient, TASK_ID);

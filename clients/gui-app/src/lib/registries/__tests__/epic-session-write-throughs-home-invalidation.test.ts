@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  QueryObserver,
-  type QueryClient,
-  type QueryKey,
-} from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { createAppQueryClient } from "@/lib/query-client";
+import {
+  heldRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import {
@@ -228,89 +228,12 @@ describe("the open epic's home change", () => {
   });
 
   describe("a read that is active when the home changes", () => {
-    /** One observer on `key` whose every request stays out until answered. */
-    function mountHeldRead(key: QueryKey) {
-      const asked: Array<(answer: GetTaskContextsResponse) => void> = [];
-      const waiters: Array<{ count: number; resolve: () => void }> = [];
-      const heldQueryFn = (): Promise<GetTaskContextsResponse> =>
-        new Promise((resolve) => {
-          asked.push(resolve);
-          for (const waiter of waiters) {
-            if (asked.length >= waiter.count) waiter.resolve();
-          }
-        });
-      const observer = new QueryObserver(queryClient, {
-        queryKey: key,
-        queryFn: heldQueryFn,
-        staleTime: Infinity,
-        retry: false,
-      });
-      const stop = observer.subscribe(() => undefined);
-      return {
-        asked,
-        stop,
-        /** Settles once the `count`-th request has been sent. */
-        sent: (count: number): Promise<void> =>
-          asked.length >= count
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                waiters.push({ count, resolve });
-              }),
-      };
-    }
-
-    /**
-     * Every answer TanStack publishes to the cache, as it is published, so a
-     * stale answer that is published and then replaced is still seen.
-     */
-    function recordPublications() {
-      const published: Array<{ key: string; data: GetTaskContextsResponse }> =
-        [];
-      const waiters: Array<{
-        key: string;
-        count: number;
-        resolve: () => void;
-      }> = [];
-      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated" || event.action.type !== "success") {
-          return;
-        }
-        const key = JSON.stringify(event.query.queryKey);
-        published.push({
-          key,
-          data: event.action.data as GetTaskContextsResponse,
-        });
-        const count = published.filter((entry) => entry.key === key).length;
-        for (const waiter of waiters) {
-          if (waiter.key === key && count >= waiter.count) waiter.resolve();
-        }
-      });
-      return {
-        unsubscribe,
-        dataFor: (queryKey: QueryKey): GetTaskContextsResponse[] =>
-          published
-            .filter((entry) => entry.key === JSON.stringify(queryKey))
-            .map((entry) => entry.data),
-        published: (queryKey: QueryKey, count: number): Promise<void> =>
-          published.filter((entry) => entry.key === JSON.stringify(queryKey))
-            .length >= count
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                waiters.push({
-                  key: JSON.stringify(queryKey),
-                  count,
-                  resolve,
-                });
-              }),
-      };
-    }
-
     it("is superseded by a new request, and the answer of the one it replaced is never published, not even transiently", async () => {
       const ownKey = openTaskContextReadKey(HOST_A, USER_ID, EPIC_ID);
       const otherKey = openTaskContextReadKey(HOST_A, USER_ID, OTHER_EPIC);
-      const recorder = recordPublications();
-      const own = mountHeldRead(ownKey);
-      const other = mountHeldRead(otherKey);
+      const recorder = recordPublications(queryClient);
+      const own = heldRead<GetTaskContextsResponse>(queryClient, ownKey);
+      const other = heldRead<GetTaskContextsResponse>(queryClient, otherKey);
       await own.sent(1);
       await other.sent(1);
 
@@ -342,12 +265,16 @@ describe("the open epic's home change", () => {
 
       // Nothing but the new request's answer was ever published for the task,
       // and it is what the cache holds.
-      expect(recorder.dataFor(ownKey)).toEqual([current]);
+      expect(recorder.dataFor<GetTaskContextsResponse>(ownKey)).toEqual([
+        current,
+      ]);
       expect(queryClient.getQueryData(ownKey)).toEqual(current);
       expect(own.asked).toHaveLength(2);
 
       // The other task's single request is still the only one, and landed.
-      expect(recorder.dataFor(otherKey)).toEqual([stale]);
+      expect(recorder.dataFor<GetTaskContextsResponse>(otherKey)).toEqual([
+        stale,
+      ]);
       expect(other.asked).toHaveLength(1);
       expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false);
 

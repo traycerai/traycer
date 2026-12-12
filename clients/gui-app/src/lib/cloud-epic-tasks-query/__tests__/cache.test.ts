@@ -1,8 +1,4 @@
-import {
-  queryOptions,
-  QueryClient,
-  QueryObserver,
-} from "@tanstack/react-query";
+import { queryOptions, QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import type {
   GetTaskContextsResponse,
@@ -30,6 +26,10 @@ import {
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  heldRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
 import {
@@ -934,79 +934,14 @@ describe("a presentation read still waiting for its first answer when a task is 
     });
   });
 
-  /** One observer on `key` whose every request stays out until answered. */
-  function heldRead(queryClient: QueryClient, key: readonly unknown[]) {
-    const asked: Array<(answer: GetTaskContextsResponse) => void> = [];
-    const waiters: Array<{ count: number; resolve: () => void }> = [];
-    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
-      queryKey: key,
-      queryFn: () =>
-        new Promise<GetTaskContextsResponse>((resolve) => {
-          asked.push(resolve);
-          for (const waiter of waiters) {
-            if (asked.length >= waiter.count) waiter.resolve();
-          }
-        }),
-      staleTime: Infinity,
-      retry: false,
-    });
-    const stop = observer.subscribe(() => undefined);
-    return {
-      asked,
-      stop,
-      /** Settles once the `count`-th request has been sent. */
-      sent: (count: number): Promise<void> =>
-        asked.length >= count
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              waiters.push({ count, resolve });
-            }),
-    };
-  }
-
-  /** Every answer TanStack publishes to the cache, in the order it is published. */
-  function recordPublications(queryClient: QueryClient) {
-    const published: Array<{
-      readonly queryKey: readonly unknown[];
-      readonly data: unknown;
-    }> = [];
-    const waiters: Array<{ key: string; count: number; resolve: () => void }> =
-      [];
-    const countFor = (key: readonly unknown[]): number =>
-      published.filter(
-        (entry) => JSON.stringify(entry.queryKey) === JSON.stringify(key),
-      ).length;
-    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      const queryKey: unknown = event.query.queryKey;
-      if (!Array.isArray(queryKey)) return;
-      published.push({
-        queryKey,
-        data: event.action.data,
-      });
-      for (const waiter of waiters) {
-        if (waiter.key === JSON.stringify(event.query.queryKey)) {
-          if (countFor(queryKey) >= waiter.count) waiter.resolve();
-        }
-      }
-    });
-    return {
-      unsubscribe,
-      /** The titles published for `key` so far. */
-      titlesFor: (key: readonly unknown[]): Array<string | undefined> =>
-        published
-          .filter(
-            (entry) => JSON.stringify(entry.queryKey) === JSON.stringify(key),
-          )
-          .map((entry) => titleOf(entry.data as GetTaskContextsResponse)),
-      /** Settles once `count` answers have been published for `key`. */
-      published: (key: readonly unknown[], count: number): Promise<void> =>
-        countFor(key) >= count
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              waiters.push({ key: JSON.stringify(key), count, resolve });
-            }),
-    };
+  /** The titles published for `key` so far, in order. */
+  function titles(
+    recorder: {
+      readonly dataFor: <T>(key: readonly unknown[]) => T[];
+    },
+    key: readonly unknown[],
+  ): Array<string | undefined> {
+    return recorder.dataFor<GetTaskContextsResponse>(key).map(titleOf);
   }
 
   /** A `found` answer for the task, told apart from another by its title. */
@@ -1033,10 +968,13 @@ describe("a presentation read still waiting for its first answer when a task is 
       otherAccount: openTaskContextReadKey(HOST_A, "user-other", TASK),
     };
     const reads = {
-      hostA: heldRead(queryClient, keys.hostA),
-      hostB: heldRead(queryClient, keys.hostB),
-      otherTask: heldRead(queryClient, keys.otherTask),
-      otherAccount: heldRead(queryClient, keys.otherAccount),
+      hostA: heldRead<GetTaskContextsResponse>(queryClient, keys.hostA),
+      hostB: heldRead<GetTaskContextsResponse>(queryClient, keys.hostB),
+      otherTask: heldRead<GetTaskContextsResponse>(queryClient, keys.otherTask),
+      otherAccount: heldRead<GetTaskContextsResponse>(
+        queryClient,
+        keys.otherAccount,
+      ),
     };
     await Promise.all(Object.values(reads).map((read) => read.sent(1)));
 
@@ -1053,8 +991,8 @@ describe("a presentation read still waiting for its first answer when a task is 
     await recorder.published(keys.otherAccount, 1);
     recorder.unsubscribe();
 
-    expect(recorder.titlesFor(keys.hostA)).not.toContain("stale");
-    expect(recorder.titlesFor(keys.hostB)).not.toContain("stale");
+    expect(titles(recorder, keys.hostA)).not.toContain("stale");
+    expect(titles(recorder, keys.hostB)).not.toContain("stale");
     expect(
       isFoundTaskContext(
         queryClient.getQueryData<GetTaskContextsResponse>(keys.hostA)?.tasks[
@@ -1063,7 +1001,7 @@ describe("a presentation read still waiting for its first answer when a task is 
       ),
     ).toBe(false);
     // The account's other reads were asked about something else and landed.
-    expect(recorder.titlesFor(keys.otherAccount)).toEqual(["theirs"]);
+    expect(titles(recorder, keys.otherAccount)).toEqual(["theirs"]);
     for (const read of Object.values(reads)) read.stop();
   });
 
@@ -1079,7 +1017,7 @@ describe("a presentation read still waiting for its first answer when a task is 
       const reads = new Map(
         [HOST_A, HOST_B].map((host) => [
           host,
-          heldRead(queryClient, keyOf(host)),
+          heldRead<GetTaskContextsResponse>(queryClient, keyOf(host)),
         ]),
       );
       const readFor = (host: typeof HOST_A | typeof HOST_B) => {
@@ -1088,11 +1026,11 @@ describe("a presentation read still waiting for its first answer when a task is 
           throw new Error("No request for this test host.");
         return read;
       };
-      const otherTask = heldRead(
+      const otherTask = heldRead<GetTaskContextsResponse>(
         queryClient,
         openTaskContextReadKey(HOST_A, USER, "task-other"),
       );
-      const otherAccount = heldRead(
+      const otherAccount = heldRead<GetTaskContextsResponse>(
         queryClient,
         openTaskContextReadKey(HOST_A, "user-other", TASK),
       );
@@ -1147,13 +1085,13 @@ describe("a presentation read still waiting for its first answer when a task is 
       recorder.unsubscribe();
 
       for (const host of superseded) {
-        expect(recorder.titlesFor(keyOf(host))).toEqual(["current"]);
+        expect(titles(recorder, keyOf(host))).toEqual(["current"]);
       }
       for (const host of untouched) {
-        expect(recorder.titlesFor(keyOf(host))).toEqual(["untouched"]);
+        expect(titles(recorder, keyOf(host))).toEqual(["untouched"]);
       }
       expect(
-        recorder.titlesFor(openTaskContextReadKey(HOST_A, "user-other", TASK)),
+        titles(recorder, openTaskContextReadKey(HOST_A, "user-other", TASK)),
       ).toEqual(["theirs"]);
       for (const read of [...reads.values(), otherTask, otherAccount]) {
         read.stop();

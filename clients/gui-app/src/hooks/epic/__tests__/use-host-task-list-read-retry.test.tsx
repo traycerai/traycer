@@ -12,6 +12,10 @@ import {
   type GetTaskContextsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
+import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useHostTaskListRead } from "@/hooks/epic/use-host-task-list-read";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
@@ -396,8 +400,18 @@ describe("useHostTaskListRead after one failed read of a full batch, on the app'
   );
   const RETRY_AFTER_MS = SECOND;
 
-  /** The first request fails as the host's RPC layer fails it; later ones answer. */
-  function failFirstRequest(): void {
+  function rpcError(): Error {
+    return new HostRpcError({
+      code: "RPC_ERROR",
+      message: "The host did not answer.",
+      requestId: "req-1",
+      method: "epic.getTaskContexts",
+      fatalDetails: null,
+    });
+  }
+
+  /** The first request fails with `firstError`; later ones answer. */
+  function failFirstRequest(firstError: () => Error): void {
     let failed = false;
     requestWithSignal.mockImplementation((_method, params) => {
       if (failed) {
@@ -411,39 +425,35 @@ describe("useHostTaskListRead after one failed read of a full batch, on the app'
         });
       }
       failed = true;
-      return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: "The host did not answer.",
-          requestId: "req-1",
-          method: "epic.getTaskContexts",
-          fatalDetails: null,
-        }),
-      );
+      return Promise.reject(firstError());
     });
   }
 
-  function renderAppRead(initialTaskIds: readonly string[]) {
-    failFirstRequest();
+  /** One app client for the whole render, so the hook reads its retry policy. */
+  function renderAppRead(
+    initialTaskIds: readonly string[],
+    firstError: () => Error,
+  ) {
+    failFirstRequest(firstError);
+    const queryClient = createAppQueryClient();
     const wrapper = ({
       children,
     }: {
       readonly children: ReactNode;
     }): ReactNode =>
-      createElement(
-        QueryClientProvider,
-        { client: createAppQueryClient() },
-        children,
-      );
-    return renderHook(
-      (taskIds: readonly string[]) =>
-        useHostTaskListRead(HOST_ID, taskIds, USER_ID),
-      { wrapper, initialProps: initialTaskIds },
-    );
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    return {
+      ...renderHook(
+        (taskIds: readonly string[]) =>
+          useHostTaskListRead(HOST_ID, taskIds, USER_ID),
+        { wrapper, initialProps: initialTaskIds },
+      ),
+      queryClient,
+    };
   }
 
   it("retries once, as one request for every task it still shows", async () => {
-    const { result } = renderAppRead(ids);
+    const { result } = renderAppRead(ids, rpcError);
     await elapse(0);
     expect(askedIds()).toEqual([ids]);
     expect(result.current).toBeUndefined();
@@ -459,7 +469,7 @@ describe("useHostTaskListRead after one failed read of a full batch, on the app'
   });
 
   it("leaves a task that is no longer shown out of the retry", async () => {
-    const { rerender } = renderAppRead(ids);
+    const { rerender } = renderAppRead(ids, rpcError);
     await elapse(0);
     expect(askedIds()).toEqual([ids]);
 
@@ -471,7 +481,7 @@ describe("useHostTaskListRead after one failed read of a full batch, on the app'
   });
 
   it("does not retry once every task is gone", async () => {
-    const { unmount } = renderAppRead(ids);
+    const { unmount } = renderAppRead(ids, rpcError);
     await elapse(0);
     expect(askedIds()).toEqual([ids]);
 
@@ -480,4 +490,86 @@ describe("useHostTaskListRead after one failed read of a full batch, on the app'
 
     expect(askedIds()).toEqual([ids]);
   });
+
+  it("asks the whole batch again at once when the host recovers during the wait, and not again at the old deadline", async () => {
+    const { result, queryClient } = renderAppRead(ids, rpcError);
+    await elapse(0);
+    expect(askedIds()).toEqual([ids]);
+
+    await elapse(RETRY_AFTER_MS / 2);
+    act(() => {
+      createHostQueryInvalidator(queryClient).invalidateHostScope(HOST_ID, {
+        refetchActive: true,
+        recovery: "reconnect",
+      });
+    });
+    await elapse(0);
+
+    expect(askedIds()).toEqual([ids, ids]);
+    expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual(ids);
+
+    // Past the deadline the abandoned wait would have fired at.
+    await elapse(RETRY_AFTER_MS);
+    await elapse(10 * 60 * SECOND);
+    expect(askedIds()).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      "a host below the minimum version",
+      () =>
+        new HostBelowMinimumError({
+          requestId: "req-1",
+          method: "epic.getTaskContexts",
+        }),
+    ],
+    [
+      "a request the coordinator cancelled",
+      () => new HostRequestControlFlowError("waiter-cancelled"),
+    ],
+  ])(
+    "treats %s as a cancelled read: not retried, and no error left on any task",
+    async (_name, makeError) => {
+      const { result, queryClient } = renderAppRead(ids, makeError);
+      await elapse(0);
+      await elapse(10 * 60 * SECOND);
+
+      expect(askedIds()).toEqual([ids]);
+      expect(result.current).toBeUndefined();
+      for (const id of ids) {
+        const state = queryClient.getQueryState(
+          openTaskContextReadKey(HOST_ID, USER_ID, id),
+        );
+        expect(state?.error).toBeNull();
+        expect(state?.status).toBe("pending");
+        expect(state?.fetchStatus).toBe("idle");
+      }
+    },
+  );
+});
+
+it("asks only for the stale task and the new one when a list stays mounted past the title window", async () => {
+  serveExceptFailing(new Set());
+  const { result, rerender } = renderRead(["task-a"]);
+  await elapse(0);
+  expect(askedIds()).toEqual([["task-a"]]);
+
+  await elapse(TASK_CONTEXT_TITLE_STALE_TIME_MS - 60 * SECOND);
+  rerender(["task-a", "task-c"]);
+  await elapse(0);
+  expect(askedIds()).toEqual([["task-a"], ["task-c"]]);
+
+  // task-a is now older than the window, task-c two minutes old.
+  await elapse(120 * SECOND);
+  rerender(["task-a", "task-c", "task-b"]);
+  await elapse(0);
+
+  expect(askedIds()).toEqual([["task-a"], ["task-c"], ["task-a", "task-b"]]);
+  expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual([
+    "task-a",
+    "task-b",
+    "task-c",
+  ]);
+  await elapse(10 * SECOND);
+  expect(askedIds()).toHaveLength(3);
 });

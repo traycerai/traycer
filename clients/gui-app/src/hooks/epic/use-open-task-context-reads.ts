@@ -1,3 +1,4 @@
+import { waitForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import {
   currentTaskLossSequence,
   taskLossFor,
@@ -14,6 +15,7 @@ import {
   replaceEqualDeep,
   useQueryClient,
   type UseQueryResult,
+  type QueryFunctionContext,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -43,6 +45,16 @@ const preflight = cloudVerdictPreflight(method);
 
 type Requester = HostRequester<HostRpcRegistry>;
 
+export type OpenTaskReadResult = Pick<
+  UseQueryResult<GetTaskContextsResponse>,
+  | "data"
+  | "status"
+  | "isFetching"
+  | "isError"
+  | "errorUpdatedAt"
+  | "dataUpdatedAt"
+>;
+
 export function useOpenTaskContextReads<T>(
   {
     client,
@@ -55,7 +67,7 @@ export function useOpenTaskContextReads<T>(
   },
   taskIds: readonly string[],
   staleTime: number,
-  combine: (reads: ReadonlyArray<UseQueryResult<GetTaskContextsResponse>>) => T,
+  combine: (reads: ReadonlyArray<OpenTaskReadResult>) => T,
 ) {
   const readiness = useReactiveHostReadiness(client);
   const cloudAuthorized = useAuthStore((state) =>
@@ -79,7 +91,7 @@ export function useOpenTaskContextReads<T>(
         batch: {
           hostId,
           tag: OPEN_TASK_READ_TAG,
-          dispatch: (requester, signal) => {
+          dispatch: (requester, context) => {
             if (hostId === null || userId === null) {
               throw new Error("No host or account for the task context read.");
             }
@@ -87,13 +99,37 @@ export function useOpenTaskContextReads<T>(
               requester,
               { hostId, userId, retry },
               taskId,
-              signal,
+              context,
             );
           },
         },
       })),
     [hostId, userId, taskIds, retry],
   );
+  // One subscription per reader. A chip can withdraw access after the
+  // request resolves, including between projection and cache publication.
+  // Apply its verdict before either the raw list or the retained pin is read.
+  const losses = useTaskLossRegister((state) =>
+    userId === null ? undefined : state.byUserId[userId],
+  );
+  const combineVisible = useMemo(() => {
+    if (userId === null || losses === undefined) return combine;
+    const state = { byUserId: { [userId]: losses } };
+    return (reads: readonly OpenTaskReadResult[]) =>
+      combine(
+        reads.map((read, index) => {
+          const taskId = taskIds[index];
+          if (read.data === undefined || !Object.hasOwn(losses, taskId))
+            return read;
+          const loss = taskLossFor(state, userId, hostId, taskId);
+          if (loss === null || loss.loss === "recheck") return read;
+          return {
+            ...read,
+            data: withdrawnAnswer(read.data, taskId, loss.loss),
+          };
+        }),
+      );
+  }, [combine, hostId, losses, taskIds, userId]);
   const result = useHostQueries<HostRpcRegistry, typeof method, T>({
     client,
     cacheKeyIdentity: userId ?? "",
@@ -116,7 +152,7 @@ export function useOpenTaskContextReads<T>(
       ...(retry === null ? {} : { retry: false }),
       structuralSharing: shareTaskAnswer,
     },
-    combine,
+    combine: combineVisible,
   });
   return { result, ready };
 }
@@ -129,7 +165,7 @@ interface Scope {
 
 type Read = {
   readonly taskId: string;
-  readonly signal: AbortSignal;
+  readonly context: QueryFunctionContext;
   readonly resolve: (data: GetTaskContextsResponse) => void;
   readonly reject: (error: unknown) => void;
 };
@@ -142,7 +178,7 @@ function requestOpenTaskContext(
   client: Requester,
   scope: Scope,
   taskId: string,
-  signal: AbortSignal,
+  context: QueryFunctionContext,
 ): Promise<GetTaskContextsResponse> {
   let byScope = pending.get(client);
   if (byScope === undefined) {
@@ -152,7 +188,7 @@ function requestOpenTaskContext(
   const key = JSON.stringify([scope.hostId, scope.userId]);
   const { promise, resolve, reject } =
     Promise.withResolvers<GetTaskContextsResponse>();
-  const read = { taskId, signal, resolve, reject };
+  const read = { taskId, context, resolve, reject };
   const sameScope = byScope.get(key);
   if (sameScope !== undefined) {
     sameScope.push(read);
@@ -163,8 +199,8 @@ function requestOpenTaskContext(
   queueMicrotask(() => {
     byScope.delete(key);
     const live = queued.filter((read) => {
-      if (!read.signal.aborted) return true;
-      read.reject(read.signal.reason);
+      if (!read.context.signal.aborted) return true;
+      read.reject(read.context.signal.reason);
       return false;
     });
     for (const reads of chunkOpenTaskReads(live)) {
@@ -181,10 +217,10 @@ async function dispatch(
 ): Promise<void> {
   const batch = new AbortController();
   const abortIfUnused = () => {
-    if (reads.every((read) => read.signal.aborted)) batch.abort();
+    if (reads.every((read) => read.context.signal.aborted)) batch.abort();
   };
   for (const read of reads)
-    read.signal.addEventListener("abort", abortIfUnused);
+    read.context.signal.addEventListener("abort", abortIfUnused);
   try {
     let sentAt = 0;
     const ask = () =>
@@ -208,7 +244,7 @@ async function dispatch(
           method,
           {
             taskIds: reads
-              .filter((read) => !read.signal.aborted)
+              .filter((read) => !read.context.signal.aborted)
               .map((read) => read.taskId),
           },
           batch.signal,
@@ -226,33 +262,55 @@ async function dispatch(
         !scope.retry?.(0, error)
       )
         throw error;
-      await waitForBatchRetry(batch.signal);
+      await waitForTaskRetry(
+        reads.map((read) => read.context),
+        batch.signal,
+      );
       batch.signal.throwIfAborted();
       response = await ask();
     }
     for (const read of reads) {
-      if (read.signal.aborted) read.reject(read.signal.reason);
+      if (read.context.signal.aborted) read.reject(read.context.signal.reason);
       else read.resolve(taskAnswer(response, read.taskId, scope, sentAt));
     }
   } catch (error) {
+    if (error instanceof CancelledError) {
+      // A rejected queryFn alone does not revert a Query. Cancel the live
+      // attempts together, leaving a first read pending and idle.
+      const live = reads.filter((read) => !read.context.signal.aborted);
+      const keys = new Set(live.map((read) => read.context.queryKey));
+      const clients = new Set(live.map((read) => read.context.client));
+      for (const queryClient of clients) {
+        void queryClient.cancelQueries(
+          { predicate: (query) => keys.has(query.queryKey) },
+          { revert: true },
+        );
+      }
+    }
     for (const read of reads) read.reject(error);
   } finally {
     for (const read of reads)
-      read.signal.removeEventListener("abort", abortIfUnused);
+      read.context.signal.removeEventListener("abort", abortIfUnused);
   }
 }
 
-function waitForBatchRetry(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(finish, 1_000);
-    function finish() {
-      window.clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    }
-    signal.addEventListener("abort", finish, { once: true });
-  });
+function withdrawnAnswer(
+  response: GetTaskContextsResponse,
+  taskId: string,
+  loss: "gone" | "denied" | "recheck",
+): GetTaskContextsResponse {
+  // A lost task has no local home. Preserve marker support so the list can
+  // still distinguish cloud and local homes for the other tasks.
+  const tasks: GetTaskContextsResponse["tasks"] = {};
+  if (loss === "gone") tasks[taskId] = { status: "confirmed-absent" };
+  if (loss === "denied")
+    tasks[taskId] = { status: "unknown", reason: "denied" };
+  return {
+    tasks,
+    ...(response.localHomedTaskIds === undefined
+      ? {}
+      : { localHomedTaskIds: [] }),
+  };
 }
 
 function taskAnswer(
@@ -269,12 +327,8 @@ function taskAnswer(
     scope.hostId,
     taskId,
   );
-  if (loss?.loss === "gone")
-    return { tasks: { [taskId]: { status: "confirmed-absent" } } };
-  if (loss !== null && loss.sequence > sentAt) {
-    return loss.loss === "denied"
-      ? { tasks: { [taskId]: { status: "unknown", reason: "denied" } } }
-      : { tasks: {} };
+  if (loss !== null && (loss.loss === "gone" || loss.sequence > sentAt)) {
+    return withdrawnAnswer(response, taskId, loss.loss);
   }
   const recentAt = response.recentAtByTaskId?.[taskId];
   const kind = response.taskKindByTaskId?.[taskId];

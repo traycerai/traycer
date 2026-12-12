@@ -1,3 +1,5 @@
+import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/lib/epics/host-task-reads";
+import { isWaitingForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import {
   taskLossFor,
   useTaskLossRegister,
@@ -147,6 +149,7 @@ function hasCurrentOpenTaskAnswer(query: Query): boolean {
     typeof hostId !== "string" ||
     status !== "success" ||
     isInvalidated ||
+    query.isStaleByTime(TASK_CONTEXT_TITLE_STALE_TIME_MS) ||
     fetchStatus !== "idle" ||
     fetchFailureCount !== 0 ||
     typeof data !== "object" ||
@@ -191,7 +194,8 @@ function singleFoundTaskId(data: object): string | null {
 export function attemptInFlightHasNotFailed(query: Query): boolean {
   return (
     query.state.fetchStatus === "fetching" &&
-    query.state.fetchFailureCount === 0
+    query.state.fetchFailureCount === 0 &&
+    !isWaitingForTaskRetry(query.queryKey)
   );
 }
 
@@ -223,7 +227,8 @@ function recoverySweepReaches(
   return (
     kind !== "stall" ||
     query.state.status === "error" ||
-    query.state.fetchFailureCount > 0
+    query.state.fetchFailureCount > 0 ||
+    isWaitingForTaskRetry(query.queryKey)
   );
 }
 

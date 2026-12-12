@@ -13,6 +13,7 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
+  TASK_CONTEXT_TITLE_STALE_TIME_MS,
   foundTaskContextRows,
   taskContextHomeAnswers,
 } from "@/lib/epics/host-task-reads";
@@ -23,18 +24,7 @@ import {
 } from "@/lib/history-composition/history-row-peer";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
-/**
- * Default stale window for the title/context readers of
- * `epic.getTaskContexts`. Most callers render a Task title next to an id,
- * so a fetch per mount buys nothing. History explicitly refetches its mounted
- * batches while reconciling an off-page activity key. This default is much
- * longer than the existence reconciler's window
- * (`epic-tab-existence-reconciler.tsx`), which checks destructive existence.
- * A rename still lands promptly:
- * the epic's own Y.Doc drives every surface that shows a live title, and this
- * batch only backfills ids no cloud-tasks page has cached.
- */
-export const TASK_CONTEXT_TITLE_STALE_TIME_MS = 5 * 60_000;
+export { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/lib/epics/host-task-reads";
 
 export interface EpicTaskContextRefetchBatch {
   readonly taskIds: readonly string[];

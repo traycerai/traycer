@@ -1,3 +1,7 @@
+import {
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import { pinContextReading } from "@/lib/epics/open-task-pin-reading";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
@@ -34,7 +38,10 @@ import {
 } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
-import { useOpenTaskContextReads } from "./use-open-task-context-reads";
+import {
+  useOpenTaskContextReads,
+  type OpenTaskReadResult,
+} from "./use-open-task-context-reads";
 import { registerCloudEpicTasksClient } from "@/lib/cloud-epic-tasks-query";
 import {
   cloudEpicTasksFirstPageQueryOptions,
@@ -232,7 +239,7 @@ export function useEpicTaskPinnedStates(
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const ids = useMemo(() => [...new Set(epicIds)], [epicIds]);
   const combine = useCallback(
-    (results: ReadonlyArray<UseQueryResult<GetTaskContextsResponse>>) =>
+    (results: ReadonlyArray<OpenTaskReadResult>) =>
       combineTaskPinnedStateResults(
         results.map((result) => ({
           data: pinContextReading(result.data),
@@ -663,7 +670,11 @@ export function useRetryUnansweredTaskPinReading(
       const queryKey = openTaskContextReadKey(hostId, userId, epicId);
       const answer =
         queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
-      if (taskContextsResponseAnswers(pinContextReading(answer), epicId))
+      if (
+        taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId) ===
+          null &&
+        taskContextsResponseAnswers(pinContextReading(answer), epicId)
+      )
         return;
       void queryClient.refetchQueries(
         { type: "active", queryKey, exact: true },

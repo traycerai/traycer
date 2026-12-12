@@ -54,7 +54,7 @@ export interface HostRequestSpec<
     readonly tag: string;
     readonly dispatch: (
       client: HostRequester<Registry>,
-      signal: AbortSignal,
+      context: QueryFunctionContext,
     ) => Promise<ResponseOfMethod<Registry, Method>>;
   };
 }
@@ -334,11 +334,9 @@ export function hostQueryOptions<
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
   // non-control-flow throws from caller-supplied `mapResponse` are
   // `HostRpcError`, while coordinator control flow is cancellation.
-  const fetcher = ({
-    client: queryClient,
-    signal,
-  }: QueryFunctionContext): Promise<TData> =>
+  const fetcher = (context: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(request.method, async () => {
+      const { client: queryClient, signal } = context;
       // Refused here as dispatch would refuse it, so nothing is sent.
       if (computerNeeded) {
         return Promise.reject<TData>(computerNeededError(request.method));
@@ -364,7 +362,7 @@ export function hostQueryOptions<
           },
         );
       } else if (requirement === null && request.batch !== undefined) {
-        response = await request.batch.dispatch(client, signal);
+        response = await request.batch.dispatch(client, context);
       } else if (requirement === null) {
         response = await client.requestWithSignal(
           request.method,

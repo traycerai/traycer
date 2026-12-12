@@ -6,11 +6,17 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import type {
-  GetTaskContextsResponse,
-  ListTaskLight,
+import {
+  isFoundTaskContext,
+  type GetTaskContextsResponse,
+  type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import {
+  countedRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
 
 /**
  * A menu-open retry can put an `epic.getTaskContexts`
@@ -136,6 +142,40 @@ function foundResponse(
     tasks: { row: { status: "found", task: listTaskLight(epicId, pinned) } },
     localHomedTaskIds: undefined,
   };
+}
+
+/** `foundResponse` with a title, so one answer's fields can be told from another's. */
+function titled(title: string, pinned: boolean): GetTaskContextsResponse {
+  const task = listTaskLight("epic-b", pinned);
+  const light = task.epic?.light ?? null;
+  return {
+    tasks: {
+      row: {
+        status: "found",
+        task: {
+          ...task,
+          epic:
+            task.epic === undefined || task.epic === null || light === null
+              ? task.epic
+              : { ...task.epic, light: { ...light, title } },
+        },
+      },
+    },
+    localHomedTaskIds: undefined,
+  };
+}
+
+/** The title and pin bit an answer carries for the row, or `null`. */
+function rowOf(
+  answer: GetTaskContextsResponse | undefined,
+): { title: string | undefined; pinned: boolean | undefined } | null {
+  const resolution = answer?.tasks.row;
+  return isFoundTaskContext(resolution)
+    ? {
+        title: resolution.task.epic?.light?.title,
+        pinned: resolution.task.pinned,
+      }
+    : null;
 }
 
 function makeWrapper(
@@ -760,5 +800,85 @@ describe("useEpicSetPinned - task-contexts cache race (PR 2150 cold review)", ()
     expect(queryState?.data).toEqual(foundResponse("epic-b", true));
 
     stop();
+  });
+
+  /**
+   * A home or kind change invalidates the task's read, and the refresh it
+   * starts holds the OLD data while it is out. A pin clicked then cancels that
+   * refresh (reverting to the old data) and patches the committed bit over it -
+   * which also settles the invalidation, so the refresh the change owed would
+   * be lost and the read would keep the old fields for good
+   * (`staleTime: Infinity`). The refresh is therefore asked again once the pin
+   * has settled; what it brings back carries the new fields, and the committed
+   * bit is never put back to the one the cancelled request held.
+   */
+  it("asks again the refresh a home or kind change owed when a pin cancelled it, and the new fields land on the committed bit", async () => {
+    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
+    const answers = new Map<
+      number,
+      (answer: GetTaskContextsResponse) => void
+    >();
+    const recorder = recordPublications(queryClient);
+    // The first request settles; every later one stays out until answered.
+    const read = countedRead<GetTaskContextsResponse>(
+      queryClient,
+      key,
+      (call) =>
+        call === 1
+          ? Promise.resolve(titled("old-title", true))
+          : new Promise<GetTaskContextsResponse>((resolve) => {
+              answers.set(call, resolve);
+            }),
+      Infinity,
+    );
+    await recorder.published(key, 1);
+
+    // The change's invalidation: its refresh is out, holding the old data.
+    void queryClient.invalidateQueries({ queryKey: key });
+    await read.sent(2);
+    const publishedBefore = recorder.dataFor(key).length;
+
+    const { result } = renderHook(() => useEpicSetPinned(), {
+      wrapper: makeWrapper(queryClient),
+    });
+    await result.current.mutateAsync({
+      epicId: "epic-b",
+      pinned: false,
+      isLocalHome: false,
+      hostId: null,
+    });
+
+    // The pin cancelled the refresh the change owed; it is asked again, after
+    // the write, rather than dropped.
+    expect(read.fetches()).toBe(3);
+
+    // The cancelled request answers late with the old fields and the old bit;
+    // the request asked after the write answers with the new fields.
+    answers.get(2)?.(titled("late-old-title", true));
+    answers.get(3)?.(titled("new-title", false));
+    await recorder.publishedWhere<GetTaskContextsResponse>(key, (all) =>
+      all.some((answer) => rowOf(answer)?.title === "new-title"),
+    );
+    recorder.unsubscribe();
+
+    const published = recorder
+      .dataFor<GetTaskContextsResponse>(key)
+      .slice(publishedBefore)
+      .map(rowOf);
+    // Nothing published after the pin put the old bit back, or the late
+    // request's fields in.
+    expect(published.every((row) => row?.pinned === false)).toBe(true);
+    expect(published.map((row) => row?.title)).not.toContain("late-old-title");
+    expect(
+      rowOf(queryClient.getQueryData<GetTaskContextsResponse>(key)),
+    ).toEqual({ title: "new-title", pinned: false });
+    read.stop();
   });
 });
