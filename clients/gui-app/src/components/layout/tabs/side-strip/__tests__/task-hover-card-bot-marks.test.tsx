@@ -218,9 +218,9 @@ describe("a bot's marks on the hover card of an open task", () => {
     expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
       "Working",
     );
-    expect(
-      within(row).getByTestId("bot-needs-you-label").getAttribute("title"),
-    ).toBe("Needs you: approve an action");
+    expect(within(row).getByTestId("bot-needs-you-label").textContent).toBe(
+      "Needs you: approve an action",
+    );
     expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
     expect(within(row).getByTestId("bot-state-marks").textContent).not.toMatch(
       /\d/,

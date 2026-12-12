@@ -139,10 +139,7 @@ for (const form of FORMS) {
             const activity = marks.querySelector(
               '[data-testid="bot-activity-word"]',
             );
-            return (marks.textContent ?? "").replace(
-              activity?.textContent ?? "",
-              "",
-            );
+            return marks.textContent.replace(activity?.textContent ?? "", "");
           });
         expect(
           rest,
@@ -155,10 +152,10 @@ for (const form of FORMS) {
 
       await expect(
         rowOf(page, IDS.workingAsks).getByTestId("bot-needs-you-label"),
-      ).toHaveAttribute("title", "Needs you: approve an action");
+      ).toHaveText("Needs you: approve an action");
       await expect(
         rowOf(page, IDS.replied).getByTestId("bot-needs-you-label"),
-      ).toHaveAttribute("title", "Needs you: a question");
+      ).toHaveText("Needs you: a question");
 
       await page.screenshot({
         path: testInfo.outputPath(`rows-${form.name}.png`),

@@ -557,7 +557,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     ]);
 
     const state = stateOf(CHAT_ID);
-    expect(state).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(state).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
     const row = taskChatRowOf(bot(CHAT_ID, HOST_A), {});
     const readState = useThreadReadStore.getState();
     expect(botActivityParts(state, row, readState, Date.now()).word).toBe(
@@ -607,7 +611,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       }),
     ]);
 
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: false });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+    });
   });
 
   it("does not, once a newer turn completes", () => {
@@ -620,7 +628,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       readAt: null,
     });
     answer([failure]);
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
 
     answer([
       failure,
@@ -632,7 +644,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         readAt: null,
       }),
     ]);
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: false });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+    });
   });
 
   it("reads Failed for an unread failed turn of one of the bot's threads", () => {
@@ -656,7 +672,11 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       }),
     ]);
 
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
   });
 
   it("reads Working and Failed together while a newer turn runs", () => {
@@ -699,12 +719,28 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         readAt,
       });
     answer([failed(CHAT_ID, null), failed(OTHER_BOT_ID, null)]);
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
-    expect(stateOf(OTHER_BOT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
+    expect(stateOf(OTHER_BOT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
 
     answer([failed(CHAT_ID, 15), failed(OTHER_BOT_ID, null)]);
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: false });
-    expect(stateOf(OTHER_BOT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+    });
+    expect(stateOf(OTHER_BOT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
   });
 
   it("reads Failed only for the bot served by the host whose chat of that id failed", () => {
@@ -717,13 +753,21 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     });
     const onA = renderTask([bot(CHAT_ID, HOST_A)]);
     answer([failure]);
-    expect(onA.stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(onA.stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
     cleanup();
     coolAllEpics();
 
     const onB = renderTask([bot(CHAT_ID, HOST_B)]);
     answer([failure]);
-    expect(onB.stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: false });
+    expect(onB.stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+    });
   });
 
   it("reads Failed for an unread failure this app had on the bot's chat, until it is read", () => {
@@ -743,12 +787,20 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         detail: null,
       });
     });
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: true });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: true,
+    });
 
     act(() => {
       useAppLocalNotificationsStore.getState().markAsRead("stream-failed", 20);
     });
-    expect(stateOf(CHAT_ID)).toMatchObject({ activity: "idle", needsYou: null, failed: false });
+    expect(stateOf(CHAT_ID)).toMatchObject({
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+    });
   });
 });
 

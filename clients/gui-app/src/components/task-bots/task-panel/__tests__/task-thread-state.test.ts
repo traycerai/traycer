@@ -135,13 +135,28 @@ describe("botStateWord, the hover card's word", () => {
   it("is Working, Waiting, Idle or Replied with the time, and never Needs you or Failed", () => {
     const time = panelTimeLabel(BOT_ROW.updatedAt, NOW);
     expect(
-      botStateWord(state({ activity: "working", failed: true }), BOT_ROW, NEVER_SEEN, NOW),
+      botStateWord(
+        state({ activity: "working", failed: true }),
+        BOT_ROW,
+        NEVER_SEEN,
+        NOW,
+      ),
     ).toBe("Working");
     expect(
-      botStateWord(state({ activity: "waiting", needsYou: "reply" }), BOT_ROW, NEVER_SEEN, NOW),
+      botStateWord(
+        state({ activity: "waiting", needsYou: "reply" }),
+        BOT_ROW,
+        NEVER_SEEN,
+        NOW,
+      ),
     ).toBe("Waiting");
     expect(
-      botStateWord(state({ needsYou: "reply", failed: true }), BOT_ROW, NEVER_SEEN, NOW),
+      botStateWord(
+        state({ needsYou: "reply", failed: true }),
+        BOT_ROW,
+        NEVER_SEEN,
+        NOW,
+      ),
     ).toBe("Idle");
     expect(botStateWord(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toBe(
       `Replied \u00b7 ${time}`,
@@ -165,9 +180,9 @@ describe("the words a Tasks-list slot keeps", () => {
         NOW,
       ),
     ).toEqual({ word: "Needs you", detail: needsYouAsk("approval") });
-    expect(
-      botStateParts({ kind: "failed" }, BOT_ROW, NEVER_SEEN, NOW),
-    ).toEqual({ word: "Failed", detail: null });
+    expect(botStateParts({ kind: "failed" }, BOT_ROW, NEVER_SEEN, NOW)).toEqual(
+      { word: "Failed", detail: null },
+    );
     expect(agentCountWords(1)).toBe("1 worker");
   });
 });

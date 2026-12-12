@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -49,6 +49,7 @@ let queryClient: QueryClient;
 let client: HostClient<HostRpcRegistry>;
 let tabId = "";
 let current: TaskBotState = restState();
+let tooltipsSuppressed = true;
 
 function restState(): TaskBotState {
   return { activity: "idle", needsYou: null, failed: false, activeWorkers: 0 };
@@ -89,8 +90,8 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <TooltipsSuppressedProvider value>
+      <TooltipProvider delayDuration={0}>
+        <TooltipsSuppressedProvider value={tooltipsSuppressed}>
           <EpicSessionContext.Provider value={handle}>
             <EpicSessionHostClientContext.Provider value={client}>
               <EpicViewTabContext.Provider value={tabId}>
@@ -112,16 +113,19 @@ function renderRow(state: Partial<TaskBotState>): HTMLElement {
 
 /** The chats open in the task's bots pane, over every canvas the task has. */
 function botsPaneChatIds(): string[] {
-  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
-    (canvas) => {
-      const pane = findPaneByRole(canvas.root, "bots");
-      if (pane === null) return [];
-      return pane.tabInstanceIds.flatMap((instanceId) => {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        return tile === undefined ? [] : [tile.id];
-      });
-    },
-  );
+  const ids: string[] = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined) continue;
+    const pane = findPaneByRole(canvas.root, "bots");
+    if (pane === null) continue;
+    for (const instanceId of pane.tabInstanceIds) {
+      const tile = canvas.tilesByInstanceId[instanceId];
+      if (tile !== undefined) ids.push(tile.id);
+    }
+  }
+  return ids;
 }
 
 beforeEach(() => {
@@ -145,6 +149,7 @@ beforeEach(() => {
   );
   client = spine.createRequester(mockLocalHostEntry);
   current = restState();
+  tooltipsSuppressed = true;
 });
 
 afterEach(() => {
@@ -292,30 +297,46 @@ describe("a bot's Needs you label", () => {
     ["reply", "a question"],
     ["secret", "approve a secret"],
   ] as const)(
-    "names what a %s asks in its hover title and for a screen reader, on the label and on the row's own button",
+    "names what a %s asks for a screen reader, with no native title",
     (reason, ask) => {
       const row = renderRow({ needsYou: reason });
 
       const label = within(row).getByTestId("bot-needs-you-label");
-      expect(label.getAttribute("title")).toBe(`Needs you: ${ask}`);
       expect(label.textContent).toBe(`Needs you: ${ask}`);
       expect(label.querySelector(".sr-only")?.textContent).toBe(`: ${ask}`);
-      expect(
-        within(row)
-          .getByRole("button", { name: "Needle helper" })
-          .getAttribute("title"),
-      ).toBe(`Needs you: ${ask}`);
+      expect(row.querySelector("[title]")).toBeNull();
     },
   );
 
-  it("gives the row's button no title while nothing is asked", () => {
-    const row = renderRow({ activity: "working", failed: true });
+  it("shows what a reply asks in a tooltip when the label is hovered", async () => {
+    tooltipsSuppressed = false;
+    const row = renderRow({ needsYou: "reply" });
 
-    expect(
-      within(row)
-        .getByRole("button", { name: "Needle helper" })
-        .hasAttribute("title"),
-    ).toBe(false);
+    await userEvent
+      .setup()
+      .hover(within(row).getByTestId("bot-needs-you-label"));
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Needs you: a question",
+    );
+  });
+
+  it("shows it over the row when the bot's name takes focus, and not while nothing is asked", async () => {
+    tooltipsSuppressed = false;
+    const asking = renderRow({ needsYou: "approval" });
+    act(() => {
+      within(asking).getByRole("button", { name: "Needle helper" }).focus();
+    });
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Needs you: approve an action",
+    );
+    cleanup();
+
+    const quiet = renderRow({ activity: "working", failed: true });
+    act(() => {
+      within(quiet).getByRole("button", { name: "Needle helper" }).focus();
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
 
