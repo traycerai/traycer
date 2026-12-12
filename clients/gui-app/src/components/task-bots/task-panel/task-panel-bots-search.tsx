@@ -4,12 +4,9 @@ import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
-import {
-  BotMessageSquare,
-  ChevronRightIcon,
-  Lock,
-  MessagesSquare,
-} from "lucide-react";
+import { ChevronRightIcon, Lock } from "lucide-react";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchCenteredSnippet,
@@ -445,9 +442,9 @@ function ownLead(
   if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
   // The marks the tabs wear: the thread mark, and an agent's worker mark.
   return subject.kind === "thread" ? (
-    <MessagesSquare className="size-3.5" aria-hidden />
+    <ThreadMark className="size-3.5" />
   ) : (
-    <BotMessageSquare className="size-3.5" aria-hidden />
+    <WorkerMark className="size-3.5" />
   );
 }
 
