@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -18,6 +24,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -61,6 +71,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 const EPIC_ID = "drawer-escape-task";
 const HOST_ID = mockLocalHostEntry.hostId;
 const BOT_ID = "drawer-escape-bot";
+// A bot whose chat is a courier chat, so it has a Detailed view.
+const COURIER_BOT_ID = "drawer-escape-courier-bot";
 
 let queryClient: QueryClient;
 let tabId = "";
@@ -70,6 +82,11 @@ function warmTask(): void {
     chatProjection(BOT_ID, {
       title: "Needle helper",
       userId: "drawer-escape-owner",
+      hostId: HOST_ID,
+      chatKind: "bot",
+    }),
+    chatProjection(COURIER_BOT_ID, {
+      title: "Courier bot",
       hostId: HOST_ID,
       chatKind: "bot",
     }),
@@ -97,13 +114,16 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderOpenDrawer(): void {
+function renderOpenDrawer(
+  frontChat: { readonly chatId: string; readonly hostId: string } | null,
+): void {
   useMobileTaskPanelStore.getState().setOpen(tabId, true);
   render(
     <MobileTaskPanelDrawer
       epicId={EPIC_ID}
       tabId={tabId}
       frontInstanceId={null}
+      frontChat={frontChat}
     />,
     { wrapper: Providers },
   );
@@ -137,7 +157,7 @@ afterEach(() => {
 describe("the phone's task drawer with the Bots search box", () => {
   it("keeps the drawer open when Escape clears a box with text", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     await user.type(searchInput(), "Needle");
     await user.keyboard("{Escape}");
     expect(searchInput().value).toBe("");
@@ -147,7 +167,7 @@ describe("the phone's task drawer with the Bots search box", () => {
 
   it("closes the drawer when Escape is pressed in an empty box", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     searchInput().focus();
     await user.keyboard("{Escape}");
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
@@ -156,7 +176,7 @@ describe("the phone's task drawer with the Bots search box", () => {
 
   it("closes the drawer when a result is opened", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     await user.type(searchInput(), "Needle");
     await user.click(
       await screen.findByTestId("task-panel-bots-search-result").then((row) => {
@@ -166,5 +186,48 @@ describe("the phone's task drawer with the Bots search box", () => {
       }),
     );
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+});
+
+describe("the phone's task drawer menu for the chat behind it", () => {
+  it("switches the chat to Detailed view and closes the drawer", async () => {
+    const user = userEvent.setup();
+    const detailed = renderHook(() => useCourierDetailedView(COURIER_BOT_ID));
+    act(() => {
+      setCourierDetailedView(COURIER_BOT_ID, false);
+    });
+    renderOpenDrawer({ chatId: COURIER_BOT_ID, hostId: HOST_ID });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Detailed view" }),
+    );
+    expect(detailed.result.current).toBe(true);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+  });
+
+  it("switches a chat in Detailed view back and closes the drawer", async () => {
+    const user = userEvent.setup();
+    const detailed = renderHook(() => useCourierDetailedView(COURIER_BOT_ID));
+    act(() => {
+      setCourierDetailedView(COURIER_BOT_ID, true);
+    });
+    renderOpenDrawer({ chatId: COURIER_BOT_ID, hostId: HOST_ID });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Leave detailed view" }),
+    );
+    expect(detailed.result.current).toBe(false);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("offers no Detailed view when no chat is in front", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer(null);
+    await user.click(await screen.findByTestId("task-panel-more"));
+    await screen.findByRole("menuitem", { name: /Files/ });
+    expect(
+      screen.queryByRole("menuitem", { name: /detailed view/i }),
+    ).toBeNull();
   });
 });

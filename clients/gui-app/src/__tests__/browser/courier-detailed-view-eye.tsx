@@ -27,9 +27,9 @@ import "@/index.css";
  * The real `CourierDetailedViewToggle` at the top right of a bot's chat, over
  * the person's right-aligned bubbles, as the chat tile draws it. `?header=bot`
  * names the chat in `MobileHeaderChatContext`, as the phone's tile view does
- * for the tile its header is for: the header's More carries the switch and the
- * eye is not drawn. Without it, the tile is a pane's, whose own bar has no
- * switch.
+ * for the tile its header is for: the task's panel drawer carries the switch
+ * and the eye is not drawn. Without it, the tile is a pane's, whose own bar
+ * has no switch.
  */
 const EPIC_ID = "eye-epic";
 const HOST_ID = "eye-host";
@@ -104,7 +104,7 @@ SESSION.store.setState({
 });
 
 // The phone shell engages the tile it shows, a pane's included; only the
-// context says whether the header's menu is for it.
+// context says whether the panel drawer's switch is for it.
 useEngagedMobileTileStore.setState({
   byTabId: new Map([
     [

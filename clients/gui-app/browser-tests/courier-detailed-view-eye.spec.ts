@@ -3,10 +3,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The Detailed-view eye sits at the top right of a bot's chat. On a phone the
-// header's More carries the same switch for the chat the header is for, so the
-// eye is not drawn there: it sat over the person's own bubbles at the right
-// edge. A tile the header is not for (a pane's, in the installed app on its
-// side or on a tablet, whose own bar has no switch) still draws it, and so
+// task's panel drawer carries the same switch for the chat the header is for,
+// so the eye is not drawn there: it sat over the person's own bubbles at the
+// right edge. A tile the header is not for (a pane's, in the installed app on
+// its side or on a tablet, whose own bar has no switch) still draws it, and so
 // does desktop. The tile says which through `MobileHeaderChatContext`.
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
