@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { skillListSchema, skillName } from "../skill-store-answers";
+import {
+  deletedSkillsSchema,
+  skillListSchema,
+  skillName,
+  type ListedSkill,
+} from "../skill-store-answers";
 
 const AUTHOR = { person: "Dana", bot: null };
 
@@ -16,48 +21,121 @@ function wireSkill(fields: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function nameOfOnly(skill: Record<string, unknown>): string {
-  const [listed] = skillListSchema.parse({ skills: [skill] }).skills;
-  return skillName(listed);
+function wireChange(
+  version: string,
+  name: string,
+  at: number,
+  by: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    version,
+    environment: { kind: "team", name: "Acme" },
+    gone: false,
+    name,
+    by,
+    reason: "r",
+    at,
+  };
 }
+
+const IN_USE = {
+  version: "v1",
+  name: "in-use-name",
+  description: null,
+  places: [{ kind: "environment" }],
+  changedAt: 1,
+  usedInstead: null,
+};
+
+function onlySkill(skill: Record<string, unknown>): ListedSkill {
+  const [listed] = skillListSchema.parse({ skills: [skill] }).skills;
+  return listed;
+}
+
+describe("the list answer's built-in fields", () => {
+  it("keeps the list's reviewer, a built-in's name and settled version, and a Traycer author", () => {
+    const parsed = skillListSchema.parse({
+      reviewer: true,
+      skills: [
+        wireSkill({
+          inUse: { ...IN_USE, name: "bundled" },
+          builtIn: { name: "bundled", settled: "app-1" },
+          waiting: [
+            wireChange("w1", "bundled", 2, {
+              person: null,
+              bot: null,
+              traycer: true,
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const [skill] = parsed.skills;
+    expect(parsed.reviewer).toBe(true);
+    expect(skill.builtIn?.name).toBe("bundled");
+    expect(skill.builtIn?.settled).toBe("app-1");
+    expect(skill.waiting[0]?.by.traycer).toBe(true);
+  });
+
+  it("reads an answer from a server that sends none of them as an ordinary list", () => {
+    const parsed = skillListSchema.parse({
+      skills: [
+        wireSkill({
+          inUse: IN_USE,
+          waiting: [wireChange("w1", "x", 2, AUTHOR)],
+        }),
+      ],
+    });
+
+    const [skill] = parsed.skills;
+    expect(parsed.reviewer).toBe(false);
+    expect(skill.builtIn).toBeNull();
+    expect(skill.waiting[0]?.by.traycer).toBe(false);
+  });
+});
+
+describe("the deleted answer's built-in flag", () => {
+  const removed = (
+    fields: Record<string, unknown>,
+  ): Record<string, unknown> => ({
+    skillId: "d1",
+    name: "gone",
+    deleted: { version: "v2", by: AUTHOR, at: 1 },
+    restore: "v1",
+    ...fields,
+  });
+
+  it("keeps a removed built-in's flag, and reads it as false when the server leaves it out", () => {
+    const parsed = deletedSkillsSchema.parse({
+      skills: [removed({ builtIn: true }), removed({})],
+    });
+
+    expect(parsed.skills.map((skill) => skill.builtIn)).toEqual([true, false]);
+  });
+});
 
 describe("skillName", () => {
   it("is the copy in use's name when one is in use", () => {
-    const inUse = {
-      version: "v1",
-      name: "in-use-name",
-      description: null,
-      places: [{ kind: "environment" }],
-      changedAt: 1,
-      usedInstead: null,
-    };
-
-    expect(nameOfOnly(wireSkill({ inUse }))).toBe("in-use-name");
+    expect(skillName(onlySkill(wireSkill({ inUse: IN_USE })))).toBe(
+      "in-use-name",
+    );
   });
 
   it("is the built-in's name for its copy with nothing in use", () => {
     const builtIn = { name: "built-in-name", settled: "app-1" };
 
-    expect(nameOfOnly(wireSkill({ builtIn }))).toBe("built-in-name");
+    expect(skillName(onlySkill(wireSkill({ builtIn })))).toBe("built-in-name");
   });
 
   it("is the first waiting change's name for a new skill that only waits", () => {
-    const change = (version: string, name: string, at: number) => ({
-      version,
-      environment: { kind: "team", name: "Acme" },
-      gone: false,
-      name,
-      by: AUTHOR,
-      reason: "r",
-      at,
+    const skill = wireSkill({
+      waiting: [
+        wireChange("w1", "oldest", 1, AUTHOR),
+        wireChange("w2", "newer", 2, AUTHOR),
+      ],
     });
 
-    expect(
-      nameOfOnly(
-        wireSkill({
-          waiting: [change("w1", "oldest", 1), change("w2", "newer", 2)],
-        }),
-      ),
-    ).toBe("oldest");
+    expect(skillName(onlySkill(skill))).toBe("oldest");
   });
 });

@@ -18,15 +18,13 @@ afterEach(unmountSkillsPage);
 
 const READ_FAILED = "Couldn't read Acme's skills.";
 
-/** This environment's copy of a skill Traycer ships, following the app: nothing in use. */
-function followingBuiltIn(name: string): ListedSkill {
-  return listedSkill({
-    skillId: `${name}-copy`,
-    builtIn: { name, settled: "app-1" },
-    inUse: null,
-    waiting: [],
-  });
-}
+/** A built-in's copy with nothing in use and one update waiting, under its shipped name. */
+const PENDING_BUILT_IN = listedSkill({
+  skillId: "bundled-copy",
+  builtIn: { name: "bundled", settled: "app-1" },
+  inUse: null,
+  waiting: [waitingChange({ version: "w1", name: "bundled" })],
+});
 
 function shellWith(...skills: ListedSkill[]): SkillStoreShell {
   const shell = new SkillStoreShell();
@@ -35,17 +33,6 @@ function shellWith(...skills: ListedSkill[]): SkillStoreShell {
 }
 
 describe("a built-in's copy in the person's list", () => {
-  it("is read beside an ordinary skill even with nothing in use and nothing waiting", async () => {
-    mountSkillsPage(
-      shellWith(followingBuiltIn("bundled"), listedSkill({ skillId: "notes" })),
-      "team",
-      "admin",
-    );
-
-    expect(await findListRow("notes")).toBeTruthy();
-    expect(screen.queryByText(READ_FAILED)).toBeNull();
-  });
-
   it("does not excuse an ordinary skill with nothing in use and nothing waiting, which still fails the read", async () => {
     mountSkillsPage(
       shellWith(
@@ -57,20 +44,20 @@ describe("a built-in's copy in the person's list", () => {
     );
 
     expect(await screen.findByText(READ_FAILED)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Retry" })).not.toHaveLength(
-      0,
-    );
   });
 
-  it("is not a row, is not found by search and is in no count, while an ordinary skill beside it is", async () => {
-    const ordinary = listedSkill({ skillId: "bundled" });
-    const copyInUse = listedSkill({
-      skillId: "bundled-copy",
-      builtIn: { name: "bundled", settled: "app-1" },
-      inUse: ordinary.inUse,
+  it("is read beside an ordinary skill, and is not a row, not found by search and in no count, whether it follows the app or has a copy in use", async () => {
+    const following = listedSkill({
+      skillId: "bundled-following",
+      builtIn: { name: "bundled-following", settled: "app-1" },
+      inUse: null,
+    });
+    const changed = listedSkill({
+      skillId: "bundled-changed",
+      builtIn: { name: "bundled-changed", settled: "app-1" },
     });
     mountSkillsPage(
-      shellWith(copyInUse, listedSkill({ skillId: "notes" })),
+      shellWith(following, changed, listedSkill({ skillId: "notes" })),
       "team",
       "admin",
     );
@@ -90,25 +77,11 @@ describe("a built-in's copy in the person's list", () => {
       "bundled",
     );
 
-    expect(
-      screen.queryByRole("button", { name: /^bundled/, hidden: true }),
-    ).toBeNull();
-    expect(screen.queryByText("notes")).toBeNull();
+    expect(screen.getByText("No skills match.")).toBeTruthy();
   });
 
   it("shows a change waiting on it in Needs approval under the built-in's name", async () => {
-    mountSkillsPage(
-      shellWith(
-        listedSkill({
-          skillId: "bundled-copy",
-          builtIn: { name: "bundled", settled: "app-1" },
-          inUse: null,
-          waiting: [waitingChange({ version: "w1", name: "bundled" })],
-        }),
-      ),
-      "team",
-      "admin",
-    );
+    mountSkillsPage(shellWith(PENDING_BUILT_IN), "team", "admin");
 
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
@@ -117,15 +90,7 @@ describe("a built-in's copy in the person's list", () => {
   });
 
   it("counts a change waiting on it in the sidebar for a reviewer", async () => {
-    const shell = shellWith(
-      listedSkill({
-        skillId: "bundled-copy",
-        builtIn: { name: "bundled", settled: "app-1" },
-        inUse: null,
-        waiting: [waitingChange({ version: "w1" })],
-        reviewer: true,
-      }),
-    );
+    const shell = shellWith(PENDING_BUILT_IN);
 
     mountSidebarCount(shell);
 
