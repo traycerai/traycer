@@ -29,7 +29,8 @@ async function openPanel(
     `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}`,
   );
   await page.waitForFunction(
-    () => document.querySelector("[data-testid^='task-panel-tab-']") !== null,
+    () =>
+      document.querySelector("[data-testid^='mobile-switcher-tab-']") !== null,
   );
   await nextFrames(page, 4);
 }
@@ -44,7 +45,8 @@ async function openPanelAtDefaultFont(
     `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}&font=15`,
   );
   await page.waitForFunction(
-    () => document.querySelector("[data-testid^='task-panel-tab-']") !== null,
+    () =>
+      document.querySelector("[data-testid^='mobile-switcher-tab-']") !== null,
   );
   await nextFrames(page, 4);
 }

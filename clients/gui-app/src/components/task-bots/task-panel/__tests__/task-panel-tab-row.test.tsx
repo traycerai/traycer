@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -101,6 +101,33 @@ function renderPanel(): void {
   );
 }
 
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  warmEpic(EPIC_ID, [
+    chatProjection("c-bot", {
+      title: "Deploy checker",
+      parentId: null,
+      chatKind: "bot",
+      hostId: "host-a",
+      updatedAt: 1,
+    }),
+  ]);
+  tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useLeftPanelStore.setState({ activePanelIdByTabId: {} });
+});
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useLeftPanelStore.setState({ activePanelIdByTabId: {} });
+});
+
 /** The panels the row lists, in order, from its tab testids. */
 function rowPanelIds(): ReadonlyArray<string> {
   const prefix = "mobile-switcher-tab-";
@@ -164,5 +191,16 @@ describe("the phone drawer's tab row", () => {
 
     expect(screen.getByTestId("task-panel-view-chats")).toBeTruthy();
     expect(screen.queryByTestId("task-panel-view-bots")).toBeNull();
+  });
+
+  it("leaves Files, Comments and Sharing out of the ⋯ menu: they are tabs of the row", async () => {
+    renderPanel();
+
+    await userEvent.setup().click(screen.getByTestId("task-panel-more"));
+    const menu = await screen.findByRole("menu");
+
+    for (const name of ["Files", "Comments", "Sharing"]) {
+      expect(within(menu).queryByRole("menuitem", { name })).toBeNull();
+    }
   });
 });

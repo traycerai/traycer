@@ -3629,7 +3629,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBe("file-tree");
   });
 
-  it("reveals a workspace file in the task panel's Files while the rail's File Tree is off", () => {
+  it("reveals a workspace file by opening the column while the rail's File Tree is off", () => {
     const tabs = [SPEC, WORKSPACE_FILE_TAB];
     seedCanvas(tabs, SPEC.instanceId);
     useEpicLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, true);
@@ -3646,9 +3646,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
         ?.filePath,
     ).toBe("src/lib/a.ts");
+    // A File Tree the layout switched off is never made the active panel.
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
-    ).toBe("file-tree");
+    ).not.toBe("file-tree");
     expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
       false,
     );

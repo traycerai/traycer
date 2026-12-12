@@ -594,13 +594,13 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
   });
 
   describe("off the installed app", () => {
-    it("keeps the bar and the sheet at a 750 window", () => {
+    it("keeps the bar at a 750 window, with no sheet of its own: the task's drawer is the list", () => {
       setPhoneLayoutOnly(false);
       renderView();
       expect(screen.queryByTestId("mobile-tile-pane-header")).toBeNull();
       expect(screen.queryByTestId("mobile-tile-split")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
-      expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
   });
 
@@ -623,13 +623,14 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       ).toBeNull();
     });
 
-    it("renders just the children and the sheet at bar", () => {
+    it("renders just the children and the task's drawer at bar", () => {
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
       const { container } = renderEmpty();
       expect(screen.getByTestId("child").parentElement).toBe(container);
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
-      act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
-      expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+      expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
     });
 
     it("closes the task's panel once another task is on screen, and opens none over it", () => {

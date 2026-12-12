@@ -20,9 +20,17 @@ import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
-  useTaskPanelStore,
+  drawerPanelForTaskPanelView,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import {
+  railFromPanelIdOrder,
+  railRegionForLeftPanelId,
+} from "@/lib/layout/rail";
+import { isLeftPanelId, LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -49,14 +57,17 @@ import "@/index.css";
  * The real `TaskPanel` over a task of one bot, in the two places it is drawn:
  * the desktop column (a fixed-width panel), and, with `?drawer=1`, the phone's
  * drawer (`TaskPanelDrawerContext` set, inside `data-mobile-shell-touch-scope`,
- * as `MobileTaskPanelDrawer` provides). `window.__taskPanelProbe.showView`
- * shows a view, a More one included, and `?view=<tab>` opens on one. The task
+ * as `MobileTaskPanelDrawer` provides). `window.__taskPanelProbe.showPanel`
+ * shows a rail panel, a More one included, and `?view=<view>` opens on the
+ * panel the drawer shows for that view. `?rail=artifacts-first` puts Artifacts
+ * ahead of Bots in the rail, `?hide=<panel>,<panel>` switches panels off in
+ * the layout (so they sit under More) and `?theme=dark` draws the dark theme. The task
  * holds two artifacts (their rows show a time and a menu), one skill and one
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
   readonly ready: true;
-  readonly showView: (view: TaskPanelView) => void;
+  readonly showPanel: (panelId: string) => void;
   /** How many times the drawer's close ran (a row's tap, the panel's own X). */
   readonly closeCount: () => number;
   /** Draws the drawer again after a close, as opening it from the header does. */
@@ -434,9 +445,34 @@ if (ROOT_FONT_PX !== null) {
 
 const OPENING_VIEW = new URLSearchParams(window.location.search).get("view");
 if (OPENING_VIEW !== null) {
-  useTaskPanelStore
+  useLeftPanelStore
     .getState()
-    .showView(VIEW_TAB_ID, OPENING_VIEW as TaskPanelView);
+    .setActivePanelId(
+      VIEW_TAB_ID,
+      drawerPanelForTaskPanelView(OPENING_VIEW as TaskPanelView),
+    );
+}
+const PAGE_PARAMS = new URLSearchParams(window.location.search);
+if (PAGE_PARAMS.get("rail") === "artifacts-first") {
+  const order = [
+    "artifacts",
+    ...LEFT_PANEL_IDS.filter((id) => id !== "artifacts"),
+  ];
+  useLayoutStore.setState({
+    arrangement: {
+      ...useLayoutStore.getState().arrangement,
+      rail: railFromPanelIdOrder(order),
+    },
+  });
+}
+for (const panelId of (PAGE_PARAMS.get("hide") ?? "").split(",")) {
+  if (!isLeftPanelId(panelId)) continue;
+  useLayoutStore.getState().setRegionValues(railRegionForLeftPanelId(panelId), {
+    shown: "hidden",
+  });
+}
+if (PAGE_PARAMS.get("theme") === "dark") {
+  useSettingsStore.getState().setTheme("dark");
 }
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
@@ -463,8 +499,10 @@ export function Panel(): ReactNode {
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
-      showView: (view) => {
-        useTaskPanelStore.getState().showView(VIEW_TAB_ID, view);
+      showPanel: (panelId) => {
+        if (isLeftPanelId(panelId)) {
+          useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
+        }
       },
       closeCount: () => closeCount,
       reopenDrawer: () => {
