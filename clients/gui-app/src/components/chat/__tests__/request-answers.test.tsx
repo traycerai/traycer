@@ -14,6 +14,9 @@ import {
   requestAnswerPlacements,
   withoutHiddenRequestAnswers,
 } from "@/components/chat/segments/request-answer-links";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -265,6 +268,42 @@ describe("the answer message Traycer sends the agent", () => {
     expect(bubble?.textContent).toContain("Saved");
     expect(bubble?.textContent).toContain("STRIPE_KEY");
     expect(document.body.textContent).not.toContain("zebra-17");
+  });
+
+  it("shows its time in the bubble's corner after its words in a bot's conversation", () => {
+    const sentAt = new Date(2026, 5, 10, 10, 30).getTime();
+    seatAskingBlock(stampOf("p1", null, settlement({})), "ls");
+    render(
+      withScope(
+        <CourierSkinContext value>
+          <CourierThreadContext
+            value={{
+              dayBefore: new Map(),
+              botBubbleTime: new Map(),
+              personBubbleTime: new Map([
+                [
+                  answerRow("p1").id,
+                  { at: sentAt, label: courierClockLabel(sentAt) },
+                ],
+              ]),
+              runEnd: new Set(),
+              cardRunTime: new Map(),
+              unreadFrom: null,
+            }}
+          >
+            <UserMessageBody actions={null} message={answerRow("p1")} />
+          </CourierThreadContext>
+        </CourierSkinContext>,
+      ),
+    );
+
+    const time = screen.getByText(courierClockLabel(sentAt));
+    expect(time.tagName).toBe("TIME");
+    expect(time.getAttribute("datetime")).toBe(new Date(sentAt).toISOString());
+    const words = screen.getByText("Permission from today", { exact: false });
+    expect(
+      words.compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("parks a jump to the asking block when the up link is pressed", () => {

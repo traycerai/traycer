@@ -142,6 +142,47 @@ async function expectLandedAndHeld(page: Page, row: Locator): Promise<void> {
   expect(await inView(page, row)).toBe(true);
 }
 
+async function scrollTopOf(page: Page): Promise<number> {
+  return page.evaluate((selector) => {
+    const node = document.querySelector(selector);
+    if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+    return node.scrollTop;
+  }, SCROLLER);
+}
+
+/**
+ * A keyboard jump hands focus to the bubble it landed on, so the next Tab
+ * goes to that bubble's own Reply, not to the top of the conversation, and
+ * the list does not move under the reader.
+ */
+async function expectFocusLandedOn(page: Page, root: Locator): Promise<void> {
+  const bubble = root.locator('[tabindex="-1"]').first();
+  await expect(bubble).toBeFocused();
+  const before = await scrollTopOf(page);
+
+  await page.keyboard.press("Tab");
+  await nextFrames(page, 10);
+
+  const onItsReply = await bubble.evaluate((node, selector) => {
+    const scroller = node.closest(selector);
+    if (scroller === null) throw new Error("no scroller");
+    const replies = [...scroller.querySelectorAll("button")].filter(
+      (button) =>
+        button.getAttribute("aria-label") === "Reply" ||
+        button.textContent.trim() === "Reply",
+    );
+    const next = replies.find(
+      (button) =>
+        (node.compareDocumentPosition(button) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    );
+    return next !== undefined && next === document.activeElement;
+  }, SCROLLER);
+  expect(onItsReply).toBe(true);
+  expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(1);
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
 }
@@ -218,7 +259,9 @@ for (const layout of LAYOUTS) {
       ]);
     });
 
-    test("Enter on a focused strip does the same", async ({ page }) => {
+    test("Enter on a focused strip does the same, and focus lands on the middle send", async ({
+      page,
+    }) => {
       await openFixture(page);
       const strip = stripOf(page, PERSON_STRIP_TEXT);
       await strip.focus();
@@ -227,9 +270,10 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+      await expectFocusLandedOn(page, blockOf(page, MIDDLE_SEND_ID));
     });
 
-    test("Enter on the bot's focused strip lands on the person's message", async ({
+    test("Enter on the bot's focused strip lands on the person's message, and focus with it", async ({
       page,
     }) => {
       await openFixture(page);
@@ -240,6 +284,7 @@ for (const layout of LAYOUTS) {
       await page.keyboard.press("Enter");
 
       await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
+      await expectFocusLandedOn(page, rowOf(page, PERSON_QUESTION_ROW));
     });
 
     test("a strip keeps the same size at rest, on hover and with focus", async ({
