@@ -56,6 +56,21 @@ const RENDERER_FRAMES: Record<string, Record<string, unknown>> = {
     height: 720,
     dpr: 1,
     claim: true,
+    touch: false,
+  },
+  takeOverTab: {
+    kind: "takeOverTab",
+    hasBinaryPayload: false,
+    sessionId: "session-1",
+    tabId: "tab-1",
+    viewerId: "viewer-1",
+  },
+  releaseTab: {
+    kind: "releaseTab",
+    hasBinaryPayload: false,
+    sessionId: "session-1",
+    tabId: "tab-1",
+    viewerId: "viewer-1",
   },
   openTab: {
     kind: "openTab",

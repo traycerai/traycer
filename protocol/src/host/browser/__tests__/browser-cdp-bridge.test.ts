@@ -64,6 +64,18 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
     },
   },
   {
+    kind: "cdpDispatchTouchEvent",
+    type: "touchMove",
+    touchPoints: [{ x: 11, y: 17, id: 4 }],
+    modifiers: 0,
+    timestamp: 1234,
+    frameDocument: {
+      captureGeneration: 3,
+      navigationGeneration: 5,
+      viewGeneration: 9,
+    },
+  },
+  {
     kind: "cdpDispatchMouseEvent",
     type: "mouseMoved",
     x: 1,
@@ -159,6 +171,7 @@ const SUCCESS_RESULTS: readonly BrowserCdpResult[] = [
   },
   { kind: "cdpReleaseObject", ok: true },
   { kind: "cdpDispatchMouseEvent", ok: true },
+  { kind: "cdpDispatchTouchEvent", ok: true },
   { kind: "cdpInsertText", ok: true },
   { kind: "cdpDispatchKeyEvent", ok: true },
   { kind: "cdpSetDeviceMetricsOverride", ok: true },
@@ -273,15 +286,18 @@ describe("browser.sessions@2.0 CDP bridge", () => {
     const commandKinds = browserCdpCommandSchema.def.options.map(
       (option): string => String(option.shape.kind.def.values[0]),
     );
-    expect(Object.keys(CURATED_CDP_METHOD_BY_KIND).sort()).toEqual(
-      [...commandKinds].sort(),
+    const directlyDispatchedKinds = commandKinds.filter(
+      (kind) => kind !== "cdpApplyTextEdit",
     );
-    expect(CURATED_CDP_METHODS).toHaveLength(commandKinds.length);
+    expect(Object.keys(CURATED_CDP_METHOD_BY_KIND).sort()).toEqual(
+      directlyDispatchedKinds.sort(),
+    );
+    expect(CURATED_CDP_METHODS).toHaveLength(directlyDispatchedKinds.length);
     expect(COMMANDS.map((command): string => command.kind).sort()).toEqual(
-      [...commandKinds].sort(),
+      [...directlyDispatchedKinds].sort(),
     );
 
-    for (const kind of commandKinds) {
+    for (const kind of directlyDispatchedKinds) {
       const parsed = browserSessionsClientFrameSchema.safeParse({
         kind: "cdpResult",
         hasBinaryPayload: false,
@@ -395,6 +411,18 @@ describe("browser.sessions@2.3 CDP additions", () => {
         viewGeneration: null,
       },
     });
+    const touchInput = await dispatchCuratedCdp(send, {
+      kind: "cdpDispatchTouchEvent",
+      type: "touchStart",
+      touchPoints: [{ x: 11, y: 17, id: 4 }],
+      modifiers: 0,
+      timestamp: 1234,
+      frameDocument: {
+        captureGeneration: 3,
+        navigationGeneration: 5,
+        viewGeneration: 9,
+      },
+    });
     const history = await dispatchCuratedCdp(send, {
       kind: "cdpGetNavigationHistory",
     });
@@ -424,25 +452,65 @@ describe("browser.sessions@2.3 CDP additions", () => {
         params: { type: "keyDown", key: "Enter" },
       },
       { method: "Input.insertText", params: { text: "hello" } },
+      {
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 11, y: 17, id: 4 }],
+          modifiers: 0,
+          timestamp: 1234,
+        },
+      },
       { method: "Page.getNavigationHistory", params: {} },
       { method: "Page.navigateToHistoryEntry", params: { entryId: 7 } },
       { method: "Page.reload", params: { ignoreCache: false } },
     ]);
-    expect([pointer, nativeKey, nativeText, history, navigate, reload]).toEqual(
-      [
-        { kind: "cdpDispatchPointerEvent", ok: true },
-        { kind: "cdpDispatchNativeKeyEvent", ok: true },
-        { kind: "cdpInsertNativeText", ok: true },
-        {
-          kind: "cdpGetNavigationHistory",
-          ok: true,
-          currentIndex: 1,
-          entries: [{ id: 7, url: "https://example.com", title: "Example" }],
+    expect([
+      pointer,
+      nativeKey,
+      nativeText,
+      touchInput,
+      history,
+      navigate,
+      reload,
+    ]).toEqual([
+      { kind: "cdpDispatchPointerEvent", ok: true },
+      { kind: "cdpDispatchNativeKeyEvent", ok: true },
+      { kind: "cdpInsertNativeText", ok: true },
+      { kind: "cdpDispatchTouchEvent", ok: true },
+      {
+        kind: "cdpGetNavigationHistory",
+        ok: true,
+        currentIndex: 1,
+        entries: [{ id: 7, url: "https://example.com", title: "Example" }],
+      },
+      { kind: "cdpNavigateToHistoryEntry", ok: true },
+      { kind: "cdpReload", ok: true },
+    ]);
+  });
+
+  it("refuses curated text edits before the generic CDP sender sees them", async () => {
+    const calls: string[] = [];
+    const send = async (method: string): Promise<unknown> => {
+      calls.push(method);
+      return {};
+    };
+    await expect(
+      dispatchCuratedCdp(send, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "field-1",
+          deleteBefore: 0,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "private field edit",
+          composing: false,
         },
-        { kind: "cdpNavigateToHistoryEntry", ok: true },
-        { kind: "cdpReload", ok: true },
-      ],
-    );
+      }),
+    ).rejects.toThrow("Field edits require the native field reader handler");
+    expect(calls).toEqual([]);
   });
 
   it("rejects malformed navigation history replies and strict command shapes", async () => {
