@@ -43,22 +43,22 @@ const manifestV11: ConnectionManifest = {
   "epic.createChat": { major: 1, minor: 1 },
 };
 
-describe("epic.createChat stays on the released floor", () => {
-  it("is present in RELEASED_FLOOR_METHOD_NAMES", () => {
-    expect(RELEASED_FLOOR_METHOD_NAMES).toContain("epic.createChat");
+describe("epic.createChat rides the optional channel", () => {
+  it("is not in RELEASED_FLOOR_METHOD_NAMES", () => {
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("epic.createChat");
   });
 
-  it("advertises on the floor manifest at its latest minor, not the optional manifest", () => {
+  it("advertises on the optional manifest at its latest minor, not the floor manifest", () => {
     const split = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    expect(split.manifest["epic.createChat"]).toEqual({
+    expect(split.optionalManifest["epic.createChat"]).toEqual({
       major: 1,
       minor: 6,
     });
-    expect(split.optionalManifest["epic.createChat"]).toBeUndefined();
+    expect(split.manifest["epic.createChat"]).toBeUndefined();
   });
 });
 
