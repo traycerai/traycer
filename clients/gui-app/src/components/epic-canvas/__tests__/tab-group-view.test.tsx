@@ -423,6 +423,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     saveable: node.name,
   }),
   useEpicLiveArtifactTitleGenerating: () => false,
+  useMaybeOpenEpicId: () => "epic-1",
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
   useEpicChatRecordListAuthoritative: () =>
@@ -3549,6 +3550,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
 describe("<TabGroupView /> Reveal in Sidebar", () => {
   afterEach(() => {
     cleanup();
+    testState.otherCloudRows.length = 0;
     testState.mounts.clear();
     testState.unmounts.clear();
     testState.missingArtifactIds.clear();
@@ -3858,6 +3860,40 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       pick: { bot: "bot-picked" },
       working: true,
     });
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab while the task lists a teammate's chat with its id", () => {
+    testState.otherCloudRows.push(
+      cloudRow(CHAT.id, "teammate-user", "host-B", false),
+    );
+
+    renderTabMenu(
+      [
+        chatProjection(CHAT.id, {
+          archivedAt: 1_700_000_000,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers Reveal in Sidebar for an archived chat's tab while the task lists the same owner's published copy", () => {
+    testState.otherCloudRows.push(cloudRow(CHAT.id, "user-1", "host-A", true));
+
+    renderTabMenu(
+      [
+        chatProjection(CHAT.id, {
+          archivedAt: 1_700_000_000,
+          userId: "user-1",
+        }),
+      ],
+      CHAT,
+    );
+
+    expect(revealItem()).not.toBeNull();
   });
 
   it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {
