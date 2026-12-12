@@ -39,10 +39,10 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
 /**
- * The bot settings dialog, on a host that supports the old Memory and run-settings
- * methods: a bot has neither any more, so the dialog never reads or writes
- * them and draws no Memory or Runs on field. Name, Mascot and Slack are what
- * it holds.
+ * The bot settings dialog, on a host that supports the old Memory methods and
+ * the run-settings methods: a bot has no memory any more, and its model is
+ * changed below the composer, so the dialog reads and writes neither. Name,
+ * Mascot and Slack are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -200,14 +200,10 @@ afterEach(() => {
   useAuthStore.setState({ contextMetadata: viewerBefore });
 });
 
-async function opened(): Promise<void> {
-  await screen.findByRole("dialog");
-}
-
 describe("a bot's settings dialog, on a host that supports the Memory methods", () => {
   it("draws no Memory label, box or caption", async () => {
     mountDialog({ mascotWriteLands: true });
-    await opened();
+    await screen.findByRole("dialog");
 
     expect(screen.queryByText(/memory/i)).toBeNull();
     expect(screen.queryByLabelText(/memory/i)).toBeNull();
@@ -220,7 +216,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
 
   it("holds Name, Mascot and Slack, in that order, and no other field", async () => {
     mountDialog({ mascotWriteLands: true });
-    await opened();
+    await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
 
     // A field's heading is its label, or the caption above its controls.
@@ -256,7 +252,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
 
   it("saves an edited name and mascot: the dialog closes once both land, with no memory or run-settings request and no error toast", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
-    await opened();
+    await screen.findByRole("dialog");
 
     editNameAndMascot();
 
@@ -277,7 +273,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
 
   it("stays open and says the mascot was not saved when the host does not apply it", async () => {
     const mounted = mountDialog({ mascotWriteLands: false });
-    await opened();
+    await screen.findByRole("dialog");
 
     editNameAndMascot();
 

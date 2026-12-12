@@ -2,9 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot has no memory and no run settings, so its settings carry three fields:
-// Name, Mascot and Slack, one under the other with the form's own
-// gap between them, in the dialog on a desktop and in the sheet on a phone.
+// A bot has no memory and its model is changed below the composer, so its
+// settings carry three fields: Name, Mascot and Slack, one under the other
+// with the form's own gap between them, in the dialog on a desktop and in the
+// sheet on a phone.
 
 const BOT_ID = "bot-row-idle";
 const FIELD_GAP_PX = 16;
