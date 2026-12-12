@@ -298,7 +298,25 @@ function calculateWithoutAnchorCompensation(
   run({ doMVCP: false, forceFullItemPositions: true });
   if (!discardLock) return;
   const lock = state.mvcpAnchorLock;
-  if (!isRecord(lock) || !isRecord(lock.pendingWidthReflow)) {
+  const retained = isRecord(lock) ? lock.retainedReflows : undefined;
+  const hasTransition =
+    Array.isArray(retained) &&
+    retained.some(
+      (batch: unknown) =>
+        isRecord(batch) &&
+        typeof batch.oldExtent === "number" &&
+        Number.isFinite(batch.oldExtent) &&
+        typeof batch.oldPosition === "number" &&
+        Number.isFinite(batch.oldPosition) &&
+        Array.isArray(batch.candidates) &&
+        batch.candidates.some(
+          (candidate: unknown) =>
+            isRecord(candidate) &&
+            typeof candidate.basisCross === "number" &&
+            typeof candidate.targetCross === "number",
+        ),
+    );
+  if (!hasTransition) {
     throw new Error("missing unconsumed width transition before dropping lock");
   }
   state.mvcpAnchorLock = undefined;
