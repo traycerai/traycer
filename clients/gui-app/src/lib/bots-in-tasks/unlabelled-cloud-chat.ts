@@ -90,12 +90,22 @@ export function cloudChatRowsStateKinds(
 }
 
 /**
- * {@link cloudChatRowsStateKinds} for a cloud chat list's answer, fetching
- * it again once when the rows it holds predate what the host now states, so
- * a list the side list or a tile read first is not left unread by position
- * until something else refetches it.
+ * The task lists already asked for again under each {@link CloudChatListKinds}
+ * (one per host and moment), by task id: the attempt, not its success, so a
+ * computer that keeps refusing the list is asked once more, not forever.
+ */
+const refetchedUnder = new WeakMap<CloudChatListKinds, Set<string>>();
+
+/**
+ * {@link cloudChatRowsStateKinds} for the task `taskId`'s cloud chat list,
+ * asking for that list again once when the rows it holds predate what its
+ * computer now states, so a list the side list or a tile read first is not
+ * left unread by position until something else refetches it. Once per task
+ * per change of what the computer states, whatever that ask returns; the
+ * list's own retry policy is left as it is.
  */
 export function useCloudChatRowsStateKinds(list: {
+  readonly taskId: string;
   readonly dataUpdatedAt: number;
   readonly isFetching: boolean;
   readonly hasData: boolean;
@@ -105,11 +115,16 @@ export function useCloudChatRowsStateKinds(list: {
   const statesKinds = cloudChatRowsStateKinds(kinds, list.dataUpdatedAt);
   const stale =
     kinds.states && list.hasData && !statesKinds && !list.isFetching;
-  const { refetch } = list;
+  const { refetch, taskId } = list;
   useEffect(() => {
+    if (!stale) return;
+    const asked = refetchedUnder.get(kinds) ?? new Set<string>();
+    if (asked.has(taskId)) return;
+    asked.add(taskId);
+    refetchedUnder.set(kinds, asked);
     // Joins a fetch already under way, so readers of one list ask once.
-    if (stale) void refetch({ cancelRefetch: false });
-  }, [refetch, stale]);
+    void refetch({ cancelRefetch: false });
+  }, [kinds, refetch, stale, taskId]);
   return statesKinds;
 }
 
@@ -142,6 +157,7 @@ export function useUnlabelledCloudChat(input: {
   });
   const rows = list.data?.chats;
   const statesKinds = useCloudChatRowsStateKinds({
+    taskId: epicId,
     dataUpdatedAt: list.dataUpdatedAt,
     isFetching: list.isFetching,
     hasData: rows !== undefined,

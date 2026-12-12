@@ -22,6 +22,7 @@ export function useTeammateTaskBots(
   });
   const rows = list.data?.chats;
   const statesKinds = useCloudChatRowsStateKinds({
+    taskId: epicId,
     dataUpdatedAt: list.dataUpdatedAt,
     isFetching: list.isFetching,
     hasData: rows !== undefined,

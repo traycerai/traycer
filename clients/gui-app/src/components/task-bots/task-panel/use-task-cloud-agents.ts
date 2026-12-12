@@ -69,6 +69,7 @@ function useUnfoldedTaskCloudChats(epicId: string): {
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
   const statesKinds = useCloudChatRowsStateKinds({
+    taskId: epicId,
     dataUpdatedAt: cloudChats.dataUpdatedAt,
     isFetching: cloudChats.isFetching,
     hasData: cloudChats.data !== undefined,
