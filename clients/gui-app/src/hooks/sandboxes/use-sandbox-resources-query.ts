@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostSandboxResourcesRequest } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -30,8 +31,8 @@ function windowAt(
   if (window.kind === "hours")
     return { fromAtMs: now - window.hours * 3_600_000, toAtMs: now };
   const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
   start.setDate(start.getDate() - window.days + 1);
+  start.setHours(0, 0, 0, 0);
   return { fromAtMs: start.getTime(), toAtMs: now + 1 };
 }
 
@@ -44,8 +45,15 @@ export function useSandboxResourcesQuery(input: {
 }) {
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
-  const [armed, setArmed] = useState(foreground);
-  const lastAttempt = useRef<number | null>(null);
+  const readiness = useReactiveHostReadiness(input.client);
+  const identity = JSON.stringify([
+    readiness.hostId,
+    input.scope,
+    input.window,
+    input.timezone,
+    viewerId,
+  ]);
+  const attempts = useRef(new Map<string, number>());
   // The stable key names a rolling range; its concrete edges are set at dispatch.
   const duration =
     input.window.kind === "hours" ? input.window.hours : input.window.days * 24;
@@ -66,11 +74,11 @@ export function useSandboxResourcesQuery(input: {
     }),
     preflight: () => {
       cloudVerdictPreflight("host.usage.sandboxResources")();
-      lastAttempt.current = Date.now();
+      attempts.current.set(identity, Date.now());
     },
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
     options: {
-      enabled: input.enabled && authorized && armed,
+      enabled: false,
       poll: false,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
@@ -80,34 +88,33 @@ export function useSandboxResourcesQuery(input: {
       retry: false,
     },
   });
-  const { isEnabled, isFetching, refetch, dataUpdatedAt, errorUpdatedAt } =
+  const { isFetching, refetch, dataUpdatedAt, errorUpdatedAt, computerNeeded } =
     query;
   useEffect(() => {
     let timer: number | undefined;
     const schedule = () => {
       if (timer !== undefined) window.clearTimeout(timer);
-      if (foreground()) setArmed(true);
-      if (lastAttempt.current === null) {
-        const cachedAt = Math.max(dataUpdatedAt, errorUpdatedAt);
-        if (cachedAt > 0) lastAttempt.current = cachedAt;
-      }
+      const cachedAt = Math.max(dataUpdatedAt, errorUpdatedAt);
+      const lastAt = Math.max(attempts.current.get(identity) ?? 0, cachedAt);
+      const last = lastAt > 0 ? lastAt : null;
       if (
         !input.enabled ||
         !authorized ||
-        !isEnabled ||
+        (!readiness.canExecute && !computerNeeded) ||
         isFetching ||
-        lastAttempt.current === null ||
         !foreground()
       )
         return;
-      const delay = Math.max(0, lastAttempt.current + REFRESH_MS - Date.now());
+      const delay =
+        last === null ? 0 : Math.max(0, last + REFRESH_MS - Date.now());
       timer = window.setTimeout(() => {
-        if (
-          foreground() &&
-          lastAttempt.current !== null &&
-          Date.now() - lastAttempt.current >= REFRESH_MS
-        )
-          void refetch({ cancelRefetch: false });
+        if (!foreground()) return;
+        const latest = attempts.current.get(identity) ?? last;
+        if (latest !== null && Date.now() - latest < REFRESH_MS) {
+          schedule();
+          return;
+        }
+        void refetch({ cancelRefetch: false });
       }, delay);
     };
     const unsubscribe = subscribeDocumentVisibility(schedule);
@@ -123,7 +130,9 @@ export function useSandboxResourcesQuery(input: {
   }, [
     authorized,
     input.enabled,
-    isEnabled,
+    identity,
+    readiness.canExecute,
+    computerNeeded,
     isFetching,
     refetch,
     dataUpdatedAt,

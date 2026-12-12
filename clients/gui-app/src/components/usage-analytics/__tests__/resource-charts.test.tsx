@@ -285,6 +285,122 @@ describe("resource charts", () => {
     );
     expect(screen.getByText("No resource data yet")).toBeDefined();
   });
+  it("renders asleep shading even when all readings are absent", async () => {
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          cpuUsed: empty,
+          cpuGiven: empty,
+          memoryUsed: empty,
+          memoryGiven: empty,
+          diskUsed: empty,
+          diskGiven: empty,
+          keptAsleep: empty,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      components.MarkAreaComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 132,
+    });
+    chart.setOption(calls.options[0]);
+    const svg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    expect(svg.querySelector('polygon[fill="var(--accent)"]')).not.toBeNull();
+    chart.dispose();
+  });
+  it("renders an isolated kept-asleep bucket as a filled band", async () => {
+    const kept = {
+      avg: [null, 1024, null],
+      peak: [null, 1024, null],
+      sandboxes: [null, 1, null],
+    };
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          asleep: [false, false, false],
+          cpuUsed: empty,
+          cpuGiven: empty,
+          memoryUsed: empty,
+          memoryGiven: empty,
+          diskUsed: empty,
+          diskGiven: empty,
+          keptAsleep: kept,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      components.MarkAreaComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 132,
+    });
+    chart.setOption(calls.options[0]);
+    const svg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    const band = svg.querySelector('path[fill="#10b981"]');
+    if (band === null) throw new Error("Expected kept-asleep band");
+    const path = band.getAttribute("d") ?? "";
+    const edges = /^M([\d.]+) [\d.]+L([\d.]+)/.exec(path);
+    if (edges === null) throw new Error("Expected a filled bucket");
+    expect(Number(edges[1])).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 1)),
+      0,
+    );
+    expect(Number(edges[2])).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 2)),
+      0,
+    );
+    chart.dispose();
+  });
   it("draws only Read and Write for disk activity", () => {
     const read = {
       avg: [2_000_000, 2_000_000, 2_000_000],

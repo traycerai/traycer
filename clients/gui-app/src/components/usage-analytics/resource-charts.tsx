@@ -140,7 +140,13 @@ function option(
   if (metric.kept !== null)
     series.push({
       ...line("Kept asleep", values(metric.kept, "avg"), keptColor),
-      step: "end",
+      data: values(metric.kept, "avg").flatMap((value, index) => [
+        [index, value],
+        [index + 1, value],
+        [index + 1, null],
+      ]),
+      showSymbol: false,
+      silent: true,
       lineStyle: { opacity: 0 },
       areaStyle: { color: keptColor, opacity: 0.32 },
     });

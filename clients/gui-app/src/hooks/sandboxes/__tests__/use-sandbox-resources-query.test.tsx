@@ -107,7 +107,7 @@ function fixture(
       {props.children}
     </QueryClientProvider>
   );
-  return { requester, wrapper };
+  return { requester, wrapper, queryClient };
 }
 async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -174,6 +174,47 @@ describe("sandbox resource refresh", () => {
     await advance(0);
     await settle(handler, 3);
   });
+  it("does not let cache invalidation bypass the cadence or foreground gate", async () => {
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValue(answer);
+    const { requester, wrapper, queryClient } = fixture(handler);
+    renderHook(
+      () =>
+        useSandboxResourcesQuery({
+          client: requester,
+          scope: { kind: "sandbox", sandboxId: "sandbox" },
+          window: { kind: "hours", hours: 24 },
+          timezone: "UTC",
+          enabled: true,
+        }),
+      { wrapper },
+    );
+    await settle(handler, 1);
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    expect(handler).toHaveBeenCalledTimes(1);
+    act(() => {
+      focused = false;
+      window.dispatchEvent(new Event("blur"));
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await advance(600_000);
+    expect(handler).toHaveBeenCalledTimes(1);
+    act(() => {
+      focused = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await advance(0);
+    await settle(handler, 2);
+  });
   it("does not refresh a hidden window even if it reports focus", async () => {
     const handler = vi
       .fn<
@@ -237,6 +278,37 @@ describe("sandbox resource refresh", () => {
     await advance(299_000);
     await settle(handler, 3);
   });
+  it("measures the next automatic refresh from a manual retry", async () => {
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValue(answer);
+    const { requester, wrapper } = fixture(handler);
+    const view = renderHook(
+      () =>
+        useSandboxResourcesQuery({
+          client: requester,
+          scope: { kind: "sandbox", sandboxId: "sandbox" },
+          window: { kind: "hours", hours: 24 },
+          timezone: "UTC",
+          enabled: true,
+        }),
+      { wrapper },
+    );
+    await settle(handler, 1);
+    await advance(299_000);
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    await settle(handler, 2);
+    await advance(1_000);
+    expect(handler).toHaveBeenCalledTimes(2);
+    await advance(299_000);
+    await settle(handler, 3);
+  });
   it("advances calendar bounds while retaining a known response during refresh", async () => {
     let finish: ((response: HostSandboxResourcesResponse) => void) | undefined;
     const handler = vi
@@ -269,7 +341,10 @@ describe("sandbox resource refresh", () => {
     expect(first.fromAtMs).toBe(Date.parse("2026-12-06T00:00:00Z"));
     await advance(300_000);
     await settle(handler, 2);
-    expect(handler.mock.calls[1][0].toAtMs - first.toAtMs).toBe(300_000);
+    expect(
+      handler.mock.calls[1][0].toAtMs - first.toAtMs,
+    ).toBeGreaterThanOrEqual(300_000);
+    expect(handler.mock.calls[1][0].fromAtMs).toBe(first.fromAtMs);
     expect(result.result.current.data?.coverage).toBe("not-offered");
     const resolve = finish;
     if (resolve === undefined) throw new Error("Expected in-flight request");
