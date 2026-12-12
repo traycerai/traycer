@@ -69,7 +69,10 @@ import {
   type SkillEditTarget,
 } from "./provider-skill-composer-model";
 import { ProviderSkillDetailDialog } from "./provider-skill-detail-dialog";
-import { skillRemovability } from "./provider-skill-removable";
+import {
+  skillRemovability,
+  type SkillRemovability,
+} from "./provider-skill-removable";
 import {
   SKILL_CONFLICT_LABEL,
   SKILL_CONFLICT_TONE,
@@ -561,13 +564,10 @@ function ProviderSkillsTabBody({
             sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
             removal={
               openSkillReadOnly
-                ? {
-                    kind: "blocked",
-                    reason:
-                      environment.hostRunsEnvironments === null
-                        ? HOST_NOT_KNOWN_REASON
-                        : sharedFolderReadOnlyReason(),
-                  }
+                ? sharedFolderRemoval(
+                    environment.hostRunsEnvironments,
+                    listOnly,
+                  )
                 : skillRemovability({
                     removeScopes: allowed.removeScopes,
                     source: openSkill.source,
@@ -1367,6 +1367,20 @@ function SkillRowAction({
   if (!personal && hostRunsEnvironments !== false && isSharedFolderSkill(skill))
     return null;
   return <PersonalEntryMark target={markTarget} name={skill.name} />;
+}
+
+/**
+ * Why a shared folder's skill offers no Remove. A list-only tab offers no
+ * Remove anywhere, so it does not send the person elsewhere to manage one.
+ */
+function sharedFolderRemoval(
+  hostRunsEnvironments: boolean | null,
+  listOnly: boolean,
+): SkillRemovability {
+  if (hostRunsEnvironments === null)
+    return { kind: "blocked", reason: HOST_NOT_KNOWN_REASON };
+  if (listOnly) return { kind: "hidden" };
+  return { kind: "blocked", reason: sharedFolderReadOnlyReason() };
 }
 
 /** Native authoring stays host-local. */

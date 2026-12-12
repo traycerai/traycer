@@ -12,11 +12,10 @@ import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixture
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-// A host from before environments: the skills' own folders are the only place
-// a skill is written.
+// A host from before environments unless a case says otherwise.
 vi.mock("../use-skill-environment-route", () => ({
   useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: false,
+    hostRunsEnvironments: fixtures.hostRunsEnvironments,
     served: null,
     hostClient: null,
     writing: false,
@@ -25,6 +24,7 @@ vi.mock("../use-skill-environment-route", () => ({
 }));
 
 const fixtures = vi.hoisted(() => ({
+  hostRunsEnvironments: false,
   skills: [] as ProviderSkill[],
   readOnly: false,
   projectWithNoFolder: false,
@@ -155,6 +155,13 @@ const OWN_SKILL: ProviderSkill = {
   origin: "owner/repo",
 };
 
+const HAND_PLACED: ProviderSkill = {
+  name: "hand-placed",
+  description: "Put in the shared folder by hand.",
+  path: "/Users/dev/.agents/skills/hand-placed",
+  source: "shared",
+};
+
 const PERSONAL: EnvironmentPick = { kind: "personal" };
 const THIS_COMPUTER: EnvironmentPick = {
   kind: "local",
@@ -189,6 +196,7 @@ beforeEach(() => {
   fixtures.skills = [OWN_SKILL];
   fixtures.readOnly = false;
   fixtures.projectWithNoFolder = false;
+  fixtures.hostRunsEnvironments = false;
 });
 
 afterEach(() => {
@@ -244,6 +252,17 @@ describe("the provider Skills tab under Personal", () => {
     expect(
       screen.getByRole("button", { name: /^Open own-skill/ }),
     ).toBeTruthy();
+  });
+
+  it("shows a shared-folder skill's path and no sentence about managing it elsewhere", () => {
+    fixtures.hostRunsEnvironments = true;
+    fixtures.skills = [HAND_PLACED];
+    showTabAs(PERSONAL);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open hand-placed/ }));
+
+    expect(screen.getByText(HAND_PLACED.path)).toBeTruthy();
+    expect(screen.queryByText(/Traycer reads this folder/)).toBeNull();
   });
 
   it("says nothing about managing project skills when the Project scope has no folder", () => {
