@@ -1,0 +1,147 @@
+/**
+ * Something dropped into a message box the person had not focused is an edit
+ * to that box, so the box takes the focus before the edit lands, in the same
+ * task. Tiptap's own focus waits a frame; until it arrives the focused chat is
+ * still the previous one, and a restored chat that takes only its own edits
+ * refuses this one.
+ */
+import { useState, type ReactNode } from "react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { MentionAttachment } from "@/lib/composer/types";
+import {
+  ComposerPromptEditor,
+  type ComposerPromptEditorHandle,
+} from "../composer-prompt-editor";
+import { createComposerPickerStore } from "../picker/composer-picker-store";
+
+afterEach(() => {
+  cleanup();
+});
+
+const MENTION: MentionAttachment = {
+  kind: "mention",
+  contextType: "chat",
+  path: "chat:epic-1/chat-1",
+  pathKind: null,
+  relPath: null,
+  absolutePath: null,
+  workspacePath: null,
+  label: "Release helper",
+  description: "A task",
+  epicId: "epic-1",
+  artifactId: null,
+  artifactType: null,
+  chatId: "chat-1",
+  terminalAgentId: null,
+  terminalId: null,
+  botId: null,
+  botTrunkChatId: null,
+  status: null,
+};
+
+function Harness(props: {
+  readonly handleRef: { current: ComposerPromptEditorHandle | null };
+}): ReactNode {
+  const [pickerStore] = useState(() => createComposerPickerStore());
+  return (
+    <>
+      <input aria-label="elsewhere" />
+      <ComposerPromptEditor
+        ref={(handle) => {
+          props.handleRef.current = handle;
+        }}
+        initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
+        initialSelection={null}
+        pickerStore={pickerStore}
+        placeholder="Message"
+        editorClassName={undefined}
+        isActive={false}
+        disabled={false}
+        slashProviderId="claude"
+        hasPastedImageBytes={null}
+        ingestPastedComposerImages={null}
+        stabilizeImageAttachmentCaret={false}
+        onDocumentChange={() => undefined}
+        onSelectionChange={() => undefined}
+        onSubmit={() => undefined}
+        onPaste={() => undefined}
+        onDragOver={() => undefined}
+        onDrop={() => undefined}
+        onKeyDown={undefined}
+        onFocus={() => undefined}
+        onBlur={() => undefined}
+        onEditorReady={null}
+      />
+    </>
+  );
+}
+
+/** A box that is ready and not focused, with the focus held by another control. */
+async function unfocusedEditor(): Promise<ComposerPromptEditorHandle> {
+  const handleRef: { current: ComposerPromptEditorHandle | null } = {
+    current: null,
+  };
+  render(<Harness handleRef={handleRef} />);
+  await waitFor(() => {
+    expect(handleRef.current?.isReady()).toBe(true);
+  });
+  screen.getByLabelText("elsewhere").focus();
+  expect(focusIsInEditor()).toBe(false);
+  if (handleRef.current === null) throw new Error("no editor handle");
+  return handleRef.current;
+}
+
+function focusIsInEditor(): boolean {
+  return document.activeElement?.closest("[data-composer-editor]") != null;
+}
+
+describe("an edit dropped into a box that was not focused", () => {
+  it("has the box focused as soon as a mention is inserted, before any frame", async () => {
+    const handle = await unfocusedEditor();
+
+    let focusedDuringCall = false;
+    act(() => {
+      handle.insertMentionAttachment(MENTION);
+      focusedDuringCall = focusIsInEditor();
+    });
+
+    expect(focusedDuringCall).toBe(true);
+  });
+
+  it("has the box focused as soon as a path is inserted, before any frame", async () => {
+    const handle = await unfocusedEditor();
+
+    let focusedDuringCall = false;
+    act(() => {
+      handle.beginPathInsertion()?.(["src/app.ts"]);
+      focusedDuringCall = focusIsInEditor();
+    });
+
+    expect(focusedDuringCall).toBe(true);
+  });
+
+  it("has the box focused as soon as an image is inserted at the caret, before any frame", async () => {
+    const handle = await unfocusedEditor();
+
+    let focusedDuringCall = false;
+    act(() => {
+      handle.insertImageAttachments(
+        [
+          {
+            id: "image-1",
+            fileName: "a.png",
+            mimeType: "image/png",
+            size: 4,
+            byHashEligible: true,
+            b64content: "AAAA",
+          },
+        ],
+        "caret",
+      );
+      focusedDuringCall = focusIsInEditor();
+    });
+
+    expect(focusedDuringCall).toBe(true);
+  });
+});
