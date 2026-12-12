@@ -38,9 +38,8 @@ import type {
  * parallel array. Sending a turn's records once per slice would multiply the
  * largest bodies in the transcript by the number of steers in them.
  *
- * The byte budget is charged the same way: a row costs only the records it
- * INTRODUCES. A turn's second slice is free, which is both accurate and the
- * behaviour that keeps a heavily-steered turn from looking unfetchable.
+ * A row pays for its id, context and only the records it introduces. A turn's
+ * second slice usually costs just its id.
  */
 
 /**
@@ -54,6 +53,9 @@ import type {
  * client disable the invariant.
  */
 export const TRANSCRIPT_RANGE_MAX_BYTES = 1024 * 1024;
+
+/** Total extra room for sibling row ids, context and decorating events. */
+const OVERSIZED_TURN_EXTRA_BYTES = 32 * 1024;
 
 /**
  * Bytes held back from the budget for the parts of the frame that are not
@@ -96,27 +98,12 @@ export interface TranscriptRangeRequest {
    * The client's byte budget for the response, clamped to
    * {@link TRANSCRIPT_RANGE_MAX_BYTES}.
    *
-   * A CEILING that yields to progress: if the very first row of the span needs
-   * more than the whole budget it is served ALONE and over budget, because the
-   * alternative is a row that can never be fetched at any budget - a permanent
-   * hole in the transcript. Single records reach 1.27 MB in practice, so this
-   * is a case that happens rather than a theoretical one.
-   *
-   * **The exception is per ROW, and a row is not one record.** An earlier
-   * version of this doc said "a single record larger than the budget", which
-   * understated it: an assistant row is a folded turn, so `rowRecordIds` can
-   * introduce every record that turn wrote. Two 700 KiB records sharing one
-   * turn key project to ONE row and are served together, ~1.4 MB - and N of
-   * them make the overshoot unbounded rather than capped near the largest
-   * single record.
-   *
-   * That is still the right call, for the same reason the exception exists at
-   * all: the alternative is a row nothing can ever fetch. But it is a genuinely
-   * unbounded frame, not a slightly-over-budget one, and anything downstream
-   * that assumed "at most one oversized record" was assuming something this
-   * never promised. A hard transport ceiling belongs at the transport, where a
-   * frame too large to send is a connection-level concern, not here where the
-   * only options are "serve it" and "make the transcript unreadable".
+   * Always serve the first row, even over budget, so no row is unfetchable.
+   * One folded turn can require many records and has no hard upper bound.
+   * At the full range budget, if that row alone exceeds 1 MiB, include
+   * contiguous complete slices and steers of the same complete turn that
+   * reuse its messages. Their combined additional cost is capped at 32 KiB.
+   * Otherwise each sibling would download the entire oversized turn again.
    *
    * That exception is the ONE sanctioned breach of the frame invariant, and it
    * is safe for a reason that does not generalize: a `range` response is
@@ -572,6 +559,7 @@ export function planTranscriptRange(
   const rowContext: Record<string, TranscriptRowContext> = {};
   const seenMessageIds = new Set<string>();
   const seenEventIds = new Set<string>();
+  let oversizedTurn: { key: string; limit: number } | null = null;
   let spent = 0;
   let truncatedAtOrdinal: number | undefined = undefined;
 
@@ -587,8 +575,33 @@ export function planTranscriptRange(
   for (let ordinal = from; ordinal <= to; ordinal += 1) {
     const row = window.rowAt(ordinal);
     const charge = planRowCharge(row, sizes, seenMessageIds, seenEventIds);
-    // The first row is always served, whatever it costs - see `maxBytes`.
-    if (rowIds.length > 0 && spent + charge.cost > budget) {
+    const turnKey =
+      row.source.kind === "assistant-slice" || row.source.kind === "steer"
+        ? row.source.turnKey
+        : null;
+    // The first row always makes progress. Only an intrinsically oversized
+    // turn can share that exception, never a smaller caller budget.
+    if (ordinal === from) {
+      if (
+        turnKey !== null &&
+        request.maxBytes >= TRANSCRIPT_RANGE_MAX_BYTES &&
+        charge.cost > TRANSCRIPT_RANGE_MAX_BYTES &&
+        charge.recordsComplete &&
+        charge.freshMessageIds.length > 0
+      ) {
+        oversizedTurn = {
+          key: turnKey,
+          limit: charge.cost + OVERSIZED_TURN_EXTRA_BYTES,
+        };
+      }
+    } else if (
+      spent + charge.cost > budget &&
+      (oversizedTurn === null ||
+        turnKey !== oversizedTurn.key ||
+        !charge.recordsComplete ||
+        charge.freshMessageIds.length > 0 ||
+        spent + charge.cost > oversizedTurn.limit)
+    ) {
       truncatedAtOrdinal = ordinal;
       break;
     }
@@ -696,7 +709,7 @@ export type TranscriptTailPlan = Omit<
  *
  * ## No always-serve-one exception, unlike a range
  *
- * `sliceTranscriptRange` serves an over-budget row ALONE rather than leave a row
+ * `sliceTranscriptRange` serves an over-budget first row rather than leave a row
  * that can never be fetched at any budget. That exception is safe there for a
  * reason that does not carry: a `range` response is ordered against nothing, so
  * the relay bumping it to the BULK lane costs it nothing.

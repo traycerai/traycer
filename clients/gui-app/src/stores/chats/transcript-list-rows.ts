@@ -1794,21 +1794,14 @@ export interface TranscriptRowView {
    * decided them and they take no placeholder.
    */
   readonly withheldRowIds: ReadonlySet<string>;
-  /**
-   * Whether the index entry alone says the view never draws the row as a row
-   * of its own, before its body loads. Every other unloaded row keeps its
-   * placeholder until its body decides.
-   */
-  readonly hidesUnloadedRow: (entry: RowSkeletonEntry) => boolean;
+  /** Omit only rows the view hides or the store loads without the viewport. */
+  readonly hidesUnloadedRow: (
+    entry: RowSkeletonEntry | null,
+    ordinal: number,
+  ) => boolean;
 }
 
-/**
- * The list a view draws: {@link transcriptListRows} without the placeholders
- * of rows the view is known not to draw - a row whose held body it withheld,
- * or one its index entry already marks as never drawn. Only placeholders are
- * removed, so nothing the view draws is ever left out, and what the window
- * loads, keeps and evicts is unchanged.
- */
+/** Filter placeholders only. Hydrated rows always keep their seats. */
 export function transcriptRowsForView(
   rows: readonly TranscriptListRow[],
   view: TranscriptRowView | null,
@@ -1817,7 +1810,7 @@ export function transcriptRowsForView(
   const drawsNothing = (row: TranscriptListRow): boolean =>
     row.kind === "placeholder" &&
     (view.withheldRowIds.has(row.key) ||
-      (row.entry !== null && view.hidesUnloadedRow(row.entry)));
+      view.hidesUnloadedRow(row.entry, row.ordinal));
   return rows.some(drawsNothing)
     ? rows.filter((row) => !drawsNothing(row))
     : rows;
