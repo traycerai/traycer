@@ -11589,7 +11589,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(screen.getByRole("heading", { name: "Skills" })).toBeDefined();
       expect(
         screen.getByText(
-          "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
+          "The skills each coding agent can use. Yours follow you to every host; one added on this computer stays here.",
         ),
       ).toBeDefined();
       const names = railProviderNames();
