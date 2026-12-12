@@ -64,7 +64,7 @@ export function FactoryLabelItem(props: {
           <small className="text-ui-xs text-muted-foreground">{blocker}</small>
         )}
       </span>
-      <span className="ms-auto ps-3 text-ui-xs text-muted-foreground">
+      <span className="ms-auto shrink-0 ps-3 text-ui-xs whitespace-nowrap text-muted-foreground">
         System
       </span>
     </ContextMenuCheckboxItem>
