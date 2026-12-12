@@ -19,7 +19,7 @@ import {
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
 } from "@traycer/protocol/host/browser/contracts";
 import {
-  BROWSER_FIELD_READER_READ,
+  BROWSER_FIELD_READER_OBSERVE,
   BROWSER_FIELD_READER_START,
 } from "@traycer/protocol/host/browser/field-reader";
 import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
@@ -46,6 +46,7 @@ import type {
   BrowserViewDebugger,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
+  BrowserViewFocusedFrame,
   BrowserViewGuestAttachRequest,
   BrowserViewGuestAttachResult,
   BrowserViewNativeTabTransfer,
@@ -2026,7 +2027,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       .mockImplementation((method, commandParams, sessionId) => {
         if (
           method === "Runtime.evaluate" &&
-          commandParams.expression === BROWSER_FIELD_READER_READ
+          commandParams.expression === BROWSER_FIELD_READER_OBSERVE
         )
           return Promise.resolve({ result: { value: fieldSample } });
         return sendCommand(method, commandParams, sessionId);
@@ -2189,7 +2190,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         (command) =>
           command.method === "Runtime.evaluate" &&
           (String(command.params.expression).includes("matches(") ||
-            command.params.expression === BROWSER_FIELD_READER_READ),
+            command.params.expression === BROWSER_FIELD_READER_OBSERVE),
       ),
     ).toBe(false);
   });
@@ -9103,6 +9104,24 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     };
   }
 
+  function setFocusedFrames(harness: Harness, view: FakeWebContents): void {
+    const hostWindow = harness.windows.get("window-1");
+    if (hostWindow === undefined) throw new Error("host window was not found");
+    const guestFrame: BrowserViewFocusedFrame = {
+      processId: 7,
+      routingId: 9,
+      isDestroyed: () => false,
+    };
+    Object.defineProperty(hostWindow.webContents, "focusedFrame", {
+      configurable: true,
+      value: guestFrame,
+    });
+    Object.defineProperty(view, "focusedFrame", {
+      configurable: true,
+      value: guestFrame,
+    });
+  }
+
   async function attach(harness: Harness): Promise<{
     capability: BrowserViewNativeTabCapability;
     view: FakeWebContents;
@@ -9727,8 +9746,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   });
 
   it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
-    const harness = createHarness();
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attach(harness);
+    setFocusedFrames(harness, view);
     for (const type of ["keyDown", "keyUp"] as const) {
       await expect(
         harness.manager.dispatchElectronTabCdp(
@@ -9774,8 +9794,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   });
 
   it("leaves the person's key to the menu while an agent's key command is out", async () => {
-    const harness = createHarness();
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attach(harness);
+    setFocusedFrames(harness, view);
     // The agent's key carries no native key code, so Chromium hands it to no
     // `before-input-event` nor the menu; the person's reaches the page meanwhile.
     onDispatchedKeyDown(view, () => {

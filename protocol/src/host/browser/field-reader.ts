@@ -10,6 +10,9 @@ export const BROWSER_FIELD_READER_STOP =
 export const BROWSER_FIELD_READER_READ =
   "globalThis.traycerFieldReader?.read()";
 
+export const BROWSER_FIELD_READER_OBSERVE =
+  "globalThis.traycerFieldReader?.observe()";
+
 export const browserFieldReaderSampleSchema = lazySchema(() =>
   z
     .object({
@@ -396,16 +399,43 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (emitted) { publishedMap = lastReadMap; reconcileRequired = false; }
     return sample;
   };
+  // A debugger evaluation can be delayed past the request that sent it.
+  // Only the running publisher can advance the selection basis. A waiter
+  // joins its next frame, never a sample cached before the native command.
+  let observation = null;
+  const observe = () => {
+    if (!running) return Promise.resolve(null);
+    if (!observation) {
+      let deliver;
+      const promise = new Promise(resolve => { deliver = resolve; });
+      observation = { promise, deliver };
+    }
+    return observation.promise;
+  };
   const tick = () => {
     if (!running) return;
-    let sample = read(false, true);
+    const waiting = observation;
+    const quick = !waiting && !reconcileRequired;
+    let sample = read(false, quick);
     let { sampleSeq: ignored, ...state } = sample;
     let comparison = JSON.stringify(state);
-    if (comparison !== previous) {
+    if (quick && comparison !== previous) {
       sample = read(false);
       ({ sampleSeq: ignored, ...state } = sample);
       comparison = JSON.stringify(state);
-      if (comparison !== previous) { previous = comparison; sample.sampleSeq = sampleSeq++; globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample)); publishedMap = lastReadMap; reconcileRequired = false; }
+    }
+    if (comparison !== previous || reconcileRequired) {
+      sample.sampleSeq = sampleSeq++;
+      globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample));
+      previous = comparison;
+      publishedMap = lastReadMap;
+      reconcileRequired = false;
+    } else if (waiting) {
+      sample.sampleSeq = sampleSeq++;
+    }
+    if (waiting) {
+      observation = null;
+      waiting.deliver(sample);
     }
     animation = requestAnimationFrame(tick);
   };
@@ -513,8 +543,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   };
   watch(document);
   globalThis.traycerFieldReader = {
-    read, prepareEdit, setSelection, matches,
+    read, observe, prepareEdit, setSelection, matches,
     start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
-    stop() { running = false; clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
+    stop() { running = false; observation?.deliver(null); observation = null; clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
   };
 })();`;

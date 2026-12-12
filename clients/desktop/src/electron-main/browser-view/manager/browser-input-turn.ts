@@ -24,6 +24,55 @@ export function inheritInputDeadline(source: object, target: object): void {
   inputDeadlines.set(target, deadline);
 }
 
+/** Bound a read-only wait; a late answer cannot continue its caller. */
+export async function waitForInputBudget<T>(
+  budget: object,
+  signal: AbortSignal | null,
+  work: () => Promise<T>,
+): Promise<{ kind: "completed"; value: T } | { kind: "expired" }> {
+  const remaining = remainingInputTime(budget);
+  if (remaining <= 0 || signal?.aborted === true) return { kind: "expired" };
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", expire);
+    };
+    const expire = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ kind: "expired" });
+    };
+    const timer = setTimeout(expire, remaining);
+    signal?.addEventListener("abort", expire, { once: true });
+    try {
+      work().then(
+        (value) => {
+          if (settled) return;
+          if (remainingInputTime(budget) <= 0 || signal?.aborted === true) {
+            expire();
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve({ kind: "completed", value });
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      );
+    } catch (error) {
+      settled = true;
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 /** Concurrent ordinary inputs or a group of fields for one owner. */
 export class BrowserInputTurn {
   private fieldOwner: object | null = null;

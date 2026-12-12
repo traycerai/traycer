@@ -10,6 +10,7 @@ import {
 type PageWindow = JSDOM["window"];
 type FieldReader = {
   readonly read: () => BrowserFieldReaderSample;
+  readonly observe: () => Promise<BrowserFieldReaderSample | null>;
   readonly start: () => void;
   readonly stop: () => void;
   readonly prepareEdit: (edit: {
@@ -38,6 +39,8 @@ function isFieldReader(value: unknown): value is FieldReader {
     value !== null &&
     "read" in value &&
     typeof value.read === "function" &&
+    "observe" in value &&
+    typeof value.observe === "function" &&
     "start" in value &&
     typeof value.start === "function" &&
     "stop" in value &&
@@ -229,6 +232,54 @@ describe("injected browser field reader", () => {
       selectionEnd: 7,
     });
     reader.stop();
+    window.close();
+  });
+
+  it("observes the next unchanged owner tick without publishing a duplicate binding", async () => {
+    const window = page('<input value="sample">');
+    const { frame, reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("input");
+    if (field === null) throw new Error("expected input");
+    field.focus();
+    const reader = fieldReader(window);
+    reader.start();
+    const initial = reports.at(-1);
+    if (initial === undefined) throw new Error("expected initial binding");
+
+    const observation = reader.observe();
+    expect(reports).toHaveLength(1);
+    frame();
+    const observed = await observation;
+
+    expect(observed).not.toBeNull();
+    expect(observed?.sampleSeq).toBeGreaterThan(initial.sampleSeq);
+    expect(observed).toMatchObject({
+      documentToken: initial.documentToken,
+      targetToken: initial.targetToken,
+      text: initial.text,
+    });
+    expect(reports).toHaveLength(1);
+    reader.stop();
+    window.close();
+  });
+
+  it("resolves a pending and a late observation to null after STOP", async () => {
+    const window = page('<input value="sample">');
+    const { frame, reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("input");
+    if (field === null) throw new Error("expected input");
+    field.focus();
+    const reader = fieldReader(window);
+    reader.start();
+    const initialReportCount = reports.length;
+    const pending = reader.observe();
+
+    reader.stop();
+    await expect(pending).resolves.toBeNull();
+    await expect(reader.observe()).resolves.toBeNull();
+    frame();
+
+    expect(reports).toHaveLength(initialReportCount);
     window.close();
   });
 
@@ -2022,11 +2073,11 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
-  it("translates an absolute selection across a sibling-selector separator change", () => {
+  it("translates an absolute selection across a sibling-selector separator change", async () => {
     const window = page(
       '<style>#preceding.active ~ #editor #second { display: block; }</style><div id="preceding"></div><div id="editor" contenteditable="true" tabindex="0">alpha<span id="second">beta</span></div>',
     );
-    const { frame } = installReader(window);
+    const { frame, reports } = installReader(window);
     const preceding = window.document.querySelector<HTMLElement>("#preceding");
     const editor = window.document.querySelector<HTMLElement>("#editor");
     const second = window.document.querySelector<HTMLElement>("#second");
@@ -2061,6 +2112,15 @@ describe("injected browser field reader", () => {
 
     expect(selection.anchorNode).toBe(beta);
     expect(selection.anchorOffset).toBe(1);
+    const reportsBeforeRemapTick = reports.length;
+    const remapObservation = reader.observe();
+    frame();
+    const remapped = await remapObservation;
+    if (remapped === null) throw new Error("expected active observation");
+    expect(remapped.selectionStart).toBe(7);
+    expect(remapped.selectionEnd).toBe(7);
+    expect(reports).toHaveLength(reportsBeforeRemapTick + 1);
+    expect(reports.at(-1)).toEqual(remapped);
     expect(reader.read()).toMatchObject({
       text: "alpha\nbeta",
       selectionStart: 7,
@@ -2734,4 +2794,70 @@ describe("injected browser field reader", () => {
       window.close();
     },
   );
+
+  it("publishes an identical sample after prepared contenteditable mapping reconciliation", async () => {
+    const window = page('<div contenteditable="true">editor value</div>');
+    const { frame, reports } = installReader(window);
+    const editor =
+      window.document.querySelector<HTMLElement>("[contenteditable]");
+    if (editor === null) throw new Error("expected editor");
+    const originalText = textNode(window, editor.firstChild);
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("expected selection");
+    const range = window.document.createRange();
+    range.setStart(originalText, 6);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const reader = fieldReader(window);
+    reader.start();
+    frame();
+    const sample = reader.read();
+    if (sample.targetToken === null) throw new Error("expected target token");
+    const identity = {
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken,
+    };
+    expect(
+      reader.prepareEdit({
+        ...identity,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+
+    const replacementText = window.document.createTextNode(originalText.data);
+    originalText.replaceWith(replacementText);
+    range.setStart(replacementText, 6);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(false);
+
+    const reportsBeforeReconciliation = reports.length;
+    void reader.observe();
+    const laterObservation = reader.observe();
+    expect(reports).toHaveLength(reportsBeforeReconciliation);
+    frame();
+    const reconciled = await laterObservation;
+
+    if (reconciled === null) throw new Error("expected active observation");
+    expect(reconciled.sampleSeq).toBeGreaterThan(sample.sampleSeq);
+    expect({ ...reconciled, sampleSeq: sample.sampleSeq }).toEqual(sample);
+    expect(reports).toHaveLength(reportsBeforeReconciliation + 1);
+    expect(reports.at(-1)).toEqual(reconciled);
+
+    const reportsAfterReconciliation = reports.length;
+    const unchangedObservation = reader.observe();
+    frame();
+    const unchanged = await unchangedObservation;
+    if (unchanged === null) throw new Error("expected active observation");
+    expect(unchanged.sampleSeq).toBeGreaterThan(reconciled.sampleSeq);
+    expect(reports).toHaveLength(reportsAfterReconciliation);
+    reader.stop();
+    window.close();
+  });
 });
