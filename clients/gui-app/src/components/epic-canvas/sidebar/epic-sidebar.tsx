@@ -96,10 +96,7 @@ import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import {
-  useChatTreeSurface,
-  type ChatTreeSurface,
-} from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -2560,8 +2557,8 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
           excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
         />
       )}
-      {props.mode === "search" || surface === null ? null : (
-        <SurfaceAddAgentButton surface={surface} />
+      {props.mode === "search" || surface?.addBot == null ? null : (
+        <SurfaceAddBotButton addBot={surface.addBot} />
       )}
       <ChatHeaderMoreMenu
         epicId={props.epicId}
@@ -2579,38 +2576,21 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
 }
 
 /**
- * "Add agent" on a surface that mounts the panel (the phone's task drawer):
- * the surface's own create, an empty agent that opens at once, in place of
- * the New Conversation modal the desktop opens.
+ * The panel's "+" on a surface that mounts the panel with its header (the
+ * phone's task drawer): the Bots tab's "Add a bot", in place of the New
+ * Conversation dialog the desktop opens.
  */
-function SurfaceAddAgentButton(props: { readonly surface: ChatTreeSurface }) {
-  const { surface } = props;
-  const canEdit = isEditableRole(useEpicPermissionRole());
-  const connected = useEpicConnectionStatus() !== "closed";
+function SurfaceAddBotButton(props: { readonly addBot: () => void }) {
   return (
     <Button
       type="button"
       variant="muted"
       size="icon-sm"
-      aria-label="Add agent"
+      aria-label="Add a bot"
       data-testid="epic-sidebar-add-chat-root"
-      disabled={
-        !canEdit ||
-        !connected ||
-        surface.newChatUnavailable ||
-        surface.newChatPending
-      }
-      onClick={() => surface.startNewChat(null)}
+      onClick={props.addBot}
     >
-      {surface.newChatPending ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : (
-        <Plus className="size-4" />
-      )}
+      <Plus className="size-4" />
     </Button>
   );
 }
