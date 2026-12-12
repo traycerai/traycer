@@ -1,4 +1,10 @@
-import { StrictMode, useState, type ReactNode } from "react";
+import {
+  StrictMode,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   act,
   cleanup,
@@ -45,12 +51,50 @@ interface KeydownListenerTracker {
   readonly captureActiveCount: () => number;
   readonly bubbleAddCount: () => number;
   readonly bubbleActiveCount: () => number;
+  readonly handoffHasContinuousCoverage: (
+    baselineCaptureAddCount: number,
+  ) => boolean;
 }
 
 interface ListenerOp {
   readonly order: number;
   readonly kind: "add" | "remove";
+  readonly capture: boolean;
   readonly listener: EventListenerOrEventListenerObject;
+}
+
+function collectKeydownOps(
+  addSpy: MockInstance<Document["addEventListener"]>,
+  removeSpy: MockInstance<Document["removeEventListener"]>,
+): ListenerOp[] {
+  const ops: ListenerOp[] = [];
+
+  for (let i = 0; i < addSpy.mock.calls.length; i += 1) {
+    const [type, listener, options] = addSpy.mock.calls[i];
+    if (type === "keydown") {
+      ops.push({
+        order: addSpy.mock.invocationCallOrder[i],
+        kind: "add",
+        capture: isCaptureOption(options),
+        listener,
+      });
+    }
+  }
+
+  for (let i = 0; i < removeSpy.mock.calls.length; i += 1) {
+    const [type, listener, options] = removeSpy.mock.calls[i];
+    if (type === "keydown") {
+      ops.push({
+        order: removeSpy.mock.invocationCallOrder[i],
+        kind: "remove",
+        capture: isCaptureOption(options),
+        listener,
+      });
+    }
+  }
+
+  ops.sort((a, b) => a.order - b.order);
+  return ops;
 }
 
 function countAddsForCapture(
@@ -67,33 +111,10 @@ function countActiveForCapture(
   removeSpy: MockInstance<Document["removeEventListener"]>,
   capture: boolean,
 ): number {
-  const ops: ListenerOp[] = [];
-
-  for (let i = 0; i < addSpy.mock.calls.length; i += 1) {
-    const [type, listener, options] = addSpy.mock.calls[i];
-    if (isKeydownCallWithCapture(type, listener, options, capture)) {
-      ops.push({
-        order: addSpy.mock.invocationCallOrder[i],
-        kind: "add",
-        listener,
-      });
-    }
-  }
-
-  for (let i = 0; i < removeSpy.mock.calls.length; i += 1) {
-    const [type, listener, options] = removeSpy.mock.calls[i];
-    if (isKeydownCallWithCapture(type, listener, options, capture)) {
-      ops.push({
-        order: removeSpy.mock.invocationCallOrder[i],
-        kind: "remove",
-        listener,
-      });
-    }
-  }
-
-  ops.sort((a, b) => a.order - b.order);
+  const ops = collectKeydownOps(addSpy, removeSpy);
   const active = new Set<EventListenerOrEventListenerObject>();
   for (const op of ops) {
+    if (op.capture !== capture) continue;
     if (op.kind === "add") {
       active.add(op.listener);
     } else {
@@ -101,6 +122,87 @@ function countActiveForCapture(
     }
   }
   return active.size;
+}
+
+function collectDialogHandoffOps(
+  allOps: readonly ListenerOp[],
+  baselineCaptureAddCount: number,
+): ListenerOp[] {
+  const dialogCaptureListeners = new Set<EventListenerOrEventListenerObject>();
+  const dialogOps: ListenerOp[] = [];
+  let seenCaptureAdds = 0;
+
+  for (const op of allOps) {
+    if (!op.capture) {
+      dialogOps.push(op);
+      continue;
+    }
+    if (op.kind === "add") {
+      seenCaptureAdds += 1;
+      if (seenCaptureAdds > baselineCaptureAddCount) {
+        dialogCaptureListeners.add(op.listener);
+        dialogOps.push(op);
+      }
+    } else if (dialogCaptureListeners.has(op.listener)) {
+      dialogOps.push(op);
+    }
+  }
+
+  return dialogOps;
+}
+
+function hasCaptureBeforeBubbleDetach(
+  dialogOps: readonly ListenerOp[],
+): boolean {
+  const firstCaptureAdd = dialogOps.find(
+    (op) => op.capture && op.kind === "add",
+  );
+  const lastBubbleRemove = [...dialogOps]
+    .reverse()
+    .find((op) => !op.capture && op.kind === "remove");
+
+  return (
+    firstCaptureAdd !== undefined &&
+    lastBubbleRemove !== undefined &&
+    firstCaptureAdd.order < lastBubbleRemove.order
+  );
+}
+
+function checkHandoffContinuousCoverage(
+  addSpy: MockInstance<Document["addEventListener"]>,
+  removeSpy: MockInstance<Document["removeEventListener"]>,
+  baselineCaptureAddCount: number,
+): boolean {
+  const dialogOps = collectDialogHandoffOps(
+    collectKeydownOps(addSpy, removeSpy),
+    baselineCaptureAddCount,
+  );
+  const firstBubbleAddIndex = dialogOps.findIndex(
+    (op) => !op.capture && op.kind === "add",
+  );
+  if (firstBubbleAddIndex === -1 || !hasCaptureBeforeBubbleDetach(dialogOps)) {
+    return false;
+  }
+
+  const activeBubble = new Set<EventListenerOrEventListenerObject>();
+  const activeCapture = new Set<EventListenerOrEventListenerObject>();
+  for (let i = 0; i < dialogOps.length; i += 1) {
+    const op = dialogOps[i];
+    const targetSet = op.capture ? activeCapture : activeBubble;
+    if (op.kind === "add") {
+      targetSet.add(op.listener);
+    } else {
+      targetSet.delete(op.listener);
+    }
+    if (
+      i >= firstBubbleAddIndex &&
+      activeBubble.size + activeCapture.size < 1
+    ) {
+      return false;
+    }
+  }
+
+  return activeBubble.size === 0 && activeCapture.size >= 1;
 }
 
 function trackDocumentKeydownListeners(): KeydownListenerTracker {
@@ -112,6 +214,12 @@ function trackDocumentKeydownListeners(): KeydownListenerTracker {
     captureActiveCount: () => countActiveForCapture(addSpy, removeSpy, true),
     bubbleAddCount: () => countAddsForCapture(addSpy, false),
     bubbleActiveCount: () => countActiveForCapture(addSpy, removeSpy, false),
+    handoffHasContinuousCoverage: (baselineCaptureAddCount: number) =>
+      checkHandoffContinuousCoverage(
+        addSpy,
+        removeSpy,
+        baselineCaptureAddCount,
+      ),
   };
 }
 
@@ -289,6 +397,58 @@ function NestedDialogs(props: {
   );
 }
 
+function PreventedAutoFocusNestedDialogs(props: {
+  readonly showInner: boolean;
+  readonly onOuterOpenChange: (open: boolean) => void;
+  readonly onOuterEscapeKeyDown: (event: KeyboardEvent) => void;
+  readonly onInnerOpenChange: (open: boolean) => void;
+  readonly onInnerEscapeKeyDown: (event: KeyboardEvent) => void;
+  readonly onInnerPreArmLayout: (() => void) | undefined;
+}): ReactNode {
+  const [innerNode, setInnerNode] = useState<HTMLDivElement | null>(null);
+  const firedRef = useRef(false);
+  const { onInnerPreArmLayout } = props;
+
+  // Ref attachment runs in Commit 2 right before registerPreArmNode attaches the bubble listener;
+  // reacting to that state in useLayoutEffect runs in Commit 3 before passive effects arm Radix.
+  useLayoutEffect(() => {
+    if (
+      innerNode === null ||
+      firedRef.current ||
+      onInnerPreArmLayout === undefined
+    ) {
+      return;
+    }
+    firedRef.current = true;
+    onInnerPreArmLayout();
+  }, [innerNode, onInnerPreArmLayout]);
+
+  return (
+    <Dialog open onOpenChange={props.onOuterOpenChange}>
+      <DialogContent
+        data-testid="outer-dialog"
+        onEscapeKeyDown={props.onOuterEscapeKeyDown}
+      >
+        <DialogTitle>Outer dialog</DialogTitle>
+        <button type="button">Outer action</button>
+        {props.showInner ? (
+          <Dialog defaultOpen onOpenChange={props.onInnerOpenChange}>
+            <DialogContent
+              ref={onInnerPreArmLayout !== undefined ? setInnerNode : undefined}
+              data-testid="inner-dialog"
+              onEscapeKeyDown={props.onInnerEscapeKeyDown}
+              onOpenAutoFocus={(event) => event.preventDefault()}
+            >
+              <DialogTitle>Inner dialog</DialogTitle>
+              <button type="button">Inner action</button>
+            </DialogContent>
+          </Dialog>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ConcealableControlledDialog(props: {
   readonly concealed: boolean;
   readonly onOpenChangeSpy: (open: boolean) => void;
@@ -444,6 +604,9 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(keydownTracker.captureActiveCount()).toBe(1);
     expect(keydownTracker.bubbleAddCount()).toBeGreaterThan(0);
     expect(keydownTracker.bubbleActiveCount()).toBe(0);
+    expect(keydownTracker.handoffHasContinuousCoverage(baselineAddCount)).toBe(
+      true,
+    );
 
     const dialog = screen.getByRole("dialog", { name: "Settled escape" });
     const preventedEscape = new KeyboardEvent("keydown", {
@@ -872,6 +1035,133 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(screen.queryByTestId("inner-dialog")).not.toBeNull();
   });
 
+  it("closes only inner Dialog during pre-arm when onOpenAutoFocus keeps focus on an outer Dialog button", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onOuterOpenChange = vi.fn();
+    const onOuterEscapeKeyDown = vi.fn();
+    const onInnerOpenChange = vi.fn();
+    const onInnerEscapeKeyDown = vi.fn();
+
+    const view = render(
+      <PreventedAutoFocusNestedDialogs
+        showInner={false}
+        onOuterOpenChange={onOuterOpenChange}
+        onOuterEscapeKeyDown={onOuterEscapeKeyDown}
+        onInnerOpenChange={onInnerOpenChange}
+        onInnerEscapeKeyDown={onInnerEscapeKeyDown}
+        onInnerPreArmLayout={undefined}
+      />,
+    );
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const outerButton = screen.getByRole("button", { name: "Outer action" });
+    outerButton.focus();
+    expect(document.activeElement).toBe(outerButton);
+
+    const baselineCaptureAddCount = keydownTracker.captureAddCount();
+    let sawPreArmLayout = false;
+    let radixCaptureArmedAtDispatch = false;
+    let activeElementAtDispatch: Element | null = null;
+    let dispatchedEventDefaultPrevented = false;
+
+    view.rerender(
+      <PreventedAutoFocusNestedDialogs
+        showInner
+        onOuterOpenChange={onOuterOpenChange}
+        onOuterEscapeKeyDown={onOuterEscapeKeyDown}
+        onInnerOpenChange={onInnerOpenChange}
+        onInnerEscapeKeyDown={onInnerEscapeKeyDown}
+        onInnerPreArmLayout={() => {
+          sawPreArmLayout = true;
+          radixCaptureArmedAtDispatch =
+            keydownTracker.captureAddCount() > baselineCaptureAddCount;
+          activeElementAtDispatch = document.activeElement;
+          const escapeEvent = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          });
+          outerButton.dispatchEvent(escapeEvent);
+          dispatchedEventDefaultPrevented = escapeEvent.defaultPrevented;
+        }}
+      />,
+    );
+
+    expect(sawPreArmLayout).toBe(true);
+    expect(radixCaptureArmedAtDispatch).toBe(false);
+    expect(activeElementAtDispatch).toBe(outerButton);
+    expect(dispatchedEventDefaultPrevented).toBe(true);
+    expect(onInnerEscapeKeyDown).toHaveBeenCalledOnce();
+    expect(onInnerOpenChange).toHaveBeenCalledOnce();
+    expect(onInnerOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByTestId("inner-dialog")).toBeNull();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("closes only inner Dialog after arming when onOpenAutoFocus keeps focus on an outer Dialog button", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onOuterOpenChange = vi.fn();
+    const onOuterEscapeKeyDown = vi.fn();
+    const onInnerOpenChange = vi.fn();
+    const onInnerEscapeKeyDown = vi.fn();
+
+    const view = render(
+      <PreventedAutoFocusNestedDialogs
+        showInner={false}
+        onOuterOpenChange={onOuterOpenChange}
+        onOuterEscapeKeyDown={onOuterEscapeKeyDown}
+        onInnerOpenChange={onInnerOpenChange}
+        onInnerEscapeKeyDown={onInnerEscapeKeyDown}
+        onInnerPreArmLayout={undefined}
+      />,
+    );
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const outerButton = screen.getByRole("button", { name: "Outer action" });
+    outerButton.focus();
+    expect(document.activeElement).toBe(outerButton);
+
+    const baselineCaptureAddCount = keydownTracker.captureAddCount();
+    view.rerender(
+      <PreventedAutoFocusNestedDialogs
+        showInner
+        onOuterOpenChange={onOuterOpenChange}
+        onOuterEscapeKeyDown={onOuterEscapeKeyDown}
+        onInnerOpenChange={onInnerOpenChange}
+        onInnerEscapeKeyDown={onInnerEscapeKeyDown}
+        onInnerPreArmLayout={undefined}
+      />,
+    );
+
+    await act(async () => {});
+    expect(keydownTracker.captureAddCount()).toBeGreaterThan(
+      baselineCaptureAddCount,
+    );
+    expect(document.activeElement).toBe(outerButton);
+
+    const escapeEvent = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      outerButton.dispatchEvent(escapeEvent);
+    });
+
+    expect(escapeEvent.defaultPrevented).toBe(true);
+    expect(onInnerEscapeKeyDown).toHaveBeenCalledOnce();
+    expect(onInnerOpenChange).toHaveBeenCalledOnce();
+    expect(onInnerOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByTestId("inner-dialog")).toBeNull();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+  });
+
   it("dismisses Dialog on pre-arm Escape when a collapsed native dialog inside it has data-state=closed", async () => {
     const keydownTracker = trackDocumentKeydownListeners();
     const onOpenChange = vi.fn();
@@ -919,7 +1209,92 @@ describe("Dialog pre-arm Escape dismissal", () => {
     ).toBeNull();
   });
 
-  it("does not dismiss Dialog on pre-arm Escape when an open native dialog is inside DialogContent", async () => {
+  it("dismisses Dialog during pre-arm and after arming when a plain non-modal <dialog open> is inside DialogContent", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onPreArmOpenChange = vi.fn();
+    const onPreArmEscapeKeyDown = vi.fn();
+    const view = await renderSettledBackgroundTooltip(keydownTracker);
+
+    const result = dispatchEscapeOnPreArmFocusIn({
+      keydownTracker,
+      matchDialog: () => true,
+      resolveDispatchTarget: (_focusTarget, dialog) => {
+        const button = dialog.querySelector("dialog[open] button");
+        if (button === null) {
+          throw new Error("Expected button inside plain open native dialog");
+        }
+        return button;
+      },
+      isComposing: false,
+      openDialog: () => {
+        view.rerender(
+          <WithBackgroundTooltip>
+            <Dialog defaultOpen onOpenChange={onPreArmOpenChange}>
+              <DialogContent onEscapeKeyDown={onPreArmEscapeKeyDown}>
+                <DialogTitle>Pre-arm plain native dialog</DialogTitle>
+                <dialog open>
+                  <button type="button">Plain dialog button</button>
+                </dialog>
+              </DialogContent>
+            </Dialog>
+          </WithBackgroundTooltip>,
+        );
+      },
+    });
+
+    expect(result.sawFocusIn).toBe(true);
+    expect(result.radixCaptureArmedAtDispatch).toBe(false);
+    expect(result.dispatchedEvent?.defaultPrevented).toBe(true);
+    expect(onPreArmEscapeKeyDown).toHaveBeenCalledOnce();
+    expect(onPreArmOpenChange).toHaveBeenCalledOnce();
+    expect(onPreArmOpenChange).toHaveBeenCalledWith(false);
+    expect(
+      screen.queryByRole("dialog", { name: "Pre-arm plain native dialog" }),
+    ).toBeNull();
+
+    view.unmount();
+
+    const onSettledOpenChange = vi.fn();
+    const onSettledEscapeKeyDown = vi.fn();
+    render(
+      <Dialog defaultOpen onOpenChange={onSettledOpenChange}>
+        <DialogContent onEscapeKeyDown={onSettledEscapeKeyDown}>
+          <DialogTitle>Settled plain native dialog</DialogTitle>
+          <dialog open>
+            <button type="button">Plain dialog button</button>
+          </dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const plainButton = screen.getByRole("button", {
+      name: "Plain dialog button",
+    });
+    plainButton.focus();
+    expect(document.activeElement).toBe(plainButton);
+
+    const settledEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      plainButton.dispatchEvent(settledEscape);
+    });
+
+    expect(settledEscape.defaultPrevented).toBe(true);
+    expect(onSettledEscapeKeyDown).toHaveBeenCalledOnce();
+    expect(onSettledOpenChange).toHaveBeenCalledOnce();
+    expect(onSettledOpenChange).toHaveBeenCalledWith(false);
+    expect(
+      screen.queryByRole("dialog", { name: "Settled plain native dialog" }),
+    ).toBeNull();
+  });
+
+  it("does not dismiss Dialog on pre-arm Escape when an active native modal <dialog open data-state=open> is inside DialogContent", async () => {
     const keydownTracker = trackDocumentKeydownListeners();
     const onOpenChange = vi.fn();
     const onEscapeKeyDown = vi.fn();
@@ -929,9 +1304,11 @@ describe("Dialog pre-arm Escape dismissal", () => {
       keydownTracker,
       matchDialog: () => true,
       resolveDispatchTarget: (_focusTarget, dialog) => {
-        const button = dialog.querySelector("dialog[open] button");
+        const button = dialog.querySelector(
+          'dialog[open][data-state="open"] button',
+        );
         if (button === null) {
-          throw new Error("Expected button inside open native dialog");
+          throw new Error("Expected button inside active native modal dialog");
         }
         return button;
       },
@@ -941,8 +1318,8 @@ describe("Dialog pre-arm Escape dismissal", () => {
           <WithBackgroundTooltip>
             <Dialog defaultOpen onOpenChange={onOpenChange}>
               <DialogContent onEscapeKeyDown={onEscapeKeyDown}>
-                <DialogTitle>Dialog with open native dialog</DialogTitle>
-                <dialog open>
+                <DialogTitle>Dialog with active native modal</DialogTitle>
+                <dialog open data-state="open">
                   <button type="button">Native modal button</button>
                 </dialog>
               </DialogContent>
@@ -959,9 +1336,195 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("dialog", {
-        name: "Dialog with open native dialog",
+        name: "Dialog with active native modal",
       }),
     ).not.toBeNull();
+  });
+
+  it("routes Escape from armed outer Dialog through cancel and close fallback on top native modal <dialog>", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onOuterOpenChange = vi.fn();
+    const onOuterEscapeKeyDown = vi.fn();
+
+    render(
+      <Dialog open onOpenChange={onOuterOpenChange}>
+        <DialogContent
+          data-testid="outer-dialog"
+          onEscapeKeyDown={onOuterEscapeKeyDown}
+        >
+          <DialogTitle>Outer dialog</DialogTitle>
+          <dialog open data-state="open" data-testid="native-modal-dialog">
+            <button type="button">Native modal action</button>
+          </dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const candidate = screen.getByTestId("native-modal-dialog");
+    if (!(candidate instanceof HTMLDialogElement)) {
+      throw new Error("Expected HTMLDialogElement for native modal dialog");
+    }
+    const nativeDialog = candidate;
+
+    // Ensure the fallback path runs even if a newer DOM environment defines requestClose.
+    if ("requestClose" in nativeDialog) {
+      Object.defineProperty(nativeDialog, "requestClose", {
+        configurable: true,
+        value: undefined,
+      });
+    }
+    const closeSpy = vi.fn(() => {
+      nativeDialog.open = false;
+    });
+    Object.defineProperty(nativeDialog, "close", {
+      configurable: true,
+      value: closeSpy,
+    });
+
+    let shouldPreventCancel = true;
+    const onCancel = vi.fn((event: Event) => {
+      if (shouldPreventCancel) {
+        event.preventDefault();
+      }
+    });
+    nativeDialog.addEventListener("cancel", onCancel);
+
+    const nativeButton = screen.getByRole("button", {
+      name: "Native modal action",
+    });
+    const vetoedEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      nativeButton.dispatchEvent(vetoedEscape);
+    });
+
+    expect(vetoedEscape.defaultPrevented).toBe(true);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(nativeDialog.open).toBe(true);
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+
+    shouldPreventCancel = false;
+    const dismissEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      nativeButton.dispatchEvent(dismissEscape);
+    });
+
+    expect(dismissEscape.defaultPrevented).toBe(true);
+    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect(nativeDialog.open).toBe(false);
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+  });
+
+  it("routes Escape from armed outer Dialog through requestClose when available on top native modal <dialog>", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onOuterOpenChange = vi.fn();
+    const onOuterEscapeKeyDown = vi.fn();
+
+    render(
+      <Dialog open onOpenChange={onOuterOpenChange}>
+        <DialogContent
+          data-testid="outer-dialog"
+          onEscapeKeyDown={onOuterEscapeKeyDown}
+        >
+          <DialogTitle>Outer dialog</DialogTitle>
+          <dialog open data-state="open" data-testid="native-modal-dialog">
+            <button type="button">Native modal action</button>
+          </dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const candidate = screen.getByTestId("native-modal-dialog");
+    if (!(candidate instanceof HTMLDialogElement)) {
+      throw new Error("Expected HTMLDialogElement for native modal dialog");
+    }
+    const nativeDialog = candidate;
+
+    const closeSpy = vi.fn(() => {
+      nativeDialog.open = false;
+    });
+    Object.defineProperty(nativeDialog, "close", {
+      configurable: true,
+      value: closeSpy,
+    });
+
+    const requestCloseSpy = vi.fn(() => {
+      const cancelEvent = new Event("cancel", { cancelable: true });
+      if (nativeDialog.dispatchEvent(cancelEvent) && nativeDialog.open) {
+        nativeDialog.close();
+      }
+    });
+    Object.defineProperty(nativeDialog, "requestClose", {
+      configurable: true,
+      value: requestCloseSpy,
+    });
+
+    let shouldPreventCancel = true;
+    const onCancel = vi.fn((event: Event) => {
+      if (shouldPreventCancel) {
+        event.preventDefault();
+      }
+    });
+    nativeDialog.addEventListener("cancel", onCancel);
+
+    const nativeButton = screen.getByRole("button", {
+      name: "Native modal action",
+    });
+    const vetoedEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      nativeButton.dispatchEvent(vetoedEscape);
+    });
+
+    expect(vetoedEscape.defaultPrevented).toBe(true);
+    expect(requestCloseSpy).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(nativeDialog.open).toBe(true);
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+
+    shouldPreventCancel = false;
+    const dismissEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      nativeButton.dispatchEvent(dismissEscape);
+    });
+
+    expect(dismissEscape.defaultPrevented).toBe(true);
+    expect(requestCloseSpy).toHaveBeenCalledTimes(2);
+    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect(nativeDialog.open).toBe(false);
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
   });
 
   it("re-arms pre-arm Escape cleanly when DialogContent remounts after concealment", async () => {

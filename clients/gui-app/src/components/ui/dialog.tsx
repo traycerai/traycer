@@ -15,7 +15,6 @@ import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
   '[role="alertdialog"][data-state="open"]',
-  'dialog[open]:not([data-state="closed"])',
   '[role="menu"][data-state="open"]',
   '[role="listbox"][data-state="open"]',
   '[data-radix-menu-content]:not([data-state="closed"])',
@@ -30,6 +29,8 @@ const OPEN_OVERLAY_SELECTOR = [
   '[data-slot="drawer-content"]:not([data-state="closed"])',
 ].join(", ");
 
+const NATIVE_OPEN_DIALOG_SELECTOR = 'dialog[open]:not([data-state="closed"])';
+
 const DialogDismissContext = React.createContext<(() => void) | null>(null);
 
 interface PreArmMountPhase {
@@ -42,12 +43,57 @@ interface PreArmEntry {
   readonly handleEscape: (event: KeyboardEvent) => void;
 }
 
+interface MaybeCloseableDialog {
+  readonly open: boolean;
+  readonly dispatchEvent: (event: Event) => boolean;
+  readonly requestClose?: () => void;
+  readonly close?: () => void;
+}
+
 const activePreArmEntries: PreArmEntry[] = [];
 
 function removePreArmEntry(entry: PreArmEntry): void {
   const index = activePreArmEntries.lastIndexOf(entry);
   if (index !== -1) {
     activePreArmEntries.splice(index, 1);
+  }
+}
+
+/**
+ * Only a native modal `<dialog>` (opened via `showModal()`, or marked
+ * `data-state="open"` for environments without `:modal` such as jsdom/older
+ * WebKit) owns Escape. A plain non-modal `<dialog open>` does not handle
+ * Escape by default and must not veto an enclosing Radix dialog.
+ */
+function isNativeModalDialog(element: Element): element is HTMLDialogElement {
+  if (element.localName !== "dialog" || !element.hasAttribute("open")) {
+    return false;
+  }
+  if (element.getAttribute("data-state") === "closed") {
+    return false;
+  }
+  try {
+    if (element.matches(":modal")) {
+      return true;
+    }
+  } catch {
+    // Older WebKit and jsdom do not support the `:modal` pseudo-class.
+  }
+  return element.getAttribute("data-state") === "open";
+}
+
+function requestNativeDialogClose(dialog: MaybeCloseableDialog): void {
+  if (typeof dialog.requestClose === "function") {
+    dialog.requestClose();
+    return;
+  }
+  const cancelEvent = new Event("cancel", { cancelable: true });
+  if (
+    dialog.dispatchEvent(cancelEvent) &&
+    dialog.open &&
+    typeof dialog.close === "function"
+  ) {
+    dialog.close();
   }
 }
 
@@ -80,25 +126,47 @@ function findSupersedingPreArmEntry(
   return null;
 }
 
-function isTargetInOtherOverlay(
+function findClosestEscapeOverlay(start: Element): Element | null {
+  let current: Element | null = start;
+  while (current !== null) {
+    if (
+      current.matches(OPEN_OVERLAY_SELECTOR) ||
+      isNativeModalDialog(current)
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function isTargetInOverlayAbove(
   contentNode: HTMLElement,
   target: EventTarget | null,
 ): boolean {
   if (!(target instanceof Element)) return false;
-  const targetOverlay = target.closest(OPEN_OVERLAY_SELECTOR);
-  return targetOverlay !== null && targetOverlay !== contentNode;
+  const targetOverlay = findClosestEscapeOverlay(target);
+  return targetOverlay !== null && isOverlayAbove(contentNode, targetOverlay);
 }
 
-function hasNestedOpenOverlay(contentNode: HTMLElement): boolean {
-  const overlays = contentNode.ownerDocument.querySelectorAll(
-    OPEN_OVERLAY_SELECTOR,
-  );
-  for (const overlay of overlays) {
-    if (isOverlayAbove(contentNode, overlay)) {
-      return true;
+function findTopOverlayAbove(contentNode: HTMLElement): Element | null {
+  const doc = contentNode.ownerDocument;
+  let topOverlay: Element | null = null;
+  const consider = (candidate: Element): void => {
+    if (!isOverlayAbove(contentNode, candidate)) return;
+    if (topOverlay === null || isOverlayAbove(topOverlay, candidate)) {
+      topOverlay = candidate;
+    }
+  };
+  for (const overlay of doc.querySelectorAll(OPEN_OVERLAY_SELECTOR)) {
+    consider(overlay);
+  }
+  for (const dialog of doc.querySelectorAll(NATIVE_OPEN_DIALOG_SELECTOR)) {
+    if (isNativeModalDialog(dialog)) {
+      consider(dialog);
     }
   }
-  return false;
+  return topOverlay;
 }
 
 function shouldDismissAfterCallerHandler(
@@ -122,11 +190,12 @@ function shouldDismissAfterCallerHandler(
  * This hook attaches a bubble-phase `keydown` fallback synchronously on content
  * mount, tracks active pre-arm dialogs so an already-armed outer dialog
  * delegates capture-phase `Escape` to a newly mounted inner dialog (and yields
- * to any newer open overlay above it), and advances a two-step phase
- * (`mounted` -> `arming`) in passive effects so the fallback detaches right
- * after Radix arms. Events already handled by Radix or by pre-arm delegation
- * are tracked in WeakSets so caller `onEscapeKeyDown` and dismissal never fire
- * twice.
+ * to any newer open overlay above it, routing close requests to a top native
+ * modal dialog when Radix's capture listener must cancel `keydown`), and
+ * advances a two-step phase (`mounted` -> `arming`) in passive effects so the
+ * fallback detaches right after Radix arms. Events already handled by Radix or
+ * by pre-arm delegation are tracked in WeakSets so caller `onEscapeKeyDown` and
+ * dismissal never fire twice.
  */
 function usePreArmEscapeDismiss(options: {
   readonly contentRef: React.RefCallback<HTMLDivElement>;
@@ -164,14 +233,34 @@ function usePreArmEscapeDismiss(options: {
       );
       if (supersedingEntry !== null) {
         supersedingEntry.handleEscape(event);
-        event.preventDefault();
+        if (!event.defaultPrevented) {
+          event.preventDefault();
+          const topOverlayAbove = findTopOverlayAbove(currentNode);
+          if (
+            !event.isComposing &&
+            topOverlayAbove !== null &&
+            isNativeModalDialog(topOverlayAbove)
+          ) {
+            requestNativeDialogClose(topOverlayAbove);
+          }
+        }
         return;
       }
+      const topOverlayAbove = findTopOverlayAbove(currentNode);
       if (
-        isTargetInOtherOverlay(currentNode, event.target) ||
-        hasNestedOpenOverlay(currentNode)
+        topOverlayAbove !== null ||
+        isTargetInOverlayAbove(currentNode, event.target)
       ) {
-        event.preventDefault();
+        if (!event.defaultPrevented) {
+          event.preventDefault();
+          if (
+            !event.isComposing &&
+            topOverlayAbove !== null &&
+            isNativeModalDialog(topOverlayAbove)
+          ) {
+            requestNativeDialogClose(topOverlayAbove);
+          }
+        }
         return;
       }
     }
@@ -198,8 +287,8 @@ function usePreArmEscapeDismiss(options: {
       if (!node.isConnected || node.getAttribute("data-state") !== "open") {
         return;
       }
-      if (isTargetInOtherOverlay(node, event.target)) return;
-      if (hasNestedOpenOverlay(node)) return;
+      if (isTargetInOverlayAbove(node, event.target)) return;
+      if (findTopOverlayAbove(node) !== null) return;
 
       handledByPreArmRef.current.add(event);
       if (shouldDismissAfterCallerHandler(event, onEscapeKeyDownRef.current)) {
