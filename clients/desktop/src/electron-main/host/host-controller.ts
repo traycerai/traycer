@@ -6419,6 +6419,8 @@ export class HostController {
               } catch (err) {
                 return this.failedAfterServiceCycle<ActivateInstalledOk>(err);
               }
+            } else {
+              return this.publishHandoffActivation();
             }
           }
           return { kind: "ok", value: { activated } };

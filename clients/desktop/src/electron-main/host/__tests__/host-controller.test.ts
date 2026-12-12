@@ -4387,6 +4387,58 @@ describe("idle activation Defer handoff", () => {
     }
   });
 
+  it.each(["published", "unavailable"] as const)(
+    "checks the new host snapshot after a known-runtime idle restart (%s)",
+    async (publication) => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const target = {
+        kind: "host" as const,
+        attemptId: "activation-origin",
+        generation: 4,
+        sequence: 9,
+        installGeneration: activationInstallGeneration,
+      };
+      writeActivationPark(target);
+      const origin = { pid: process.pid, startIdentity: "linux:boot-a 4242" };
+      const lifecycle = fakeHostLifecycle();
+      const entered = Promise.withResolvers<void>();
+      const reload = Promise.withResolvers<unknown>();
+      vi.mocked(lifecycle.reloadSnapshotFromDisk).mockImplementation(
+        async () => {
+          entered.resolve();
+          return reload.promise;
+        },
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+        data: { serviceLifecycle: { postSwapAction: "restart" } },
+      });
+      const controller = newControllerWithLifecycle(
+        lifecycle,
+        async () => true,
+      );
+      const activation = controller.activateIdleHandoffWhenIdle(target, origin);
+      await expect(
+        Promise.race([entered.promise, activation]),
+      ).resolves.toBeUndefined();
+      expect(lifecycle.ensureWatcherInstalled).toHaveBeenCalled();
+      reload.resolve(publication === "published" ? { hostId: "host-1" } : null);
+      const outcome = await activation;
+      if (publication === "published") {
+        expect(outcome).toEqual({ kind: "ok", value: { activated: true } });
+        expect(lifecycle.reloadSnapshotFromDisk).toHaveBeenCalledOnce();
+      } else {
+        expect(outcome).toMatchObject({ kind: "installed-not-converged" });
+      }
+      expect(waitForHostReady).not.toHaveBeenCalled();
+      expect(runBundledTraycerCliJson).not.toHaveBeenCalledWith(
+        expect.arrayContaining(["host", "stamp-runtime"]),
+      );
+    },
+  );
+
   it("defers the Desktop click when the private CLI handoff sees removal and passes its sentinel path", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     writeInstallRecord("production", {
