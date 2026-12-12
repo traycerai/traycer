@@ -6574,7 +6574,7 @@ exit 1
       },
       {
         label:
-          "a window that registers while the system box is open is still caught after Quit anyway",
+          "a window that registers while the system box is open gets no seal after Quit anyway",
         run: async () => {
           const rig = await openRig(["window-a"]);
           vi.mocked(dialog.showMessageBox).mockImplementation(
@@ -6592,7 +6592,7 @@ exit 1
           const reviewed = attempt.run(() => true);
           await vi.advanceTimersByTimeAsync(2_000);
           await expect(reviewed).resolves.toBe(true);
-          await expect(attempt.seal()).resolves.toEqual(expect.anything());
+          await expect(attempt.seal()).resolves.toBeUndefined();
           expect(attempt.windowJoined()).toBe(true);
           rig.bridge.dispose();
         },

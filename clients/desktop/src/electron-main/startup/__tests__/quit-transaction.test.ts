@@ -121,6 +121,8 @@ interface Scenario {
   readonly gate: "proceed" | "stay-open";
   /** A window registered after the review, before the quit commits. */
   readonly windowJoined: boolean;
+  /** Whether the gate grants its seal: it does not once a window has joined. */
+  readonly seal: "grant" | "refuse";
   readonly stops: readonly StopScript[];
   readonly prompts: readonly PromptScript[];
   readonly deadlineMs: number;
@@ -170,6 +172,7 @@ const DEFAULT_SCENARIO: Scenario = {
   installing: false,
   gate: "proceed",
   windowJoined: false,
+  seal: "grant",
   stops: [],
   prompts: [],
   deadlineMs: 5_000,
@@ -547,7 +550,8 @@ function buildRigWithForegroundReader(
           events.push("gate");
           return Promise.resolve(scenario.gate === "proceed");
         },
-        seal: async () => () => undefined,
+        seal: async () =>
+          scenario.seal === "grant" ? () => undefined : undefined,
         restorePresentation: () => undefined,
         windowJoined: () => scenario.windowJoined,
       }),
@@ -1341,6 +1345,14 @@ describe("user quit: unsynced-edits gate", () => {
       expect(rig.setModeRequests).toEqual([]);
       expect(rig.prompts).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
+    });
+
+    it(`${mode}: a seal the gate refuses authorizes no host stop and leaves the app open`, async () => {
+      const rig = buildRig(scenario({ mode, seal: "refuse" }));
+      await quit(rig);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
     });
 
     it(`${mode}: a window that registered after the review stops the commit`, async () => {

@@ -252,8 +252,10 @@ export class UnsyncedExitGate {
           windowId,
           async () => {
             while (reviewed) {
-              if (quitAnyway) return true;
+              // "Quit anyway" covers what was in the app when it was
+              // answered: a window that opened since is not covered.
               if (windowJoined()) return false;
+              if (quitAnyway) return true;
               const epochs = new Map(
                 this.bridge.windowRegistry
                   .records()
