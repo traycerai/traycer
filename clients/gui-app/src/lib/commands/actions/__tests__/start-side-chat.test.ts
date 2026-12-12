@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 
 import {
@@ -88,10 +89,7 @@ const WORKTREE_INTENT: WorktreeIntent = {
 
 interface CreateChatCall {
   readonly request: CreateChatMutationInput;
-  readonly onSuccess: (result: {
-    chatId: string;
-    initialTurnStarted?: boolean;
-  }) => void;
+  readonly onSuccess: (result: CreateChatResponseV12) => void;
   readonly onError: (error: HostRpcError) => void;
 }
 
@@ -304,13 +302,13 @@ describe("startSideChat", () => {
 
     it("invalidates the handoff when the caller cancels before the create answers", () => {
       const recorder = createChatRecorder();
-      const cancel = startSideChat(
+      const started = startSideChat(
         baseArgs({ createChat: recorder.createChat }),
       );
 
       // The tile unmounted while the create was still in flight. Without this
       // the handoff outlives it and a late answer still opens + sends.
-      cancel?.();
+      started?.cancel();
       recorder.calls[0].onSuccess({ chatId: "forked-chat" });
 
       const handoff = selectInitialChatHandoff(
@@ -441,16 +439,23 @@ describe("startSideChat", () => {
         hostId: HOST_ID,
         parentId: BOT_CHAT_ID,
         title: "",
-        chatId: request.chatId,
+        chatId: expect.any(String),
         settings: SETTINGS,
-        initialMessage: request.initialMessage,
+        initialMessage: {
+          messageId: expect.any(String),
+          clientActionId: expect.any(String),
+          content: QUESTION_CONTENT,
+          sender: { type: "user", userId: USER_ID },
+          settings: SETTINGS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: "host-local-typing",
+        },
         thread: {
           botChatId: BOT_CHAT_ID,
           anchorMessageId: null,
           anchorAt: null,
         },
       });
-      expect(request.initialMessage).not.toBeNull();
 
       const handoff = selectInitialChatHandoff(
         useInitialChatHandoffStore.getState(),
@@ -505,6 +510,97 @@ describe("startSideChat", () => {
         AnalyticsEvent.ChatForked,
         expect.anything(),
       );
+    });
+  });
+
+  describe("created", () => {
+    it("is true once the host accepts the create", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      recorder.calls[0].onSuccess({ chatId: "forked-chat" });
+
+      await expect(started?.created).resolves.toBe(true);
+    });
+
+    it("is false when the host refuses the create", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      recorder.calls[0].onSuccess({
+        chatId: "forked-chat",
+        refusal: {
+          kind: "missing-attachment-bytes",
+          message: "The host could not find the image bytes.",
+          remedy: "Retry the upload.",
+        },
+      });
+
+      await expect(started?.created).resolves.toBe(false);
+    });
+
+    it("is false when the create fails with an error that is not recoverable", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      recorder.calls[0].onError(unrelatedError());
+
+      await expect(started?.created).resolves.toBe(false);
+    });
+
+    it("is true when the fork's recoverable refusal is followed by a success without history", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      recorder.calls[0].onError(checkpointUnavailableError());
+      recorder.calls[1].onSuccess({ chatId: "forked-chat" });
+
+      await expect(started?.created).resolves.toBe(true);
+    });
+
+    it("is false when the retry without history fails too", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      recorder.calls[0].onError(checkpointUnavailableError());
+      recorder.calls[1].onError(unrelatedError());
+
+      await expect(started?.created).resolves.toBe(false);
+    });
+
+    it("is false when the side chat is cancelled first", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({ createChat: recorder.createChat }),
+      );
+
+      started?.cancel();
+
+      await expect(started?.created).resolves.toBe(false);
+    });
+
+    it("is true for a thread the host accepts", async () => {
+      const recorder = createChatRecorder();
+      const started = startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          thread: { botChatId: "bot-chat-1", open: vi.fn() },
+        }),
+      );
+
+      recorder.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
+
+      await expect(started?.created).resolves.toBe(true);
     });
   });
 

@@ -1,126 +1,154 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, waitFor } from "@testing-library/react";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
-import {
-  submitCapture,
-  createChatCapture,
-} from "./chat-tile-queue-edit-captures";
+import { createChatCapture } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
-  QUEUED_CONTENT,
-  QUEUED_SETTINGS,
-  queuedPromptItem,
-  SIDE_CHAT_CONTENT,
-  chatHarness,
   chatIsClassic,
-  cleanUpQueueEditTileTest,
-  renderChatTile,
-  resetQueueEditTileTest,
   toastTitles,
-  waitForChatTileLoaded,
+  cleanUpQueueEditTileTest,
+  resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import {
+  BOT_ID,
+  doc,
+  mountComposer,
+  mountSideChatTile,
+  nameBotUnchecked,
+} from "./chat-tile-side-chat-support";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-const BOT_ID = "bot-side-thread";
-const EMPTY_CONTENT: JsonContent = {
-  type: "doc",
-  content: [{ type: "paragraph" }],
+const MENTION: JsonContent = {
+  type: "mention",
+  attrs: {
+    contextType: "file",
+    path: "src/app.tsx",
+    relPath: "src/app.tsx",
+    pathKind: "file",
+  },
 };
+const IMAGE: JsonContent = {
+  type: "imageAttachment",
+  attrs: {
+    id: "image-1",
+    fileName: "shot.png",
+    mimeType: "image/png",
+    size: 4,
+    b64content: "AQIDBA==",
+    hash: "hash-of-shot",
+  },
+};
+const COMMAND: JsonContent = {
+  type: "slashCommand",
+  attrs: { commandName: "btw" },
+};
+const QUESTION_TEXT: JsonContent = { type: "text", text: " why is " };
 
-const startThreadMocks = vi.hoisted(() => ({
-  sideConversationOf: vi.fn<() => SideConversation>(),
-  startFreshThread: vi.fn(),
-  openAskedThread: vi.fn(),
-}));
-
-vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
-  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
-  ...startThreadMocks,
-}));
+/** What the composer holds for the question: the command chip, a space, then the question. */
+const TYPED = doc(COMMAND, QUESTION_TEXT, MENTION, IMAGE);
 
 beforeEach(() => {
   resetQueueEditTileTest();
-  chatIsClassic(true);
-  for (const mock of Object.values(startThreadMocks)) mock.mockReset();
 });
-afterEach(cleanUpQueueEditTileTest);
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanUpQueueEditTileTest();
+});
 
-async function askSideQuestion(content: JsonContent): Promise<boolean> {
-  chatHarness.teardown();
-  chatHarness.install("owner", [
-    queuedPromptItem("queue-untouched", QUEUED_CONTENT),
-  ]);
-  renderChatTile();
-  await waitForChatTileLoaded();
-  await waitFor(() => {
-    expect(submitCapture.onSideChat).not.toBeNull();
-  });
-  const onSideChat = submitCapture.onSideChat;
-  if (onSideChat === null)
-    throw new Error("expected ChatTile to wire onSideChat");
-  let accepted = false;
-  act(() => {
-    accepted = onSideChat({
-      command: "btw",
-      content,
-      settings: QUEUED_SETTINGS,
-    });
-  });
-  return accepted;
-}
+const SKINS = [
+  ["classic", true],
+  ["bots view", false],
+] as const;
 
-describe("chat-tile /btw in a bot's or a thread's chat", () => {
-  it("a refused side conversation says why, keeps the draft and creates nothing", async () => {
-    startThreadMocks.sideConversationOf.mockReturnValue({
-      kind: "refused",
-      message: "This bot is read-only for now.",
-    });
+describe.each(SKINS)("/btw in the %s skin", (_skin, classic) => {
+  it.each(["bot", "thread"] as const)(
+    "in a %s's chat creates one thread of the bot with the question as its first message, and opens it in the threads pane",
+    async (kind) => {
+      await mountSideChatTile(kind, 6, classic);
+      const composer = mountComposer(TYPED);
 
-    expect(await askSideQuestion(SIDE_CHAT_CONTENT)).toBe(false);
+      composer.submit();
 
-    expect(toastTitles()).toEqual(["This bot is read-only for now."]);
-    expect(createChatCapture.calls).toEqual([]);
+      expect(createChatCapture.calls).toHaveLength(1);
+      const { request } = createChatCapture.calls[0];
+      const botChatId = kind === "bot" ? CHAT_ARTIFACT.id : BOT_ID;
+      expect(request.parentId).toBe(botChatId);
+      expect(request.thread).toEqual({
+        botChatId,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(request.forkSource).toBeUndefined();
+      expect(request.initialMessage?.content).toEqual(
+        doc({ type: "text", text: "why is " }, MENTION, IMAGE),
+      );
+
+      const canvas = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      )[0];
+      const threadsPane = findPaneByRole(canvas.root, "threads");
+      const tabs = threadsPane?.tabInstanceIds.map(
+        (instanceId) => canvas.tilesByInstanceId[instanceId]?.id,
+      );
+      expect(tabs).toContain(request.chatId);
+    },
+  );
+});
+
+const startFreshThread = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
+  // A fresh thread is made by the bot's "+" path, which has its own suite;
+  // here it is only asked for.
+  startFreshThread,
+}));
+
+describe("/btw that is not a thread", () => {
+  beforeEach(() => {
+    startFreshThread.mockReset();
+    chatIsClassic(true);
   });
 
   it("a bare /btw in a bot's chat opens a fresh thread of the bot and creates nothing", async () => {
-    startThreadMocks.sideConversationOf.mockReturnValue({
-      kind: "thread",
-      botChatId: BOT_ID,
-    });
+    await mountSideChatTile("bot", 6, true);
+    const composer = mountComposer(doc(COMMAND));
 
-    expect(await askSideQuestion(EMPTY_CONTENT)).toBe(true);
+    composer.submit();
 
-    expect(startThreadMocks.startFreshThread).toHaveBeenCalledWith(
-      EPIC_ID,
-      BOT_ID,
-    );
+    expect(startFreshThread).toHaveBeenCalledWith(EPIC_ID, CHAT_ARTIFACT.id);
     expect(createChatCapture.calls).toEqual([]);
   });
 
-  it("a question creates one thread of the bot and opens its tab on the tile's host", async () => {
-    startThreadMocks.sideConversationOf.mockReturnValue({
-      kind: "thread",
-      botChatId: BOT_ID,
-    });
+  it("a bot the person may not write to says why, keeps the question and creates nothing", async () => {
+    await mountSideChatTile("unlabelled", 6, true);
+    nameBotUnchecked();
+    const composer = mountComposer(TYPED);
 
-    expect(await askSideQuestion(SIDE_CHAT_CONTENT)).toBe(true);
+    composer.submit();
+
+    expect(toastTitles()).toEqual([
+      "We couldn't finish checking this bot. It's read-only for now.",
+    ]);
+    expect(createChatCapture.calls).toEqual([]);
+    expect(composer.editor.clears).toEqual([]);
+  });
+
+  it("a bot on a computer that cannot make threads is forked, with its history", async () => {
+    await mountSideChatTile("bot", 5, true);
+    const composer = mountComposer(TYPED);
+
+    composer.submit();
 
     expect(createChatCapture.calls).toHaveLength(1);
     const { request } = createChatCapture.calls[0];
-    expect(request.parentId).toBe(BOT_ID);
-    expect(request.thread).toEqual({
-      botChatId: BOT_ID,
-      anchorMessageId: null,
-      anchorAt: null,
+    expect(request.thread).toBeUndefined();
+    expect(request.forkSource).toMatchObject({
+      boundary: "latest",
+      sourceChatId: CHAT_ARTIFACT.id,
     });
-    expect(startThreadMocks.openAskedThread).toHaveBeenCalledWith(
-      expect.objectContaining({
-        taskId: EPIC_ID,
-        chatId: request.chatId,
-        hostId: CHAT_ARTIFACT.hostId,
-      }),
-    );
   });
 });
