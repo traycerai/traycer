@@ -38,12 +38,15 @@ const OPEN_ON_POINT =
   "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
 
 /**
- * A phone's line: no room while its bubble holds no focus and none of its
+ * The touch line: no room while its bubble holds no focus and none of its
  * menus is open, and a finger's height while either is. Its buttons stay in
- * the tab order, so tabbing into one opens it.
+ * the tab order, so tabbing into one opens it. It gives its room back 300ms
+ * after the bubble lets go of focus, not at once: a tap on what is drawn under
+ * it takes focus as the finger lands, and the item must not move up from under
+ * the finger before the tap ends there.
  */
 const OPEN_ON_TAP =
-  "h-0 overflow-hidden group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:h-8 group-focus-within/courier-bubble:overflow-visible has-data-[state=open]:mt-0.5 has-data-[state=open]:h-8 has-data-[state=open]:overflow-visible";
+  "h-0 overflow-hidden transition-[height,margin-top] delay-300 duration-0 group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:h-8 group-focus-within/courier-bubble:overflow-visible group-focus-within/courier-bubble:delay-0 has-data-[state=open]:mt-0.5 has-data-[state=open]:h-8 has-data-[state=open]:overflow-visible has-data-[state=open]:delay-0";
 
 const LINE =
   "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
