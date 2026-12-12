@@ -296,7 +296,7 @@ export function createBotThread(
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
     liveGreeting: null,
-    unsettled: null,
+    keepsLostCreate: false,
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
@@ -503,19 +503,18 @@ export function createTaskBot(taskId: string): boolean {
   });
   if (reused) return true;
   const hostId = handle.hostId;
-  // A create whose outcome was lost is sent again under its own id, which the
-  // host answers idempotently, rather than adding a second bot.
-  // A create whose outcome was lost (kept with its greeting, so a reload
-  // keeps it too) is sent again under its own id, which the host answers
-  // idempotently, rather than adding a second bot; one whose row has arrived
-  // was made, and is the task's like any other bot.
+  // A create not known to have settled - still in flight in a window that
+  // reloaded, or whose answer was lost - is sent again under its own id,
+  // which the host answers idempotently, rather than adding a second bot.
+  // One whose row has arrived was made, and is the task's like any other bot.
   const unsettledId = readUnsettledBotCreate(taskId, hostId);
-  if (unsettledId !== null) markChatGreetingSettled(unsettledId);
-  const chatId =
-    unsettledId === null ||
-    Object.hasOwn(handle.store.getState().chats.byId, unsettledId)
-      ? uuidv4()
-      : unsettledId;
+  const unsettledMade =
+    unsettledId !== null &&
+    Object.hasOwn(handle.store.getState().chats.byId, unsettledId);
+  if (unsettledId !== null && unsettledMade) {
+    markChatGreetingSettled(unsettledId);
+  }
+  const chatId = unsettledId === null || unsettledMade ? uuidv4() : unsettledId;
   // That create may have started a live greeting: it is kept as one until
   // the chat's first snapshot says, whatever this retry asks.
   const mayAlreadyGreetLive =
@@ -538,6 +537,9 @@ export function createTaskBot(taskId: string): boolean {
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
+  // Unsettled from before it is sent until it is answered, refused for good
+  // or its row arrives: a reload meanwhile sends it again under this id.
+  markChatGreetingUnsettled(chatId, hostId);
   sendTaskChatCreate({
     handle,
     key,
@@ -552,11 +554,11 @@ export function createTaskBot(taskId: string): boolean {
     failed: () => {
       forgetChatGreeting(chatId);
     },
-    // The greeting's record stays, so the bot opens here if its row arrives.
-    unsettled: () => {
-      markChatGreetingUnsettled(chatId, hostId);
-    },
+    // The greeting's record stays, still unsettled, so the bot opens here if
+    // its row arrives and the next "+" sends it again otherwise.
+    keepsLostCreate: true,
     created: (ownerUserId, greetingStarted) => {
+      markChatGreetingSettled(chatId);
       recordChatGreetingStarted(chatId, greetingStarted);
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
@@ -588,7 +590,10 @@ export function openAskedNewBot(taskId: string, chatId: string): void {
   if (!Object.hasOwn(chats, chatId)) return;
   const chat = chats[chatId];
   markChatGreetingOpened(chatId);
+  markChatGreetingSettled(chatId);
   if (!chat.ownedByViewer || chat.archivedAt !== null) return;
+  // Asked for in this tab, so new: its greeting is drawn while it loads.
+  freshBots.add(chatId);
   openInBotsPaneOnLeft(
     taskId,
     taskChatTileRef({
@@ -646,10 +651,10 @@ function sendTaskChatCreate(input: {
   readonly failure: string;
   readonly failed: () => void;
   /**
-   * The create's outcome is unknown: no answer, or a failure that does not
-   * say nothing was written. `null` reads it as a failure.
+   * A create whose outcome is unknown (no answer, or a failure that does not
+   * say nothing was written) keeps its record instead of running `failed`.
    */
-  readonly unsettled: (() => void) | null;
+  readonly keepsLostCreate: boolean;
   /** `greetingStarted`: the host started the live greeting that was asked for. */
   readonly created: (
     ownerUserId: string | null,
@@ -738,8 +743,7 @@ function sendTaskChatCreate(input: {
         sendTaskChatCreate({ ...input, liveGreeting: null });
         return;
       }
-      if (input.unsettled !== null && hostError.code === "RPC_ERROR") {
-        input.unsettled();
+      if (input.keepsLostCreate && hostError.code === "RPC_ERROR") {
         toastFromHostErrorWithDetail(hostError, input.failure);
         return;
       }

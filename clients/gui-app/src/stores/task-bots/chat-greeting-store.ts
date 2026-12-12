@@ -33,9 +33,10 @@ export interface ChatGreeting {
    */
   readonly greetingStarted: boolean | null;
   /**
-   * The computer a create of this chat was sent to whose outcome was lost (no
-   * answer, or a failure that does not say nothing was written): the next
-   * "+" on that task sends it again under this id. `null` once settled.
+   * The computer this chat's create was sent to, until it is known to have
+   * settled (answered, refused for good, or its row arrived): a "+" on that
+   * task meanwhile, in this window or after a reload, sends it again under
+   * this id. `null` once settled.
    */
   readonly unsettledOnHostId: string | null;
   /** When the bot greeted. */
@@ -130,7 +131,7 @@ export function recordChatGreetingStarted(
   }));
 }
 
-/** Chat `chatId`'s create, sent to `hostId`, has an unknown outcome. */
+/** Chat `chatId`'s create is being sent to `hostId`, or its outcome is unknown. */
 export function markChatGreetingUnsettled(
   chatId: string,
   hostId: string,
@@ -157,7 +158,7 @@ export function markChatGreetingSettled(chatId: string): void {
   }));
 }
 
-/** The bot of `taskId` whose create on `hostId` has an unknown outcome, if any. */
+/** The bot of `taskId` whose create on `hostId` has not settled, if any. */
 export function readUnsettledBotCreate(
   taskId: string,
   hostId: string,
