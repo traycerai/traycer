@@ -91,9 +91,8 @@ async function readIdleActivationHost(
 }
 
 export type DesktopActivationHandoffOutcome =
-  | {
-      readonly outcome: "unsupported" | "removed-by-user" | "activated";
-    }
+  | { readonly outcome: "unsupported" | "removed-by-user" }
+  | { readonly outcome: "activated"; readonly previousPid: number }
   | { readonly outcome: "nothing-to-do"; readonly targetRunning: boolean }
   | {
       readonly outcome: "armed";
@@ -184,7 +183,7 @@ export async function submitDesktopActivationHandoff(
     );
     if (result.releasedReason !== "activation-already-parked") {
       if (result.legacy.serviceLifecycle.postSwapAction !== "none") {
-        return { outcome: "activated" };
+        return { outcome: "activated", previousPid: host.pid };
       }
       return {
         outcome: "nothing-to-do",

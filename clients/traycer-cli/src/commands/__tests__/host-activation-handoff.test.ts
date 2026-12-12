@@ -142,6 +142,19 @@ vi.mock(
   },
 );
 
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      accountHome: () => fixture.home,
+      processHome: () => fixture.home,
+    },
+  };
+});
+
 vi.mock("../../host/update-service-unstartable", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -975,58 +988,62 @@ describe("host activation-handoff command", () => {
     });
   });
 
+  const desktopApplyArgs = {
+    force: false,
+    expectedStageFingerprint: STAGE_FINGERPRINT,
+    desktopStagedTarget: TARGET_VERSION,
+    acceptStoreFormatLoss: false,
+    attemptAdoption: null,
+    lifecycleOrigin: "desktop",
+  } as const;
+
+  async function prepareMacStage(runtimeVersion: string) {
+    const previous = {
+      ...installRecord(),
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+    };
+    const staged = stagedRecord(previous);
+    await mkdir(hostInstallDir(ENVIRONMENT), { recursive: true });
+    await writeFile(previous.executablePath, "old host", { mode: 0o755 });
+    await writeHostInstallRecord(ENVIRONMENT, previous);
+    await mkdir(hostStagedDir(ENVIRONMENT), { recursive: true });
+    await writeFile(
+      join(hostStagedDir(ENVIRONMENT), staged.executablePath),
+      "new host",
+      { mode: 0o755 },
+    );
+    await writeHostStagedRecordAt(hostStagedDir(ENVIRONMENT), staged);
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(process.pid, runtimeVersion, startIdentity);
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+
+    const status = fixture.status;
+    if (status === null) throw new Error("host status fixture is missing");
+    fixture.status = { ...status, hostVersion: runtimeVersion };
+    noteHostUpdateIdleCapability("host.status", fixture.status, true);
+    fixture.skipStoreFormatFloors = true;
+
+    return startIdentity;
+  }
+
   it.each(["launch", "Update now"] as const)(
     "parks the committed Mac %s generation when work arrives before the cooperative stop",
     async (mode) => {
-      const previous = {
-        ...installRecord(),
-        platform: currentInstallPlatform(),
-        arch: currentInstallArch(),
-      };
-      const staged = stagedRecord(previous);
-      await mkdir(hostInstallDir(ENVIRONMENT), { recursive: true });
-      await writeFile(previous.executablePath, "old host", { mode: 0o755 });
-      await writeHostInstallRecord(ENVIRONMENT, previous);
-      await mkdir(hostStagedDir(ENVIRONMENT), { recursive: true });
-      await writeFile(
-        join(hostStagedDir(ENVIRONMENT), staged.executablePath),
-        "new host",
-        { mode: 0o755 },
-      );
-      await writeHostStagedRecordAt(hostStagedDir(ENVIRONMENT), staged);
-      const startIdentity = formatDarwinProcessStartIdentity(
-        "Sun Jan  1 00:00:00 2023",
-      );
-      if (startIdentity === null)
-        throw new Error("the exact process stamp fixture is invalid");
-      await publishHostProcess(
-        process.pid,
-        RUNNING_RUNTIME_VERSION,
-        startIdentity,
-      );
-      __setProcessStartIdentityReaderForTest((pid) =>
-        pid === process.pid ? startIdentity : null,
-      );
-      __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
-        pid === process.pid ? startIdentity : null,
-      );
-
-      const status = fixture.status;
-      if (status === null) throw new Error("host status fixture is missing");
-      noteHostUpdateIdleCapability("host.status", status, true);
-      fixture.skipStoreFormatFloors = true;
-      const args = {
-        force: false,
-        expectedStageFingerprint: STAGE_FINGERPRINT,
-        desktopStagedTarget: TARGET_VERSION,
-        acceptStoreFormatLoss: false,
-        attemptAdoption: null,
-        lifecycleOrigin: "desktop",
-      } as const;
+      await prepareMacStage(RUNNING_RUNTIME_VERSION);
       if (mode === "Update now") {
         await expect(
           buildHostApplyCommand({
-            ...args,
+            ...desktopApplyArgs,
             noService: false,
             respectHold: true,
           })(commandContext()),
@@ -1049,7 +1066,7 @@ describe("host activation-handoff command", () => {
       );
 
       const result = await buildHostApplyCommand({
-        ...args,
+        ...desktopApplyArgs,
         noService: true,
         respectHold: mode === "launch",
       })(commandContext());
@@ -1098,6 +1115,79 @@ describe("host activation-handoff command", () => {
       ).not.toHaveBeenCalled();
     },
   );
+
+  it("hands off a committed CLI-owned Mac apply after a late strict relaunch refusal", async () => {
+    const identity = await prepareMacStage("1.0.0");
+    await expect(
+      buildHostApplyCommand({
+        ...desktopApplyArgs,
+        noService: false,
+        respectHold: true,
+      })(commandContext()),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const oldPark = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    if (oldPark.kind !== "valid")
+      throw new Error("missing waiting-for-work park");
+    expect(oldPark.value).toMatchObject({
+      phase: "waiting-for-work",
+      continuation: "resume-apply",
+    });
+    fixture.activityBusy
+      .mockReset()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    fixture.serviceController.relaunchAfterRestart.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "work arrived before relaunch",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    const result = await buildHostApplyCommand({
+      ...desktopApplyArgs,
+      noService: false,
+      respectHold: false,
+    })(commandContext());
+    const installed = await readHostInstallRecord(ENVIRONMENT);
+    if (installed === null) throw new Error("missing committed install");
+    const installGeneration = encodeInstallGeneration(installed);
+    expect(result.data).toMatchObject({
+      outcome: "applied",
+      postSwapDeferred: true,
+      installGeneration,
+      desktopActivationHandoff: "armed",
+      desktopActivationTarget: { kind: "host", installGeneration },
+    });
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+        expectedShutdownHost: { pid: process.pid, startIdentity: identity },
+      }),
+    );
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).toHaveBeenCalledOnce();
+    expect(await readFile(installed.executablePath, "utf8")).toBe("new host");
+    const activationPark = await readUpdateAttemptRecord(
+      hostHomeDir(ENVIRONMENT),
+    );
+    expect(activationPark).toMatchObject({
+      kind: "valid",
+      value: {
+        phase: "waiting-to-activate",
+        execution: "parked",
+        continuation: "activate",
+        claim: { installedVersion: TARGET_VERSION, installGeneration },
+      },
+    });
+    if (activationPark.kind !== "valid")
+      throw new Error("missing activation park");
+    expect(activationPark.value.attemptId).not.toBe(oldPark.value.attemptId);
+  });
 
   it("acknowledges the exact existing park without replacing the applied mirror", async () => {
     const installed = installRecord();

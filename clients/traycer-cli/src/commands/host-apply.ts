@@ -146,6 +146,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
           | "not-activated"
           | "failed";
         readonly desktopActivationHandoffError?: string;
+        readonly desktopActivationPreviousPid?: number;
         readonly desktopActivationHandoffCode?: string | null;
         readonly desktopActivationHandoffDetails?: { readonly phase: string };
         readonly desktopActivationTarget?: Extract<
@@ -155,13 +156,17 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       } | null = null;
       if (
         reported.outcome === "applied" &&
-        args.noService &&
-        (args.respectHold || progress.resumedWithoutService) &&
-        args.desktopStagedTarget !== undefined
+        args.desktopStagedTarget !== undefined &&
+        ((args.noService &&
+          (args.respectHold || progress.resumedWithoutService)) ||
+          (process.platform === "darwin" &&
+            !args.respectHold &&
+            reported.postSwapDeferred === true))
       ) {
         try {
-          // A resumed update already promised an automatic retry. Bind it
-          // to the new install if work arrives between the swap and stop.
+          // A paused update or a change of service owner during a strict
+          // restart can leave only activation pending. Bind the handoff
+          // to the new installation after releasing the apply locks.
           const result = await submitDesktopActivationHandoff(
             ctx,
             reported.record.version,
@@ -180,6 +185,9 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
                   : outcome,
             ...(result.outcome === "armed"
               ? { desktopActivationTarget: result.target }
+              : {}),
+            ...(result.outcome === "activated"
+              ? { desktopActivationPreviousPid: result.previousPid }
               : {}),
           };
         } catch (err) {
@@ -256,7 +264,12 @@ function lastAttemptOf(reported: ApplyHostOutcome): {
       // `applied` at best, even with the start accepted: that is a request and
       // not a host seen running. Desktop, which goes on to see it, says so.
       return {
-        outcome: reported.postSwapError === null ? "applied" : "failed",
+        outcome:
+          reported.postSwapDeferred === true
+            ? "parked"
+            : reported.postSwapError === null
+              ? "applied"
+              : "failed",
         targetVersion: reported.record.version,
         code: null,
         message: reported.postSwapError,
@@ -408,10 +421,13 @@ async function runHostApply(
         command: "host apply",
         force: args.force,
         ...(args.respectHold && !args.force && !args.noService
-          ? {
-              shutdown: { shutdownMode: "require-cooperative" },
-              reportPostSwapDeferralInResult: true,
-            }
+          ? { shutdown: { shutdownMode: "require-cooperative" } }
+          : {}),
+        // A late refusal must never park a stage the swap already consumed.
+        ...((args.respectHold || desktopTarget !== undefined) &&
+        !args.force &&
+        !args.noService
+          ? { reportPostSwapDeferralInResult: true }
           : {}),
         noService: args.noService,
         expectedStageFingerprint: args.expectedStageFingerprint,

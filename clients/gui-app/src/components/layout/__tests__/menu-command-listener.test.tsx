@@ -1115,6 +1115,7 @@ describe("<MenuCommandListener />", () => {
   it.each([
     ["a paused update", HOST_UPDATE_NOTICES.waitingForWork, toastMocks.info],
     ["an active update", HOST_UPDATE_NOTICES.inProgress, toastMocks.info],
+    ["a locked update", HOST_UPDATE_NOTICES.lockBusy, toastMocks.info],
     [
       "a disabled task",
       HOST_UPDATED_SERVICE_DISABLED_MESSAGE,

@@ -7,6 +7,8 @@ export const HOST_UPDATE_NOTICES = {
   restartWhenIdle:
     "The host will restart to finish the update when current work ends.",
   inProgress: "A host update is already in progress.",
+  lockBusy:
+    "The update is installed. Another Traycer process is managing the host.",
 } as const;
 
 /**

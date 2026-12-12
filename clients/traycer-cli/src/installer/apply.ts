@@ -226,6 +226,8 @@ export type ApplyHostOutcome =
       // successful "applied" outcome, never a thrown error - "installed,
       // not converged", never "update ready".
       readonly postSwapError: string | null;
+      // A strict stop succeeded but the service declined the relaunch.
+      readonly postSwapDeferred?: true;
       // Non-null iff the post-swap re-registration finished without starting
       // the host for a reason that is not a failure - the registration is
       // kept disabled as its owner left it, or is another user's
@@ -530,6 +532,9 @@ export async function applyHost(
     installGeneration,
     serviceLifecycle,
     postSwapError,
+    ...(lifecycleHandle?.state.postSwapDeferred === true
+      ? { postSwapDeferred: true as const }
+      : {}),
     postSwapWarning,
   };
 }
