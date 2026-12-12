@@ -52,11 +52,14 @@ export interface ProposalServicesLoad {
   readonly generation: number;
   readonly authzEpoch: number;
   readonly instance: number;
+  readonly auth: SignInEras | null;
+  readonly client: QueryClient;
   readonly signal: AbortSignal;
 }
 
+const PROPOSAL_SERVICES_AUTH = "proposalServicesAuth";
+
 const authInstances = new WeakMap<object, number>();
-const authByInstance = new Map<number, SignInEras>();
 const deniedAnswers = new WeakMap<Query, number | null>();
 const deniedEnvironments = new WeakMap<object, Map<string, EnvironmentCloud>>();
 let nextAuthInstance = 0;
@@ -64,7 +67,6 @@ let nextAnswer = 0;
 let authorizationEpoch = 0;
 let stopAuthorizationWatch: (() => void) | null = null;
 const authorizationListeners = new Set<() => void>();
-let servicesQueryClient: QueryClient | null = null;
 
 function noConnectorResponse(): EnvironmentCloudError {
   return new EnvironmentCloudError("no_response", "Could not read connectors.");
@@ -109,15 +111,29 @@ export function proposalAuthInstanceKey(auth: object | null): number {
   return nextAuthInstance;
 }
 
-/** The sign-in object for `instance`, recorded while that read is mounted. */
-export function bindProposalServicesRead(
-  instance: number,
+function isSignInEras(value: object): value is SignInEras {
+  if (!("currentAuthEra" in value)) return false;
+  if (!("getRequestContextProvider" in value)) return false;
+  return (
+    typeof value.currentAuthEra === "function" &&
+    typeof value.getRequestContextProvider === "function"
+  );
+}
+
+/** The sign-in carried on this query, dropped with the query. */
+export function proposalAuthFromMeta(meta: unknown): SignInEras | null {
+  if (typeof meta !== "object" || meta === null) return null;
+  if (!(PROPOSAL_SERVICES_AUTH in meta)) return null;
+  const value = meta[PROPOSAL_SERVICES_AUTH];
+  if (typeof value !== "object" || value === null) return null;
+  return isSignInEras(value) ? value : null;
+}
+
+export function proposalServicesMeta(
+  viewerMeta: Record<string, unknown>,
   auth: SignInEras | null,
-  queryClient: QueryClient,
-): void {
-  servicesQueryClient = queryClient;
-  if (auth === null) return;
-  authByInstance.set(instance, auth);
+): Record<string, unknown> {
+  return { ...viewerMeta, [PROPOSAL_SERVICES_AUTH]: auth };
 }
 
 export function proposalServicesQueryKey(input: {
@@ -174,6 +190,22 @@ function environmentDenied(
     .get(auth)
     ?.get(denialKey(environmentId, viewerId));
   return origin?.onOriginSignIn() === true;
+}
+
+/** Live sign-in and refusal for this environment. A rendered flag is not this. */
+export function proposalServicesViewAllowed(input: {
+  readonly auth: SignInEras | null;
+  readonly environmentId: string | null;
+  readonly viewerId: string;
+}): boolean {
+  if (input.auth === null || input.environmentId === null) return false;
+  const current = useAuthStore.getState();
+  return (
+    input.auth.currentAuthEra().identity === input.viewerId &&
+    current.contextMetadata?.userId === input.viewerId &&
+    authorizesCloudCapability(current.status) &&
+    !environmentDenied(input.auth, input.environmentId, input.viewerId)
+  );
 }
 
 function proposalServicesEraCurrent(era: ProposalServicesEra): boolean {
@@ -240,8 +272,7 @@ export async function loadProposalServices(
   input: ProposalServicesLoad,
 ): Promise<ProposalServicesAnswer> {
   const started = startProposalServicesLoad(input);
-  const client = servicesQueryClient;
-  if (client === null) throw noConnectorResponse();
+  const client = input.client;
   const queryKey = proposalServicesQueryKey(input);
   const issuing = client.getQueryCache().find({ queryKey, exact: true });
   const cached = client.getQueryData<ProposalServicesAnswer>(queryKey);
@@ -289,7 +320,7 @@ function startProposalServicesLoad(input: ProposalServicesLoad): {
   const era: ProposalServicesEra = {
     authorized: input.authorized,
     cloud,
-    auth: authByInstance.get(input.instance) ?? null,
+    auth: input.auth,
     viewerId: input.viewerId,
     generation: input.generation,
     authzEpoch: input.authzEpoch,
@@ -315,4 +346,20 @@ export function proposalServicesRefused(input: {
       deniedAnswers.has(input.query) &&
       (input.data === undefined || input.data.sequence === deniedSequence))
   );
+}
+
+/** Refusal for the query this sign-in would read, looked up at call time. */
+export function readProposalServicesRefusal(
+  input: Omit<ProposalServicesLoad, "signal">,
+): boolean {
+  const queryKey = proposalServicesQueryKey(input);
+  const query = input.client.getQueryCache().find({ queryKey, exact: true });
+  return proposalServicesRefused({
+    auth: input.auth,
+    environmentId: input.environmentId,
+    viewerId: input.viewerId,
+    query,
+    data: input.client.getQueryData<ProposalServicesAnswer>(queryKey),
+    error: query?.state.error,
+  });
 }
