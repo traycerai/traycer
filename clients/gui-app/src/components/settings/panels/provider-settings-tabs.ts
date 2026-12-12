@@ -195,11 +195,12 @@ export function providerSupportsManagedProfiles(
 
 /**
  * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab, MCP and Skills included: on Personal or a team they switch the
- * configuration's servers and skills for one provider, on a Local row they
- * hold that computer's own lists. A host-read MCP servers or Skills page (an
- * older pick that still reaches one) is the same rail narrowed to that one
- * tab. The `supportedTabs` wire is unchanged; the narrowing is here.
+ * tab the provider has. On Personal, read through the window's computer that
+ * runs it, the MCP tab switches Personal's servers for one provider and the
+ * Skills tab holds that computer's own skills; on a Local row every tab holds
+ * that computer's own lists. A host-read MCP servers or Skills page (an older
+ * pick that still reaches one) is the same rail narrowed to that one tab. The
+ * `supportedTabs` wire is unchanged; the narrowing is here.
  */
 export type ProvidersPanelView = "providers" | "mcp-servers" | "skills";
 

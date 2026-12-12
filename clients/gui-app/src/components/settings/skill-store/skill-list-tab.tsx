@@ -132,7 +132,7 @@ function SkillList(props: {
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   // What is open resets with this tab. The query and the level live on the
-  // page, so a trip through Built-in or Deleted keeps them.
+  // page, so a trip through Deleted keeps them.
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const rows = useMemo(
     () => skillRows(props.skills, personal),

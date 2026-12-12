@@ -1095,14 +1095,17 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A team's provider has no Skills tab;
-on Personal and on a Local row the Skills tab is the computer's own, whole. The
-page's words live in `mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. On a team, and on Personal read from
+the cloud, a provider has no Skills tab: the configuration's skills are on its
+Skills page. On Personal read through the window's computer that runs it, a
+provider's Skills tab is that computer's own list, as on a Local row, where the
+provider's tabs are the computer's own, whole. The page's words live in
+`mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
-and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
-(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
+switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."
+(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`); a skill applied from
+Personal's old settings has no Edit or Update and no note. Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
 text.
@@ -1137,10 +1140,9 @@ holds and one action: Variables and shells "Variables are plain values every
 computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
 Add a server, and under it, while a provider holds servers on this computer
 that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`); Skills "Skills give agents instructions for a kind of task."
-with Add a skill (Secrets: see Personal ▸ Secrets below). A desktop server or skill
-added here stays on this host until Add to Personal, so neither empty state
-claims "on every host". Four words carry these pages: Personal, secret,
+See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
+Secrets below). A desktop server added here stays on this host until Add to
+Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own

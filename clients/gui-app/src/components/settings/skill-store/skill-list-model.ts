@@ -66,8 +66,8 @@ export interface SkillRow {
 
 /**
  * A skill has a row once it has a copy in use here, unless it is a
- * built-in's copy: the Built-in tab lists those. The rows, their search and
- * the tab's count all follow this.
+ * built-in's copy. The rows, their search and the tab's count all follow
+ * this.
  */
 export function hasSkillRow(
   skill: ListedSkill,
