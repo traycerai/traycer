@@ -40,6 +40,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -170,6 +171,36 @@ function assistantMessage(
   };
 }
 
+/** A reply sent to the person: what the bots view draws as a bubble. */
+function bubbleReply(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  const base = assistantMessage(messageId, "", timestamp);
+  if (base.role !== "assistant") throw new Error("not an assistant message");
+  return {
+    ...base,
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: `${messageId}-send`,
+        status: "completed",
+        timestamp,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: text,
+          responseId: null,
+          expectReply: false,
+        },
+        agentMessageReceipt: null,
+        error: null,
+      },
+    ],
+  };
+}
+
 const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
   [
     "How do I rename a branch?",
@@ -199,7 +230,7 @@ function oldMessages(): Chat["messages"] {
 function sendRows(text: string): Chat["messages"] {
   return [
     userMessage(NEW_MESSAGE_ID, text, NEW_AT),
-    assistantMessage("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
+    bubbleReply("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
   ];
 }
 

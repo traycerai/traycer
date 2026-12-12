@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -18,6 +19,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
@@ -167,6 +169,64 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
         completedAt: 2,
       },
     ]);
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("the task menu's Detailed view for an old bot chat", () => {
+  const OLD_BOT = "old-bot";
+
+  function renderOldBot(oldHistory: ChatOldHistory): void {
+    warmEpic(EPIC_ID, [
+      chatProjection(OLD_BOT, {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        createdAt: 1,
+        oldHistory,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <DetailedViewMenuItem
+              chat={{ chatId: OLD_BOT, hostId: HOST_ID }}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>,
+    );
+  }
+
+  const UNFOLDED: ChatOldHistory = { version: 1, state: "unfolded" };
+
+  it("is not offered while nothing has been sent since the update", () => {
+    setCourierDetailedView(OLD_BOT, false);
+
+    renderOldBot(UNFOLDED);
+
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+
+  it("offers the way back from Detailed view when the chat is kept in it", () => {
+    setCourierDetailedView(OLD_BOT, true);
+
+    renderOldBot(UNFOLDED);
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+    ).not.toBeNull();
+  });
+
+  it("is offered once her first message has folded the old conversation", () => {
+    setCourierDetailedView(OLD_BOT, false);
+
+    renderOldBot({ version: 1, state: "folded", messageId: "message-1", at: 1 });
+
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
