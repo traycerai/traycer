@@ -256,6 +256,7 @@ function useMessageBotTargets(
   const chats = useTaskSlice(handle, selectChats);
   const artifacts = useTaskSlice(handle, selectArtifacts);
   const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
+  const chatMigration = useTaskSlice(handle, selectChatMigration);
   const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
     if (chats === null || sessionHostId === null) return "";
@@ -292,19 +293,21 @@ function useMessageBotTargets(
       chats === null ||
       artifacts === null ||
       deletedArtifacts === null ||
+      chatMigration === null ||
       sessionHostId === null
     ) {
       return null;
     }
     if (chatRow(chats.byId, chatId) === null) return null;
     return messageBotTargets(
-      { chats, artifacts, deletedArtifacts },
+      { chats, artifacts, deletedArtifacts, chatMigration },
       chatId,
       (bot) => botUsable(taskId, bot, sessionHostId),
     );
   }, [
     artifacts,
     chatId,
+    chatMigration,
     chats,
     deletedArtifacts,
     sessionHostId,
@@ -329,6 +332,9 @@ const selectArtifacts = (state: OpenEpicState): OpenEpicState["artifacts"] =>
 const selectDeletedArtifacts = (
   state: OpenEpicState,
 ): OpenEpicState["deletedArtifacts"] => state.deletedArtifacts;
+const selectChatMigration = (
+  state: OpenEpicState,
+): OpenEpicState["chatMigration"] => state.chatMigration;
 
 /** One slice of the open task, re-rendering only when that slice changes. */
 function useTaskSlice<T>(

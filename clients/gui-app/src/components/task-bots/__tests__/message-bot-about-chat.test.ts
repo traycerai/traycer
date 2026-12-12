@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { messageBotTargets, taskChatMention } from "../message-bot-about-chat";
@@ -22,6 +23,7 @@ function stateOf(chats: ReadonlyArray<ChatProjection>) {
     },
     artifacts: EMPTY_PROJECTED_SLICES.artifacts,
     deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
 
@@ -146,5 +148,34 @@ describe("taskChatMention", () => {
 
   it("is null for a chat the task does not hold", () => {
     expect(taskChatMention(state, EPIC_ID, "missing")).toBeNull();
+  });
+
+  it("uses the bot title for an untitled chat the task could not check", () => {
+    const oldBot = chat("old-bot", "", {
+      parentId: "unavailable-parent",
+      userId: "owner",
+    });
+    const uncheckedState = {
+      ...stateOf([oldBot]),
+      epic: state.epic,
+      chatMigration: {
+        ...EMPTY_CHAT_MIGRATION_SLICE,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done" as const,
+          reason: null,
+          kindlessAreUpdating: false,
+          exemptChatIds: [],
+          uncheckedChatIds: [{ chatId: oldBot.id, ownerUserId: "owner" }],
+          setAsideChatIds: [],
+          counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+        },
+      },
+    };
+
+    expect(taskChatMention(uncheckedState, EPIC_ID, oldBot.id)?.label).toBe(
+      "New bot",
+    );
   });
 });

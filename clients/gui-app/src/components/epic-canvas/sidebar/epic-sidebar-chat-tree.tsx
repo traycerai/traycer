@@ -1074,6 +1074,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       chats: state.chats,
       artifacts: state.artifacts,
       deletedArtifacts: state.deletedArtifacts,
+      chatMigration: state.chatMigration,
     })),
   );
   const bots = useMemo(

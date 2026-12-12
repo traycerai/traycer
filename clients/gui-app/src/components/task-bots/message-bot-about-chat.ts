@@ -12,16 +12,14 @@ import {
   classifiableChat,
   isSettledBot,
 } from "@/lib/bots-in-tasks";
-import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  taskChatCensus,
+  type TaskChatCensusState,
+} from "@/lib/bots-in-tasks/task-chat-census";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import type { MentionAttachment } from "@/lib/composer/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-
-type TaskChatsState = Pick<
-  OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts"
->;
 
 /** Where a chat that takes no person's message sends them instead. */
 export interface MessageBotTargets {
@@ -39,7 +37,7 @@ export interface MessageBotTargets {
  * there is none.
  */
 export function messageBotTargets(
-  state: TaskChatsState,
+  state: TaskChatCensusState,
   chatId: string,
   usable: (bot: TaskChatRow) => boolean,
 ): MessageBotTargets | null {
@@ -61,7 +59,7 @@ export function messageBotTargets(
  * included. The one row a press reads again, rather than the whole list.
  */
 export function currentTaskBot(
-  state: TaskChatsState,
+  state: TaskChatCensusState,
   botId: string,
 ): TaskChatRow | null {
   const chat = chatRow(state.chats.byId, botId);
@@ -74,7 +72,7 @@ export function currentTaskBot(
 }
 
 /** The task's live bots, as rows, in the order they were added. */
-function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
+function taskBotRows(state: TaskChatCensusState): ReadonlyArray<TaskChatRow> {
   return botsForPane(
     state.chats.allIds.flatMap((id) => {
       const chat = chatRow(state.chats.byId, id);
@@ -92,7 +90,7 @@ function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
  * (`taskChatMentionEntry`); `null` for a chat the task does not hold.
  */
 export function taskChatMention(
-  state: TaskChatsState & Pick<OpenEpicState, "epic">,
+  state: TaskChatCensusState & Pick<OpenEpicState, "epic">,
   epicId: string,
   chatId: string,
 ): MentionAttachment | null {
