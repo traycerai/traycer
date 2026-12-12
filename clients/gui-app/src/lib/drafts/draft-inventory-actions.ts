@@ -324,7 +324,7 @@ function deleteLandingDraftWithUndo(
 
 /**
  * Re-install a deleted start-page draft under a FRESH id, keeping its prior
- * `closed` state. The old id carries a retirement receipt (`deleteDraft` ->
+ * `closed` state and its marker (`intro`). The old id carries a retirement receipt (`deleteDraft` ->
  * `retireLandingDraft`), so re-creating under it would silently no-op - a
  * constraint of the retirement plane, not a preference.
  */
@@ -349,6 +349,9 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    // And the environment it was started under: a New task or New factory
+    // comes back as one, so it stays on this device and sends where it did.
+    ...(draft.intro === undefined ? {} : { intro: draft.intro }),
     // The deleted row is gone: memory is the last copy of it.
     durability: "in-memory",
   });
