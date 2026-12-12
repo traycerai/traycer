@@ -1,9 +1,11 @@
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
   courierClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
+import { hasRenderableMessageTime } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -13,17 +15,17 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
  * id, its segment ids), so a row reads its marks without the row model
  * carrying them.
  *
- * A run is consecutive messages of one side on one local day. Each of the
- * bot's bubbles has a time; a run shows one at its end, under its last bubble
- * when it ends on one, and under any bubble the next one in the run follows by
- * more than {@link RUN_BREAK_MS}. The rest show it while hovered. The person's
- * messages show no time.
+ * A run is consecutive messages of one side on one local day. Every bubble,
+ * the bot's and the person's, carries its own time; a run that ends on a card
+ * rather than a bubble shows its time under that card.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
   readonly dayBefore: ReadonlyMap<string, string>;
   /** Each bot bubble's time, by {@link courierSegmentKey}. */
   readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
+  /** Each of the person's bubbles' time, by message id. */
+  readonly personBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
   /** List key of the item each run ends on. */
   readonly runEnd: ReadonlySet<string>;
   /**
@@ -51,23 +53,13 @@ export interface CourierMarksContext {
   readonly greetedAt: number | null;
 }
 
-/** A bubble's clock time, and whether it shows without a hover. */
+/** When a bubble was sent, and the clock label it shows. */
 export interface CourierBubbleTime {
+  readonly at: number;
   readonly label: string;
-  readonly shown: boolean;
 }
-
-/** A gap in a run longer than this shows the time of the bubble before it. */
-const RUN_BREAK_MS = 5 * 60 * 1000;
 
 type Side = "you" | "bot";
-
-/** A bubble placed in a run, with the map its time is written to. */
-interface PlacedBubble {
-  readonly times: Map<string, CourierBubbleTime>;
-  readonly key: string;
-  readonly at: number;
-}
 
 interface OpenRun {
   readonly side: Side;
@@ -77,8 +69,7 @@ interface OpenRun {
   running: boolean;
   /** The message whose later items move the anchor. */
   messageId: string;
-  lastBubble: PlacedBubble | null;
-  /** Whether nothing is drawn after its last bubble. */
+  /** Whether the bot's run ends on a bubble, which shows its own time. */
   endsOnBubble: boolean;
   /** Whether it ends on a request or its outcome, which shows its own time. */
   endsOnRequest: boolean;
@@ -87,6 +78,7 @@ interface OpenRun {
 interface MutableMarks {
   readonly dayBefore: Map<string, string>;
   readonly botBubbleTime: Map<string, CourierBubbleTime>;
+  readonly personBubbleTime: Map<string, CourierBubbleTime>;
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, string>;
   unreadFrom: string | null;
@@ -121,34 +113,35 @@ function isBubble(segment: MessageSegment): boolean {
   return segment.kind === "text" && segment.browserSession === undefined;
 }
 
-function showTime(bubble: PlacedBubble): void {
-  const time = bubble.times.get(bubble.key);
-  if (time !== undefined)
-    bubble.times.set(bubble.key, { ...time, shown: true });
+/**
+ * The person's messages drawn as bubbles: their own, and the one carrying
+ * their answer to a request, but not a Slack message, whose card shows its
+ * own time, nor one another agent sent.
+ */
+function isPersonBubble(message: ChatMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.slackMessage === undefined &&
+    (message.agentSenderInfo === null ||
+      requestIdOfAnswerMessage(message.id) !== null)
+  );
 }
 
-function placeBubble(run: OpenRun, bubble: PlacedBubble): void {
-  const previous = run.lastBubble;
-  if (previous !== null && bubble.at - previous.at > RUN_BREAK_MS) {
-    showTime(previous);
-  }
-  if (Number.isFinite(bubble.at)) {
-    bubble.times.set(bubble.key, {
-      label: courierClockLabel(bubble.at),
-      shown: false,
-    });
-  }
-  run.lastBubble = bubble;
+/** Writes a bubble's time, unless the instant names none. */
+function placeTime(
+  times: Map<string, CourierBubbleTime>,
+  key: string,
+  at: number,
+): void {
+  if (!hasRenderableMessageTime(at)) return;
+  times.set(key, { at, label: courierClockLabel(at) });
 }
 
 function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
-  if (run.side === "you") return;
-  if (run.lastBubble !== null && run.endsOnBubble) {
-    showTime(run.lastBubble);
-    return;
-  }
+  // The person's runs end on their own bubbles or cards with their own times.
+  if (run.side === "you" || run.endsOnBubble) return;
   if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
   marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
 }
@@ -171,7 +164,6 @@ function openRun(
     time: at,
     running: false,
     messageId,
-    lastBubble: null,
     endsOnBubble: false,
     endsOnRequest: false,
   };
@@ -238,11 +230,11 @@ function walkTurn(
     run.endsOnBubble = isBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
     if (isBubble(segment)) {
-      placeBubble(run, {
-        times: marks.botBubbleTime,
-        key: courierSegmentKey(message.id, segment.id),
+      placeTime(
+        marks.botBubbleTime,
+        courierSegmentKey(message.id, segment.id),
         at,
-      });
+      );
       const unseen = walk.unseen;
       if (
         marks.unreadFrom === null &&
@@ -279,6 +271,7 @@ export function courierThreadMarks(
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
+    personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
     unreadFrom: null,
@@ -335,6 +328,9 @@ export function courierThreadMarks(
     const run = walk.run;
     run.anchor = row.key;
     run.messageId = message.id;
+    if (isPersonBubble(message)) {
+      placeTime(marks.personBubbleTime, message.id, at);
+    }
   }
   closeRun(walk.run, marks);
   return marks;

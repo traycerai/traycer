@@ -502,12 +502,27 @@ function renderList(
  * tech, and the list behind it is what is read.
  */
 function filedGroups(): ReadonlyArray<readonly [string, readonly string[]]> {
+  return filedUnder("aria-label").map(
+    ([heading, ids]) => [heading ?? "", ids] as const,
+  );
+}
+
+/** Each group that holds a task: its section key and its tasks' ids. */
+function filedKeyed(): ReadonlyArray<
+  readonly [string | null, readonly string[]]
+> {
+  return filedUnder("data-key");
+}
+
+function filedUnder(
+  attribute: "aria-label" | "data-key",
+): ReadonlyArray<readonly [string | null, readonly string[]]> {
   return screen
     .queryAllByTestId("task-list-group")
     .map(
       (group) =>
         [
-          group.getAttribute("aria-label") ?? "",
+          group.getAttribute(attribute),
           within(group)
             .queryAllByRole("listitem", { hidden: true })
             .map((item) => item.textContent),
@@ -595,7 +610,7 @@ async function answeredNotLocalByA(
   connect(HOST_A, "Ada's Mac");
   const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
   await waitFor(() => {
-    expect(filedGroups()).toEqual([["Personal", [task]]]);
+    expect(filedKeyed()).toEqual([["task:personal", [task]]]);
   });
   expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
   return rerender;
@@ -843,7 +858,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
     expect(heldRead(USER_1, HOST_A, "epic-a1")?.local).toBe(true);
   });
@@ -908,7 +923,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
 
     await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     for (const commit of commits) {
       expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
     }
@@ -977,7 +992,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       world.listing = [listTaskLight("epic-a1", "cloud")];
     });
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
 
     world.change(() => {
@@ -985,7 +1000,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
 
     await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
   });
 
   it("takes a host's later answer whole: a denial drops the factory row it gave before", async () => {
@@ -1038,7 +1053,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     );
 
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+      expect(filedKeyed()).toEqual([["task:personal", ["epic-a1"]]]);
     });
   });
 
@@ -1327,6 +1342,110 @@ describe("a computer's group, as the list lays it out", () => {
       ["Personal", ["mine"]],
       ["Ada's Mac", ["only-there"]],
     ]);
+  });
+
+  describe("the headings over its groups", () => {
+    const environments = taskListEnvironments(
+      [PERSONAL, TEAM],
+      [{ hostId: HOST_A, label: "Ada's Mac" }],
+    );
+    const everyId = new Set(environments.map((environment) => environment.id));
+    const mine = row("mine", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_1,
+      creatorId: USER_1,
+    });
+    const inTeam = (id: string, kind: "task" | "factory") => ({
+      ...row(id, {
+        homeLocal: false,
+        localHostId: null,
+        accessType: undefined,
+        permissionUserId: undefined,
+        creatorId: USER_1,
+      }),
+      kind,
+      ownerEnvironmentId: TEAM.environmentId,
+    });
+    const shared = row("shared", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_2,
+      creatorId: USER_2,
+    });
+    const onComputer = row("only-there", {
+      homeLocal: true,
+      localHostId: HOST_A,
+      accessType: undefined,
+      permissionUserId: undefined,
+      creatorId: null,
+    });
+
+    function headings(
+      rows: readonly TaskListGroupInput[],
+      tickedIds: ReadonlySet<string>,
+      openTaskId: string | null,
+    ): readonly (string | null)[] {
+      return groupTaskList({
+        rows,
+        environments,
+        viewerId: USER_1,
+        tickedIds,
+        openTaskId,
+      })
+        .categories.flatMap((category) => category.sections)
+        .map((section) => section.heading);
+    }
+
+    it("names no group while every task is in Personal", () => {
+      expect(headings([mine], everyId, null)).toEqual([null]);
+    });
+
+    it("names both groups once a task sits in a team too", () => {
+      expect(headings([mine, inTeam("t", "task")], everyId, null)).toEqual([
+        "Personal",
+        "acme",
+      ]);
+    });
+
+    it("counts a factory in a team as a group beside a Personal task", () => {
+      expect(headings([mine, inTeam("f", "factory")], everyId, null)).toEqual([
+        "acme",
+        "Personal",
+      ]);
+    });
+
+    it("names Shared with me beside Personal, and not when it is alone", () => {
+      expect(headings([mine, shared], everyId, null)).toEqual([
+        "Personal",
+        "Shared with me",
+      ]);
+      expect(headings([shared], everyId, null)).toEqual([null]);
+    });
+
+    it("keeps a computer's name over its group alone while several environments show", () => {
+      expect(headings([onComputer], everyId, null)).toEqual(["Ada's Mac"]);
+    });
+
+    it("counts the open task of an unticked team as a group", () => {
+      expect(
+        headings([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
+      ).toEqual(["Personal", "acme"]);
+    });
+
+    it("names the open task's team when it is the only group and the switcher shows another environment", () => {
+      expect(
+        headings([inTeam("t", "task")], new Set(["personal"]), "t"),
+      ).toEqual(["acme"]);
+    });
+
+    it("names Personal over the open Personal task when the switcher shows only a team", () => {
+      expect(headings([mine], new Set([TEAM.environmentId]), "mine")).toEqual([
+        "Personal",
+      ]);
+    });
   });
 
   it("says The host, as a host's heading does, while the computer has no name", async () => {

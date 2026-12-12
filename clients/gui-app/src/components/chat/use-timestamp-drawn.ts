@@ -9,7 +9,15 @@ import { hasRenderableMessageTime } from "@/lib/relative-time";
  * reads this so it is never drawn around nothing.
  */
 export function useTimestampDrawn(timestamp: number): boolean {
+  return useTimestampsShown() && hasRenderableMessageTime(timestamp);
+}
+
+/**
+ * Whether message times are drawn at all: the Timestamps region is shown, or
+ * ghosted while the editor points at it.
+ */
+export function useTimestampsShown(): boolean {
   const shown = useRegionShown("timestamps");
   const ghost = useRegionGhost("timestamps");
-  return (shown || ghost) && hasRenderableMessageTime(timestamp);
+  return shown || ghost;
 }

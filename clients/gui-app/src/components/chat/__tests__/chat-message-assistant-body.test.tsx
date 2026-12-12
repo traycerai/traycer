@@ -22,6 +22,8 @@ import {
   courierSegmentKey,
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -1385,15 +1387,21 @@ function courierRenderedSegment(segment: MessageSegment): MessageSegment {
   return visibleSegment;
 }
 
+const COURIER_BUBBLE_AT = new Date(2026, 5, 10, 11, 7).getTime();
+
 function courierMarksFor(segmentId: string): CourierThreadMarks {
   return {
     dayBefore: new Map(),
     botBubbleTime: new Map([
       [
         courierSegmentKey("assistant:turn-1", segmentId),
-        { label: "11:07", shown: true },
+        {
+          at: COURIER_BUBBLE_AT,
+          label: courierClockLabel(COURIER_BUBBLE_AT),
+        },
       ],
     ]),
+    personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
     unreadFrom: null,
@@ -1438,7 +1446,7 @@ describe("external reply status across Detailed and Courier surfaces", () => {
       const { rerender } = render(externalReplyView(source, surface, "queued"));
       const readVisibleTime = (): string =>
         surface === "Courier"
-          ? screen.getByText("11:07").textContent
+          ? screen.getByText(courierClockLabel(COURIER_BUBBLE_AT)).textContent
           : screen.getByTestId("assistant-elapsed-footer").textContent;
       const initialTime = readVisibleTime();
       expect(initialTime).not.toBe("");
@@ -1455,4 +1463,64 @@ describe("external reply status across Detailed and Courier surfaces", () => {
       }
     },
   );
+});
+
+describe("AssistantMessageBody, the time inside a bot's bubble", () => {
+  const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+  const MARKS: CourierThreadMarks = {
+    dayBefore: new Map(),
+    botBubbleTime: new Map([
+      [
+        courierSegmentKey("assistant:turn-1", TEXT_SEGMENT.id),
+        { at: SENT_AT, label: courierClockLabel(SENT_AT) },
+      ],
+    ]),
+    personBubbleTime: new Map(),
+    runEnd: new Set(),
+    cardRunTime: new Map(),
+    unreadFrom: null,
+  };
+
+  function Bubble(props: {
+    readonly skin: boolean;
+    readonly hidden: boolean;
+  }): ReactNode {
+    return (
+      <LayoutOverrideContext
+        value={
+          props.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
+        }
+      >
+        <CourierThreadContext value={MARKS}>
+          <CourierSkinContext value={props.skin}>
+            <AssistantMessageBody
+              turnId={null}
+              {...bodyProps({ segments: [TEXT_SEGMENT] })}
+            />
+          </CourierSkinContext>
+        </CourierThreadContext>
+      </LayoutOverrideContext>
+    );
+  }
+
+  it("is a <time> naming the instant, read after the bubble's text", () => {
+    render(<Bubble skin hidden={false} />);
+
+    const time = screen.getByText(courierClockLabel(SENT_AT));
+    expect(time.tagName).toBe("TIME");
+    expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
+    expect(
+      screen.getByText(TEXT_SEGMENT.markdown).compareDocumentPosition(time) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("is hidden by the Layout timestamps setting, and absent in the Detailed view", () => {
+    const { rerender } = render(<Bubble skin hidden />);
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+    expect(document.querySelector("time")).toBeNull();
+
+    rerender(<Bubble skin={false} hidden={false} />);
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+  });
 });

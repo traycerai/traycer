@@ -85,8 +85,13 @@ import {
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
+import {
+  CourierStampedBubble,
+  type CourierBubbleMark,
+} from "@/components/courier/courier-bubble-stamp";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -137,6 +142,7 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTimestampsShown } from "./use-timestamp-drawn";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
@@ -294,7 +300,10 @@ export function UserMessageBody({
         sentAt={message.sentAt ?? message.createdAt}
       />
     ) : (
-      <RequestAnswerBubble requestId={answeredRequestId} />
+      <RequestAnswerBubble
+        messageId={message.id}
+        requestId={answeredRequestId}
+      />
     );
   }
 
@@ -347,11 +356,14 @@ function ExternalMessageDisplayView(props: {
 /**
  * The message Traycer sent the agent with a person's answer to one of its
  * requests, drawn as the person's own message: a link up to the request, then
- * the answer in the person's words, never the words written for the agent.
- * Until the asking block is loaded it names only that it answers an earlier
- * request.
+ * the answer in the person's words, never the words written for the agent,
+ * and in a bot's conversation its time in the corner. Until the asking block
+ * is loaded it names only that it answers an earlier request.
  */
-function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
+function RequestAnswerBubble(props: {
+  readonly messageId: string;
+  readonly requestId: string;
+}): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
   const jump = useRequestJump();
@@ -362,25 +374,31 @@ function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>
+      <div className={userBubbleFrameClass(courierSkin)}>
         <UserMessageBubble>
-          {recorded === null ? (
-            <p className="m-0 text-ui-xs text-muted-foreground">
-              Your answer to an earlier request
-            </p>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => jump(recorded.blockId)}
-                className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
-              >
-                <ArrowUp className="size-3 shrink-0" aria-hidden />
-                {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
-              </button>
-              <RequestAnswerWords recorded={recorded} />
-            </>
-          )}
+          <UserMessageStamp
+            messageId={props.messageId}
+            status={null}
+            sending={false}
+          >
+            {recorded === null ? (
+              <p className="m-0 text-ui-xs text-muted-foreground">
+                Your answer to an earlier request
+              </p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => jump(recorded.blockId)}
+                  className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+                >
+                  <ArrowUp className="size-3 shrink-0" aria-hidden />
+                  {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
+                </button>
+                <RequestAnswerWords recorded={recorded} />
+              </>
+            )}
+          </UserMessageStamp>
         </UserMessageBubble>
       </div>
     </div>
@@ -575,7 +593,7 @@ function AgentMessageDisplayView({
       <span className="sr-only">Received message</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
-        <A2APeerPicture glyphClassName="text-primary" />
+        <A2APeerPicture peer={sender} glyphClassName="text-primary" />
         <AgentHeaderLink
           name={senderName}
           // A bot's session belongs to no task, so it has nothing to open.
@@ -781,6 +799,12 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const quoteColor = useCourierBubbleQuoteColor();
 
+  // The room a bot's conversation keeps for the corner is part of the text's
+  // height, and its coming or going changes no box the observer sees once the
+  // text is clamped: measured again whenever it can change, with the setting
+  // or, while times are hidden, as the status goes.
+  const timesShown = useTimestampsShown();
+  const waiting = userRowStatusLabel(message, actions) !== null;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -792,7 +816,7 @@ function UserMessageDisplayView({
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, []);
+  }, [timesShown, waiting]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
@@ -851,37 +875,48 @@ function UserMessageDisplayView({
         // 4.5:1 in every preset.
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin, sending)}
+        className={userBubbleFrameClass(courierSkin)}
       >
         <UserMessageBubble>
-          <UserMessageAttachmentGallery
-            attachments={message.attachments}
-            browserAnnotations={message.browserAnnotations}
-            align="start"
-          />
-          <BrowserReferenceChips
-            annotations={message.browserAnnotations ?? []}
-          />
-          <UserMessageReplyQuote quote={replyQuote} message={message} />
-          <div
-            ref={contentRef}
-            data-chat-find-unit={findUnitId}
-            style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
-            className={cn(
-              "min-w-0",
-              clamped && [
-                "overflow-hidden",
-                "[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
-              ],
-            )}
+          <UserMessageStamp
+            messageId={message.id}
+            status={userRowStatusLabel(message, actions)}
+            sending={sending}
           >
-            <SentImageBytesContext.Provider value={imageBytes}>
-              {body}
-            </SentImageBytesContext.Provider>
-          </div>
-          {isOverflowing ? (
-            <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
-          ) : null}
+            <UserMessageAttachmentGallery
+              attachments={message.attachments}
+              browserAnnotations={message.browserAnnotations}
+              align="start"
+            />
+            <BrowserReferenceChips
+              annotations={message.browserAnnotations ?? []}
+            />
+            <UserMessageReplyQuote quote={replyQuote} message={message} />
+            <div
+              ref={contentRef}
+              data-chat-find-unit={findUnitId}
+              // Plain text is the person's own lines, which end the bubble's
+              // last line of text where a time in its corner can share it.
+              data-courier-stamp-text={
+                courierSkin && displayContent === null ? "" : undefined
+              }
+              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              className={cn(
+                "min-w-0",
+                clamped && [
+                  "overflow-hidden",
+                  "[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
+                ],
+              )}
+            >
+              <SentImageBytesContext.Provider value={imageBytes}>
+                {body}
+              </SentImageBytesContext.Provider>
+            </div>
+            {isOverflowing ? (
+              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+            ) : null}
+          </UserMessageStamp>
         </UserMessageBubble>
         {/* The action chip floats over the bubble's bottom-right border instead
             of reserving a row beneath it, so the assistant reply sits close
@@ -900,7 +935,6 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
-        status={userRowStatusLabel(message, actions)}
         sending={sending}
         steered={message.steerBadge?.status === "steered"}
         copyText={copyText}
@@ -949,15 +983,11 @@ function UserMessageTombstonedProfileSlot(props: {
 
 /**
  * The frame around the person's bubble. In a bot's conversation it narrows the
- * bubble and draws a reply's quote; a message the host has not accepted yet is
- * drawn fainter there until it is.
+ * bubble and draws a reply's quote.
  */
-function userBubbleFrameClass(courierSkin: boolean, sending: boolean): string {
+function userBubbleFrameClass(courierSkin: boolean): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
-  return cn(
-    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
-    sending && "opacity-55",
-  );
+  return "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 }
 
 interface UserMessageActionsInput {
@@ -989,12 +1019,46 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/**
+ * In a bot's conversation, the bubble's content with its time in the corner,
+ * or, until the model has the message, its one status in the time's place, as
+ * the transcript's sender line has it; the content alone anywhere else. Until
+ * the host accepts the message its content is drawn fainter there, and the
+ * status, which is what the person reads then, is not.
+ */
+function UserMessageStamp(props: {
+  readonly messageId: string;
+  /** Its one status until the model has it, or `null` once it is a message. */
+  readonly status: string | null;
+  readonly sending: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
+  if (!courierSkin) return props.children;
+  return (
+    <CourierStampedBubble
+      side="person"
+      mark={userMessageMark(props.status, time ?? null)}
+      faded={props.sending}
+    >
+      {props.children}
+    </CourierStampedBubble>
+  );
+}
+
+function userMessageMark(
+  status: string | null,
+  time: CourierBubbleTime | null,
+): CourierBubbleMark | null {
+  if (status !== null) return { kind: "status", label: `${status}…` };
+  return time === null ? null : { kind: "time", time };
+}
+
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
   readonly messageId: string;
   readonly at: number;
-  /** Its one status until the model has it, or `null` once it is a message. */
-  readonly status: string | null;
   readonly sending: boolean;
   /** Whether it was steered into the bot's running turn. */
   readonly steered: boolean;
@@ -1012,9 +1076,7 @@ interface UserMessageCourierInput {
  * from it, then the line with the same actions a bot's bubble has, the last of
  * which copies the message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
- * its confirm shows no Edit here. The person's own messages show no time; one
- * the model does not have yet shows its status there instead, as the
- * transcript's sender line does, and one the host has not accepted yet offers
+ * its confirm shows no Edit here, and one the host has not accepted yet offers
  * only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
@@ -1048,17 +1110,10 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
       )}
       <CourierBubbleLine
         side="person"
-        time={courierStatusMark(props.status)}
         actions={userMessageCourierLineActions(scope, props, more)}
-        actionsShown={false}
       />
     </>
   );
-}
-
-/** Where a time would sit: the row's status, while it has one. */
-function courierStatusMark(status: string | null): CourierBubbleTime | null {
-  return status === null ? null : { label: `${status}…`, shown: true };
 }
 
 function userMessageCourierLineActions(
@@ -1251,7 +1306,9 @@ function ShowMoreToggle({
   readonly onToggle: () => void;
 }): ReactNode {
   return (
-    <div className="mt-1 flex justify-center">
+    // The time in a bot's conversation takes its own line after it, and the
+    // room the text keeps for the time stays whether it is drawn or not.
+    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
       <Button
         type="button"
         variant="muted"

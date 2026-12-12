@@ -6,7 +6,6 @@ import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-lab
 import {
   tileChatHostId,
   tileChatId,
-  tileChatIdentity,
   type MobileEpicTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
@@ -15,9 +14,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import {
   agentCountWords,
   botStateParts,
@@ -190,7 +187,6 @@ function OpenTabsListBody(props: {
                 key={tile.instanceId}
                 epicId={epicId}
                 tile={tile}
-                chatId={chatId}
                 state={tabState(bots, chatId, hostId, failures)}
                 onClose={close}
               />
@@ -241,13 +237,11 @@ function OpenTabsListBody(props: {
 function TaskTabRow(props: {
   readonly epicId: string;
   readonly tile: MobileEpicTile;
-  readonly chatId: string;
   /** What the tile's bot or thread is doing, read for the tile's host. */
   readonly state: TabState | null;
   readonly onClose: (tile: MobileEpicTile) => void;
 }): ReactNode {
-  const { tile, chatId } = props;
-  const chat = tileChatIdentity(tile.ref) ?? { chatId, ownerUserId: null };
+  const { tile } = props;
   return (
     <MobileTileLabel epicId={props.epicId} tile={tile.ref}>
       {(label) => (
@@ -256,10 +250,7 @@ function TaskTabRow(props: {
             value={tile.instanceId}
             className="min-w-0 flex-1 gap-2"
           >
-            <TaskChatTabIcon
-              tab={chat}
-              fallback={<TaskChatTabMascot chatId={chatId} />}
-            />
+            {label.icon}
             <span className="min-w-0 flex-1 truncate">{label.title}</span>
             <TaskTabState state={props.state} />
           </DropdownMenuRadioItem>
