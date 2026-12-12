@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleHelp, Plus } from "lucide-react";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
@@ -404,9 +404,13 @@ function TaskListCategoryRows(props: {
   const markId = useId();
   // Folded, the header's mark stands for its rows, and describes the toggle.
   const marked = props.folded && (needsYou || working);
-  const box = useTaskListInDrawer()
-    ? DRAWER_CATEGORY_HEADER_BOX
-    : STRIP_CATEGORY_HEADER_BOX;
+  const inDrawer = useTaskListInDrawer();
+  const box = inDrawer ? DRAWER_CATEGORY_HEADER_BOX : STRIP_CATEGORY_HEADER_BOX;
+  // In the drawer an empty Factories group is its heading alone, whose ?
+  // opens what the card says: on a phone the card would take a quarter of the
+  // screen every time the list opens.
+  const explainsInHeading =
+    inDrawer && category.kind === "factory" && category.count === 0;
   return (
     <>
       <div className={cn("flex items-center", box.row)}>
@@ -451,6 +455,28 @@ function TaskListCategoryRows(props: {
             />
           </span>
         ) : null}
+        {explainsInHeading ? (
+          <TooltipWrapper
+            label={EXPLAIN_FACTORIES_LABEL}
+            side="bottom"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <button
+              type="button"
+              className={cn(
+                CATEGORY_HEADER_ICON_BUTTON_CLASS,
+                box.add,
+                !props.folded && "ms-auto",
+              )}
+              aria-label={EXPLAIN_FACTORIES_LABEL}
+              aria-haspopup="dialog"
+              onClick={props.onExplainFactories}
+            >
+              <CircleHelp className="size-3.5" aria-hidden />
+            </button>
+          </TooltipWrapper>
+        ) : null}
         <TooltipWrapper
           label={newLabel}
           side="bottom"
@@ -460,9 +486,9 @@ function TaskListCategoryRows(props: {
           <button
             type="button"
             className={cn(
-              "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+              CATEGORY_HEADER_ICON_BUTTON_CLASS,
               box.add,
-              !props.folded && "ms-auto",
+              !props.folded && !explainsInHeading && "ms-auto",
             )}
             aria-label={newLabel}
             onClick={() => {
@@ -474,7 +500,7 @@ function TaskListCategoryRows(props: {
           </button>
         </TooltipWrapper>
       </div>
-      {props.folded || category.count > 0 ? null : (
+      {props.folded || category.count > 0 || explainsInHeading ? null : (
         <TaskListEmptyCard
           kind={category.kind}
           onExplainFactories={props.onExplainFactories}
@@ -492,7 +518,13 @@ function TaskListCategoryRows(props: {
   );
 }
 
-/** A category header's classes: on its row, on its name, and on its +. */
+const EXPLAIN_FACTORIES_LABEL = "What is a factory?";
+
+/** A category header's icon buttons: its + and, in the drawer, its ?. */
+const CATEGORY_HEADER_ICON_BUTTON_CLASS =
+  "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
+
+/** A category header's classes: on its row, on its name, and on its buttons. */
 interface CategoryHeaderBox {
   readonly row: string;
   readonly name: string;
@@ -506,7 +538,7 @@ const STRIP_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
 };
 /**
  * In the phone's drawer, a 34px row 6px below what is above it, its name and
- * its + each 30px so both stay inside the row's line.
+ * its buttons each 30px so all stay inside the row's line.
  */
 const DRAWER_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
   row: "mt-1.5 h-8.5",
