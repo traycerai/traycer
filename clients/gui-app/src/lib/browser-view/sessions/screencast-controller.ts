@@ -1278,28 +1278,17 @@ export function createScreencastController(options: {
       (action) => action.kind === "input" && isNavigationFrame(action.frame),
     );
 
-  // The first queued up for a dispatched key belongs to this arm. It
-  // survives field changes, but cannot follow the queue onto a new arm.
-  const takeOwedRelease = (
-    action: HeldFieldAction,
-    owed: Set<string>,
-  ): boolean =>
-    action.kind === "input" &&
-    action.frame.kind === "keyboard" &&
-    action.frame.type === "keyUp" &&
-    owed.delete(keyReleaseIdentity(action.frame.code, action.frame.key));
-
   const dropHeldFieldActions = (): void => {
+    // A different field on the same arm still owes releases for sent keys.
     const owed = new Set(sentKeyDowns);
     heldFieldActions = heldFieldActions.filter((action) => {
       if (action.kind !== "input") return false;
       const { frame } = action;
       if (frame.kind !== "keyboard") return isNavigationFrame(frame);
-      if (frame.type === "rawKeyDown") {
-        const identity = keyReleaseIdentity(frame.code, frame.key);
-        if (!owed.has(identity)) forwardedKeyDowns.delete(identity);
-      }
-      return takeOwedRelease(action, owed);
+      const identity = keyReleaseIdentity(frame.code, frame.key);
+      if (frame.type === "rawKeyDown" && !owed.has(identity))
+        forwardedKeyDowns.delete(identity);
+      return frame.type === "keyUp" && owed.delete(identity);
     });
     restampResumedKeys = false;
   };
@@ -1897,18 +1886,18 @@ export function createScreencastController(options: {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
-    heldFieldActions = heldFieldActions.filter(
-      (action) => !takeOwedRelease(action, sentKeyDowns),
-    );
-    const queuedKeys = new Set(
-      heldFieldActions.flatMap((action) =>
-        action.kind === "input" &&
-        action.frame.kind === "keyboard" &&
-        action.frame.type === "rawKeyDown"
-          ? [keyReleaseIdentity(action.frame.code, action.frame.key)]
-          : [],
-      ),
-    );
+    // A new arm owes an up only for a preceding down in the retained queue.
+    // Repeats share one release, even if the first down went to the old arm.
+    const queuedKeys = new Set<string>();
+    heldFieldActions = heldFieldActions.filter((action) => {
+      if (action.kind !== "input") return true;
+      const { frame } = action;
+      if (frame.kind !== "keyboard") return true;
+      const identity = keyReleaseIdentity(frame.code, frame.key);
+      if (frame.type === "keyUp") return queuedKeys.delete(identity);
+      if (frame.type === "rawKeyDown") queuedKeys.add(identity);
+      return true;
+    });
     const heldKeys = preserveFieldOnLoss
       ? [...forwardedKeyDowns].filter(([identity]) => queuedKeys.has(identity))
       : [];

@@ -2,10 +2,12 @@ import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
 import {
+  FRAME_METADATA,
   armViaGesture,
   fireTap,
   mountController,
   presentedAt,
+  type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
 type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
@@ -64,6 +66,34 @@ function readyMirroredField() {
   armViaGesture(mounted, 1);
   mounted.controller.noteTextField(field({}));
   return mounted;
+}
+
+function reconnectWithField(
+  mounted: MountedController,
+  targetToken: string,
+): () => void {
+  const { controller } = mounted;
+  controller.noteStreamLost(true);
+  controller.retirePresentedFrame();
+  expect(controller.noteStreamOpened(true)).toMatchObject({
+    resumeField: { documentToken: "document-1", targetToken: "field-1" },
+  });
+  controller.noteArmed(2);
+  controller.noteTextFieldReady(true);
+  controller.noteTextField(
+    field({
+      targetToken,
+      text: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      sampleSeq: 0,
+    }),
+  );
+  controller.noteStreamResumed();
+  return () => {
+    const run = controller.noteFrameArrived(2, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 2, run });
+  };
 }
 
 function nativeTouchDown() {
@@ -622,6 +652,150 @@ describe("remote text field mirror", () => {
     controller.noteTextField(field({ targetToken: "field-2", text: "server" }));
     expect(imeInput.value).toBe("server");
     expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(3);
+  });
+
+  it("retains a held autorepeat and its owed release across a fresh arm", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(1));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.armEpoch === 1 &&
+          frame.type === "rawKeyDown",
+      ),
+    ).toHaveLength(1);
+
+    const beforeHeldActions = sent.length;
+    controller.noteStreamHeld();
+    fireEvent.keyDown(imeInput, {
+      key: "ArrowLeft",
+      code: "ArrowLeft",
+      repeat: true,
+    });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(sent.slice(beforeHeldActions)).toEqual([]);
+
+    const paintResume = reconnectWithField(mounted, "field-1");
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
+
+    paintResume();
+    const resumed = sent.filter(
+      (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+    );
+    expect(resumed).toHaveLength(2);
+    expect(resumed).toMatchObject([
+      {
+        kind: "keyboard",
+        type: "rawKeyDown",
+        code: "ArrowLeft",
+        autoRepeat: true,
+        armEpoch: 2,
+        castSequence: 2,
+      },
+      {
+        kind: "keyboard",
+        type: "keyUp",
+        code: "ArrowLeft",
+        armEpoch: 2,
+      },
+    ]);
+    const release = resumed[1];
+    if (release.kind !== "keyboard")
+      throw new Error("expected the retained repeat release");
+    expect(release).not.toHaveProperty("castSequence");
+  });
+
+  it("does not carry a release across arms without a retained repeat down", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(1));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    const beforeRelease = sent.length;
+    controller.noteStreamHeld();
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(sent.slice(beforeRelease)).toEqual([]);
+
+    const paintResume = reconnectWithField(mounted, "field-1");
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
+    paintResume();
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
+  });
+
+  it("releases a repeat that stayed physically down until after reconnect", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(1));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    controller.noteStreamHeld();
+    fireEvent.keyDown(imeInput, {
+      key: "ArrowLeft",
+      code: "ArrowLeft",
+      repeat: true,
+    });
+
+    const paintResume = reconnectWithField(mounted, "field-1");
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
+
+    paintResume();
+    const resumedBeforeRelease = sent.filter(
+      (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+    );
+    expect(resumedBeforeRelease).toHaveLength(1);
+    expect(resumedBeforeRelease).toMatchObject([
+      {
+        kind: "keyboard",
+        type: "rawKeyDown",
+        code: "ArrowLeft",
+        autoRepeat: true,
+        armEpoch: 2,
+        castSequence: 2,
+      },
+    ]);
+
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    const resumedAfterRelease = sent.filter(
+      (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+    );
+    expect(resumedAfterRelease).toHaveLength(2);
+    const release = resumedAfterRelease[1];
+    if (release.kind !== "keyboard")
+      throw new Error("expected the release on the resumed arm");
+    expect(release.type).toBe("keyUp");
+    expect(release).not.toHaveProperty("castSequence");
+  });
+
+  it("drops the held repeat and release when reconnect reports a different target", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(1));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    controller.noteStreamHeld();
+    fireEvent.keyDown(imeInput, {
+      key: "ArrowLeft",
+      code: "ArrowLeft",
+      repeat: true,
+    });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    const paintResume = reconnectWithField(mounted, "field-2");
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
+    paintResume();
+    expect(
+      sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
+    ).toEqual([]);
   });
 
   it("replays a compatible held relative deletion once from the unchanged baseline", () => {

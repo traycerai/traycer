@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions } from "electron";
 import type {
   BrowserCdpCommand,
@@ -1291,13 +1292,13 @@ export class BrowserViewManager {
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
-      return this.guestDrawing.drawWhile(entry, (drawing) =>
-        dispatch(
-          () =>
-            input.refusal() ??
-            (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE),
-        ),
-      );
+      return this.guestDrawing.drawWhile(entry, (drawing) => {
+        const refusal = (): string | null =>
+          input.refusal() ??
+          (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE);
+        inheritInputDeadline(input.refusal, refusal);
+        return dispatch(refusal);
+      });
     }
     return debugSession.dispatch(input.target, command);
   }

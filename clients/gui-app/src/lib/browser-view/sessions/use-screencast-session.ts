@@ -177,7 +177,7 @@ export interface ScreencastSession {
   readonly preparePaste: ScreencastController["preparePaste"];
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
-  /** See {@link ScreencastController.afterPressReachesHost}. */
+  /** Defer Fit until the press settles, dropping claims while input is held. */
   readonly afterPressReachesHost: ScreencastController["afterPressReachesHost"];
   readonly cancelTouchForPinch: ScreencastController["cancelTouchForPinch"];
   readonly hasTextFocusSupport: ScreencastController["hasTextFocusSupport"];
@@ -389,10 +389,15 @@ function transportContinuity(
   status: StreamConnectionStatus,
   continuity: StreamContinuity,
   wasOpen: boolean,
-): { readonly wasOpen: boolean; readonly afterMask: boolean } {
+): {
+  readonly wasOpen: boolean;
+  readonly afterMask: boolean;
+  readonly signalingOpen: boolean;
+} {
   return {
     wasOpen: status === "open" || (continuity === "held" && wasOpen),
     afterMask: continuity === "held" && wasOpen,
+    signalingOpen: status === "open" && continuity !== "held",
   };
 }
 
@@ -484,6 +489,10 @@ export function useScreencastSession(
   const logicalViewportRef = useRef<ScreencastFrameSize | null>(null);
   const videoGeometryRef = useRef<ScreencastFrameSize | null>(null);
   const inputHeldRef = useRef(false);
+  // Loss can settle press waiters synchronously, before React commits the
+  // combined input hold. Only the transport can reopen this gate.
+  const signalingOpenRef = useRef(false);
+  const fitAckWindowRef = useRef<symbol | null>(null);
   const videoModeAwaitingCommitRef = useRef(false);
   /**
    * The committed client, for the controller's `onControlEngaged` - which
@@ -743,7 +752,14 @@ export function useScreencastSession(
     logicalViewportRef.current = null;
     videoGeometryRef.current = null;
     onStreamStarted();
-    const inputAckWatch = watchInputAcks(setInputAckStalled);
+    // A late ack can clear the stall and settle the press in the same turn.
+    // A press that timed out must not claim Fit in the new window.
+    fitAckWindowRef.current = Symbol();
+    const inputAckWatch = watchInputAcks((stalled) => {
+      if (stalled) fitAckWindowRef.current = null;
+      else fitAckWindowRef.current ??= Symbol();
+      setInputAckStalled(stalled);
+    });
     inputAckWatchRef.current = inputAckWatch;
 
     let stream: BrowserScreencastStreamClient | null = null;
@@ -885,6 +901,7 @@ export function useScreencastSession(
         continuity,
         streamWasOpen,
       );
+      signalingOpenRef.current = nextContinuity.signalingOpen;
       streamWasOpen = nextContinuity.wasOpen;
       if (status !== "open") {
         captureVideo();
@@ -1132,6 +1149,7 @@ export function useScreencastSession(
       }
       videoPlane.handleServerFrame(frame);
       handleScreencastFrame(frame, patchStreamState, (failure) => {
+        signalingOpenRef.current = false;
         hostSilence.stop();
         if (onStreamStopped(failure) === true) {
           videoModeAwaitingCommitRef.current = false;
@@ -1213,6 +1231,7 @@ export function useScreencastSession(
           });
 
     return () => {
+      signalingOpenRef.current = false;
       inputAckWatch.stop();
       if (inputAckWatchRef.current === inputAckWatch)
         inputAckWatchRef.current = null;
@@ -1577,6 +1596,10 @@ export function useScreencastSession(
     if (inputHeld) controller.noteStreamHeld();
     else controller.noteStreamResumed();
   }, [controller, inputHeld]);
+  const canClaimFit = (): boolean =>
+    signalingOpenRef.current &&
+    !inputHeldRef.current &&
+    !hostSilenceRef.current?.isSilent();
   return {
     refs,
     ...planeView,
@@ -1600,7 +1623,13 @@ export function useScreencastSession(
     preparePaste: controller.preparePaste,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
-    afterPressReachesHost: controller.afterPressReachesHost,
+    afterPressReachesHost: (run) => {
+      const ackWindow = fitAckWindowRef.current;
+      if (ackWindow === null || !canClaimFit()) return;
+      controller.afterPressReachesHost(() => {
+        if (ackWindow === fitAckWindowRef.current && canClaimFit()) run();
+      });
+    },
     cancelTouchForPinch: controller.cancelTouchForPinch,
     hasTextFocusSupport: controller.hasTextFocusSupport,
     releaseForwardedPageKeys: controller.releaseForwardedPageKeys,

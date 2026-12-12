@@ -26,6 +26,7 @@ import type {
   BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import { remainingInputTime } from "../browser-view/manager/browser-input-turn";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
 import type {
   BrowserViewNativeDialogEvent,
@@ -984,10 +985,16 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       registrationId: request.registrationId,
     };
     const command = request.command;
+    const ingressGeneration = connectionGeneration;
     // Check at send time: the guest can navigate or scroll while input waits.
     // Touch stays with its document as the view moves during a gesture; the
     // host decides whether a moved tap ends or is cancelled.
     const refusal = (): string | null => {
+      if (
+        !isCurrentConnection(ingressGeneration) ||
+        remainingInputTime(refusal) <= 0
+      )
+        return "The input expired before it was sent.";
       if (!("frameDocument" in command) || command.frameDocument === null) {
         return null;
       }
@@ -1000,6 +1007,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       if (command.kind === "cdpDispatchTouchEvent") return null;
       return changed === "view" ? NATIVE_POINTER_VIEW_CHANGED_MESSAGE : null;
     };
+    remainingInputTime(refusal);
     try {
       return await options.tabs.dispatchElectronTabCdp({
         hostId: options.hostId,
