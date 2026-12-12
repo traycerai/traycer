@@ -74,7 +74,9 @@ test.describe("desktop 1280", () => {
     page,
   }) => {
     await openFixture(page);
-    expect(await inView(page, `[data-message-id="${PICKED_ROW}"]`)).toBe(false);
+    await expect
+      .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"]`))
+      .toBe(false);
 
     await page.locator(CONTROLS).hover();
     await page.locator(`${CARD} ${ROW}`).filter({ hasText: PICKED_TEXT }).click();
