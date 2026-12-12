@@ -5,7 +5,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   useSkillFileTextQuery,
-  useSkillVersionQuery,
+  type ComparedVersions,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import type {
   ListedSkill,
@@ -16,66 +16,40 @@ import { placeWords } from "@/lib/skill-store/skill-store-words";
 import {
   NO_CHANGES,
   NO_PREVIEW,
-  versionShiftLine,
+  REMOVES_SKILL,
+  movesBetween,
+  renamesTo,
   type DiffHeadings,
-  type VersionShift,
 } from "./skill-dialog-words";
-import {
-  changedSkillFiles,
-  type ChangedSkillFile,
-  type VersionFiles,
-} from "./skill-files";
+import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
 import { SkillTextDiff } from "./skill-text-diff";
 
 /**
  * Two versions of one skill side by side, as History and the review of a
  * change show them: what the later one does besides its files, and the files
- * that differ, one at a time. `beforeVersion` is null where there is nothing
- * before (the first version, or a new skill's empty Now).
+ * that differ, one at a time.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
-  readonly beforeVersion: string | null;
-  readonly afterVersion: string;
+  readonly versions: ComparedVersions;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
 }): ReactNode {
-  const before = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.beforeVersion,
-  );
-  const after = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.afterVersion,
-  );
-  if (before.isError || after.isError) {
+  const { versions } = props;
+  if (versions.kind === "failed")
     return (
-      <TeamReadFailed
-        message={props.readFailed}
-        onRetry={() => {
-          if (before.isError) void before.refetch();
-          if (after.isError) void after.refetch();
-        }}
-      />
+      <TeamReadFailed message={props.readFailed} onRetry={versions.retry} />
     );
-  }
-  if (
-    after.data === undefined ||
-    (props.beforeVersion !== null && before.data === undefined)
-  ) {
-    return <MutedAgentSpinner />;
-  }
+  if (versions.kind === "reading") return <MutedAgentSpinner />;
   return (
-    <LoadedComparison
+    <ReadComparison
       environmentId={props.environmentId}
       skill={props.skill}
-      before={before.data ?? null}
-      after={after.data}
+      before={versions.before}
+      after={versions.after}
       headings={props.headings}
       readFailed={props.readFailed}
       action={props.action}
@@ -83,7 +57,7 @@ export function SkillVersionComparison(props: {
   );
 }
 
-function LoadedComparison(props: {
+function ReadComparison(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly before: SkillVersion | null;
@@ -94,14 +68,13 @@ function LoadedComparison(props: {
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  const changed = changedSkillFiles(
-    props.before === null ? null : filesDrawn(props.before),
-    filesDrawn(props.after),
-  );
+  const changed = changedSkillFiles(props.before, props.after);
   const chosen =
     changed.find((file) => file.path === chosenPath) ?? changed.at(0);
-  const shift = versionShift(props.before, props.after, (place) =>
-    placeWords(place, props.skill.owner, personal),
+  const shift = versionShiftLine(
+    props.before,
+    props.after,
+    (place) => placeWords(place, props.skill.owner, personal).text,
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -120,9 +93,7 @@ function LoadedComparison(props: {
         </div>
       )}
       {shift === null ? null : (
-        <p className="shrink-0 text-muted-foreground">
-          {versionShiftLine(shift)}
-        </p>
+        <p className="shrink-0 text-muted-foreground">{shift}</p>
       )}
       {chosen === undefined && shift === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
@@ -223,32 +194,25 @@ function ChangedFileDiff(props: {
   );
 }
 
-/** A removed skill's version may still list files; it is drawn as having none. */
-function filesDrawn(version: SkillVersion): VersionFiles {
-  return { version: version.version, files: version.gone ? [] : version.files };
-}
-
 /**
- * What a version does besides its files, against the one before it: a removal,
- * or a new name or new places. Null when it does neither, or when there is no
- * live version before it to compare with.
+ * What a version does besides its files, against the one before it: a
+ * removal, or a new name or new places. Null when it does neither, or when
+ * there is no live version before it to compare with.
  */
-function versionShift(
+function versionShiftLine(
   before: SkillVersion | null,
   after: SkillVersion,
-  wordsFor: (place: SkillPlace) => { readonly text: string },
-): VersionShift | null {
+  placeText: (place: SkillPlace) => string,
+): string | null {
   if (before === null || before.gone) return null;
-  if (after.gone) return { kind: "removes" };
-  const renamedTo = after.name === before.name ? null : after.name;
-  const moved = samePlaces(before.places, after.places)
-    ? null
-    : {
-        from: before.places.map((place) => wordsFor(place).text),
-        to: after.places.map((place) => wordsFor(place).text),
-      };
-  if (renamedTo === null && moved === null) return null;
-  return { kind: "reshapes", renamedTo, moved };
+  if (after.gone) return REMOVES_SKILL;
+  const sentences = [
+    after.name === before.name ? null : renamesTo(after.name),
+    samePlaces(before.places, after.places)
+      ? null
+      : movesBetween(before.places.map(placeText), after.places.map(placeText)),
+  ].filter((sentence) => sentence !== null);
+  return sentences.length === 0 ? null : sentences.join(" ");
 }
 
 function samePlaces(

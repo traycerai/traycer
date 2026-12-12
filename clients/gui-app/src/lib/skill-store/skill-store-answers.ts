@@ -26,7 +26,6 @@ const placeSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("bot"),
-    taskId: z.string(),
     chatId: z.string(),
     name: z.string().nullable(),
   }),
@@ -136,8 +135,6 @@ const settlingSchema = z.discriminatedUnion("took", [
 
 const historyVersionSchema = z.object({
   version: z.string(),
-  name: z.string(),
-  gone: z.boolean(),
   by: authorSchema,
   reason: z.string(),
   at: z.number(),
@@ -157,7 +154,6 @@ export type SkillHistory = z.infer<typeof skillHistorySchema>;
 const versionFileSchema = z.object({
   path: z.string(),
   sha256: z.string(),
-  size: z.number(),
 });
 export type SkillVersionFile = z.infer<typeof versionFileSchema>;
 
@@ -177,19 +173,22 @@ export const skillFilesSchema = z.object({
   files: z.array(z.object({ sha256: z.string(), content: z.string() })),
 });
 
-/** A freeze's answer: the environments whose change went out of use. */
-export const skillFrozenSchema = z.object({ held: z.array(z.unknown()) });
-
-/** An unfreeze's answer: the environments whose change went into use. */
-export const skillUnfrozenSchema = z.object({
-  released: z.array(z.unknown()),
-});
+/**
+ * A write that was made (200). A freeze lists the environments whose change
+ * went out of use, an unfreeze those whose change went into use; the screen
+ * reads only how many.
+ */
+export const skillWrittenSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("live") }),
+  z.object({ outcome: z.literal("live_here") }),
+  z.object({ outcome: z.literal("waiting") }),
+  z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
+  z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
+]);
+export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
-
-/** The server's error body: its code tells a reviewer-only refusal apart. */
-export const skillRefusalSchema = z.object({ code: z.string() });
 
 /** The name a skill goes by: its copy in use, or for a new skill the change that waits. */
 export function skillName(skill: ListedSkill): string {

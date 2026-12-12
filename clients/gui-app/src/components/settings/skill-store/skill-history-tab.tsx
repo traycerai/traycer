@@ -3,10 +3,14 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useComparedVersions,
+  useSkillHistoryQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
-  useSkillRestoreVersion,
+  useSkillRestore,
+  useSkillWriteOnItsWay,
   type ChangeableSkill,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
@@ -56,7 +60,7 @@ export function SkillHistoryTab(props: {
           <li key={entry.version}>
             <HistoryEntryButton
               entry={entry}
-              current={entry.version === props.skill.inUse.version}
+              current={entry === entries.at(0)}
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
@@ -65,17 +69,14 @@ export function SkillHistoryTab(props: {
       </ol>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col px-5 py-4 sm:col-span-7">
         {chosen === undefined ? null : (
-          <SkillVersionComparison
+          <EntryComparison
             key={chosen.version}
             environmentId={props.environmentId}
             skill={props.skill}
             beforeVersion={entries.at(chosenIndex + 1)?.version ?? null}
-            afterVersion={chosen.version}
-            headings={HISTORY_DIFF_HEADINGS}
-            readFailed={READ_SKILL_FAILED}
+            version={chosen.version}
             action={
-              changeable === null ||
-              chosen.version === props.skill.inUse.version ? null : (
+              changeable === null || chosenIndex === 0 ? null : (
                 <RestoreThisVersion
                   environmentId={props.environmentId}
                   skill={changeable}
@@ -127,24 +128,49 @@ function HistoryEntryButton(props: {
   );
 }
 
+/** What the chosen entry changed against the one below it. */
+function EntryComparison(props: {
+  readonly environmentId: string;
+  readonly skill: SkillWithCopy;
+  readonly beforeVersion: string | null;
+  readonly version: string;
+  readonly action: ReactNode;
+}): ReactNode {
+  const versions = useComparedVersions(
+    props.environmentId,
+    props.skill.skillId,
+    props.beforeVersion,
+    props.version,
+  );
+  return (
+    <SkillVersionComparison
+      environmentId={props.environmentId}
+      skill={props.skill}
+      versions={versions}
+      headings={HISTORY_DIFF_HEADINGS}
+      readFailed={READ_SKILL_FAILED}
+      action={props.action}
+    />
+  );
+}
+
+/** History stays on the version restored from; the new one lands on top. */
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
 }): ReactNode {
-  // History stays open on the version restored from; the new one lands on top.
-  const restore = useSkillRestoreVersion(
-    props.environmentId,
-    props.skill,
-    () => undefined,
-  );
+  const restore = useSkillRestore(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      disabled={restore.isPending}
-      onClick={() => restore.mutate(props.version)}
+      disabled={writing}
+      onClick={() =>
+        restore.mutate({ base: props.skill.shared, version: props.version })
+      }
     >
       {restore.isPending ? <MutedAgentSpinner /> : null}
       Restore this version

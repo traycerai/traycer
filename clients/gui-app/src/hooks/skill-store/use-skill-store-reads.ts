@@ -6,7 +6,10 @@ import {
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { decodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import {
+  decodeBase64,
+  utf8Text,
+} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
@@ -45,16 +48,21 @@ export function useSkillStoreViewer(): SkillStoreViewer {
 }
 
 /**
- * One read of the store as the person signed in; `read` is null while there
- * is nothing to read. `changes`: what it reads changes under the person (the
- * list, Deleted, a history), so it is read again each time it is shown and
- * when the window regains focus ({@link useRereadSkillStoreOnFocus}), and
- * nothing polls. Anything else (a version, a file) never changes once made.
+ * How fresh a read is kept. Nothing polls.
+ * - `changing`: the list, Deleted, a history change under the person, so each
+ *   is read again whenever it is shown and when the window regains focus
+ *   ({@link useRereadSkillStoreOnFocus}).
+ * - `opened`: a version never changes, but which of its places and names this
+ *   person may see can, so it is read again each time a dialog shows it.
+ * - `fixed`: a file's text never changes under its fingerprint.
  */
+type SkillStoreFreshness = "changing" | "opened" | "fixed";
+
+/** One read of the store as the person signed in; `read` is null while there is nothing to read. */
 function useSkillStoreRead<T>(
   keyFor: (userId: string | null) => QueryKey,
   read: ((auth: SkillStoreAuth) => Promise<T>) | null,
-  changes: boolean,
+  freshness: SkillStoreFreshness,
 ): UseQueryResult<T> {
   const { auth, userId } = useSkillStoreViewer();
   return useQuery(
@@ -69,8 +77,9 @@ function useSkillStoreRead<T>(
         return read(auth);
       },
       enabled: auth !== null && userId !== null && read !== null,
-      staleTime: changes ? 0 : Number.POSITIVE_INFINITY,
-      refetchOnWindowFocus: changes,
+      staleTime: freshness === "changing" ? 0 : Number.POSITIVE_INFINITY,
+      refetchOnMount: freshness === "opened" ? "always" : true,
+      refetchOnWindowFocus: freshness === "changing",
     }),
   );
 }
@@ -113,7 +122,7 @@ export function useSkillListQuery(
       ? null
       : (auth) =>
           readSkillStore({ auth, environmentId }, "list", {}, skillListSchema),
-    true,
+    "changing",
   );
 }
 
@@ -132,7 +141,7 @@ export function useDeletedSkillsQuery(
       );
       return answer.skills;
     },
-    true,
+    "changing",
   );
 }
 
@@ -150,7 +159,7 @@ export function useSkillHistoryQuery(
         { skillId },
         skillHistorySchema,
       ),
-    true,
+    "changing",
   );
 }
 
@@ -172,8 +181,47 @@ export function useSkillVersionQuery(
             { skillId, version },
             skillVersionSchema,
           ),
-    false,
+    "opened",
   );
+}
+
+/** Two versions of one skill as read for a comparison. */
+export type ComparedVersions =
+  | { readonly kind: "reading" }
+  | { readonly kind: "failed"; readonly retry: () => void }
+  | {
+      readonly kind: "read";
+      readonly before: SkillVersion | null;
+      readonly after: SkillVersion;
+    };
+
+/**
+ * The two versions a comparison shows. `beforeVersion` is null where there is
+ * nothing before (the first version, or a new skill's empty Now). The review
+ * reads them itself, so it knows when the change is on screen.
+ */
+export function useComparedVersions(
+  environmentId: string,
+  skillId: string,
+  beforeVersion: string | null,
+  afterVersion: string,
+): ComparedVersions {
+  const before = useSkillVersionQuery(environmentId, skillId, beforeVersion);
+  const after = useSkillVersionQuery(environmentId, skillId, afterVersion);
+  if (before.isError || after.isError)
+    return {
+      kind: "failed",
+      retry: () => {
+        if (before.isError) void before.refetch();
+        if (after.isError) void after.refetch();
+      },
+    };
+  if (
+    after.data === undefined ||
+    (beforeVersion !== null && before.data === undefined)
+  )
+    return { kind: "reading" };
+  return { kind: "read", before: before.data ?? null, after: after.data };
 }
 
 /** A file as a version lists it: the store reads its bytes for that version. */
@@ -209,7 +257,7 @@ export function useSkillFileTextQuery(
           if (read === undefined) throw new Error();
           return textOf(decodeBase64(read.content));
         },
-    false,
+    "fixed",
   );
 }
 
@@ -217,7 +265,7 @@ export function useSkillFileTextQuery(
 function textOf(bytes: Uint8Array): string | null {
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = utf8Text(bytes);
   } catch {
     return null;
   }

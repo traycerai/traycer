@@ -3,7 +3,7 @@ import { MarkdownPreview } from "@/components/markdown-edit-preview";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
   SKILL_ENTRY_FILE,
-  parseSkillMarkdown,
+  stripSkillFrontmatter,
 } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -119,7 +119,7 @@ function SkillFileText(props: {
   }
   const markdown =
     props.file.path === SKILL_ENTRY_FILE
-      ? parseSkillMarkdown(text.data).body
+      ? stripSkillFrontmatter(text.data)
       : text.data;
   return (
     <div className="max-w-[72ch] [&_.md-prose]:text-ui [&_.md-prose_h1]:text-title-lg [&_.md-prose_h2]:text-title-md [&_.md-prose_h3]:text-title-sm">

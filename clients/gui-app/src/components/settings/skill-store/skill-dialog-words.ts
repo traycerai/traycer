@@ -46,28 +46,18 @@ export function changeFrom(who: string): string {
   return `Change from ${who}`;
 }
 
-/** What a version does besides its files: removing the skill, renaming it, moving where it applies. */
-export type VersionShift =
-  | { readonly kind: "removes" }
-  | {
-      readonly kind: "reshapes";
-      readonly renamedTo: string | null;
-      readonly moved: {
-        readonly from: readonly string[];
-        readonly to: readonly string[];
-      } | null;
-    };
+/** What a version does besides its files, against the one before it. */
+export const REMOVES_SKILL = "Removes this skill.";
 
-export function versionShiftLine(shift: VersionShift): string {
-  if (shift.kind === "removes") return "Removes this skill.";
-  return [
-    shift.renamedTo === null ? null : `Renames it to ${shift.renamedTo}.`,
-    shift.moved === null
-      ? null
-      : `Moves it from ${shift.moved.from.join(", ")} to ${shift.moved.to.join(", ")}.`,
-  ]
-    .filter((sentence) => sentence !== null)
-    .join(" ");
+export function renamesTo(name: string): string {
+  return `Renames it to ${name}.`;
+}
+
+export function movesBetween(
+  from: readonly string[],
+  to: readonly string[],
+): string {
+  return `Moves it from ${from.join(", ")} to ${to.join(", ")}.`;
 }
 
 /** Where a waiting change was made: a team's computers or a person's own. */

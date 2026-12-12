@@ -33,6 +33,8 @@ export const skillStoreQueryKeys = {
 };
 
 export const skillStoreMutationKeys = {
-  write: (action: string, skillId: string) =>
-    ["skillStore.write", action, skillId] as const,
+  /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */
+  onSkill: (skillId: string | null) => ["skillStore.write", skillId] as const,
+  write: (skillId: string, action: string) =>
+    [...skillStoreMutationKeys.onSkill(skillId), action] as const,
 };

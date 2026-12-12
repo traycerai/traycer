@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Lock, Search } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
@@ -13,11 +14,12 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type ListedSkill,
+  type SkillList,
   type SkillWithCopy,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -37,6 +39,7 @@ import {
   skillRows,
   waitingLines,
   type LevelFilter,
+  type ShownRow,
   type SkillRow,
   type WaitingLine,
 } from "./skill-list-model";
@@ -44,14 +47,19 @@ import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { SkillDialog } from "./skill-dialog";
 import { SkillPlaceChip } from "./skill-place-chip";
 
-/** What is open over the list. Only which: the entry is looked up in the list each time it is read. */
+/**
+ * What is open over the list. Only which: the entry is looked up in the list
+ * each time it is read. `gone`: it left the list without the person acting
+ * on it, which the page says once.
+ */
 type OpenOverList =
   | { readonly kind: "skill"; readonly skillId: string }
   | {
       readonly kind: "review";
       readonly skillId: string;
       readonly version: string;
-    };
+    }
+  | { readonly kind: "gone" };
 
 type ShownOverList =
   | { readonly kind: "skill"; readonly skill: SkillWithCopy }
@@ -65,7 +73,7 @@ function shownOverList(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
 ): ShownOverList | null {
-  if (open === null) return null;
+  if (open === null || open.kind === "gone") return null;
   const skill = skills.find((entry) => entry.skillId === open.skillId);
   if (skill === undefined) return null;
   if (open.kind === "skill")
@@ -74,17 +82,23 @@ function shownOverList(
   return change === undefined ? null : { kind: "review", skill, change };
 }
 
-/** The Skills tab: the store's skills that apply in this environment. */
+/**
+ * The Skills tab: the store's skills that apply in this environment, from the
+ * page's list. A read that fails keeps the last list on screen, with what is
+ * open over it; the failure is said only when there is nothing to show.
+ */
 export function SkillListTab(props: {
   readonly environmentId: string;
+  readonly list: UseQueryResult<SkillList>;
 }): ReactNode {
-  const list = useSkillListQuery(props.environmentId);
+  const { list } = props;
   const name = useConfigurationName();
-  if (list.isPending)
+  if (list.data !== undefined)
     return (
-      <p role="status" className="flex items-center">
-        <MutedAgentSpinner />
-      </p>
+      <SkillList
+        environmentId={props.environmentId}
+        skills={list.data.skills}
+      />
     );
   if (list.isError)
     return (
@@ -94,7 +108,9 @@ export function SkillListTab(props: {
       />
     );
   return (
-    <SkillList environmentId={props.environmentId} skills={list.data.skills} />
+    <p role="status" className="flex items-center">
+      <MutedAgentSpinner />
+    </p>
   );
 }
 
@@ -106,7 +122,6 @@ function SkillList(props: {
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<OpenOverList | null>(null);
-  const [changedUnderneath, setChangedUnderneath] = useState(0);
   const rows = useMemo(
     () => skillRows(props.skills, personal),
     [props.skills, personal],
@@ -116,20 +131,18 @@ function SkillList(props: {
     [rows, filter, search],
   );
   const shownOver = shownOverList(open, props.skills);
+  const openSkillId =
+    open === null || open.kind === "gone" ? null : open.skillId;
+  const ownWriteOnItsWay = useSkillWriteOnItsWay(openSkillId);
   // An open skill or change that left the list was settled, removed or
-  // changed elsewhere: its dialog goes, and the person is told. A dialog
-  // closes itself after its own write before the list is read again, so a
-  // person's own action never lands here.
-  if (open !== null && shownOver === null) {
-    setOpen(null);
-    setChangedUnderneath((count) => count + 1);
-  }
+  // changed. While the person's own write on it is on its way, that write is
+  // why, and it goes quietly; otherwise it changed elsewhere, and is said.
+  if (openSkillId !== null && shownOver === null)
+    setOpen(ownWriteOnItsWay ? null : { kind: "gone" });
   useEffect(() => {
-    if (changedUnderneath > 0) sayChangedWhileLooking();
-  }, [changedUnderneath]);
+    if (open?.kind === "gone") sayChangedWhileLooking();
+  }, [open]);
   const close = (): void => setOpen(null);
-  // Group headings belong to a filter that groups, and give way to a search.
-  const grouped = (filter === "bots" || filter === "tasks") && search === "";
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
@@ -169,7 +182,6 @@ function SkillList(props: {
         <SkillRows
           rows={rows}
           shown={shown}
-          grouped={grouped}
           skills={props.skills}
           onOpen={(skillId) => setOpen({ kind: "skill", skillId })}
         />
@@ -297,19 +309,21 @@ function WaitingLineRow(props: {
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
         {/* A new skill that only waits has no skill to open, only its change. */}
         {props.skill.inUse === null ? (
-          <span className="truncate font-medium">{name}</span>
+          <span className="max-w-full shrink-0 truncate font-medium">
+            {name}
+          </span>
         ) : (
           <Button
             type="button"
             variant="link"
             size="inline"
-            className="min-w-0"
+            className="max-w-full"
             onClick={props.onOpenSkill}
           >
             <span className="truncate">{name}</span>
           </Button>
         )}
-        <span className="shrink-0 text-muted-foreground">
+        <span className="min-w-0 truncate text-muted-foreground">
           {authorName(props.change.by)} · {age}
         </span>
       </span>
@@ -336,12 +350,10 @@ function WaitingLineRow(props: {
   );
 }
 
-/** The rows the filter and the search leave, or why there are none. */
+/** The rows the filter and the search leave, under their bot's or task's name where grouped, or why there are none. */
 function SkillRows(props: {
   readonly rows: readonly SkillRow[];
-  readonly shown: readonly SkillRow[];
-  /** Under Bots and Tasks with nothing searched: each bot's or task's rows under its name. */
-  readonly grouped: boolean;
+  readonly shown: readonly ShownRow[];
   readonly skills: readonly ListedSkill[];
   readonly onOpen: (skillId: string) => void;
 }): ReactNode {
@@ -358,24 +370,28 @@ function SkillRows(props: {
         No skills match.
       </p>
     );
-  return shown.map((row, index) => (
-    <SkillListEntry
-      key={row.skill.skillId}
-      row={row}
-      heading={
-        props.grouped &&
-        (index === 0 || shown[index - 1].group?.key !== row.group?.key)
-          ? (row.group?.name ?? null)
-          : null
-      }
-      usedInstead={
-        props.skills.find(
-          (skill) => skill.skillId === row.skill.inUse.usedInstead,
-        ) ?? null
-      }
-      onOpen={() => props.onOpen(row.skill.skillId)}
-    />
-  ));
+  return shown.map(({ row, group }, index) => {
+    const usedInsteadId = row.skill.inUse.usedInstead;
+    return (
+      <SkillListEntry
+        key={`${group?.key ?? ""}:${row.skill.skillId}`}
+        row={row}
+        heading={
+          group !== null &&
+          (index === 0 || shown[index - 1].group?.key !== group.key)
+            ? group.name
+            : null
+        }
+        usedInstead={
+          usedInsteadId === null
+            ? null
+            : (props.skills.find((skill) => skill.skillId === usedInsteadId) ??
+              null)
+        }
+        onOpen={() => props.onOpen(row.skill.skillId)}
+      />
+    );
+  });
 }
 
 /** A row opens its skill wherever it is pressed; it holds no other control. */

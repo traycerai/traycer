@@ -50,13 +50,16 @@ export function SkillsSettingsPage(props: {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
-          <SkillListTab environmentId={props.environmentId} />
+          <SkillListTab environmentId={props.environmentId} list={list} />
         </TabsContent>
         <TabsContent value="built-in" className="flex flex-col gap-3">
           {props.builtIn}
         </TabsContent>
         <TabsContent value="deleted">
-          <DeletedSkillsTab environmentId={props.environmentId} />
+          <DeletedSkillsTab
+            environmentId={props.environmentId}
+            deleted={deleted}
+          />
         </TabsContent>
       </Tabs>
     </SettingsPanelShell>

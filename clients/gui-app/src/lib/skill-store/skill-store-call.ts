@@ -1,7 +1,15 @@
 import type { z } from "zod";
-import type { SkillsRoute } from "@traycer-clients/shared/host-client/skills-request";
+import { errorBodyCode } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { skillRefusalSchema, skillStaleSchema } from "./skill-store-answers";
+import {
+  skillStaleSchema,
+  skillWrittenSchema,
+  type SkillWritten,
+} from "./skill-store-answers";
 
 export type SkillStoreAuth = Pick<AuthService, "skillsRequest">;
 
@@ -35,18 +43,36 @@ async function callSkillStore(
   route: SkillsRoute,
   fields: object,
 ): Promise<SkillStoreAnswer> {
-  const result = await caller.auth.skillsRequest(route, {
-    caller: { as: "person", environmentId: caller.environmentId },
-    ...fields,
-  });
+  const result = await sentThroughShell(caller, route, fields);
   if (result.kind === "no_response")
     throw new Error("Couldn't reach Traycer. Try again in a moment.");
   if (result.kind === "unauthorized" || result.status === 401)
     throw new Error("Sign in again.");
   const body = jsonOf(result.text);
-  const explained = refusalLine(body);
-  if (explained !== null) throw new Error(explained);
+  const code = errorBodyCode(body);
+  const explained = code === null ? undefined : EXPLAINED_REFUSALS.get(code);
+  if (explained !== undefined) throw new Error(explained);
   return { status: result.status, body };
+}
+
+/**
+ * The shell answers every request it sent. A call that fails on the way to it
+ * reached no server either, so it is said as no answer, never in the shell's
+ * own words.
+ */
+async function sentThroughShell(
+  caller: SkillStoreCaller,
+  route: SkillsRoute,
+  fields: object,
+): Promise<SkillsRequestResult> {
+  try {
+    return await caller.auth.skillsRequest(route, {
+      caller: { as: "person", environmentId: caller.environmentId },
+      ...fields,
+    });
+  } catch {
+    return { kind: "no_response" };
+  }
 }
 
 function jsonOf(text: string | null): unknown {
@@ -56,12 +82,6 @@ function jsonOf(text: string | null): unknown {
   } catch {
     return undefined;
   }
-}
-
-function refusalLine(body: unknown): string | null {
-  const refusal = skillRefusalSchema.safeParse(body);
-  if (!refusal.success) return null;
-  return EXPLAINED_REFUSALS.get(refusal.data.code) ?? null;
 }
 
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
@@ -78,20 +98,22 @@ export async function readSkillStore<T>(
 }
 
 /**
- * A write's answer: its JSON once it was made, or `stale` when it came too
- * late (409) and nothing was written. Any other answer fails with no reason
- * the app can give.
+ * A write's answer: what was written, or `stale` when it came too late (409)
+ * and nothing was written. Any other answer, an unreadable one included,
+ * fails with no reason the app can give.
  */
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
 ): Promise<
-  | { readonly kind: "written"; readonly answer: unknown }
+  | { readonly kind: "written"; readonly answer: SkillWritten }
   | { readonly kind: "stale" }
 > {
   const answer = await callSkillStore(caller, "write", { operation });
-  if (answer.status === 200) return { kind: "written", answer: answer.body };
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };
-  throw new Error();
+  const written =
+    answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
+  if (written === null || !written.success) throw new Error();
+  return { kind: "written", answer: written.data };
 }

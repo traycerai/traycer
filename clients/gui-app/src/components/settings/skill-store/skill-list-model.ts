@@ -1,11 +1,12 @@
 import type {
   ListedSkill,
+  SkillPlace,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { placeWords, widestPlace } from "@/lib/skill-store/skill-store-words";
 
-/** The level filter's levels; a skill sits at its widest place's. */
+/** The levels a skill can sit at, in the canvas's order. */
 export type SkillLevel = "environment" | "bots" | "tasks";
 
 export type LevelFilter = "all" | SkillLevel;
@@ -40,11 +41,22 @@ const LEVEL_ORDER: Readonly<Record<SkillLevel, number>> = {
   tasks: 2,
 };
 
+/** A bot or task a skill is given to. */
+export interface SkillGroup {
+  readonly key: string;
+  readonly name: string;
+}
+
 export interface SkillRow {
   readonly skill: SkillWithCopy;
+  /** Where the row sits under All: its widest place's level, under that place's name. */
   readonly level: SkillLevel;
-  /** The bot or task the skill is given to; null at the environment's level. */
-  readonly group: { readonly key: string; readonly name: string } | null;
+  readonly widestGroup: SkillGroup | null;
+  /** Every agent in the environment gets it. */
+  readonly everyAgent: boolean;
+  /** The bots and the tasks it is given to, each once. */
+  readonly bots: readonly SkillGroup[];
+  readonly tasks: readonly SkillGroup[];
   /** What search matches, lowercased: the name, the description and every place's words. */
   readonly searchText: string;
 }
@@ -64,66 +76,134 @@ export function skillRows(
   return rows.sort(
     (a, b) =>
       LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] ||
-      (a.group?.name ?? "").localeCompare(b.group?.name ?? "") ||
-      (a.group?.key ?? "").localeCompare(b.group?.key ?? "") ||
+      byGroup(a.widestGroup, b.widestGroup) ||
       a.skill.inUse.name.localeCompare(b.skill.inUse.name),
+  );
+}
+
+function byGroup(a: SkillGroup | null, b: SkillGroup | null): number {
+  return (
+    (a?.name ?? "").localeCompare(b?.name ?? "") ||
+    (a?.key ?? "").localeCompare(b?.key ?? "")
   );
 }
 
 function skillRow(skill: SkillWithCopy, personal: boolean): SkillRow {
   const { inUse, owner } = skill;
-  const searchText = [
-    inUse.name,
-    inUse.description ?? "",
-    ...inUse.places.map((place) => placeWords(place, owner, personal).text),
-  ]
-    .join("\n")
-    .toLowerCase();
+  const bots = new Map<string, SkillGroup>();
+  const tasks = new Map<string, SkillGroup>();
+  let everyAgent = false;
+  for (const place of inUse.places) {
+    const name = placeWords(place, owner, personal).text;
+    if (place.kind === "bot")
+      bots.set(place.chatId, { key: place.chatId, name });
+    else if (place.kind === "factory")
+      tasks.set(place.taskId, { key: place.taskId, name });
+    else everyAgent = true;
+  }
   const widest = widestPlace(inUse.places);
-  const groupName = placeWords(widest, owner, personal).text;
-  switch (widest.kind) {
+  return {
+    skill,
+    level: levelOf(widest),
+    widestGroup: groupOf(widest, bots, tasks),
+    everyAgent,
+    bots: [...bots.values()],
+    tasks: [...tasks.values()],
+    searchText: [
+      inUse.name,
+      inUse.description ?? "",
+      ...inUse.places.map((place) => placeWords(place, owner, personal).text),
+    ]
+      .join("\n")
+      .toLowerCase(),
+  };
+}
+
+function levelOf(place: SkillPlace): SkillLevel {
+  switch (place.kind) {
     case "bot":
-      return {
-        skill,
-        level: "bots",
-        group: { key: widest.chatId, name: groupName },
-        searchText,
-      };
+      return "bots";
     case "factory":
-      return {
-        skill,
-        level: "tasks",
-        group: { key: widest.taskId, name: groupName },
-        searchText,
-      };
+      return "tasks";
     case "all_users":
     case "all_environments":
     case "environment":
-      return { skill, level: "environment", group: null, searchText };
+      return "environment";
   }
 }
 
-/** How many rows each pill holds: over the whole list, whatever is searched. */
+function groupOf(
+  place: SkillPlace,
+  bots: ReadonlyMap<string, SkillGroup>,
+  tasks: ReadonlyMap<string, SkillGroup>,
+): SkillGroup | null {
+  switch (place.kind) {
+    case "bot":
+      return bots.get(place.chatId) ?? null;
+    case "factory":
+      return tasks.get(place.taskId) ?? null;
+    case "all_users":
+    case "all_environments":
+    case "environment":
+      return null;
+  }
+}
+
+function inFilter(row: SkillRow, filter: LevelFilter): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "environment":
+      return row.everyAgent;
+    case "bots":
+      return row.bots.length > 0;
+    case "tasks":
+      return row.tasks.length > 0;
+  }
+}
+
+/** How many skills each pill holds, each skill once: over the whole list, whatever is searched. */
 export function levelCounts(
   rows: readonly SkillRow[],
 ): Readonly<Record<LevelFilter, number>> {
-  const counts = { all: rows.length, environment: 0, bots: 0, tasks: 0 };
-  for (const row of rows) counts[row.level] += 1;
-  return counts;
+  return {
+    all: rows.length,
+    environment: rows.filter((row) => inFilter(row, "environment")).length,
+    bots: rows.filter((row) => inFilter(row, "bots")).length,
+    tasks: rows.filter((row) => inFilter(row, "tasks")).length,
+  };
 }
 
-/** The rows the filter and the search leave, in order. */
+/** One row as drawn; `group` is the bot or task it is drawn under, where the list is grouped. */
+export interface ShownRow {
+  readonly row: SkillRow;
+  readonly group: SkillGroup | null;
+}
+
+/**
+ * The rows the filter and the search leave, in order. Under Bots or Tasks with
+ * nothing searched, the list is grouped by bot or task, and a skill given to
+ * several is drawn under each; a search lists each skill once.
+ */
 export function rowsShown(
   rows: readonly SkillRow[],
   filter: LevelFilter,
   search: string,
-): readonly SkillRow[] {
+): readonly ShownRow[] {
   const needle = search.trim().toLowerCase();
-  return rows.filter(
-    (row) =>
-      (filter === "all" || row.level === filter) &&
-      row.searchText.includes(needle),
+  const matching = rows.filter(
+    (row) => inFilter(row, filter) && row.searchText.includes(needle),
   );
+  const grouping = filter === "bots" || filter === "tasks" ? filter : null;
+  if (grouping !== null && needle === "")
+    return matching
+      .flatMap((row) => row[grouping].map((group) => ({ row, group })))
+      .sort(
+        (a, b) =>
+          byGroup(a.group, b.group) ||
+          a.row.skill.inUse.name.localeCompare(b.row.skill.inUse.name),
+      );
+  return matching.map((row) => ({ row, group: null }));
 }
 
 export interface WaitingLine {

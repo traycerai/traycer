@@ -1,11 +1,6 @@
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import type { SkillFileRef } from "@/hooks/skill-store/use-skill-store-reads";
-
-/** A version's files, each named by its content's fingerprint. */
-export type VersionFiles = {
-  readonly version: string;
-  readonly files: readonly { readonly path: string; readonly sha256: string }[];
-};
+import type { SkillVersion } from "@/lib/skill-store/skill-store-answers";
 
 /** A path whose content differs between two versions. A side is `null` where the file does not exist. */
 export type ChangedSkillFile = {
@@ -24,12 +19,13 @@ export function compareSkillPaths(left: string, right: string): number {
 
 /**
  * The files that differ between two versions, decided by fingerprint so no
- * file is read to learn it. A file that did not change is not listed.
- * `before` is null where there is nothing before.
+ * file is read to learn it. A file that did not change is not listed. A
+ * version that removes the skill has no files; `before` is null where there
+ * is nothing before.
  */
 export function changedSkillFiles(
-  before: VersionFiles | null,
-  after: VersionFiles,
+  before: SkillVersion | null,
+  after: SkillVersion,
 ): ChangedSkillFile[] {
   const beforeByPath = sidesByPath(before);
   const afterByPath = sidesByPath(after);
@@ -43,8 +39,8 @@ export function changedSkillFiles(
   });
 }
 
-function sidesByPath(version: VersionFiles | null): Map<string, SkillFileRef> {
-  if (version === null) return new Map();
+function sidesByPath(version: SkillVersion | null): Map<string, SkillFileRef> {
+  if (version === null || version.gone) return new Map();
   return new Map(
     version.files.map((file) => [
       file.path,

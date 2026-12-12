@@ -14,10 +14,12 @@ export type HistoryEntry = {
 };
 
 /**
- * What History draws: the versions that were the shared copy, newest first,
- * leaving out a decline (it changed nothing), with this environment's own
- * version on top when that is the one in use here. An accepted change is one
- * line naming the agent that asked and the admin who approved.
+ * What History draws, newest first: the versions that were the shared copy,
+ * leaving out a decline (it changed nothing), and on top the copy in use here
+ * when this environment uses one that is not shared. After a decline the copy
+ * in use is the decline itself, which is shared, so it is never drawn. An
+ * accepted change is one line naming the agent that asked and the admin who
+ * approved. The first entry is Current.
  */
 export function historyEntries(
   history: SkillHistory,
@@ -26,9 +28,9 @@ export function historyEntries(
   const shared = history.versions.filter(
     (version) => version.shared && version.settled?.took !== "nothing",
   );
-  const ownInUse = shared.some((version) => version.version === inUseVersion)
-    ? []
-    : history.versions.filter((version) => version.version === inUseVersion);
+  const ownInUse = history.versions.filter(
+    (version) => version.version === inUseVersion && !version.shared,
+  );
   return [...ownInUse, ...shared.toReversed()].map(historyEntry);
 }
 

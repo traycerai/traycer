@@ -22,6 +22,7 @@ import {
   changeableSkill,
   useSkillFreeze,
   useSkillRemove,
+  useSkillWriteOnItsWay,
   type ChangeableSkill,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
@@ -193,17 +194,14 @@ function FrozenSwitch(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
 }): ReactNode {
-  const freeze = useSkillFreeze(
-    props.environmentId,
-    props.skill,
-    () => undefined,
-  );
+  const freeze = useSkillFreeze(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <>
       <label className="flex items-center gap-2 font-medium">
         <Switch
           checked={props.skill.frozen}
-          disabled={freeze.isPending}
+          disabled={writing}
           onCheckedChange={(frozen) => freeze.mutate(frozen)}
         />
         Frozen
@@ -220,10 +218,8 @@ function RemoveMenu(props: {
   readonly onRemoved: () => void;
 }): ReactNode {
   const [confirming, setConfirming] = useState(false);
-  const remove = useSkillRemove(props.environmentId, props.skill, (result) => {
-    if (result.kind === "written") props.onRemoved();
-    else setConfirming(false);
-  });
+  const remove = useSkillRemove(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <>
       <DropdownMenu>
@@ -233,6 +229,7 @@ function RemoveMenu(props: {
             variant="muted"
             size="icon-sm"
             aria-label="More"
+            disabled={writing}
           >
             <MoreHorizontal />
           </Button>
@@ -255,7 +252,16 @@ function RemoveMenu(props: {
         actionLabel="Remove"
         isPending={remove.isPending}
         blockedReason={null}
-        onConfirm={() => remove.mutate()}
+        onConfirm={() =>
+          remove.mutate(undefined, {
+            // Removed, the skill leaves the list and the page lets it go; too
+            // late, only the question closes.
+            onSuccess: (result) => {
+              if (result.kind === "written") props.onRemoved();
+              else setConfirming(false);
+            },
+          })
+        }
       />
     </>
   );

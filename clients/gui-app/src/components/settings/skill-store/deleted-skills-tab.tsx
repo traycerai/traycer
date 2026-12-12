@@ -1,37 +1,43 @@
 import type { ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useDeletedSkillsQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
-  useSkillRestoreDeleted,
-  type RestorableSkill,
+  useSkillRestore,
+  useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { DeletedSkill } from "@/lib/skill-store/skill-store-answers";
 import { authorName } from "@/lib/skill-store/skill-store-words";
 
-/** The Deleted tab: removed skills, newest first, with Restore where this person can bring one back. */
+/**
+ * The Deleted tab: removed skills, newest first, with Restore where this
+ * person can bring one back. A read that fails keeps the last list on screen;
+ * the failure is said only when there is nothing to show.
+ */
 export function DeletedSkillsTab(props: {
   readonly environmentId: string;
+  readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
 }): ReactNode {
-  const deleted = useDeletedSkillsQuery(props.environmentId);
+  const { deleted } = props;
   const name = useConfigurationName();
-  if (deleted.isPending)
+  if (deleted.data === undefined) {
+    if (deleted.isError)
+      return (
+        <TeamReadFailed
+          message={skillsReadFailed(name)}
+          onRetry={() => void deleted.refetch()}
+        />
+      );
     return (
       <p role="status" className="flex items-center">
         <MutedAgentSpinner />
       </p>
     );
-  if (deleted.isError)
-    return (
-      <TeamReadFailed
-        message={skillsReadFailed(name)}
-        onRetry={() => void deleted.refetch()}
-      />
-    );
+  }
   return (
     <div
       aria-label="Deleted skills"
@@ -71,32 +77,34 @@ function DeletedSkillRow(props: {
       {skill.restore === null ? null : (
         <RestoreButton
           environmentId={props.environmentId}
-          skill={{ ...skill, restore: skill.restore }}
+          skill={skill}
+          version={skill.restore}
         />
       )}
     </div>
   );
 }
 
-/** Restore needs nothing more once written: the lists, read again, move the skill back. */
-function restoreDone(): void {}
-
+/** Brings the skill back on top of its removal; the lists, read again, move it back. */
 function RestoreButton(props: {
   readonly environmentId: string;
-  readonly skill: RestorableSkill;
+  readonly skill: DeletedSkill;
+  readonly version: string;
 }): ReactNode {
-  const restore = useSkillRestoreDeleted(
-    props.environmentId,
-    props.skill,
-    restoreDone,
-  );
+  const restore = useSkillRestore(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button
       type="button"
       variant="ghost"
       size="sm"
-      disabled={restore.isPending}
-      onClick={() => restore.mutate()}
+      disabled={writing}
+      onClick={() =>
+        restore.mutate({
+          base: props.skill.deleted.version,
+          version: props.version,
+        })
+      }
     >
       Restore
       {restore.isPending ? <MutedAgentSpinner /> : null}

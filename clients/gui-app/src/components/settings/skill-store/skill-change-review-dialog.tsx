@@ -10,8 +10,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  useSkillAccept,
-  useSkillDecline,
+  useSkillSettle,
+  useSkillWriteOnItsWay,
+  type SkillSettlement,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
@@ -30,6 +31,7 @@ import {
   changeFrom,
   otherChangesLine,
 } from "./skill-dialog-words";
+import { useComparedVersions } from "@/hooks/skill-store/use-skill-store-reads";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
@@ -44,6 +46,12 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const versions = useComparedVersions(
+    props.environmentId,
+    props.skill.skillId,
+    props.skill.shared,
+    props.change.version,
+  );
   return (
     <Dialog
       open
@@ -89,8 +97,7 @@ export function SkillChangeReviewDialog(props: {
           <SkillVersionComparison
             environmentId={props.environmentId}
             skill={props.skill}
-            beforeVersion={props.skill.shared}
-            afterVersion={props.change.version}
+            versions={versions}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
@@ -101,18 +108,14 @@ export function SkillChangeReviewDialog(props: {
             environmentId={props.environmentId}
             skill={props.skill}
             change={props.change}
+            shown={versions.kind === "read"}
             onClose={props.onClose}
           />
         ) : (
-          <DialogFooter className="flex-row items-center">
+          <DialogFooter showCloseButton className="flex-row items-center">
             <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
               {WAITING_FOR_AN_ADMIN}
             </span>
-            <DialogClose asChild>
-              <Button type="button" variant="outline">
-                Close
-              </Button>
-            </DialogClose>
           </DialogFooter>
         )}
       </DialogContent>
@@ -143,38 +146,43 @@ function DecisionNotes(props: {
   );
 }
 
-/** Either choice closes the review, and so does one that came too late. */
+/**
+ * Decline and Accept, once the change is on screen: nobody settles a change
+ * they have not been shown. Either choice closes the review, and so does one
+ * that came too late; while any write on the skill is on its way, neither can
+ * be pressed.
+ */
 function ReviewerFooter(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  /** The comparison has read both versions. */
+  readonly shown: boolean;
   readonly onClose: () => void;
 }): ReactNode {
-  const accept = useSkillAccept(
-    props.environmentId,
-    props.skill,
-    props.change,
-    props.onClose,
-  );
-  const decline = useSkillDecline(
-    props.environmentId,
-    props.skill,
-    props.onClose,
-  );
-  const deciding = accept.isPending || decline.isPending;
+  const settle = useSkillSettle(props.environmentId, props.skill);
+  const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const choose = (settlement: SkillSettlement): void => {
+    settle.mutate(settlement, { onSuccess: props.onClose });
+  };
+  const pending = settle.isPending ? settle.variables.choice : null;
   return (
     <DialogFooter className="flex-row justify-end">
       <Button
         type="button"
         variant="outline"
-        disabled={deciding}
-        onClick={() => decline.mutate()}
+        disabled={!props.shown || writing}
+        onClick={() => choose({ choice: "decline" })}
       >
-        {decline.isPending ? <MutedAgentSpinner /> : null}
+        {pending === "decline" ? <MutedAgentSpinner /> : null}
         Decline
       </Button>
-      <Button type="button" disabled={deciding} onClick={() => accept.mutate()}>
-        {accept.isPending ? <MutedAgentSpinner /> : null}
+      <Button
+        type="button"
+        disabled={!props.shown || writing}
+        onClick={() => choose({ choice: "accept", change: props.change })}
+      >
+        {pending === "accept" ? <MutedAgentSpinner /> : null}
         Accept
       </Button>
     </DialogFooter>
