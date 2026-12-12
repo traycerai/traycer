@@ -1,0 +1,333 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { centreOf, nextFrames } from "./support/fixtures.ts";
+import {
+  MODES,
+  PHONES,
+  expectOnScreen,
+  openDrawer,
+  readNarrowMenus,
+  rowOf,
+  tabsState,
+  type Mode,
+  type Phone,
+} from "./support/mobile-drawer.ts";
+
+// What a finger does to a row of the phone's task-list drawer: a tap on its
+// card button, a long press that opens its menu, and the group editor under a
+// keyboard. Each runs in the browser and in the installed app's drawer.
+
+const KEYBOARD_PX = 310;
+
+/** A row's title, for rows that are not the open task. */
+const OTHER_TASK = "Onboarding copy";
+const OPEN_TASK = "Fix login redirect";
+
+/**
+ * The card of a row, opened by a touch tap on its card button. A touch ends
+ * with the mouse leaving the row, which the browser makes up from the tap's own
+ * mouse events: here the mouse is on the button for the tap and then moves off.
+ */
+async function tapOpenCard(
+  page: Page,
+  title: string,
+  phone: Phone,
+): Promise<void> {
+  const opener = rowOf(page, title).getByTestId("task-list-row-card-opener");
+  const { x, y } = await centreOf(opener);
+  await page.mouse.move(x, y);
+  await page.touchscreen.tap(x, y);
+  await expect(page.getByTestId("task-row-hover-card")).toBeVisible();
+  await page.mouse.move(phone.width - 4, 4);
+}
+
+/** A hold of a finger on a point, as the browser delivers it, then its lift. */
+async function holdFinger(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+  holdMs: number,
+): Promise<{ readonly lift: () => Promise<void> }> {
+  const cdp = await page.context().newCDPSession(page);
+  const touch = [{ x: point.x, y: point.y, id: 1 }];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: touch,
+  });
+  // Past the long press that opens a menu: the wait is the claim.
+  await page.waitForTimeout(holdMs);
+  return {
+    lift: async () => {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+    },
+  };
+}
+
+/** A point on a row's title: not its card button, and a place a click opens the task. */
+async function titlePoint(
+  page: Page,
+  title: string,
+  dx: number | null,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const box = await rowOf(page, title).boundingBox();
+  expect(box).not.toBeNull();
+  if (box === null) throw new Error("no row");
+  return {
+    x: dx === null ? box.x + box.width / 2 : dx,
+    y: box.y + box.height / 2,
+  };
+}
+
+function defineCardTests(mode: Mode, phone: Phone): void {
+  for (const [kind, title] of [
+    ["the open task's", OPEN_TASK],
+    ["another task's", OTHER_TASK],
+  ] as const) {
+    test(`${kind} card, opened by a tap on its button, stays open past the hover delay and its controls work`, async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      await tapOpenCard(page, title, phone);
+      const card = page.getByTestId("task-row-hover-card");
+      await nextFrames(page, 10);
+      // The hover card's own close delay is 150 ms: the wait is the claim.
+      await page.waitForTimeout(400);
+      await expect(card).toBeVisible();
+
+      const before = await tabsState(page);
+      await card.getByRole("button", { name: "Close this task" }).tap();
+      await expect
+        .poll(async () => (await tabsState(page)).count)
+        .toBe(before.count - 1);
+    });
+  }
+}
+
+/** Where a press near the screen's left edge leaves the least room for a submenu. */
+function edgePressX(phone: Phone): number {
+  return phone.width === 360 ? 71 : 86;
+}
+
+async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
+  await expect(page.getByRole("menu")).toHaveCount(2);
+  await nextFrames(page, 4);
+  expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
+}
+
+function defineMenuTests(mode: Mode, phone: Phone): void {
+  for (const [where, dx] of [
+    ["the row's centre", null],
+    ["x=100", 100],
+    [`the narrowest press point, x=${String(edgePressX(phone))}`, edgePressX(phone)],
+  ] as const) {
+    test(`a row's menu opened at ${where} is wholly on screen, and so is its Add to group submenu`, async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, dx);
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      const menu = page.getByRole("menu").first();
+      await expect(menu).toBeVisible();
+      await nextFrames(page, 4);
+      expectOnScreen(await menu.boundingBox(), phone);
+
+      await page.getByRole("menuitem", { name: "Add to group" }).hover();
+      await expectSubmenuOnScreen(page, phone);
+    });
+  }
+
+  test.describe("by touch", () => {
+    test.use({ hasTouch: true });
+
+    test("a finger held on a row until its menu opens keeps the menu and the drawer, and its lift opens no task", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const before = await tabsState(page);
+      const point = await titlePoint(page, OTHER_TASK, null);
+      const finger = await holdFinger(page, point, 900);
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      // Chrome follows a held touch's lift with the click of its own.
+      await finger.lift();
+      await nextFrames(page, 10);
+
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      await expect(page.getByTestId("mobile-task-list")).toBeVisible();
+      expect((await tabsState(page)).active).toBe(before.active);
+    });
+
+    test("a menu held open near the left edge keeps its Add to group submenu on screen", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
+      const finger = await holdFinger(page, point, 900);
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      await finger.lift();
+      await nextFrames(page, 10);
+      await page.getByRole("menuitem", { name: "Add to group" }).tap();
+      await expectSubmenuOnScreen(page, phone);
+    });
+  });
+}
+
+function defineTouchMenuRowTests(mode: Mode, phone: Phone): void {
+  test.describe("on touch", () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("every row of Add to group's submenu is at least a finger tall, and a row of one line is as tall as the menu's own rows", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, "group=1");
+      const menus = await readNarrowMenus(page, edgePressX(phone));
+      const labels = menus.parent[0];
+      expect(labels.height).toBeGreaterThanOrEqual(44);
+      expect(menus.submenu.length).toBeGreaterThanOrEqual(2);
+      for (const row of menus.submenu) {
+        expect(row.height).toBeGreaterThanOrEqual(44);
+        // A row that wraps takes its extra lines; one that does not is the menu's row.
+        if (row.lines === 1) {
+          expect(row.height, `${row.name} is as tall as Labels`).toBeCloseTo(
+            labels.height,
+            0,
+          );
+        }
+      }
+    });
+
+    test("no word runs out of a row of Add to group's submenu, where it is narrowest", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, "group=1");
+      const menus = await readNarrowMenus(page, edgePressX(phone));
+      expect(menus.submenu.length).toBeGreaterThanOrEqual(2);
+      for (const row of menus.submenu) {
+        expect(row.overflow, `${row.name} runs out of its row`).toBeLessThanOrEqual(
+          0.5,
+        );
+      }
+    });
+  });
+}
+
+/**
+ * A browser's keyboard, as the page sees it: a visual viewport 310px shorter
+ * than the window. The page's `visualViewport` is replaced before it loads by
+ * an object with the fields the placement reads (width, height, offsets, scale)
+ * and the resize event, since Chromium on a desktop cannot shrink it for real.
+ */
+const FAKE_VISUAL_VIEWPORT = `
+  const fake = new EventTarget();
+  Object.assign(fake, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    offsetLeft: 0,
+    offsetTop: 0,
+    pageLeft: 0,
+    pageTop: 0,
+    scale: 1,
+  });
+  Object.defineProperty(window, "visualViewport", {
+    value: fake,
+    configurable: true,
+  });
+  window.__setVisualViewportHeight = (height) => {
+    fake.height = height;
+    fake.dispatchEvent(new Event("resize"));
+  };
+`;
+
+function defineBrowserKeyboardTest(mode: Mode, phone: Phone): void {
+  test("a group's editor in a browser is not squeezed by a keyboard that shrinks the visual viewport", async ({
+    page,
+  }) => {
+    await page.addInitScript(FAKE_VISUAL_VIEWPORT);
+    await openDrawer(page, mode, "group=high");
+    await page
+      .getByTestId("side-tab-group-label-fixture-group")
+      .click({ button: "right" });
+    const editor = page.locator('[data-slot="popover-content"]');
+    await expect(editor).toBeVisible();
+    await nextFrames(page, 6);
+    const natural = (await editor.boundingBox())?.height ?? 0;
+
+    const reduced = phone.height - KEYBOARD_PX;
+    await page.evaluate(
+      `window.__setVisualViewportHeight(${String(reduced)})`,
+    );
+    await nextFrames(page, 10);
+
+    // Room below the label for the whole editor: it keeps its height, and
+    // nothing in it scrolls.
+    const box = await editor.boundingBox();
+    expect(box).not.toBeNull();
+    if (box === null) return;
+    expect(box.height).toBeGreaterThanOrEqual(natural - 1);
+    expect(
+      await editor.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    ).toBe(true);
+    const buttons = editor.getByRole("button");
+    for (let index = 0; index < (await buttons.count()); index += 1) {
+      const buttonBox = await buttons.nth(index).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      if (buttonBox === null) continue;
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(reduced);
+    }
+  });
+}
+
+function defineKeyboardTest(mode: Mode, phone: Phone): void {
+  test("a group's editor keeps its buttons above the soft keyboard", async ({
+    page,
+  }) => {
+    await openDrawer(page, mode, "group=1");
+    await page
+      .getByTestId("side-tab-group-label-fixture-group")
+      .click({ button: "right" });
+    const editor = page.locator('[data-slot="popover-content"]');
+    await expect(editor).toBeVisible();
+
+    // The installed app writes the keyboard's height first, then its state.
+    await page.evaluate(
+      'document.documentElement.style.setProperty("--keyboard-inset", "310px")',
+    );
+    await page.evaluate(
+      'import("/src/lib/native-keyboard.ts").then((m) => m.setNativeKeyboardState({ open: true, transitioning: false }))',
+    );
+    await nextFrames(page, 10);
+
+    const buttons = editor.getByRole("button");
+    const count = await buttons.count();
+    expect(count).toBeGreaterThan(0);
+    for (let index = 0; index < count; index += 1) {
+      const box = await buttons.nth(index).boundingBox();
+      expect(box).not.toBeNull();
+      if (box === null) continue;
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        phone.height - KEYBOARD_PX,
+      );
+    }
+  });
+}
+
+for (const mode of MODES) {
+  for (const phone of PHONES) {
+    test.describe(`${mode.name} ${phone.name}`, () => {
+      test.use({
+        viewport: { width: phone.width, height: phone.height },
+        deviceScaleFactor: 1,
+      });
+      test.describe("by touch", () => {
+        test.use({ hasTouch: true });
+        defineCardTests(mode, phone);
+      });
+      defineMenuTests(mode, phone);
+      defineTouchMenuRowTests(mode, phone);
+      defineKeyboardTest(mode, phone);
+      if (!mode.app) defineBrowserKeyboardTest(mode, phone);
+    });
+  }
+}
