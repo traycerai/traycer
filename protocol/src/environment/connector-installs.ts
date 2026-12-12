@@ -82,13 +82,27 @@ export const slackPersonLinkStartResponseReaderSchema =
 export type SlackPersonLinkStartResponse = z.infer<
   typeof slackPersonLinkStartResponseSchema
 >;
-export const sentryConnectorInstallStartResponseSchema = z.strictObject({
+const sentryAuthorizationRequiredSchema = z.strictObject({
+  kind: z.literal("authorization_required"),
   url: authorizationUrl.refine((value) =>
     hasOrigin(value, "https://sentry.io"),
   ),
 });
+const sentryAlreadyConnectedSchema = z.strictObject({
+  kind: z.literal("connected"),
+});
+export const sentryConnectorInstallStartResponseSchema = z.discriminatedUnion(
+  "kind",
+  [sentryAuthorizationRequiredSchema, sentryAlreadyConnectedSchema],
+);
 export const sentryConnectorInstallStartResponseReaderSchema =
-  sentryConnectorInstallStartResponseSchema.strip();
+  z.discriminatedUnion("kind", [
+    sentryAuthorizationRequiredSchema.strip(),
+    sentryAlreadyConnectedSchema.strip(),
+  ]);
+export type SentryConnectorInstallStartResponse = z.infer<
+  typeof sentryConnectorInstallStartResponseSchema
+>;
 
 const installState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const slackConnectorInstallCallbackBodySchema = z.strictObject({
