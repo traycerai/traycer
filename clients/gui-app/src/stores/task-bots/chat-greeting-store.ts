@@ -32,6 +32,12 @@ export interface ChatGreeting {
    * not started, `null` not known (not asked, or the answer was lost).
    */
   readonly greetingStarted: boolean | null;
+  /**
+   * The computer a create of this chat was sent to whose outcome was lost (no
+   * answer, or a failure that does not say nothing was written): the next
+   * "+" on that task sends it again under this id. `null` once settled.
+   */
+  readonly unsettledOnHostId: string | null;
   /** When the bot greeted. */
   readonly at: number;
   /** When this device recorded it. */
@@ -87,6 +93,7 @@ export function recordChatGreeting(input: {
     script: input.script,
     mode: input.mode,
     greetingStarted: null,
+    unsettledOnHostId: null,
     at: input.at,
     recordedAt: Date.now(),
     opensInTabId: input.opensInTabId,
@@ -121,6 +128,51 @@ export function recordChatGreetingStarted(
       [chatId]: { ...greeting, greetingStarted: started },
     },
   }));
+}
+
+/** Chat `chatId`'s create, sent to `hostId`, has an unknown outcome. */
+export function markChatGreetingUnsettled(
+  chatId: string,
+  hostId: string,
+): void {
+  const greeting = readChatGreeting(chatId);
+  if (greeting === null) return;
+  useChatGreetingStore.setState((state) => ({
+    byChatId: {
+      ...state.byChatId,
+      [chatId]: { ...greeting, unsettledOnHostId: hostId },
+    },
+  }));
+}
+
+/** Chat `chatId`'s create is known to have been made. */
+export function markChatGreetingSettled(chatId: string): void {
+  const greeting = readChatGreeting(chatId);
+  if (greeting === null || greeting.unsettledOnHostId === null) return;
+  useChatGreetingStore.setState((state) => ({
+    byChatId: {
+      ...state.byChatId,
+      [chatId]: { ...greeting, unsettledOnHostId: null },
+    },
+  }));
+}
+
+/** The bot of `taskId` whose create on `hostId` has an unknown outcome, if any. */
+export function readUnsettledBotCreate(
+  taskId: string,
+  hostId: string,
+): string | null {
+  const byChatId = useChatGreetingStore.getState().byChatId;
+  for (const [chatId, greeting] of Object.entries(byChatId)) {
+    if (
+      greeting.taskId === taskId &&
+      greeting.script === "bot" &&
+      greeting.unsettledOnHostId === hostId
+    ) {
+      return chatId;
+    }
+  }
+  return null;
 }
 
 export function forgetChatGreeting(chatId: string): void {
@@ -215,6 +267,7 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
   const opensInTabId: unknown = Reflect.get(value, "opensInTabId");
   const mode: unknown = Reflect.get(value, "mode");
   const greetingStarted: unknown = Reflect.get(value, "greetingStarted");
+  const unsettledOnHostId: unknown = Reflect.get(value, "unsettledOnHostId");
   if (
     typeof taskId !== "string" ||
     (script !== "task" && script !== "factory" && script !== "bot") ||
@@ -230,6 +283,8 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
     mode: mode === "live" ? "live" : "fixed",
     greetingStarted:
       typeof greetingStarted === "boolean" ? greetingStarted : null,
+    unsettledOnHostId:
+      typeof unsettledOnHostId === "string" ? unsettledOnHostId : null,
     at,
     recordedAt,
     // An entry that names no tab waits to open in none.

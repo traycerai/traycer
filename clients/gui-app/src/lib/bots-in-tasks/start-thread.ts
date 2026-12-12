@@ -41,6 +41,9 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetChatGreeting,
+  markChatGreetingSettled,
+  markChatGreetingUnsettled,
+  readUnsettledBotCreate,
   recordChatGreetingStarted,
   markChatGreetingOpened,
   readChatGreeting,
@@ -442,13 +445,6 @@ export function reportThreadCreateRefusal(
 }
 
 /**
- * A bot create per task whose outcome was lost (no answer, or a failure that
- * does not say nothing was written), by its chat id: the next "+" sends it
- * again rather than a new one.
- */
-const unsettledBotCreates = new Map<string, string>();
-
-/**
  * Profile refusals a host answers before it writes anything: a create carrying
  * a live greeting's settings that meets one is sent again without them, the
  * way a bot was added before greetings, by a host whose handler predates
@@ -509,14 +505,21 @@ export function createTaskBot(taskId: string): boolean {
   const hostId = handle.hostId;
   // A create whose outcome was lost is sent again under its own id, which the
   // host answers idempotently, rather than adding a second bot.
-  const unsettledId = unsettledBotCreates.get(taskId) ?? null;
-  // One whose row has arrived was made: it is the task's like any other bot.
+  // A create whose outcome was lost (kept with its greeting, so a reload
+  // keeps it too) is sent again under its own id, which the host answers
+  // idempotently, rather than adding a second bot; one whose row has arrived
+  // was made, and is the task's like any other bot.
+  const unsettledId = readUnsettledBotCreate(taskId, hostId);
+  if (unsettledId !== null) markChatGreetingSettled(unsettledId);
   const chatId =
     unsettledId === null ||
     Object.hasOwn(handle.store.getState().chats.byId, unsettledId)
       ? uuidv4()
       : unsettledId;
-  unsettledBotCreates.delete(taskId);
+  // That create may have started a live greeting: it is kept as one until
+  // the chat's first snapshot says, whatever this retry asks.
+  const mayAlreadyGreetLive =
+    chatId === unsettledId && readChatGreeting(chatId)?.mode === "live";
   // The bot greets with a turn of its own where its computer can start one;
   // anywhere else, and when no model is known yet, with the fixed greeting.
   const liveGreeting =
@@ -531,7 +534,7 @@ export function createTaskBot(taskId: string): boolean {
     chatId,
     taskId,
     script: "bot",
-    mode: liveGreeting === null ? "fixed" : "live",
+    mode: liveGreeting === null && !mayAlreadyGreetLive ? "fixed" : "live",
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
@@ -547,15 +550,13 @@ export function createTaskBot(taskId: string): boolean {
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
-      unsettledBotCreates.delete(taskId);
       forgetChatGreeting(chatId);
     },
     // The greeting's record stays, so the bot opens here if its row arrives.
     unsettled: () => {
-      unsettledBotCreates.set(taskId, chatId);
+      markChatGreetingUnsettled(chatId, hostId);
     },
     created: (ownerUserId, greetingStarted) => {
-      unsettledBotCreates.delete(taskId);
       recordChatGreetingStarted(chatId, greetingStarted);
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
