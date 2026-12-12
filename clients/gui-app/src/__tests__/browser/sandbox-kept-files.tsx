@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -184,6 +185,7 @@ function hostEntry(
   team: { readonly id: string; readonly name: string } | null,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: sandbox.hostId,
     label: sandbox.displayName,
     kind: "remote",

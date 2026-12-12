@@ -77,6 +77,7 @@ export type EpicSessionPresentationState =
 export type EpicSessionUnserved = "update-app" | "computer";
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
+  readonly desktopOwnershipClaimed?: boolean;
   readonly retry: () => void;
   readonly openOnOriginalHost: () => void;
 };

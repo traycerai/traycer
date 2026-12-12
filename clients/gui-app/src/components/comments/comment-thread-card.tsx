@@ -239,13 +239,18 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   );
 
   const handleToggleResolved = useCallback(() => {
+    const resolving = !thread.resolved;
     setResolvedMutation.mutate({
       epicId,
       artifactType,
       artifactId,
       threadId: thread.threadId,
-      resolved: !thread.resolved,
+      resolved: resolving,
     });
+    // A resolved thread keeps its pin only while it is the open one
+    // (`frame-comment-pins.tsx`), and outside comment mode nothing else on the
+    // page closes it, so resolving closes it.
+    if (resolving && isExpanded) onExpandedChange(false);
   }, [
     setResolvedMutation,
     epicId,
@@ -253,6 +258,8 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     artifactId,
     thread.threadId,
     thread.resolved,
+    isExpanded,
+    onExpandedChange,
   ]);
 
   const handleDeleteThread = useCallback(() => {

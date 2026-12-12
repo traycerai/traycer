@@ -1,7 +1,3 @@
-import {
-  EMPTY_RETIREMENT_HISTORY,
-  type CredentialRetirementHistory,
-} from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -395,9 +391,6 @@ vi.mock("../../auth/file-token-store", () => ({
         throw new Error("stop-after-released-host-listener");
       }
     }
-    readAccountRetirements(): Promise<CredentialRetirementHistory> {
-      return Promise.resolve(EMPTY_RETIREMENT_HISTORY);
-    }
   },
 }));
 vi.mock("../../host/host-lifecycle-policy", () => ({
@@ -463,6 +456,7 @@ vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
 }));
 vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({
   browserForgetLedgerFilePath: () => "/tmp/browser-forget-ledger.json",
+  flushBrowserForgetLedger: () => Promise.resolve(),
   initBrowserForgetLedger: () => Promise.resolve(),
 }));
 vi.mock(
@@ -474,6 +468,7 @@ vi.mock(
   }),
 );
 vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
+  flushLegacyBrowserForgets: () => Promise.resolve(),
   keepLegacyBrowserForgets: () => Promise.resolve(),
   retireLegacyBrowserJar: () => Promise.resolve(false),
 }));

@@ -1,4 +1,5 @@
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -57,10 +58,10 @@ import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
-  ChatComposer,
   type ChatComposerSideChatInput,
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
+import { ChatComposerInSlot } from "@/components/chat/composer/restored-chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 import {
   ComposerCompositionContext,
@@ -94,9 +95,6 @@ import {
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
-import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -115,6 +113,16 @@ import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
+import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
+import {
+  ChildRequestSessions,
+  OpenRequestsAnnouncer,
+  OpenRequestsBar,
+} from "@/components/chat/open-requests-bar";
+import {
+  useChildChatRequests,
+  useOpenChatRequests,
+} from "@/components/chat/use-open-chat-requests";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -214,6 +222,7 @@ export interface ChatLowerInteractionSurfacesProps {
 
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
+  readonly restoredDraft?: RestoredChatDraft | null;
 }
 
 export interface ChatLowerAccessState {
@@ -1313,6 +1322,18 @@ function ComposerSurface(props: {
     model,
     composerSlotOpen(hideComposer, stateLine, poolActionsReplaceComposer),
   );
+  if (model.runtime.restoredDraft) {
+    return (
+      <ComposerCompositionContext value={composition.report}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={layout.topSpacing}
+          hasPendingApprovals={false}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
+    );
+  }
   if (hideComposer) return null;
   const standIn = composerStandIn(
     model,
@@ -1325,21 +1346,7 @@ function ComposerSurface(props: {
   // either: a stuck block can coexist with an answerable one, and the composer
   // must stay reachable in case the host would in fact accept a send (only
   // `detached` waits gate it host-side, which the renderer cannot observe).
-  const escapeHatch =
-    model.interview.unanswerable.length > 0 ? (
-      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-        <UnanswerableInterviewNotice
-          interviews={model.interview.unanswerable}
-          isBusy={model.interview.unanswerableBusy}
-          onDismiss={
-            interviewAnswerable(model.access)
-              ? (blockId, reason) =>
-                  model.interview.onSkip(blockId, reason, undefined)
-              : null
-          }
-        />
-      </ComposerSlotShell>
-    ) : null;
+  const escapeHatch = composerEscapeHatch(model, layout.topSpacing);
   // The notice already paid the surface's top spacing, so whatever follows it
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
@@ -1452,12 +1459,69 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      {renderComposer(belowSpacing)}
+      <ComposerWithOpenRequestsBar
+        topSpacing={belowSpacing}
+        renderComposer={renderComposer}
+      />
+    </>
+  );
+}
+
+/**
+ * The composer, under the open-requests bar while the chat or one of its
+ * child agents has any.
+ */
+function ComposerWithOpenRequestsBar(props: {
+  readonly topSpacing: ChatLowerSurfaceTopSpacing;
+  readonly renderComposer: (
+    topSpacing: ChatLowerSurfaceTopSpacing,
+  ) => ReactNode;
+}): ReactNode {
+  const openRequests = useOpenChatRequests();
+  const children = useChildChatRequests();
+  const count = openRequests.length + children.requests.length;
+  const shown = count > 0;
+  // No MCP App may stay fullscreen over a request the person has to answer.
+  useFullscreenBlocker(shown);
+  return (
+    <>
+      <ChildRequestSessions chats={children.asking} />
+      <OpenRequestsAnnouncer count={count} />
+      {shown ? (
+        <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="none">
+          <OpenRequestsBar
+            requests={openRequests}
+            childRequests={children.requests}
+          />
+        </ComposerSlotShell>
+      ) : null}
+      {props.renderComposer(shown ? "connected" : props.topSpacing)}
     </>
   );
 }
 
 /** The slot is neither hidden nor taken by a state line or pool actions. */
+function composerEscapeHatch(
+  model: ComposerSurfaceModel,
+  topSpacing: ChatLowerSurfaceTopSpacing,
+): ReactNode {
+  if (model.interview.unanswerable.length === 0) return null;
+  return (
+    <ComposerSlotShell topSpacing={topSpacing} bottomSpacing="normal">
+      <UnanswerableInterviewNotice
+        interviews={model.interview.unanswerable}
+        isBusy={model.interview.unanswerableBusy}
+        onDismiss={
+          interviewAnswerable(model.access)
+            ? (blockId, reason) =>
+                model.interview.onSkip(blockId, reason, undefined)
+            : null
+        }
+      />
+    </ComposerSlotShell>
+  );
+}
+
 function composerSlotOpen(
   hidden: boolean,
   stateLine: ChatStateLine | null,
@@ -1796,10 +1860,12 @@ function ViewerComposerSurface(props: {
 function composerSendGate(
   model: ComposerSurfaceModel,
   chatKind: ChatTitleKind,
+  heldForComposition: boolean,
 ): {
   readonly disabled: boolean;
   readonly hint: string | null;
 } {
+  if (heldForComposition) return { disabled: true, hint: null };
   const editing = model.queue.editingItem !== null;
   const restingMessage = model.access.restingSandbox !== undefined && !editing;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
@@ -1826,9 +1892,10 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
-  const sendGate = props.heldForComposition
-    ? { disabled: true, hint: null }
-    : composerSendGate(model, chatKind);
+  const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
+  const restoredDraft = model.runtime.snapshotLoaded
+    ? null
+    : (model.runtime.restoredDraft ?? null);
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(
@@ -1841,12 +1908,13 @@ function LiveChatComposer(props: {
     submit: model.composer.onSubmitMessage,
   });
   return (
-    <ChatComposer
+    <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
       taskId={model.composer.nodeId}
       isActive={model.composer.isActive}
-      sendDisabled={sendGate.disabled}
-      sendDisabledHint={sendGate.hint}
+      sendDisabled={restoredDraft !== null || sendGate.disabled}
+      sendDisabledHint={restoredDraft === null ? sendGate.hint : null}
+      restoredDraft={restoredDraft ?? undefined}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
@@ -1857,9 +1925,11 @@ function LiveChatComposer(props: {
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
-      onSubmitMessage={onSubmitMessage}
-      onSideChat={model.composer.onSideChat}
-      onSettingsChange={model.composer.onSettingsChange}
+      onSubmitMessage={restoredDraft === null ? onSubmitMessage : null}
+      onSideChat={restoredDraft === null ? model.composer.onSideChat : null}
+      onSettingsChange={
+        restoredDraft === null ? model.composer.onSettingsChange : null
+      }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}
       steerProtocolSupported={model.turn.steerProtocolSupported}
@@ -1916,25 +1986,7 @@ function PendingApprovalQueues(props: {
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
-  const hostId = useTabHostId();
-  const client = useTabHostClient();
-  const windowHostId = useReactiveLocalHostId();
-  const readiness = useReactiveHostReadiness(client);
-  const placement = useEnvironmentHostReadQuery(client, hostId, true);
-  const canOpenJudge =
-    readiness.canExecute &&
-    (placement.kind === "own_settings" ||
-      (hostId === windowHostId &&
-        placement.kind === "binding" &&
-        !placement.query.isError &&
-        placement.query.data !== undefined));
-  const canDraftRule =
-    readiness.canExecute &&
-    (placement.kind === "own_settings" ||
-      (hostId === windowHostId &&
-        placement.kind === "binding" &&
-        !placement.query.isError &&
-        placement.query.data?.environment.ownerKind === "user"));
+  const { canOpenJudge, canDraftRule } = useApprovalSettingsReach();
   return (
     <div className="flex flex-col gap-2">
       <ComposerSlotFileEditApprovalQueue

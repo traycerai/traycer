@@ -6,8 +6,9 @@ import type { DesktopStateStore } from "../windows/desktop-state-store";
 import type { QuitGateDeps } from "./quit-gate";
 
 /**
- * What `QuitGate` flushes. Both desktop-state stores are waited for under its
- * time limit only, so a hung disk under either never keeps the app open.
+ * What `QuitGate` flushes. Both desktop-state stores and the browser forget
+ * stores are waited for under its time limit only, so a hung disk under any
+ * of them never keeps the app open.
  */
 export function quitStateFlushes(deps: {
   readonly windows: Pick<
@@ -20,6 +21,12 @@ export function quitStateFlushes(deps: {
   >;
   readonly geometry: { flushLatest(): Promise<void> };
   readonly endPicksCopy: () => Promise<void>;
+  /**
+   * Every write the forget ledgers have started, what each home has acked
+   * included. Never rejects. An ack still being written at exit is lost, and
+   * the next launch sends that home the forgets again.
+   */
+  readonly flushBrowserForgets: () => Promise<void>;
 }): Pick<QuitGateDeps, "flushState" | "flushDesktopState" | "onFlushTimeout"> {
   return {
     flushState: () =>
@@ -28,12 +35,18 @@ export function quitStateFlushes(deps: {
           error: loggableError(error),
         });
       }),
-    flushDesktopState: () =>
-      drainQuitState(deps).catch((error: unknown) => {
+    flushDesktopState: async () => {
+      try {
+        await drainQuitState(deps);
+      } catch (error) {
         log.error("[desktop] desktop state flush failed", {
           error: loggableError(error),
         });
-      }),
+      }
+      // Last, so an ack a home sent while the desktop state drained is
+      // saved too.
+      await deps.flushBrowserForgets();
+    },
     onFlushTimeout: () => {
       log.error(
         "[desktop] desktop state flush did not finish - quitting anyway",

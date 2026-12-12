@@ -31,6 +31,16 @@ export type AttachGrantProvision =
       readonly fatal: FatalErrorDetails;
     } & AttachGrantFailure);
 
+/**
+ * An attach the client's own check of the host identity stopped before
+ * anything was dialed: reconnect backoff, and no dial outcome of any kind.
+ * Only a source told which attach it serves can withhold one.
+ */
+export interface AttachGrantWithheld {
+  readonly kind: "withheld";
+  readonly detail: string;
+}
+
 /** The attach a grant is minted for, as the session sees it. */
 export interface AttachGrantAttempt {
   /**
@@ -54,4 +64,4 @@ export type AttachGrantProvider = () => Promise<AttachGrantProvision>;
  */
 export type AttemptGrantProvider = (
   attempt: AttachGrantAttempt,
-) => Promise<AttachGrantProvision>;
+) => Promise<AttachGrantProvision | AttachGrantWithheld>;

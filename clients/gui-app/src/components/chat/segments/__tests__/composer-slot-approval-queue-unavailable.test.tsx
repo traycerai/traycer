@@ -42,7 +42,7 @@ const UNKNOWN_WORKSPACE: AutoModeRuleDraftWorkspace = {
 };
 
 describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
-  it("renders the machine string verbatim, the couldn't-run sentence with its cause, and the settings link", () => {
+  it("renders the couldn't-run sentence with its cause and the settings link, never the machine string", () => {
     const onOpenSettings = vi.fn();
     render(
       <ComposerSlotApprovalQueue
@@ -64,9 +64,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     );
 
     const row = screen.getByTestId("approval-row");
-    expect(
-      within(row).getByText("auto: judge unavailable (traycer: not signed in)"),
-    ).toBeTruthy();
+    expect(within(row).queryByText(/auto: /)).toBeNull();
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(
@@ -156,9 +154,6 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
 
     const row = screen.getByTestId("approval-row");
     expect(
-      within(row).getByText("auto: judge returned no verdict"),
-    ).toBeTruthy();
-    expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(JUDGE_NO_VERDICT_HUMAN_LINE);
     expect(
@@ -187,7 +182,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     );
 
     const row = screen.getByTestId("approval-row");
-    expect(within(row).getByText("auto: judge timed out")).toBeTruthy();
+    expect(within(row).queryByText(/auto: /)).toBeNull();
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(JUDGE_OUT_OF_TIME_HUMAN_LINE);
@@ -196,7 +191,7 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     ).toBeNull();
   });
 
-  it("keeps the machine string verbatim and names only the first balanced group when the host appends a stage-one explanation", () => {
+  it("names only the first balanced group when the host appends a stage-one explanation", () => {
     render(
       <ComposerSlotApprovalQueue
         approvals={[
@@ -217,11 +212,6 @@ describe("<ComposerSlotApprovalQueue /> judge-unavailable human line", () => {
     );
 
     const row = screen.getByTestId("approval-row");
-    expect(
-      within(row).getByText(
-        "auto: judge unavailable (the judge provider is not signed in) (This rewrites remote history.)",
-      ),
-    ).toBeTruthy();
     expect(
       within(row).getByTestId("approval-judge-unavailable-line").textContent,
     ).toBe(

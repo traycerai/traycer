@@ -15,7 +15,6 @@ import { parseDesktopAuthSession } from "./ipc-parsers";
 interface AuthSessionIpcBridge {
   readonly authTokenStore?:
     | {
-        reconcileAccountRetirements?(): Promise<void>;
         acceptVerifiedSignIn?(
           token: string,
           accept: () => number | null,
@@ -88,9 +87,6 @@ export function registerAuthSessionIpc(
           // who sent it, so it is the whole of what this line may carry.
           log.warn("[auth] refused an unverifiable auth session", { reason });
           return { outcome: "refused", reason };
-        }
-        if (bridge.authSession.get().token !== parsed.token) {
-          await bridge.authTokenStore?.reconcileAccountRetirements?.();
         }
         // Reported, not swallowed: an `accepted` for a set main did not
         // install would leave the sender believing main holds what it sent.

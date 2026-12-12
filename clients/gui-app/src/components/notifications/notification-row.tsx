@@ -44,12 +44,27 @@ import {
   NOTIFICATION_EVENT_TYPES,
 } from "@traycer/protocol/notifications/notification-entry";
 
+interface NotificationRowVirtualPlacement {
+  readonly index: number;
+  /** The virtualizer's measure callback. Called with null when the row unmounts. */
+  readonly measure: (element: HTMLLIElement | null) => void;
+  /** 1-based position among the rows still in this list, not just the window. */
+  readonly posInSet: number;
+  /** How many rows the list holds, including those that are not mounted. */
+  readonly setSize: number;
+}
+
 interface NotificationRowProps {
   readonly feedId: string;
   /** Briefly identifies a row that just moved from Attention into Recent. */
   readonly highlightRelocation: boolean;
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
+  /**
+   * Set when the row is drawn inside the feed window. Omitted for a row
+   * rendered on its own, which is not part of a virtualized set.
+   */
+  readonly virtual: NotificationRowVirtualPlacement | undefined;
 }
 
 /**
@@ -216,6 +231,10 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
       // stop: Tab order still runs through the row's controls only.
       tabIndex={-1}
       onKeyDown={onRowKeyDown}
+      ref={props.virtual?.measure}
+      data-index={props.virtual?.index}
+      aria-posinset={props.virtual?.posInSet}
+      aria-setsize={props.virtual?.setSize}
       className="relative flex items-start gap-2.5 border-b border-border/60 py-2.5 pr-4 pl-6 outline-none last:border-b-0 hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
       data-testid="notification-entry"
       data-notification-id={row.feedId}
@@ -566,6 +585,7 @@ const HOST_KIND_GLYPHS: Record<
   "approval.requested": NEUTRAL_BELL,
   "interview.requested": NEUTRAL_BELL,
   "feedback.drafted": NEUTRAL_BELL,
+  "request.opened": NEUTRAL_BELL,
   "workspace.operation.failed": FAILED_CHAT,
   // Only reachable for an `info` row: the severity branches above already
   // claim every `done`/`failure`/`needs_action` host-operation row, and the

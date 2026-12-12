@@ -30,8 +30,8 @@ import { STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import {
   ArtifactDetailContent,
   ChatDetailContent,
-  ViewMenuBadge,
 } from "./epic-sidebar-view-menu-details";
+import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
   ARTIFACT_READ_OPTIONS,
@@ -147,7 +147,7 @@ function ViewMenuTrigger(props: {
           className="relative shrink-0"
         >
           <ListFilter className="size-4" />
-          <ViewMenuBadge filterCount={filterCount} />
+          <CornerCountBadge count={filterCount} />
         </Button>
       </DropdownMenuTrigger>
     </TooltipWrapper>

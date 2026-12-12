@@ -19,6 +19,12 @@ import {
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  applyHostKeyPinsGuarded,
+  heldHostPqKey,
+  isHostKeyRowAdmitted,
+  observeHostPqKeySignals,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -37,6 +43,7 @@ import type {
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
@@ -158,7 +165,7 @@ export interface DesktopHostFleetSourceOptions {
   readonly identity: AuthorityIdentitySource;
   readonly authSession: IpcDesktopAuthSession;
   readonly host: IpcHostLifecycle;
-  /** `fetchRegisteredHostsViaHttp` in production; a double in tests. */
+  /** `fetchRegisteredHostsUnpinned` in production; a double in tests. */
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
@@ -241,6 +248,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
     personal: [],
     team: [],
   };
+  /** Absence is authoritative only for one current, full bearer answer. */
+  private completeRegistry: {
+    readonly generation: number;
+    readonly hostIds: readonly string[];
+    readonly session: VerifiedDesktopAuthSessionSnapshot;
+  } | null = null;
   private localHostId: string | null = null;
   /**
    * Monotonic refresh sequence (same-identity ordering). The generation stamp
@@ -351,6 +364,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   };
   private readonly identitySubscription: SelectionSubscription;
   private readonly onHostChange: () => void;
+  private readonly onCredentialChange: () => void;
   private disposed = false;
 
   constructor(options: DesktopHostFleetSourceOptions) {
@@ -372,6 +386,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // ordinary fleet shift.
       this.rows.personal = [];
       this.rows.team = [];
+      this.completeRegistry = null;
       this.localHostId = null;
       this.publish();
       void this.refresh();
@@ -379,6 +394,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.onHostChange = () => {
       void this.refreshLocalIdentity();
     };
+    this.onCredentialChange = () => {
+      if (
+        this.completeRegistry !== null &&
+        this.completeRegistry.session !== this.options.authSession.get()
+      ) {
+        this.completeRegistry = null;
+        this.publish();
+      }
+    };
+    options.authSession.on("change", this.onCredentialChange);
     options.host.on("change", this.onHostChange);
   }
 
@@ -489,8 +514,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // when the response happens to land.
     const identity = this.options.identity.current();
     const generation = identity.generation;
-    this.refreshSeq += 1;
-    const seq = this.refreshSeq;
     if (pushed !== null && pushed.openedAtGeneration !== generation) {
       // Rows read for an account this process has left. Checked BEFORE the
       // await, so nothing about them is published, adopted, or even read from
@@ -505,6 +528,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       );
       return { kind: "superseded" };
     }
+    this.refreshSeq += 1;
+    const seq = this.refreshSeq;
     // The time the registry was OBSERVED, which is what adoption is ordered
     // on. A fetch of our own is stamped HERE - at its start, before the await
     // - so it is the moment this process went to look, not the moment the
@@ -515,6 +540,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // this snapshot had already disowned.
     const authSnapshot = this.options.authSession.get();
     const bearerToken = authSnapshot.token;
+    const isAuthorized = (): boolean => {
+      const live = this.options.authSession.get();
+      return (
+        live.verified &&
+        live.token !== null &&
+        (pushed !== null || live === authSnapshot)
+      );
+    };
     if (bearerToken === null) {
       // Signed out: the account fleet is empty, and the local host is not
       // addressable without a credential context either. Stamped like any
@@ -531,14 +564,17 @@ export class DesktopHostFleetSource implements HostFleetSource {
         null,
         { personal: [], team: [] },
         readAtMs,
+        null,
+        false,
+        null,
       );
-      return this.fleetOutcome(generation, REGISTRY_SCOPES);
+      return this.fleetOutcome(generation, REGISTRY_SCOPES, null);
     }
     // Stamped BEFORE the read, so ordering follows what each read OBSERVED.
     this.localIdentitySeq += 1;
     const identitySeq = this.localIdentitySeq;
     const localHostId = await this.readLocalHostId();
-    if (!authSnapshot.verified) {
+    if (!authSnapshot.verified || !isAuthorized()) {
       // `revokeVerification` deliberately keeps `status: "signed-in"` and the
       // token - flattening either would sign sibling windows out - so a
       // revoked bearer is indistinguishable from a live one by the `!== null`
@@ -568,18 +604,23 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // rows it could not refresh marks them stale, which the subscription
       // forwards anyway: they are still the freshest personal rows anyone has.
       // It speaks for the personal scope alone (see `RegistryScope`).
-      this.publishAndAdopt(
+      const response = pushed.response;
+      await this.publishAndAdopt(
         identity,
         generation,
         seq,
         identitySeq,
         localHostId,
-        pushed.response,
-        scopeRows(pushed.response, PUSH_SCOPES),
+        scopeRows(response, PUSH_SCOPES),
         readAtMs,
         false,
+        isAuthorized,
       );
-      return this.fleetOutcome(generation, PUSH_SCOPES);
+      return this.fleetOutcome(
+        generation,
+        PUSH_SCOPES,
+        isAuthorized() ? null : seq,
+      );
     }
     let result: HostListFetchResult;
     try {
@@ -607,47 +648,63 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return { kind: "unavailable" };
     }
-    this.publishAndAdopt(
+    await this.publishAndAdopt(
       identity,
       generation,
       seq,
       identitySeq,
       localHostId,
-      result.response,
       scopeRows(result.response, REGISTRY_SCOPES),
       readAtMs,
       true,
+      isAuthorized,
     );
-    return this.fleetOutcome(generation, REGISTRY_SCOPES);
+    return this.fleetOutcome(
+      generation,
+      REGISTRY_SCOPES,
+      isAuthorized() ? null : seq,
+    );
   }
 
   /**
-   * Published BEFORE the id projection is adopted, and published even when
-   * `applyFetched` declines to adopt (a late completion for a retired
-   * identity). Both are deliberate: the push carries the identity it was
-   * FETCHED under, so a renderer on another account drops it by the same
-   * rule the engine rejects the snapshot by - one stamp, two readers, no
-   * second staleness policy.
+   * Published before the id projection is adopted. A completed read for a
+   * retired identity is dropped before key admission or publication.
    *
    * Both fences run per scope, and a read is published when ANY scope it
    * speaks for is admitted. What a current-identity publish carries is the
    * merged fleet the adoption is about to serve - the admitted scopes from
    * this read, every other scope as held - so windows and the authority see
-   * one fleet. A retired identity's read is published verbatim, as before.
+   * one fleet.
    */
-  private publishAndAdopt(
+  private async publishAndAdopt(
     identity: { readonly identityKey: string | null },
     generation: number,
     seq: number,
     identitySeq: number,
     localHostId: string | null,
-    response: HostListResponse,
     scoped: ScopedRows,
     readAtMs: number,
     bearer: boolean,
-  ): void {
-    const current = generation === this.options.identity.current().generation;
-    const admitted: ScopedRows = {
+    isAuthorized: () => boolean,
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation ||
+      !isAuthorized()
+    )
+      return;
+    const isCurrent = (): boolean =>
+      !this.disposed &&
+      generation === this.options.identity.current().generation &&
+      isAuthorized();
+    const isScopeCurrent = (scope: RegistryScope): boolean =>
+      isCurrent() &&
+      this.admitScope(scope, scoped, true, seq, readAtMs, {
+        generation,
+        bearer,
+      }) !== null;
+    const current = isCurrent();
+    let admitted: ScopedRows = {
       personal: this.admitScope("personal", scoped, current, seq, readAtMs, {
         generation,
         bearer,
@@ -657,26 +714,107 @@ export class DesktopHostFleetSource implements HostFleetSource {
         bearer,
       }),
     };
-    if (admitted.personal === null && admitted.team === null) return;
-    this.options.publishRegistryResponse({
-      identityKey: identity.identityKey,
-      response: current
-        ? {
-            hosts: [
-              ...(admitted.personal ?? this.rows.personal),
-              ...(admitted.team ?? this.rows.team),
-            ],
-          }
-        : response,
-    });
-    this.applyFetched(
-      generation,
-      seq,
-      identitySeq,
-      localHostId,
-      admitted,
-      readAtMs,
-    );
+    if (admitted.personal === null && admitted.team === null) {
+      return;
+    }
+    const personal =
+      admitted.personal === null
+        ? null
+        : await applyHostKeyPinsGuarded(admitted.personal, () =>
+            isScopeCurrent("personal"),
+          );
+    if (!isCurrent()) return;
+    const team =
+      admitted.team === null
+        ? null
+        : await applyHostKeyPinsGuarded(admitted.team, () =>
+            isScopeCurrent("team"),
+          );
+    if (!isCurrent()) return;
+    if (isScopeCurrent("personal")) personal?.notify();
+    if (!isCurrent()) return;
+    if (isScopeCurrent("team")) team?.notify();
+    if (!isCurrent()) return;
+    const stillCurrent = isCurrent();
+    admitted = {
+      personal: this.admitScope(
+        "personal",
+        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
+        stillCurrent,
+        seq,
+        readAtMs,
+        { generation, bearer },
+      ),
+      team: this.admitScope(
+        "team",
+        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
+        stillCurrent,
+        seq,
+        readAtMs,
+        { generation, bearer },
+      ),
+    };
+    if (admitted.personal === null && admitted.team === null) {
+      return;
+    }
+    if (stillCurrent) {
+      admitted = {
+        personal: this.admitScope("personal", admitted, true, seq, readAtMs, {
+          generation,
+          bearer,
+        }),
+        team: this.admitScope("team", admitted, true, seq, readAtMs, {
+          generation,
+          bearer,
+        }),
+      };
+      if (admitted.personal === null && admitted.team === null) {
+        return;
+      }
+    }
+    const heldKeys = new Map<HostListItem, string | null>();
+    // A synchronous publication callback may learn or fence a key. Keep the
+    // per-row lookup cache only while the shared pin state is unchanged.
+    const stopObserving = observeHostPqKeySignals(() => heldKeys.clear());
+    try {
+      this.pruneUntrustedRows(heldKeys);
+      admitted = {
+        personal:
+          admitted.personal === null ? null : admittedRows(admitted.personal),
+        team: admitted.team === null ? null : admittedRows(admitted.team),
+      };
+      this.options.publishRegistryResponse({
+        identityKey: identity.identityKey,
+        response: stillCurrent
+          ? {
+              hosts: [
+                ...(admitted.personal ?? this.rows.personal),
+                ...(admitted.team ?? this.rows.team),
+              ],
+            }
+          : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
+      });
+      if (!isCurrent()) return;
+      this.pruneUntrustedRows(heldKeys);
+      admitted = {
+        personal:
+          admitted.personal === null ? null : admittedRows(admitted.personal),
+        team: admitted.team === null ? null : admittedRows(admitted.team),
+      };
+      this.applyFetched(
+        generation,
+        seq,
+        identitySeq,
+        localHostId,
+        admitted,
+        readAtMs,
+        scoped,
+        bearer,
+        heldKeys,
+      );
+    } finally {
+      stopObserving();
+    }
   }
 
   /**
@@ -744,6 +882,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   dispose(): void {
     this.disposed = true;
     this.identitySubscription.dispose();
+    this.options.authSession.off("change", this.onCredentialChange);
     this.options.host.off("change", this.onHostChange);
     this.listeners.clear();
   }
@@ -800,7 +939,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation);
+    this.publishAt(generation, null);
   }
 
   /**
@@ -822,7 +961,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation);
+    this.publishAt(generation, null);
   }
 
   private readLocalHostId(): Promise<string | null> {
@@ -848,6 +987,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
     localHostId: string | null,
     scoped: ScopedRows,
     readAtMs: number,
+    observed: ScopedRows | null,
+    bearer: boolean,
+    heldKeys: Map<HostListItem, string | null> | null,
   ): void {
     if (this.disposed) return;
     if (generation !== this.options.identity.current().generation) {
@@ -881,6 +1023,24 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
       return;
     }
+    // A device push is only a personal-scope observation, even when it is
+    // fresh. It cannot combine with an older team answer to prove absence.
+    // Only one bearer read adopted for both scopes establishes completeness.
+    this.completeRegistry =
+      bearer &&
+      seq === this.refreshSeq &&
+      adopting.length === REGISTRY_SCOPES.length &&
+      observed?.personal !== null &&
+      observed?.personal !== undefined &&
+      observed.team !== null
+        ? {
+            generation,
+            session: this.options.authSession.get(),
+            hostIds: [...observed.personal, ...observed.team].map(
+              (row) => row.hostId,
+            ),
+          }
+        : null;
     for (const scope of adopting) {
       const watermark = this.watermarks[scope];
       watermark.seq = seq;
@@ -913,7 +1073,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         adopted: this.adoptedLocalIdentitySeq,
       });
     }
-    this.publishAt(generation);
+    this.publishAt(generation, heldKeys);
   }
 
   /**
@@ -928,10 +1088,13 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * `published`. Anything less is `unavailable`, and the caller keeps its
    * obligation to re-ask. Generation alone is not proof: the seq and
    * read-time fences outlive an identity change while the rows are cleared.
+   * When the credential was withdrawn, `minSeq` also prevents an earlier
+   * answer under that same identity from acknowledging this discarded read.
    */
   private fleetOutcome(
     generation: number,
     scopes: readonly RegistryScope[],
+    minSeq: number | null,
   ): FleetRefreshOutcome {
     if (
       this.disposed ||
@@ -940,7 +1103,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       return { kind: "superseded" };
     }
     return scopes.every(
-      (scope) => this.watermarks[scope].generation === generation,
+      (scope) =>
+        this.watermarks[scope].generation === generation &&
+        (minSeq === null || this.watermarks[scope].seq >= minSeq),
     )
       ? { kind: "published" }
       : { kind: "unavailable" };
@@ -948,10 +1113,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   /** Publishes under the generation that is current right now. */
   private publish(): void {
-    this.publishAt(this.options.identity.current().generation);
+    this.publishAt(this.options.identity.current().generation, null);
   }
 
-  private publishAt(generation: number): void {
+  private publishAt(
+    generation: number,
+    heldKeys: Map<HostListItem, string | null> | null,
+  ): void {
+    this.pruneUntrustedRows(heldKeys ?? new Map());
     this.publishSnapshot(
       generation,
       this.localHostId,
@@ -960,6 +1129,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.options.now(),
       ),
     );
+  }
+
+  private pruneUntrustedRows(heldKeys: Map<HostListItem, string | null>): void {
+    this.rows.personal = retainedRows(this.rows.personal, heldKeys);
+    this.rows.team = retainedRows(this.rows.team, heldKeys);
   }
 
   private publishSnapshot(
@@ -973,9 +1147,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: generation,
       localHostId,
       hosts: composeFleetEntries(localHostId, rows),
-      registryComplete: REGISTRY_SCOPES.every(
-        (scope) => this.watermarks[scope].generation === generation,
-      ),
+      registryComplete: this.completeRegistry?.generation === generation,
+      registryHostIds:
+        generation === this.options.identity.current().generation
+          ? (this.completeRegistry?.hostIds ?? [])
+          : [],
     };
     for (const listener of Array.from(this.listeners)) {
       listener(this.currentSnapshot);
@@ -1023,6 +1199,36 @@ function projectFleetRows(
  * row carries one, a `team` arm being the only way a row says a team owns it.
  */
 type RegistryScope = "personal" | "team";
+
+function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
+  return rows.filter((row) =>
+    isHostKeyRowAdmitted(row.hostId, row.publicKey, row.pqPublicKey ?? null),
+  );
+}
+
+function retainedRows(
+  rows: readonly HostListItem[],
+  heldKeys: Map<HostListItem, string | null>,
+): HostListItem[] {
+  return rows.flatMap((row) => {
+    let matching: string | null = null;
+    if (row.pqPublicKey == null) {
+      if (!heldKeys.has(row)) {
+        heldKeys.set(row, heldHostPqKey(row.hostId, row.publicKey));
+      }
+      matching = heldKeys.get(row) ?? null;
+    }
+    const candidate =
+      matching === null ? row : { ...row, pqPublicKey: matching };
+    return isHostKeyRowAdmitted(
+      candidate.hostId,
+      candidate.publicKey,
+      candidate.pqPublicKey ?? null,
+    )
+      ? [candidate]
+      : [];
+  });
+}
 
 const REGISTRY_SCOPES: readonly RegistryScope[] = ["personal", "team"];
 const PUSH_SCOPES: readonly RegistryScope[] = ["personal"];

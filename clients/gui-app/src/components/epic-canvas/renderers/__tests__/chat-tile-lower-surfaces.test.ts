@@ -138,10 +138,13 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
 
   it("keeps the full-width positioning layer paint-transparent", () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const source = readFileSync(join(here, "../chat-tile.tsx"), "utf8");
+    const source = readFileSync(
+      join(here, "../../../chat/composer/restored-chat-composer.tsx"),
+      "utf8",
+    );
 
     const overlayMatch = source.match(
-      /className="([^"]*)"\s*\n\s*data-chat-lower-surfaces-overlay=""/,
+      /ref=\{onElement\}[\s\S]*?className="([^"]*)"\s*\n\s*data-chat-lower-surfaces-overlay=""/,
     );
     expect(overlayMatch).not.toBeNull();
 
@@ -152,6 +155,8 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
       "inset-x-0",
       "bottom-0",
       "z-10",
+      "overflow-hidden",
+      "[scrollbar-gutter:stable]",
     ]);
     expect(overlayClasses.some((token) => token.startsWith("bg-"))).toBe(false);
     expect(overlayClasses.some((token) => token.startsWith("after:"))).toBe(

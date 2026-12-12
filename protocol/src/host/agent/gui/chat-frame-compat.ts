@@ -1793,6 +1793,14 @@ export function chatSubscribeSupportsPersonWrite(
   );
 }
 
+/**
+ * Older peers receive no request an agent raised: no `request` stamp on a
+ * `tool_call` or `approval` block, no `request.stamped` delta and no
+ * `request.*` event; the host deletes the stamp and drops the delta and the
+ * events below it.
+ */
+export const CHAT_SUBSCRIBE_REQUEST_MINOR = 54;
+
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
 export function chatLineCarriesUltracode(

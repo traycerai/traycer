@@ -144,12 +144,40 @@ export class InMemoryHostFleetSource implements HostFleetSource {
     localHostId: string | null,
     hosts: HostFleetSnapshot["hosts"],
   ): void {
+    this.publishSnapshot(identityGeneration, localHostId, hosts, null);
+  }
+
+  /** Publishes registry presence separately from routes, or marks it incomplete. */
+  publishRegistry(
+    identityGeneration: number,
+    localHostId: string | null,
+    hosts: HostFleetSnapshot["hosts"],
+    registryHostIds: readonly string[] | null,
+  ): void {
+    this.publishSnapshot(identityGeneration, localHostId, hosts, {
+      complete: registryHostIds !== null,
+      hostIds: registryHostIds ?? [],
+    });
+  }
+
+  private publishSnapshot(
+    identityGeneration: number,
+    localHostId: string | null,
+    hosts: HostFleetSnapshot["hosts"],
+    registry: { complete: boolean; hostIds: readonly string[] } | null,
+  ): void {
     this.revisionCounter += 1;
     this.current = {
       revision: this.revisionCounter,
       identityGeneration,
       localHostId,
       hosts,
+      ...(registry === null
+        ? {}
+        : {
+            registryComplete: registry.complete,
+            registryHostIds: registry.hostIds,
+          }),
     };
     for (const listener of Array.from(this.listeners)) {
       listener(this.current);

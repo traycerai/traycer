@@ -42,7 +42,10 @@ const nodeWith = (
   attrs: { ...ON, emoji },
   ...(content === undefined ? {} : { content }),
 });
-const text = (value: string, marks?: JsonContent["marks"]): JsonContent => ({
+const text = (
+  value: string,
+  marks: JsonContent["marks"] | undefined,
+): JsonContent => ({
   type: "text",
   text: value,
   ...(marks === undefined ? {} : { marks }),
@@ -188,7 +191,7 @@ describe("personReactionContent / personReactionOfContent", () => {
   it.each([
     [
       "text that differs from its emoji",
-      nodeWith("\u{1F44D}", [text("\u{1F440}")]),
+      nodeWith("\u{1F44D}", [text("\u{1F440}", undefined)]),
     ],
     ["no text for an emoji", nodeWith("\u{1F44D}", undefined)],
     [
@@ -197,16 +200,19 @@ describe("personReactionContent / personReactionOfContent", () => {
     ],
     [
       "two text children",
-      nodeWith("\u{1F44D}", [text("\u{1F44D}"), text("\u{1F44D}")]),
+      nodeWith("\u{1F44D}", [
+        text("\u{1F44D}", undefined),
+        text("\u{1F44D}", undefined),
+      ]),
     ],
     [
       "nested content under its text",
       nodeWith("\u{1F44D}", [
-        { type: "text", text: "\u{1F44D}", content: [text("x")] },
+        { type: "text", text: "\u{1F44D}", content: [text("x", undefined)] },
       ]),
     ],
-    ["text on a clear", nodeWith(null, [text("\u{1F44D}")])],
-    ["empty text on a clear", nodeWith(null, [text("")])],
+    ["text on a clear", nodeWith(null, [text("\u{1F44D}", undefined)])],
+    ["empty text on a clear", nodeWith(null, [text("", undefined)])],
   ])("is not a reaction with %s", (_name, inner) => {
     expect(personReactionOfContent(doc(paragraph(inner)))).toBeNull();
   });

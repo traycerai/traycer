@@ -117,7 +117,10 @@ function ChatTranscriptPlaceholderRowImpl({
       data-testid="chat-transcript-placeholder-row"
       data-ordinal={ordinal}
       aria-hidden="true"
-      className={cn("mx-auto w-full px-6", readingWidth.className)}
+      className={cn(
+        "mx-auto box-content w-[calc(100%-2rem)] px-4",
+        readingWidth.className,
+      )}
       style={{ height: `${height}px`, maxWidth: readingWidth.maxWidth }}
     >
       <div

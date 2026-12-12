@@ -43,12 +43,8 @@ import {
   type StoredCredentials,
 } from "@traycer/protocol/config/credentials";
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
-import {
-  credentialAccountHash,
-  type CredentialRetirementHistory,
-} from "@traycer/protocol/config/credentials-wal";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
-import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
 import {
   quarantinePath,
   type RemovedAccountCredentials,
@@ -67,6 +63,7 @@ import { registerDesktopStateIpc } from "../../ipc/desktop-state-ipc";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
 import { drainQuitState } from "../../desktop-state/quit-state-drain";
+import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-account-retirement";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -84,7 +81,6 @@ import {
 } from "../../../ipc-contracts/ipc-channels";
 
 import { sendsLegacyApplier } from "../../desktop-state/legacy-appliers";
-import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-account-retirement";
 import {
   UndeliveredSendsStore,
   UNDELIVERED_SENDS_FILE_NAME,
@@ -327,39 +323,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
-  function pauseCompletedWatchObservation(path: string) {
-    const watchEvent = new AsyncLocalStorage<boolean>();
-    const captured = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    const journalPath = credentialsRetirementsPath(path);
-    let readJournal = false;
-    diskWriteFault.beforeRead = (file) => {
-      if (file === journalPath && watchEvent.getStore() === true)
-        readJournal = true;
-    };
-    diskWriteFault.afterUnlink = async (file) => {
-      if (
-        file !== path + ".lock" ||
-        !readJournal ||
-        watchEvent.getStore() !== true
-      )
-        return;
-      diskWriteFault.afterUnlink = null;
-      diskWriteFault.beforeRead = null;
-      captured.resolve();
-      await resume.promise;
-    };
-    return {
-      deliver: (notify: () => void) => watchEvent.run(true, notify),
-      captured: captured.promise,
-      resume() {
-        diskWriteFault.afterUnlink = null;
-        diskWriteFault.beforeRead = null;
-        resume.resolve();
-      },
-    };
-  }
-
   it("bounds watcher install warnings until a reinstall stays healthy", async () => {
     const { log } = await import("../../app/logger");
     vi.mocked(log.warn).mockClear();
@@ -584,7 +547,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           readonly seedPicks?: false;
           readonly sharedRecords?: true;
           readonly sharedFs?: UndeliveredSendsFs;
-          readonly readAccountRetirements?: false;
           readonly windowless?: true;
         }
       | undefined,
@@ -595,9 +557,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       routes: DESKTOP_STATE_ROUTES,
       fs: fs ?? nodeDesktopStateFs,
       clock: fs === undefined ? systemDesktopStateClock : new FakeClock(0),
-      ...(options?.readAccountRetirements === false
-        ? {}
-        : { readAccountRetirements: () => store.readAccountRetirements() }),
       logger: new RecordingLogger(),
     });
     const session = new DesktopAuthSession();
@@ -611,7 +570,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         : null;
     await state.load();
     if (shared !== null) {
-      await state.loadAccountRetirements();
       shared.load();
     }
     const key = "traycer-gui-app:composer-run-settings";
@@ -779,7 +737,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       IDENTITY,
     );
     const app = await registerAccountRetirement(auth, "prefs-owner", opts);
-    await app.dispose();
     const dir = join(homeDir, "desktop-state");
     const hash = credentialAccountHash(IDENTITY.id);
     const stem = "composer-run-settings." + hash;
@@ -791,24 +748,18 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       `composer-run-settings.${credentialAccountHash("other-account")}.unreadable-1.json`,
     );
     writeFileSync(sibling, "recoverable sibling pick");
-    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
-      "deleted",
-    );
-    const restarted = await registerAccountRetirement(makeStore(), null, {
-      seedPicks: false,
-      sharedRecords: true,
-    });
+    await expect(
+      app.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
+    ).resolves.toMatchObject({ kind: "deleted" });
     try {
-      expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
-      expect(
-        restarted.state.accountRetirementReceipt(IDENTITY.id),
-      ).not.toBeNull();
+      await app.state.flush();
+      expect(app.state.sharedAccountRecordsReady()).toBe(true);
       expect(readdirSync(dir).filter((name) => name.startsWith(stem))).toEqual(
         [],
       );
       expect(readFileSync(sibling, "utf8")).toBe("recoverable sibling pick");
     } finally {
-      await restarted.dispose();
+      await app.dispose();
     }
   });
 
@@ -847,21 +798,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await saved;
       } finally {
         vi.useRealTimers();
-        await app.dispose();
       }
       const saved = readFileSync(path, "utf8");
       if (kind === "temp") writeFileSync(path + ".12345.1.tmp", saved);
       else writeFileSync(path, saved.trimEnd().slice(0, -1));
-      expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
-        "deleted",
-      );
-      const restarted = await registerAccountRetirement(
-        await recoveredStore(),
-        null,
-        opts,
-      );
+      await expect(
+        app.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
+      ).resolves.toMatchObject({ kind: "deleted" });
       try {
-        expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+        await app.state.flush();
+        expect(app.state.sharedAccountRecordsReady()).toBe(true);
         const files = readdirSync(homeDir).filter((name) =>
           name.startsWith("desktop-windows"),
         );
@@ -871,22 +817,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect(data).not.toContain("outgoing-private-layout");
         expect(data).toContain("retained-layout");
       } finally {
-        await restarted.dispose();
+        await app.dispose();
       }
     },
   );
 
-  describe("a sign-out whose credentials file is gone but whose log writes fail", () => {
-    // Every write that publishes the sign-out after the unlink fails: the core
-    // log finalize and the receipts-journal promotion.
+  describe("a sign-out whose credentials file is gone but whose metadata write fails", () => {
     function failWritesAfterUnlink(): void {
       const metaPath = `${credentialsPath()}.meta.json`;
-      const journalPath = credentialsRetirementsPath(credentialsPath());
       diskWriteFault.beforeRename = (target) => {
-        if (
-          !existsSync(credentialsPath()) &&
-          (target === metaPath || target === journalPath)
-        )
+        if (!existsSync(credentialsPath()) && target === metaPath)
           throw Object.assign(new Error("controlled full disk"), {
             code: "ENOSPC",
           });
@@ -940,52 +880,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(JSON.parse(readFileSync(metaPath, "utf8"))).toMatchObject({
         pending: { op: "signOut" },
       });
-    });
-
-    it("still resets the account's picks when the desktop starts after the next accepted write", async () => {
-      const other = "another-account";
-      const outgoing = makeStore();
-      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
-      await outgoing.signIn(tokens, IDENTITY);
-      const quit = await registerAccountRetirement(outgoing, null, undefined);
-      await quit.state.setItem({
-        requestId: "seed-other-picks",
-        id: { key: quit.key, accountId: other },
-        value: quit.picks,
-      });
-      await quit.dispose();
-      outgoing.dispose();
-
-      const cli = makeStore();
-      failWritesAfterUnlink();
-      await expect(
-        cli.deleteIfAccount(IDENTITY.id, tokens.token),
-      ).resolves.toMatchObject({ kind: "deleted" });
-      diskWriteFault.beforeRename = null;
-      await makeStore().signIn(
-        { token: "next-token", refreshToken: "next-r" },
-        { id: "u2", email: "bob@traycer.ai", name: "Bob" },
-      );
-
-      const restarted = await registerAccountRetirement(makeStore(), null, {
-        seedPicks: false,
-      });
-      try {
-        const retired = await restarted.readAccount();
-        expect(retired?.records[restarted.key]?.value).toBeNull();
-        expect(retired?.retiredKeys).toContain(restarted.key);
-        const kept = await restarted.state.loadAccount({
-          requestId: "read-other-picks",
-          accountId: other,
-          importReport: { kind: "complete", values: {} },
-          emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-        });
-        expect(kept?.records[restarted.key]?.value).toEqual(restarted.picks);
-      } finally {
-        await restarted.dispose();
-      }
     });
   });
 
@@ -1473,7 +1367,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       let failCutoff = false;
       const fixture = await registerAccountRetirement(store, token, {
-        readAccountRetirements: false,
         fs: {
           ...nodeDesktopStateFs,
           writeFile: (path, data) => {
@@ -1564,6 +1457,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await writer.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
     await waitForCredentialReserve(credentialsPath());
     const observer = makeStore();
+    expect((await observer.get())?.token).toBe(token);
     const fixture = await registerAccountRetirement(observer, token, {
       seedPicks: false,
     });
@@ -1600,12 +1494,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         credentialVersion: 0,
       });
       expect(await load(other.id, null)).toMatchObject({ kind: "loaded" });
+      const removed = Promise.withResolvers<RemovedAccountCredentials>();
+      const stopRemoved = observer.onCredentialRemoved(removed.resolve);
       await writer.delete(undefined);
+      expect((await removed.promise).accountId).toBe(IDENTITY.id);
+      stopRemoved();
       await writer.signIn(
         { token: "other-session", refreshToken: "other-refresh" },
         other,
       );
-      await observer.reconcileAccountRetirements();
       await fixture.state.flush();
       expect(fixture.session.get().profile?.userId).toBe(other.id);
       expect(
@@ -1681,7 +1578,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     );
     const fixture = await registerAccountRetirement(makeStore(), null, {
       seedPicks: false,
-      readAccountRetirements: false,
     });
     try {
       fixture.session.set({
@@ -1752,7 +1648,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
     });
     stores.push(watcher);
-    await watcher.reconcileAccountRetirements();
     const lock = await acquireCredentialsLock({
       lockPath: credentialsPath() + ".lock",
       reason: "contend the first credential read",
@@ -1766,9 +1661,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } finally {
       await lock.handle.release();
     }
-    const fixture = await registerAccountRetirement(watcher, a1, {
-      readAccountRetirements: false,
-    });
+    const fixture = await registerAccountRetirement(watcher, a1, {});
     try {
       const oldAdmission = fixture.admissions.current().admissionId;
       const initialLoad = await fixture.invoke(
@@ -1871,7 +1764,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const fixture = await registerAccountRetirement(
       watcher,
       "watch-successor-original",
-      { readAccountRetirements: false },
+      undefined,
     );
     try {
       const oldAdmission = fixture.admissions.current().admissionId;
@@ -2084,7 +1977,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       ).resolves.toMatchObject({ kind: "deleted", token: second.token });
 
       expect(await makeStore().get()).toBeNull();
-      expect((await store.readAccountRetirements()).receipts).toEqual([]);
       expect(removed).not.toHaveBeenCalled();
     },
   );
@@ -2106,7 +1998,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         store.cancelPendingSignIn(IDENTITY.id, pending.token),
       ).resolves.toMatchObject({ kind: "kept", credentials: prior });
       expect(await makeStore().get()).toMatchObject(prior);
-      expect((await store.readAccountRetirements()).receipts).toEqual([]);
     },
   );
 
@@ -2123,7 +2014,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       store.cancelPendingSignIn(IDENTITY.id, pending.token),
     ).resolves.toMatchObject({ kind: "deleted", token: pending.token });
     expect(await makeStore().get()).toBeNull();
-    expect((await store.readAccountRetirements()).receipts).toEqual([]);
   });
 
   it("does not return an unavailable replacement from a pending cancellation", async () => {
@@ -2149,7 +2039,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         store.cancelPendingSignIn(replacementUser.id, "pending-b"),
       ).rejects.toThrow();
       expect(existsSync(credentialsPath())).toBe(true);
-      expect((await store.readAccountRetirements()).receipts).toEqual([]);
     } finally {
       diskWriteFault.blockedWalPrefix = null;
     }
@@ -2406,7 +2295,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   );
 
   it.each(["before", "after"] as const)(
-    "a second store observing the undo unlink %s finalization publishes no retirement",
+    "a second store observing the undo unlink %s finalization does not report account removal",
     async (delivery) => {
       const writer = makeStore();
       await writer.signIn(
@@ -2612,7 +2501,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, delay, ...args) => {
         // Park only background quarantine recovery so the explicit retry owns
-        // the delete. Lock polling and journal retry timers still run.
+        // the delete. Lock polling and credential retry timers still run.
         return delay === 1_000
           ? setTimer(() => undefined, delay)
           : setTimer(callback, delay, ...args);
@@ -2630,7 +2519,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "deleted",
       );
       expect(existsSync(credentialsPath())).toBe(false);
-      expect((await store.readAccountRetirements()).receipts).toEqual([]);
     } finally {
       diskWriteFault.blockedWalPrefix = null;
       store.dispose();
@@ -2908,7 +2796,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const stale = await store.deleteIfAccount(IDENTITY.id, original);
     expect(stale).toMatchObject({ kind: "kept", blockedByPendingSignIn: true });
     expect((await store.get())?.token === replacement).toBe(true);
-    expect((await store.readAccountRetirements()).receipts).toEqual([]);
 
     await store.cancelPendingSignIn(replacementUser.id, replacement);
     expect((await store.get())?.token === refreshed).toBe(true);
@@ -3227,432 +3114,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
-    it.each(["warm", "first read", "credential becomes unreadable"] as const)(
-      "publishes the named retirement before announcing a successor under contention (%s)",
-      async (view) => {
-        const notices: Array<(event: string, file: string) => void> = [];
-        const writer = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory) => watch(directory, () => undefined),
-        });
-        stores.push(writer);
-        expect(await writer.get()).toBeNull();
-        await waitForCredentialReserve(credentialsPath());
-        const watcher = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory, listener) => {
-            notices.push(listener);
-            return watch(directory, () => undefined);
-          },
-        });
-        stores.push(watcher);
-        expect(await watcher.get()).toBeNull();
-        await writer.signIn(
-          { token: "before-logout", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        );
-        if (view !== "first read")
-          expect((await watcher.get())?.token).toBe("before-logout");
-        await writer.delete(undefined);
-        await writer.signIn(
-          { token: "after-logout", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        );
-        const lock = await acquireCredentialsLock({
-          lockPath: credentialsPath() + ".lock",
-          reason: "other writer",
-          waitMs: 2_000,
-          pollIntervalMs: 50,
-          signal: null,
-        });
-        if (!lock.acquired) throw new Error("Credential lock was not acquired");
-        const order: string[] = [];
-        const updated = Promise.withResolvers<void>();
-        const unavailable = Promise.withResolvers<void>();
-        const stopHistory = watcher.onAccountRetirements((history) => {
-          if (history?.receipts.length === 1) order.push("retirement");
-        });
-        const stopChange = watcher.subscribe((change) => {
-          if (change.present) {
-            order.push("successor");
-            updated.resolve();
-          } else {
-            order.push("unavailable");
-            unavailable.resolve();
-          }
-        });
-        let restoreTimer: () => void = () => undefined;
-        try {
-          if (view === "first read")
-            expect((await watcher.get())?.token).toBe("after-logout");
-          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          const retries = trackCredentialWatchRetries();
-          restoreTimer = retries.dispose;
-          const [deliver] = notices;
-          deliver("rename", basename(credentialsPath()));
-          await vi.advanceTimersByTimeAsync(50);
-          const backoff = await retries.next();
-          expect(backoff).toBe(1_000);
-          expect(order).toEqual([]);
-          if (view === "credential becomes unreadable") {
-            const path = credentialsPath();
-            const bytes = readFileSync(path, "utf8");
-            writeFileSync(path, "{");
-            deliver("rename", basename(path));
-            await vi.advanceTimersByTimeAsync(50);
-            await unavailable.promise;
-            await expect(watcher.get()).rejects.toThrow(
-              "credentials file is unavailable",
-            );
-            expect(order).toEqual(["unavailable"]);
-            writeFileSync(path, bytes);
-          }
-          if (view !== "credential becomes unreadable") {
-            // Another notification can arrive while the lock is still busy.
-            deliver("rename", basename(credentialsPath()));
-            await vi.advanceTimersByTimeAsync(50);
-            expect((await watcher.getSettledSignIn())?.token).toBe(
-              "after-logout",
-            );
-            expect(order).toEqual([]);
-          }
-          await lock.handle.release();
-          await advanceCredentialWatchRetry(backoff);
-          await updated.promise;
-          expect(order).toEqual([
-            ...(view === "credential becomes unreadable"
-              ? ["unavailable"]
-              : []),
-            "retirement",
-            "successor",
-          ]);
-        } finally {
-          restoreTimer();
-          vi.useRealTimers();
-          stopChange();
-          stopHistory();
-          await lock.handle.release();
-        }
-      },
-      WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
-    );
-
-    it.each(["lock contention", "unreadable journal"] as const)(
-      "keeps a completed watch observation publishable across a get with %s",
-      async (fault) => {
-        const notices: Array<(event: string, file: string) => void> = [];
-        const writer = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory) => watch(directory, () => undefined),
-        });
-        stores.push(writer);
-        await waitForCredentialReserve(credentialsPath());
-        const watcher = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory, listener) => {
-            notices.push(listener);
-            return watch(directory, () => undefined);
-          },
-        });
-        stores.push(watcher);
-        await writer.signIn(
-          { token: "before-logout", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        );
-        expect((await watcher.get())?.token).toBe("before-logout");
-        await writer.delete(undefined);
-        await writer.signIn(
-          { token: "after-logout", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        );
-
-        const path = credentialsPath();
-        const lockPath = path + ".lock";
-        const journalPath = credentialsRetirementsPath(path);
-        const update = Promise.withResolvers<void>();
-        const order: string[] = [];
-        const historyPublications = vi.fn();
-        watcher.onAccountRetirements(historyPublications);
-        watcher.onAccountRetirements((history) => {
-          if (history?.receipts.length === 1) order.push("retirement");
-        });
-        watcher.subscribe((change) => {
-          if (change.present) {
-            order.push("successor");
-            update.resolve();
-          }
-        });
-        const observation = pauseCompletedWatchObservation(path);
-        const [deliver] = notices;
-        try {
-          observation.deliver(() => deliver("rename", basename(path)));
-          await observation.captured;
-          if (fault === "unreadable journal") {
-            diskWriteFault.beforeRead = (file) => {
-              if (file === journalPath)
-                throw Object.assign(new Error("journal unavailable"), {
-                  code: "EIO",
-                });
-            };
-            expect((await watcher.get())?.token).toBe("after-logout");
-            expect(order).toEqual([]);
-          } else {
-            const lock = await acquireCredentialsLock({
-              lockPath,
-              reason: "other writer",
-              waitMs: 2_000,
-              pollIntervalMs: 50,
-              signal: null,
-            });
-            if (!lock.acquired)
-              throw new Error("Credential lock was not acquired");
-            try {
-              expect((await watcher.get())?.token).toBe("after-logout");
-              expect(historyPublications).not.toHaveBeenCalled();
-              expect(order).toEqual([]);
-            } finally {
-              await lock.handle.release();
-            }
-          }
-        } finally {
-          observation.resume();
-        }
-        await update.promise;
-        expect(order).toEqual(["retirement", "successor"]);
-      },
-      60_000,
-    );
-
-    it("keeps a credential first served during contention when an older absence resumes", async () => {
-      const notify = Promise.withResolvers<() => void>();
-      const writer = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory) => watch(directory, () => undefined),
-      });
-      stores.push(writer);
-      const other = { ...IDENTITY, id: "retired-before-observation" };
-      await writer.signIn(
-        { token: "outgoing", refreshToken: "fixture-refresh" },
-        other,
-      );
-      await writer.delete(undefined);
-      await waitForCredentialReserve(credentialsPath());
-      const watcher = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory, listener) => {
-          notify.resolve(() => listener("rename", basename(credentialsPath())));
-          return watch(directory, () => undefined);
-        },
-      });
-      stores.push(watcher);
-      expect(await watcher.get()).toBeNull();
-      const state = await registerAccountRetirement(
-        watcher,
-        "successor",
-        undefined,
-      );
-      await state.state.loadAccountRetirements();
-      const removal = vi.fn();
-      const change = vi.fn();
-      const history = vi.fn();
-      const path = credentialsPath();
-      const lockPath = path + ".lock";
-      const observation = pauseCompletedWatchObservation(path);
-      try {
-        const deliver = await notify.promise;
-        observation.deliver(deliver);
-        await observation.captured;
-        watcher.onCredentialRemoved(removal);
-        watcher.onAccountRetirements(history);
-        await writer.signIn(
-          { token: "successor", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        );
-        const lock = await acquireCredentialsLock({
-          lockPath,
-          reason: "defer retirement evidence",
-          waitMs: 2_000,
-          pollIntervalMs: 50,
-          signal: null,
-        });
-        if (!lock.acquired) throw new Error("Credential lock was not acquired");
-        try {
-          expect((await watcher.get())?.token).toBe("successor");
-          expect(history).not.toHaveBeenCalled();
-          // Joining the watch lane under contention leaves it as the only
-          // reader able to publish the history it proved before the handoff.
-          watcher.subscribe(change);
-          observation.resume();
-          expect((await watcher.getSettledSignIn())?.token).toBe("successor");
-          expect(history).toHaveBeenCalledExactlyOnceWith({
-            receipts: [
-              expect.objectContaining({
-                accountHash: credentialAccountHash(other.id),
-              }),
-            ],
-          });
-        } finally {
-          await lock.handle.release();
-        }
-        expect(removal).not.toHaveBeenCalled();
-        expect(change).not.toHaveBeenCalledWith(
-          expect.objectContaining({ present: false }),
-        );
-        expect((await state.readAccount())?.records[state.key]?.value).toEqual(
-          state.picks,
-        );
-      } finally {
-        observation.resume();
-        await state.dispose();
-      }
-    }, 60_000);
-
-    it("does not retire the previous account when an unseen successor is undone", async () => {
-      const writer = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory) => watch(directory, () => undefined),
-      });
-      await waitForCredentialReserve(credentialsPath());
-      const notify = Promise.withResolvers<() => void>();
-      const watcher = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory, listener) => {
-          notify.resolve(() => listener("rename", basename(credentialsPath())));
-          return watch(directory, () => undefined);
-        },
-      });
-      stores.push(writer, watcher);
-      await writer.signIn(
-        { token: "previous", refreshToken: "fixture-refresh" },
-        IDENTITY,
-      );
-      expect((await watcher.get())?.token).toBe("previous");
-      const state = await registerAccountRetirement(
-        watcher,
-        "previous",
-        undefined,
-      );
-      try {
-        await writer.signIn(
-          { token: "successor", refreshToken: "fixture-refresh" },
-          { ...IDENTITY, id: "other-user" },
-        );
-        const lock = await acquireCredentialsLock({
-          lockPath: credentialsPath() + ".lock",
-          reason: "defer retirement evidence",
-          waitMs: 2_000,
-          pollIntervalMs: 50,
-          signal: null,
-        });
-        if (!lock.acquired) throw new Error("Credential lock was not acquired");
-        try {
-          expect((await watcher.get())?.token).toBe("successor");
-        } finally {
-          await lock.handle.release();
-        }
-        expect(await writer.deleteIfToken("successor")).toBe("deleted");
-        const changed = Promise.withResolvers<TokenStoreChange>();
-        const removal = vi.fn();
-        watcher.onCredentialRemoved(removal);
-        watcher.subscribe(changed.resolve);
-        const deliver = await notify.promise;
-        const holder = await acquireCredentialsLock({
-          lockPath: credentialsPath() + ".lock",
-          reason: "defer the absence read after undo",
-          waitMs: 2_000,
-          pollIntervalMs: 50,
-          signal: null,
-        });
-        if (!holder.acquired)
-          throw new Error("Credential lock was not acquired");
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        try {
-          deliver();
-          await vi.advanceTimersByTimeAsync(50);
-          expect((await changed.promise).present).toBe(false);
-          expect(removal).not.toHaveBeenCalled();
-          const retried = Promise.withResolvers<TokenStoreChange>();
-          watcher.subscribe(retried.resolve);
-          await holder.handle.release();
-          await advanceCredentialWatchRetry(1_000);
-          let retryTimeout: NodeJS.Timeout | null = null;
-          try {
-            const timeout = new Promise<never>((_resolve, reject) => {
-              retryTimeout = setRealTimeout(
-                () =>
-                  reject(new Error("Credential watch retry did not settle")),
-                5_000,
-              );
-            });
-            const retryChange = await Promise.race([retried.promise, timeout]);
-            expect(retryChange.present).toBe(false);
-          } finally {
-            if (retryTimeout !== null) clearRealTimeout(retryTimeout);
-          }
-          expect(removal).not.toHaveBeenCalled();
-        } finally {
-          vi.useRealTimers();
-          await holder.handle.release();
-        }
-        expect((await state.readAccount())?.records[state.key]?.value).toEqual(
-          state.picks,
-        );
-      } finally {
-        await state.dispose();
-      }
-    }, 60_000);
-
-    it("reports unavailable retirement evidence when sign-in holds an unresolved intent", async () => {
-      const store = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory) => watch(directory, () => undefined),
-      });
-      stores.push(store);
-      await store.signIn(
-        { token: "previous", refreshToken: "fixture-refresh" },
-        IDENTITY,
-      );
-      const journalPath = credentialsRetirementsPath(credentialsPath());
-      writeFileSync(
-        journalPath,
-        JSON.stringify({
-          receipts: [],
-          pending: {
-            accountHash: credentialAccountHash(IDENTITY.id),
-            epoch: 2 ** 24,
-            id: "00000000-0000-4000-8000-000000000001",
-          },
-        }),
-      );
-      const histories: Array<CredentialRetirementHistory | null> = [];
-      const removed = vi.fn();
-      store.onAccountRetirements((history) => histories.push(history));
-      store.onCredentialRemoved(removed);
-      expect(
-        await store.signIn(
-          { token: "successor", refreshToken: "fixture-refresh" },
-          IDENTITY,
-        ),
-      ).toBe("saved");
-      expect(histories).toEqual([null]);
-      expect(removed).not.toHaveBeenCalled();
-      await expect(store.readAccountRetirements()).rejects.toThrow(
-        "unresolved",
-      );
-    }, 60_000);
-
-    it.each(["transient", "persistent"] as const)(
-      "handles a single real logout notice through a %s post-ENOENT WAL error",
-      async (fault) => {
+    it(
+      "applies a live CLI sign-out despite malformed retirement leftovers and a transient WAL read fault",
+      async () => {
         const writer = new FileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
@@ -3665,21 +3129,25 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           IDENTITY,
         );
 
-        await waitForCredentialReserve(credentialsPath());
         const path = credentialsPath();
+        await waitForCredentialReserve(path);
         const metaPath = `${path}.meta.json`;
+        const retirementPath = `${path}.retirements.json`;
+        const retirementContents = "{";
+        const stagePath = `${metaPath}.retirement-${randomUUID()}`;
+        const stageContents = "orphaned retirement stage";
+        writeFileSync(retirementPath, retirementContents, { mode: 0o600 });
+        writeFileSync(stagePath, stageContents, { mode: 0o600 });
+
         const notice = Promise.withResolvers<() => void>();
-        const initialNotice = Promise.withResolvers<() => void>();
         let captured = false;
         const store = new FileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (directory, listener) => {
-            initialNotice.resolve(() => listener("change", basename(path)));
             return watch(directory, (event, filename) => {
-              // A host may report the change without naming the file.
               const otherFile =
-                filename !== null && filename !== basename(path);
+                filename !== null && String(filename) !== basename(path);
               if (captured || otherFile || existsSync(path)) return;
               captured = true;
               notice.resolve(() => listener(event, filename));
@@ -3688,124 +3156,107 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         });
         stores.push(store);
         expect((await store.get())?.token).toBe(token);
-        // The first get can return the pair before the retirement lock is available.
-        // Wait for an authoritative present observation before exercising the absence.
-        const observed = Promise.withResolvers<TokenStoreChange>();
-        const stopInitial = store.subscribe((change) =>
-          observed.resolve(change),
-        );
-        (await initialNotice.promise)();
-        expect((await observed.promise).present).toBe(true);
-        stopInitial();
-
         const fixture = await registerAccountRetirement(
           store,
           token,
           undefined,
         );
-        const changes: TokenStoreChange[] = [];
-        const delivered = Promise.withResolvers<TokenStoreChange>();
-        const stopWatch = store.subscribe((change) => {
-          changes.push(change);
-          delivered.resolve(change);
-        });
-        const readOrder: string[] = [];
-        const attempts: number[] = [];
-        let sawAbsence = false;
-        let restoreTimer: () => void = () => undefined;
         try {
           expect(
             (await fixture.readAccount())?.records[fixture.key]?.value,
           ).toEqual(fixture.picks);
-          await writer.delete(undefined);
-          expect(existsSync(path)).toBe(false);
-          const deliver = await notice.promise;
-          vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-          const retries = trackCredentialWatchRetries();
-          restoreTimer = retries.dispose;
-          diskWriteFault.afterReadError = (file, error) => {
-            if (file === path) {
-              expect(error).toMatchObject({ code: "ENOENT" });
-              readOrder.push("absence");
-              sawAbsence = true;
-            }
-            return Promise.resolve();
-          };
-          diskWriteFault.beforeRead = (file) => {
-            if (file !== metaPath) return;
-            readOrder.push("wal");
-            if (!sawAbsence) return;
-            sawAbsence = false;
-            attempts.push(Date.now());
-            if (fault === "persistent" || attempts.length === 1) {
-              throw Object.assign(new Error("WAL read failure"), {
-                code: "EIO",
-              });
-            }
-          };
-          deliver();
-          await vi.advanceTimersByTimeAsync(50);
-          const firstRetry = await retries.next();
-          expect(firstRetry).toBe(1_000);
-          expect(attempts).toHaveLength(1);
-          expect(readOrder.slice(0, 3)).toEqual(["wal", "absence", "wal"]);
-          expect(changes).toEqual([]);
-          expect(fixture.session.get().token).toBe(token);
-
-          await advanceCredentialWatchRetry(firstRetry);
-          if (fault === "persistent") {
-            const secondRetry = await retries.next();
-            expect(secondRetry).toBe(2_000);
-            expect(attempts).toHaveLength(2);
-            expect(attempts[1] - attempts[0]).toBeGreaterThanOrEqual(
-              firstRetry,
+          const changes: TokenStoreChange[] = [];
+          const change = Promise.withResolvers<TokenStoreChange>();
+          const removal = Promise.withResolvers<RemovedAccountCredentials>();
+          const stop = store.subscribe((next) => {
+            changes.push(next);
+            if (!next.present) change.resolve(next);
+          });
+          const stopRemoval = store.onCredentialRemoved(removal.resolve);
+          const cli = (
+            await import("@traycer/protocol/config/credentials-mutation")
+          ).createCredentialsMutationStore({
+            paths: {
+              credentialsPath: path,
+              metaPath,
+              lockPath: `${path}.lock`,
+            },
+            refresh: () =>
+              Promise.reject(new Error("sign-out does not refresh")),
+            onDiskPressure: null,
+            lockWaitMs: 1_000,
+            lockPollIntervalMs: 10,
+            continuationRetryMs: 1_000,
+          });
+          let restoreTimer: () => void = () => undefined;
+          try {
+            expect((await cli.signOut(null, undefined)).outcome).toBe(
+              "deleted",
             );
-            await advanceCredentialWatchRetry(secondRetry);
-            expect(await retries.next()).toBe(4_000);
-            expect(attempts).toHaveLength(3);
-            expect(attempts[2] - attempts[1]).toBeGreaterThanOrEqual(
-              secondRetry,
-            );
+            expect(existsSync(path)).toBe(false);
+            const deliver = await notice.promise;
+            vi.useFakeTimers({
+              toFake: ["Date", "setTimeout", "clearTimeout"],
+            });
+            const retries = trackCredentialWatchRetries();
+            restoreTimer = retries.dispose;
+            let sawAbsence = false;
+            let walReadsAfterAbsence = 0;
+            diskWriteFault.afterReadError = (file, error) => {
+              if (file === path) {
+                expect(error).toMatchObject({ code: "ENOENT" });
+                sawAbsence = true;
+              }
+              return Promise.resolve();
+            };
+            diskWriteFault.beforeRead = (file) => {
+              if (file !== metaPath || !sawAbsence) return;
+              sawAbsence = false;
+              walReadsAfterAbsence += 1;
+              if (walReadsAfterAbsence === 1) {
+                throw Object.assign(new Error("WAL read failure"), {
+                  code: "EIO",
+                });
+              }
+            };
+            deliver();
+            await vi.advanceTimersByTimeAsync(50);
+            expect(await retries.next()).toBe(1_000);
+            expect(walReadsAfterAbsence).toBe(1);
             expect(changes).toEqual([]);
             expect(fixture.session.get()).toMatchObject({
               status: "signed-in",
               token,
             });
-            // The watcher still can't classify the absence. A separate
-            // account admission can read the committed receipt and clear its files.
-            // Its real lock may wait for the writer's reserve replenishment.
-            restoreTimer();
-            restoreTimer = () => undefined;
-            vi.useRealTimers();
-            const retired = await fixture.readAccount();
-            expect(retired?.records[fixture.key]?.value).toBeNull();
-            expect(retired?.retiredKeys).toContain(fixture.key);
-            expect(fixture.session.get().token).toBe(token);
-          } else {
-            expect((await delivered.promise).present).toBe(false);
-            expect(attempts).toHaveLength(2);
-            expect(attempts[1] - attempts[0]).toBeGreaterThanOrEqual(
-              firstRetry,
-            );
-            expect(fixture.session.get()).toMatchObject({
-              status: "signed-out",
-              token: null,
-            });
+
+            await advanceCredentialWatchRetry(1_000);
+            expect(await change.promise).toMatchObject({ present: false });
+            expect(walReadsAfterAbsence).toBe(2);
             await fixture.state.flush();
+            await expect(removal.promise).resolves.toMatchObject({
+              accountId: IDENTITY.id,
+              token,
+              legacyEmail: IDENTITY.email,
+            });
             expect(changes).toEqual([
               { present: false, userId: null, revision: expect.any(Number) },
             ]);
-            const retired = await fixture.readAccount();
-            expect(retired?.records[fixture.key]?.value).toBeNull();
-            expect(retired?.retiredKeys).toContain(fixture.key);
+          } finally {
+            diskWriteFault.beforeRead = null;
+            diskWriteFault.afterReadError = null;
+            restoreTimer();
+            vi.useRealTimers();
+            stop();
+            stopRemoval();
+            cli.dispose();
           }
+          expect(fixture.session.get().status).toBe("signed-out");
+          expect(
+            (await fixture.readAccount())?.records[fixture.key]?.value,
+          ).toBeNull();
+          expect(readFileSync(retirementPath, "utf8")).toBe(retirementContents);
+          expect(readFileSync(stagePath, "utf8")).toBe(stageContents);
         } finally {
-          stopWatch();
-          store.dispose();
-          diskWriteFault.beforeRead = null;
-          diskWriteFault.afterReadError = null;
-          restoreTimer();
-          vi.useRealTimers();
           await fixture.dispose();
         }
       },

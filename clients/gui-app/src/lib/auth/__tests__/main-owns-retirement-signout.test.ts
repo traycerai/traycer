@@ -196,7 +196,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
   );
 
   it(
-    "refuses staging from a window whose retirement and auth end have not arrived",
+    "rejects stale staging and keeps a successor pick when a window receives the named sign-out late",
     async () => {
       const pair = await shared.bootPair(
         "before-held-delivery",
@@ -261,9 +261,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
             await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
           ).toContain("/before-retirement"),
         );
+
         pair.file.gate.open = false;
         await pair.file.store.deleteIfAccount(shared.ACCOUNT_A.id, undefined);
-        expect(await retired.promise).toEqual({
+        await expect(retired.promise).resolves.toEqual({
           accountId: shared.ACCOUNT_A.id,
           legacyEmail: shared.ACCOUNT_A.email,
         });
@@ -274,7 +275,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         });
         expect(shared.windowFace(second).userId).toBe(shared.ACCOUNT_A.id);
         expect(delayed.length).toBeGreaterThanOrEqual(2);
-        shared.stageMounted(second, "/stale-after-ack");
+        shared.stageMounted(second, "/stale-after-retirement");
         await navigator.locks.request(
           "traycer-account-retirement",
           () => undefined,
@@ -285,7 +286,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(shared.mountedStaging(reopened)).toBeNull();
         expect(
           await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
-        ).not.toContain("/stale-after-ack");
+        ).not.toContain("/stale-after-retirement");
 
         shared.stageMounted(reopened, "/fresh-after-held-delivery");
         await vi.waitFor(async () =>
@@ -300,12 +301,12 @@ describe("main owns retirement: sign-out lifecycle", () => {
         );
         await vi.waitFor(() =>
           expect(JSON.stringify(shared.mountedStaging(second))).not.toContain(
-            "/stale-after-ack",
+            "/stale-after-retirement",
           ),
         );
         const disk = await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id);
         expect(disk).toContain("/fresh-after-held-delivery");
-        expect(disk).not.toContain("/stale-after-ack");
+        expect(disk).not.toContain("/stale-after-retirement");
       } finally {
         for (const window of windows) window.unmount();
         retirementListener.dispose();

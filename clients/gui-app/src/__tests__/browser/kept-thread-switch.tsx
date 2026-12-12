@@ -347,6 +347,7 @@ class ThreadHostDouble {
       epicId: this.spec.epicId,
       chatId: this.spec.chatId,
       snapshot: {
+        pendingRequests: [],
         chat: {
           id: this.spec.chatId,
           parentId: null,

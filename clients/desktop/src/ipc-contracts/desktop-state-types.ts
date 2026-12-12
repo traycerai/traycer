@@ -127,8 +127,6 @@ export interface DesktopStateAdmission {
   readonly writeAdmissionId?: number;
   /** The latest clear this admission follows, even before its notice arrives. */
   readonly clearRevision?: number;
-  /** The receipt this write admission follows. */
-  readonly retirementReceipt?: string | null;
   readonly stagingCutoffs?: StagingCutoffs | null;
 }
 

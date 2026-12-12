@@ -57,6 +57,7 @@ import {
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import {
@@ -915,11 +916,19 @@ export async function openWindow(
   authSession: WindowAuthSession,
 ): Promise<OpenedWindow> {
   vi.resetModules();
-  const slot: { service: AuthService | null } = { service: null };
+  const slot: {
+    service: AuthService | null;
+    directory: HostDirectoryService | null;
+  } = { service: null, directory: null };
   vi.doMock("@/lib/host", () => ({
     useAuthService: () => {
       if (slot.service === null) throw new Error("auth service is not ready");
       return slot.service;
+    },
+    useHostDirectory: () => {
+      if (slot.directory === null)
+        throw new Error("host directory is not ready");
+      return slot.directory;
     },
   }));
   const windowsBridge = { authSession };
@@ -933,11 +942,19 @@ export async function openWebWindow(
   host: MockRunnerHost,
 ): Promise<OpenedWindow> {
   vi.resetModules();
-  const slot: { service: AuthService | null } = { service: null };
+  const slot: {
+    service: AuthService | null;
+    directory: HostDirectoryService | null;
+  } = { service: null, directory: null };
   vi.doMock("@/lib/host", () => ({
     useAuthService: () => {
       if (slot.service === null) throw new Error("auth service is not ready");
       return slot.service;
+    },
+    useHostDirectory: () => {
+      if (slot.directory === null)
+        throw new Error("host directory is not ready");
+      return slot.directory;
     },
   }));
   return mountWindow(host, null, slot, null);
@@ -946,7 +963,7 @@ export async function openWebWindow(
 export async function mountWindow(
   host: MockRunnerHost,
   preferenceBridge: DesktopStateTestBridge | null,
-  slot: { service: AuthService | null },
+  slot: { service: AuthService | null; directory: HostDirectoryService | null },
   mainSession: WindowAuthSession | null,
 ): Promise<OpenedWindow> {
   const desktop = mainSession !== null;
@@ -958,8 +975,23 @@ export async function mountWindow(
   const staging =
     await import("@/stores/worktree/worktree-intent-staging-store");
   const windows = await import("@/providers/windows-bridge-auth-session");
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const { createAuthBoundHostDirectory } =
+    await import("@/lib/host/auth-bound-host-directory");
   const service = new authModule.AuthService({ runnerHost: host });
   slot.service = service;
+  const directory = createAuthBoundHostDirectory({
+    auth: service,
+    runnerHost: host,
+    remoteFetcher: null,
+    localHostIdSeeder: () => Promise.resolve(null),
+    onRegistryPollTick: null,
+  });
+  slot.directory = directory;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   await service.startWithMainSession(
     mainSession === null ? null : () => mainSession.get(),
   );
@@ -973,11 +1005,15 @@ export async function mountWindow(
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
-      desktop
-        ? createElement(windows.WindowsBridgeAuthSessionBridge, {
-            children: child,
-          })
-        : child,
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        desktop
+          ? createElement(windows.WindowsBridgeAuthSessionBridge, {
+              children: child,
+            })
+          : child,
+      ),
     );
   });
   await act(async () => {
@@ -994,6 +1030,8 @@ export async function mountWindow(
       unmounted = true;
       stopEdge();
       view?.unmount();
+      directory.dispose();
+      queryClient.clear();
       service.dispose();
     },
   };
@@ -1429,18 +1467,11 @@ export interface DesktopStateRemovalRegistration {
 function accountRetirementEvent(
   payload: unknown,
 ): DesktopAccountRetirement | null {
-  const accountHash = objectField(payload, "accountHash");
-  if (typeof accountHash === "string") return { accountHash };
   const accountId = objectField(payload, "accountId");
   const legacyEmail = objectField(payload, "legacyEmail");
-  const retirementId = objectField(payload, "retirementId");
   return typeof accountId === "string" &&
     (legacyEmail === null || typeof legacyEmail === "string")
-    ? {
-        accountId,
-        legacyEmail,
-        ...(typeof retirementId === "string" ? { retirementId } : {}),
-      }
+    ? { accountId, legacyEmail }
     : null;
 }
 

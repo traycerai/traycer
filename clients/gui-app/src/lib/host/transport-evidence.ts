@@ -1,4 +1,5 @@
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
+import { clearDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/transport-evidence";
 
 /**
@@ -22,6 +23,16 @@ import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/t
  * correct answer for a transport that dials before the authority has attached.
  */
 export const transportEvidenceRelay = new TransportEvidenceRelay();
+
+// `explicit-open` has no component lifetime: the selection call returns
+// before the session dials. The note names that open until a dial reaches
+// the computer, and only if this owner still holds the note. A failed
+// attempt leaves it: the session writes that attempt's failure line on
+// either side of its report, and the retries that follow are the same open.
+// An open that never succeeds stops being named by the note's own age.
+transportEvidenceRelay.subscribeRemoteDialAttempt((hostId, outcome) => {
+  if (outcome === "succeeded") clearDialInitiator(hostId, "explicit-open");
+});
 
 // The pool's sessions report through the same relay, at the same scope: the
 // authority derives the serving peer from them.

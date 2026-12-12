@@ -381,6 +381,7 @@ export function SampleWorkspaceBody() {
                             dictation={SAMPLE_DICTATION}
                             dictationPreparing={null}
                             settingsLocked
+                            settingsPending={false}
                             createProfileHostId={null}
                             runTargetHostId={null}
                             terminalLoginSurface={null}
