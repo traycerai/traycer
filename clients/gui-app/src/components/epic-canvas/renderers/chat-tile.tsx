@@ -2377,6 +2377,20 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     },
     [requestTranscriptOrdinal],
   );
+  // A landing the surface reports is spent: the request is dropped with it.
+  // The transcript list is keyed by view, so a list mounted by a later view
+  // switch starts with nothing handled and would otherwise land the old
+  // request again, over the place the reader had. Only a report drops it - a
+  // request the surface has not taken yet (no snapshot, no list) still waits.
+  const onSurfaceScrollRequestSettled = useCallback(
+    (requestId: number): void => {
+      onScrollRequestSettled(requestId);
+      setBackgroundScrollRequest((current) =>
+        current?.requestId === requestId ? null : current,
+      );
+    },
+    [onScrollRequestSettled],
+  );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
   const backgroundScrollRequestId = backgroundScrollRequest?.requestId ?? null;
@@ -2914,7 +2928,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                 }
                                 backgroundItems={view.lower.backgroundItems}
                                 scrollRequest={backgroundScrollRequest}
-                                onScrollRequestSettled={onScrollRequestSettled}
+                                onScrollRequestSettled={
+                                  onSurfaceScrollRequestSettled
+                                }
                                 surfaceVisible={view.surfaceVisible}
                                 systemOverlayActive={systemOverlayActive}
                                 getMessageActions={view.getMessageActions}
