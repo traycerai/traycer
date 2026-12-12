@@ -1,4 +1,10 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HostSandboxResourcesRequest,
@@ -117,7 +123,7 @@ function chartSeries(option: UsageChartOption): readonly LineSeriesOption[] {
   return option.series;
 }
 
-async function svgFor(option: UsageChartOption) {
+async function svgFor(option: UsageChartOption, width: number, height: number) {
   const [echarts, charts, components, renderers] = await Promise.all([
     vi.importActual<typeof import("echarts/core")>("echarts/core"),
     vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
@@ -134,8 +140,8 @@ async function svgFor(option: UsageChartOption) {
   const chart = echarts.init(null, null, {
     renderer: "svg",
     ssr: true,
-    width: 420,
-    height: 160,
+    width,
+    height,
   });
   chart.setOption(option);
   const svg = new DOMParser().parseFromString(
@@ -709,7 +715,7 @@ describe("resource charts", () => {
     expect(chartSeries(calls.options[2])[4]).toMatchObject({
       name: "Kept asleep",
     });
-    const cpu = await svgFor(calls.options[0]);
+    const cpu = await svgFor(calls.options[0], 420, 160);
     expect(
       cpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
@@ -717,7 +723,7 @@ describe("resource charts", () => {
       cpu.svg.querySelector('path[ecmeta_series_index="3"]'),
     ).not.toBeNull();
     cpu.chart.dispose();
-    const disk = await svgFor(calls.options[2]);
+    const disk = await svgFor(calls.options[2], 420, 160);
     expect(disk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
     disk.chart.dispose();
 
@@ -744,7 +750,7 @@ describe("resource charts", () => {
     expect(chartSeries(calls.options[2])[4]).toMatchObject({
       name: "Kept asleep",
     });
-    const totalsCpu = await svgFor(calls.options[0]);
+    const totalsCpu = await svgFor(calls.options[0], 420, 160);
     expect(
       totalsCpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
@@ -752,7 +758,7 @@ describe("resource charts", () => {
       totalsCpu.svg.querySelector('path[ecmeta_series_index="3"]'),
     ).not.toBeNull();
     totalsCpu.chart.dispose();
-    const totalsDisk = await svgFor(calls.options[2]);
+    const totalsDisk = await svgFor(calls.options[2], 420, 160);
     expect(totalsDisk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
     totalsDisk.chart.dispose();
   });
@@ -802,7 +808,7 @@ describe("resource charts", () => {
     );
     expect(screen.queryByText("No resource data yet")).toBeNull();
     expect(screen.getByRole("img", { name: "CPU over time" })).toBeDefined();
-    const cpu = await svgFor(calls.options[0]);
+    const cpu = await svgFor(calls.options[0], 420, 160);
     expect(
       cpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
@@ -810,7 +816,7 @@ describe("resource charts", () => {
       cpu.svg.querySelector('path[ecmeta_series_index="3"]'),
     ).not.toBeNull();
     cpu.chart.dispose();
-    const disk = await svgFor(calls.options[2]);
+    const disk = await svgFor(calls.options[2], 420, 160);
     expect(disk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
     disk.chart.dispose();
   });
@@ -879,7 +885,7 @@ describe("resource charts", () => {
         [2.5, null],
       ],
     });
-    const cpu = await svgFor(calls.options[0]);
+    const cpu = await svgFor(calls.options[0], 420, 160);
     expect(
       cpu.svg.querySelector('path[ecmeta_series_index="0"]'),
     ).not.toBeNull();
@@ -1087,7 +1093,7 @@ describe("resource charts", () => {
     expect(calls.options).toHaveLength(1);
     const option = calls.options[0];
     expect(chartSeries(option)[4]).toMatchObject({ name: "Kept asleep" });
-    const continuous = await svgFor(option);
+    const continuous = await svgFor(option, 420, 160);
     const longBand = continuous.svg.querySelector('path[fill="#10b981"]');
     if (longBand === null) throw new Error("Expected long Kept band");
     expect(longBand.getAttribute("d")?.match(/Z/g)).toHaveLength(1);
@@ -1124,7 +1130,7 @@ describe("resource charts", () => {
     );
     const splitOption = calls.options[0];
     expect(chartSeries(splitOption)[4]).toMatchObject({ name: "Kept asleep" });
-    const split = await svgFor(splitOption);
+    const split = await svgFor(splitOption, 420, 160);
     const splitBand = split.svg.querySelector('path[fill="#10b981"]');
     if (splitBand === null) throw new Error("Expected split Kept band");
     expect(splitBand.getAttribute("d")?.match(/Z/g)).toHaveLength(2);
@@ -1152,6 +1158,110 @@ describe("resource charts", () => {
       );
     }
     split.chart.dispose();
+  });
+  it("gives an isolated Kept bucket area at minute, hour, and day grain", async () => {
+    const grains = [
+      { grain: "hour", length: 24, bucket: 17, step: 3_600_000 },
+      { grain: "day", length: 30, bucket: 21, step: 86_400_000 },
+      { grain: "minute", length: 1440, bucket: 1020, step: 60_000 },
+    ] as const;
+    let view: RenderResult | undefined;
+    for (const { grain, length, bucket, step } of grains) {
+      const keptValues = Array<number | null>(length).fill(null);
+      for (let index = 0; index < Math.floor(length / 2); index++)
+        keptValues[index] = 1024;
+      keptValues[bucket] = 2048;
+      const kept = {
+        avg: keptValues,
+        peak: keptValues,
+        sandboxes: keptValues.map((value) => (value === null ? null : 1)),
+      };
+      const noValues = emptySeries(length);
+      const data = {
+        ...response,
+        grain,
+        at: Array.from({ length }, (_, index) => index * step),
+        asleep: Array<boolean>(length).fill(false),
+        running: Array<number | null>(length).fill(0),
+        cpuUsed: noValues,
+        cpuGiven: noValues,
+        memoryUsed: noValues,
+        memoryGiven: noValues,
+        diskUsed: noValues,
+        diskGiven: noValues,
+        keptAsleep: kept,
+      };
+      if (view === undefined) {
+        view = render(
+          <ResourceCharts
+            data={data}
+            loading={false}
+            unavailable={false}
+            retry={() => {}}
+            totals={false}
+            layout="detail"
+          />,
+        );
+      } else {
+        calls.options = [];
+        view.rerender(
+          <ResourceCharts
+            data={data}
+            loading={false}
+            unavailable={false}
+            retry={() => {}}
+            totals={false}
+            layout="detail"
+          />,
+        );
+      }
+      const option = calls.options[0];
+      expect(chartSeries(option)[4]).toMatchObject({ name: "Kept asleep" });
+      const rendered = await svgFor(
+        option,
+        grain === "minute" ? 319 : 420,
+        160,
+      );
+      const band = rendered.svg.querySelector('path[fill="#10b981"]');
+      if (band === null) throw new Error(`Expected ${grain} Kept band`);
+      const subpaths = band.getAttribute("d")?.match(/M[^M]+/g) ?? [];
+      expect(subpaths).toHaveLength(2);
+      const expectedX = Number(
+        rendered.chart.convertToPixel({ xAxisIndex: 0 }, bucket),
+      );
+      const isolated = subpaths
+        .map((subpath) => {
+          const points: Array<[number, number]> = [];
+          for (const match of subpath.matchAll(
+            /(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g,
+          )) {
+            const x = match[1];
+            const y = match[2];
+            points.push([Number(x), Number(y)]);
+          }
+          let twiceArea = 0;
+          for (let index = 0; index < points.length; index++) {
+            const point = points[index];
+            const next = points[(index + 1) % points.length];
+            twiceArea += point[0] * next[1] - next[0] * point[1];
+          }
+          return {
+            minX: Math.min(...points.map(([x]) => x)),
+            maxX: Math.max(...points.map(([x]) => x)),
+            area: Math.abs(twiceArea / 2),
+          };
+        })
+        .find((path) => Math.abs(path.minX - expectedX) < 1);
+      if (isolated === undefined)
+        throw new Error(`Expected isolated ${grain} bucket path`);
+      expect(isolated.minX).toBeCloseTo(expectedX, 0);
+      expect(isolated.maxX).toBeCloseTo(
+        Number(rendered.chart.convertToPixel({ xAxisIndex: 0 }, bucket + 1)),
+        0,
+      );
+      expect(isolated.area, `${grain} isolated Kept area`).toBeGreaterThan(0);
+      rendered.chart.dispose();
+    }
   });
   it("confines first- and last-point tooltips to the chart frame", async () => {
     render(
