@@ -32,33 +32,39 @@ export function TaskListSectionHeading(props: {
     props.hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
   const word =
     health === "pending" || health === "down" ? HOST_HEALTH_WORD[health] : null;
+  // One text run for a screen reader ("Personal, 5 open"): the drawn parts
+  // are separate boxes, which it would read with a gap before the comma.
+  const spoken = [props.heading, `${String(props.count)} open`, word]
+    .filter((part) => part !== null)
+    .join(", ");
   return (
-    <SectionHeaderTitle
-      icon={SECTION_ICON[props.bucket]}
-      title={props.heading}
-      count={
-        <>
-          <span
-            aria-hidden
-            className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
-          >
-            {props.count}
-          </span>
-          <span className="sr-only">{`, ${String(props.count)} open`}</span>
-          {word === null ? null : (
-            <span
-              data-testid="task-list-section-host-word"
-              className="shrink-0 truncate text-ui-xs text-muted-foreground/70"
-            >
-              {word}
-            </span>
-          )}
-        </>
-      }
-      subtitle={null}
-      // The list is narrower than the sidebar, and the icon is how a
-      // section reads at a glance there.
-      iconGivesWay={false}
-    />
+    <>
+      <span aria-hidden className="contents">
+        <SectionHeaderTitle
+          icon={SECTION_ICON[props.bucket]}
+          title={props.heading}
+          count={
+            <>
+              <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+                {props.count}
+              </span>
+              {word === null ? null : (
+                <span
+                  data-testid="task-list-section-host-word"
+                  className="shrink-0 truncate text-ui-xs text-muted-foreground/70"
+                >
+                  {word}
+                </span>
+              )}
+            </>
+          }
+          subtitle={null}
+          // The list is narrower than the sidebar, and the icon is how a
+          // section reads at a glance there.
+          iconGivesWay={false}
+        />
+      </span>
+      <span className="sr-only">{spoken}</span>
+    </>
   );
 }
