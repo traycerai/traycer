@@ -138,11 +138,19 @@ export function threadPreviewLine(text: string): string {
   );
 }
 
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** A preview line cut to a tab's width. */
 export function threadPreviewTitle(line: string): string {
   const trimmed = line.trim();
   if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
-  return `${trimmed.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
+  // Cut between graphemes, so an emoji or an accented letter is never split.
+  let cut = 0;
+  for (const { index, segment } of GRAPHEMES.segment(trimmed)) {
+    if (index + segment.length > TITLE_MAX_CHARS - 1) break;
+    cut = index + segment.length;
+  }
+  return `${trimmed.slice(0, cut).trimEnd()}…`;
 }
 
 /**

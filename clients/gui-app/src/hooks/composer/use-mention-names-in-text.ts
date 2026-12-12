@@ -6,6 +6,7 @@ import {
   type MentionNameLookup,
 } from "@/lib/composer/mentions/mention-names-in-text";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -59,28 +60,38 @@ function openTask(epicId: string): OpenEpicState | null {
   return getOpenEpicRegistry().peek(epicId)?.store.getState() ?? null;
 }
 
-/** An artifact's title, or a deleted one's as it was; `""` for neither. */
-function artifactTitleIn(task: OpenEpicState, artifactId: string): string {
+/**
+ * An artifact's title, or a deleted one's as it was, an untitled one by its
+ * kind's untitled name; `null` for neither.
+ */
+function artifactTitleIn(
+  task: OpenEpicState,
+  artifactId: string,
+): string | null {
   if (Object.hasOwn(task.artifacts.byId, artifactId)) {
-    return task.artifacts.byId[artifactId].title;
+    const artifact = task.artifacts.byId[artifactId];
+    return displayTitle(artifact.title, artifact.kind);
   }
   if (Object.hasOwn(task.deletedArtifacts.byId, artifactId)) {
-    return task.deletedArtifacts.byId[artifactId].title;
+    const artifact = task.deletedArtifacts.byId[artifactId];
+    return displayTitle(artifact.title, artifact.kind);
   }
-  return "";
+  return null;
 }
 
 const OPEN_TASK_NAMES: MentionNameLookup = {
   chatTitle: (epicId, chatId) => {
-    const chats = openTask(epicId)?.chats.byId;
-    if (chats === undefined || !Object.hasOwn(chats, chatId)) return null;
-    return displayTitle(chats[chatId].title, "chat");
+    const task = openTask(epicId);
+    if (task === null || !Object.hasOwn(task.chats.byId, chatId)) return null;
+    // An untitled bot or thread by its own untitled name, as its chip has it.
+    return displayTitle(
+      task.chats.byId[chatId].title,
+      chatTitleKindIn(task, chatId),
+    );
   },
   artifactTitle: (epicId, artifactId) => {
     const task = openTask(epicId);
-    if (task === null) return null;
-    const title = artifactTitleIn(task, artifactId);
-    return title.length > 0 ? title : null;
+    return task === null ? null : artifactTitleIn(task, artifactId);
   },
   taskTitle: (epicId) => {
     const task = openTask(epicId);
