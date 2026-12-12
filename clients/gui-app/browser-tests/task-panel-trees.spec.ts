@@ -21,7 +21,6 @@ declare global {
 // artifacts (a spec, its ticket, the ticket's sub-item) and two bots that each
 // hold a worker.
 
-const SHOTS_DIR = process.env.PHONE_DRAWER_TREES_SHOTS_DIR;
 const INDENT = 16;
 
 const PLAN = "task-panel-tabs-plan";
@@ -188,11 +187,6 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "artifacts");
       await expect(row(page, SUB)).toBeVisible();
-      if (SHOTS_DIR !== undefined && width === 390) {
-        await page.screenshot({
-          path: `${SHOTS_DIR}/after-artifacts-3-levels.png`,
-        });
-      }
 
       const plan = await titleLeft(page, PLAN);
       const ticket = await titleLeft(page, TICKET);
@@ -207,11 +201,6 @@ for (const width of [360, 390] as const) {
       await openTree(page, "agents");
       await expect(row(page, WORKER)).toBeVisible();
       await expect(row(page, WORKER_DOCS)).toBeVisible();
-      if (SHOTS_DIR !== undefined && width === 390) {
-        await page.screenshot({
-          path: `${SHOTS_DIR}/after-agents-2-bots.png`,
-        });
-      }
 
       for (const [bot, worker] of [
         [BOT, WORKER],
@@ -307,11 +296,6 @@ for (const width of [360, 390] as const) {
       await expect(
         page.getByRole("menuitem", { name: "Delete" }),
       ).toBeVisible();
-      if (SHOTS_DIR !== undefined && width === 390) {
-        await page.screenshot({
-          path: `${SHOTS_DIR}/after-long-press-menu.png`,
-        });
-      }
       expect(await closeCount(page)).toBe(0);
       expect(await openedTiles(page)).toEqual([]);
     });
