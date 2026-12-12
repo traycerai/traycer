@@ -14,6 +14,7 @@ declare global {
   interface Window {
     __threadMarkProbe?: {
       readonly ready: true;
+      readonly openTileIds: () => ReadonlyArray<string>;
       readonly showFront: (tileId: string) => void;
     };
   }
