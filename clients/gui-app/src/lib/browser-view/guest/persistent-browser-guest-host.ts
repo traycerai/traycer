@@ -855,7 +855,15 @@ function applyViewportRequest(
   });
   notifyViewportListeners();
   const placement = placements.get(request.registrationId)?.placement ?? null;
-  if (placement === null || !placement.presented) {
+  if (request.remoteHolder) {
+    applyGuestViewport(guest, placement);
+    const matches =
+      guest.webview.offsetWidth === request.width &&
+      guest.webview.offsetHeight === request.height;
+    guest.viewportAcknowledged = matches;
+    finishViewportLayout(guest, matches);
+    notifyViewportListeners();
+  } else if (placement === null || !placement.presented) {
     applyGuestPresentation(guest, placement);
     observeViewportLayout(guest);
   }

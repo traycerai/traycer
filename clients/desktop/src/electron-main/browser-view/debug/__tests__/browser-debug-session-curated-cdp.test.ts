@@ -144,6 +144,34 @@ function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
 }
 
 describe("BrowserDebugSession curated CDP dispatch", () => {
+  it("dispatches curated touch input through the leased debugger session", async () => {
+    const harness = createHarness();
+    const lease = harness.session.acquireBare();
+    await lease.ready();
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchStart",
+        touchPoints: [{ x: 12, y: 24, id: 7 }],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      }),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(harness.webContents.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 12, y: 24, id: 7 }],
+        },
+      }),
+    );
+
+    lease.release();
+  });
+
   it("settles domain enable when the root debugger detaches", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

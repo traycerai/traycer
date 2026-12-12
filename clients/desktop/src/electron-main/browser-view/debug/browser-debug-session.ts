@@ -86,6 +86,7 @@ export class BrowserDebugSession {
    * off the page; the next enable puts it back.
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
+  private touchEmulation = false;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
   private deviceMetricsSetsIssued = 0;
   /**
@@ -391,6 +392,34 @@ export class BrowserDebugSession {
     return true;
   }
 
+  /** Touch belongs to an existing lease; it never attaches a debugger. */
+  async setTouchEmulation(enabled: boolean): Promise<void> {
+    if (this.leases === 0 && this.bareLeases === 0) return;
+    if (this.touchEmulation === enabled) return;
+    const previous = this.touchEmulation;
+    this.touchEmulation = enabled;
+    if (!this.isAttached()) return;
+    const generation = this.attachmentGeneration;
+    try {
+      await this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled },
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      );
+    } catch (error) {
+      if (
+        (this.leases > 0 || this.bareLeases > 0) &&
+        this.attachmentGeneration === generation &&
+        this.touchEmulation === enabled
+      )
+        this.touchEmulation = previous;
+      throw error;
+    }
+  }
+
   async installScriptBeforeNavigation(source: string): Promise<string> {
     const result = await this.ensureAttached().sendCommand(
       "Page.addScriptToEvaluateOnNewDocument",
@@ -540,6 +569,7 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0 && this.bareLeases === 0) return Promise.resolve();
+    const needsReplay = !this.isAttached() && this.touchEmulation;
     try {
       this.ensureAttached();
       // A detach nobody asked for is heard, as it is for a full lease.
@@ -549,6 +579,16 @@ export class BrowserDebugSession {
         error: describeLogError(err),
       });
       return Promise.reject(err);
+    }
+    if (needsReplay) {
+      return this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: true },
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      ).then(() => undefined);
     }
     return Promise.resolve();
   }
@@ -593,6 +633,13 @@ export class BrowserDebugSession {
                   error: describeLogError(error),
                 });
               }),
+        this.touchEmulation
+          ? browserDebugger.sendCommand(
+              "Emulation.setTouchEmulationEnabled",
+              { enabled: true },
+              undefined,
+            )
+          : Promise.resolve(),
         browserDebugger.sendCommand("Page.enable", {}, undefined),
         browserDebugger.sendCommand("Runtime.enable", {}, undefined),
         browserDebugger.sendCommand("Network.enable", {}, undefined),
@@ -656,6 +703,21 @@ export class BrowserDebugSession {
     this.disposed = true;
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
+    if (
+      this.touchEmulation &&
+      !this.attachedBySession &&
+      browserDebugger !== null &&
+      browserDebugger.isAttached()
+    ) {
+      void browserDebugger
+        .sendCommand(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: false },
+          undefined,
+        )
+        .catch(() => undefined);
+    }
+    this.touchEmulation = false;
     this.stopListening();
     this.sessionEnd.abort();
     this.frameRoutes.rejectPending("Browser debug session was disposed");
@@ -738,6 +800,16 @@ export class BrowserDebugSession {
 
   private detachIfUnleased(): void {
     if (this.leases > 0 || this.disposed) return;
+    if (this.bareLeases === 0 && this.touchEmulation && this.isAttached()) {
+      void this.webContents.debugger
+        .sendCommand(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: false },
+          undefined,
+        )
+        .catch(() => undefined);
+    }
+    if (this.bareLeases === 0) this.touchEmulation = false;
     // Nobody who set the override is left to want it back.
     this.forgetDeviceMetricsOverride();
     if (this.bareLeases > 0) {

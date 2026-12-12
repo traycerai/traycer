@@ -1893,6 +1893,80 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
+  it("dispatches touchMove when the input guard permits it", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    let refusalChecks = 0;
+    const command = {
+      kind: "cdpDispatchTouchEvent",
+      type: "touchMove",
+      touchPoints: [{ x: 12, y: 34, id: 1 }],
+      modifiers: null,
+      timestamp: null,
+      frameDocument: {
+        captureGeneration: 1,
+        navigationGeneration: 2,
+        viewGeneration: 3,
+      },
+    } as const satisfies BrowserViewElectronTabCdpDispatch["command"];
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command,
+        refusal: () => {
+          refusalChecks += 1;
+          return null;
+        },
+      }),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(refusalChecks).toBeGreaterThan(0);
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+    );
+  });
+
+  it("refuses touchStart after its document changes", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type: "touchStart",
+          touchPoints: [{ x: 12, y: 34, id: 1 }],
+          modifiers: null,
+          timestamp: null,
+          frameDocument: null,
+        },
+        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      },
+    });
+    expect(view.debugger.commands).not.toContainEqual(
+      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+    );
+  });
+
   it.each([
     {
       command: {
@@ -9255,6 +9329,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       revision: 1,
       intent: { mode: "fixed", width: 320, height: 180 },
       geometry: { width: 320, height: 180, dpr: 1 },
+      touch: false,
+      remoteHolder: false,
     };
 
     await harness.manager.applyElectronTabViewport(viewport);

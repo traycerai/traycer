@@ -61,6 +61,14 @@ const POINTER_BUTTONLESS_PRESS = {
   button: "none",
   buttons: 0,
 } as const satisfies BrowserCdpInputCommand;
+const TOUCH_START = {
+  kind: "cdpDispatchTouchEvent",
+  type: "touchStart",
+  touchPoints: [{ x: 4, y: 5, id: 1 }],
+  modifiers: null,
+  timestamp: null,
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
   type: "keyDown",
@@ -1256,6 +1264,18 @@ describe("BrowserViewAgentFocus", () => {
       error: { kind: "cdp_error", message: "the page changed", code: null },
     });
     expect(h.agentPress()).toBeNull();
+  });
+
+  it("treats touchStart as a document-gated press", async () => {
+    const h = new FocusHarness();
+    await expect(
+      h.dispatchChecked(TOUCH_START, () => "the page changed"),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.matching("agent", "Input.dispatchTouchEvent")).toEqual([]);
   });
 
   it("hands desktop focus back after a remote pointer press", async () => {

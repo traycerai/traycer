@@ -46,6 +46,7 @@ export type BrowserCdpInputCommand = Extract<
     readonly kind:
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
+      | "cdpDispatchTouchEvent"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
       | "cdpInsertText"
@@ -59,6 +60,7 @@ export function isBrowserCdpInputCommand(
   return (
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
+    command.kind === "cdpDispatchTouchEvent" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
     command.kind === "cdpInsertText" ||
@@ -2560,6 +2562,9 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
+  if (command.kind === "cdpDispatchTouchEvent") {
+    return command.type === "touchStart" ? "press" : "pointer";
+  }
   if (
     command.kind !== "cdpDispatchMouseEvent" &&
     command.kind !== "cdpDispatchPointerEvent"
