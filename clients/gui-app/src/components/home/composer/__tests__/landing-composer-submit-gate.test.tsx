@@ -35,7 +35,11 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
-import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
+import type {
+  LandingComposerSubmitArgs,
+  LandingPlacementRefusal,
+  LandingStagedSandboxTaskArgs,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
@@ -73,7 +77,12 @@ const DIRTY_CONTENT: JsonContent = {
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
 
 const testState = vi.hoisted(() => ({
-  submit: vi.fn(),
+  submit: vi.fn<
+    (args: LandingComposerSubmitArgs) => LandingPlacementRefusal | null
+  >(({ settled }) => {
+    settled?.(true);
+    return null;
+  }),
   resolveOwnerForCreate: vi.fn<
     (
       owner: LandingOwnerTeam | null,
@@ -1029,7 +1038,7 @@ afterEach(() => {
   testState.placementInputs = [];
   testState.useRealSendControl = false;
   testState.actionTargetHostIds = [];
-  testState.submit.mockClear();
+  testState.submit.mockReset();
   testState.resolveOwnerForCreate.mockReset();
   testState.resolveOwnerForCreate.mockImplementation((owner) => owner);
   testState.bodySubmit = null;
@@ -1292,7 +1301,6 @@ describe("LandingComposer direct submit gate", () => {
       message:
         "Workstation is offline. Start this from another device, or try again once it's back.",
     });
-    testState.submit.mockReturnValue(null);
 
     const view = render(landingComposerForDraft("named-draft"));
     const installEditor = testState.installEditor;
@@ -1769,7 +1777,6 @@ describe("LandingComposer direct submit gate", () => {
     // task, and the stage is the host the send needs.
     it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1849,6 +1856,9 @@ describe("LandingComposer direct submit gate", () => {
           selection: { harnessId: "codex", profileId: "codex-named" },
         },
       });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
+      );
     });
 
     it("blocks a second Send while the captured chat waits for its sandbox handoff", async () => {
@@ -1857,7 +1867,6 @@ describe("LandingComposer direct submit gate", () => {
         landingDrafts.drafts = [];
       });
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
       testState.pickHarness = "codex";
       testState.pickModel = "gpt-6.1-sol";
       testState.displayedHarness = "codex";
@@ -1913,7 +1922,6 @@ describe("LandingComposer direct submit gate", () => {
         landingDrafts.drafts = [];
       });
       testState.placementAdmits = false;
-      testState.submit.mockReturnValueOnce(null);
       testState.pickHarness = "codex";
       testState.pickModel = "";
       testState.displayedHarness = "codex";
