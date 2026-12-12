@@ -56,7 +56,9 @@ export function SkillChangeReviewDialog(props: {
     props.skill.shared,
     props.change.version,
   );
-  const [drawn, setDrawn] = useState(false);
+  // Readiness belongs to the shared and proposed versions that were drawn.
+  const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
+  const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = versions.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
   if (failedRead !== failedReadSeen) {
@@ -65,10 +67,10 @@ export function SkillChangeReviewDialog(props: {
     // Readiness from the draw before that failure would enable Accept and
     // Decline on the spinner. A later file, after a completed draw, never
     // leaves a failed read, so that decision stays.
-    if (failedReadSeen) setDrawn(false);
+    if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawn && versions.kind === "read";
+  const shown = drawnPair === pair && versions.kind === "read";
   return (
     <Dialog
       open
@@ -122,13 +124,14 @@ export function SkillChangeReviewDialog(props: {
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
           <SkillVersionComparison
+            key={pair}
             environmentId={props.environmentId}
             skill={props.skill}
             versions={versions}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
-            onDrawn={() => setDrawn(true)}
+            onDrawn={() => setDrawnPair(pair)}
           />
         </div>
         {props.skill.reviewer ? (
