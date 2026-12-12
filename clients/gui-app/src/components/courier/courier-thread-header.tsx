@@ -78,7 +78,9 @@ export function CourierThreadHeader(props: {
         aria-hidden
       />
       <ThreadMark className="size-3.5" />
-      <b className="min-w-0 flex-1 truncate font-semibold text-foreground">
+      {/* The title keeps a floor, so on a phone the wider Detailed view pill
+       * takes its room from the bot's name, which truncates further. */}
+      <b className="min-w-16 flex-1 truncate font-semibold text-foreground">
         {threadDisplayTitle(facts.title, anchorText)}
       </b>
       <CourierThreadEye chatId={chatId} hasMessages={props.hasMessages} />
