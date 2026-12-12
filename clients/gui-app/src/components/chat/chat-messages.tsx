@@ -438,6 +438,36 @@ function courierRenderedMessages(input: {
 }
 
 /**
+ * Only a new tail can skip loading rows. A refresh can extend the range the
+ * store fetches back over existing placeholders. Removing those would shrink
+ * the scroll area and clamp a reader near the end before the reply arrives.
+ */
+function useBotTailStart(
+  transcript: TranscriptWindow | null,
+  populated: boolean,
+): number {
+  const rowCount = transcript?.rowCount ?? 0;
+  const gap = useMemo(
+    () =>
+      transcript !== null && populated
+        ? planTranscriptHydration(transcript, null, [])
+        : null,
+    [transcript, populated],
+  );
+  const start = gap?.toOrdinal === rowCount ? gap.fromOrdinal : rowCount;
+  // Ordinals are stable within one index. A replacement or a shorter
+  // transcript must establish its own boundary.
+  const boundary = useStableValue(
+    { epoch: transcript?.epoch, start },
+    (held, next) =>
+      held.epoch === next.epoch &&
+      held.start >= next.start &&
+      held.start <= rowCount,
+  );
+  return boundary.start;
+}
+
+/**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
  * drawn classic, so every row of it is drawn.
@@ -447,12 +477,14 @@ function courierRowView({
   drawn,
   cut,
   transcript,
+  tailStart,
   saved,
 }: {
   readonly messages: readonly ChatMessageModel[];
   readonly drawn: readonly ChatMessageModel[];
   readonly cut: OldHistoryCut | null;
   readonly transcript: TranscriptWindow | null;
+  readonly tailStart: number;
   readonly saved: SavedChatTabScrollState | null;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
@@ -474,13 +506,6 @@ function courierRowView({
   const greetingEndRowId = courierGreetingEndRowId(
     transcript?.skeleton ?? EMPTY_ROW_SKELETON,
   );
-  // The store fetches this gap even without a visible row. Keep a populated
-  // chat still until we know whether a new turn has anything to show. History
-  // outside this gap needs its placeholders to trigger viewport hydration.
-  const pendingTail =
-    transcript !== null && drawn.length > 0
-      ? planTranscriptHydration(transcript, null, [])
-      : null;
   // A complete index can otherwise make restore declare a saved row gone
   // before its body arrives. A saved part needs its owner too.
   const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
@@ -503,10 +528,7 @@ function courierRowView({
       }
       if (entry !== null && entry.rowId === greetingEndRowId) return false;
       if (
-        pendingTail !== null &&
-        pendingTail.toOrdinal === transcript?.rowCount &&
-        ordinal >= pendingTail.fromOrdinal &&
-        ordinal < pendingTail.toOrdinal &&
+        ordinal >= tailStart &&
         (entry === null || entry.role === "assistant")
       ) {
         return !holdsSavedPlace(entry);
@@ -2748,23 +2770,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
+  const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
+  const tailStart = useBotTailStart(
+    projectBotRows ? transcriptWindow : null,
+    renderedMessages.length > 0,
+  );
   const rowView = useMemo(
     () =>
-      courierSkin && oldHistoryCutNow?.kind !== "whole"
+      projectBotRows
         ? courierRowView({
             messages,
             drawn: renderedMessages,
             cut: oldHistoryCutNow,
             transcript: transcriptWindow,
+            tailStart,
             saved: savedForView,
           })
         : null,
     [
-      courierSkin,
+      projectBotRows,
       messages,
       oldHistoryCutNow,
       renderedMessages,
       savedForView,
+      tailStart,
       transcriptWindow,
     ],
   );

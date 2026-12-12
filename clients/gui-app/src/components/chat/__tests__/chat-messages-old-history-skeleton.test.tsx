@@ -141,7 +141,8 @@ it("keeps an unknown old row in the fold without showing an unknown appended tai
     ...scene(FOLDED, TRANSCRIPT.slice(2)),
     transcriptWindow: windowOf({
       rowCount: 4,
-      spans: held,
+      spans: [],
+      staleSpans: held,
       skeleton,
       skeletonComplete: false,
       invalidated: false,

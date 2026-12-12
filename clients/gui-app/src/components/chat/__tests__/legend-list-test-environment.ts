@@ -115,6 +115,7 @@ function rectOf(x: number, y: number, width: number, height: number): DOMRect {
 function isListItemShell(element: HTMLElement): boolean {
   return (
     element.hasAttribute("data-message-id") ||
+    element.dataset.testid === "chat-transcript-placeholder-row" ||
     element.hasAttribute("data-index")
   );
 }

@@ -630,11 +630,24 @@ describe("chat session viewport hydration", () => {
 
 describe("chat session viewport hydration: review fixes", () => {
   it.each([
-    { eviction: "local window", textBytes: TRANSCRIPT_WINDOW_MAX_BYTES + 1024 },
-    { eviction: "shared process budget", textBytes: 2 * 1024 * 1024 },
+    {
+      eviction: "local window",
+      textBytes: TRANSCRIPT_WINDOW_MAX_BYTES + 1024,
+      required: false,
+    },
+    {
+      eviction: "shared process budget",
+      textBytes: 2 * 1024 * 1024,
+      required: false,
+    },
+    {
+      eviction: "local window with a required ordinal",
+      textBytes: TRANSCRIPT_WINDOW_MAX_BYTES + 1024,
+      required: true,
+    },
   ])(
     "advances past a prefix evicted by the $eviction",
-    ({ eviction, textBytes }) => {
+    ({ eviction, textBytes, required }) => {
       const harness = createViewportHarness();
       const memory = getProcessMemoryRuntime();
       const primerHolderId = "primer:viewport-eager-prefix";
@@ -743,6 +756,34 @@ describe("chat session viewport hydration: review fixes", () => {
           toOrdinal: 2,
         });
 
+        if (required) {
+          const last = rangeWithMessages(harness, 2, [rowIds[2]], []);
+          harness.handle.store.getState().requestTranscriptOrdinal(1);
+          expect(harness.rangeRequests[3]).toMatchObject({
+            fromOrdinal: 1,
+            toOrdinal: 1,
+          });
+          const needed = rangeWithMessages(
+            harness,
+            1,
+            [rowIds[1]],
+            [assistant("turn-1", "Required reply")],
+          );
+          harness.callbacks().onRange({
+            ...last,
+            range: {
+              ...last.range,
+              incompleteRowIds: [rowIds[2]],
+              reachedEnd: true,
+            },
+          });
+          harness.callbacks().onRange(needed);
+          expect(harness.handle.store.getState().messages).toContainEqual(
+            expect.objectContaining({ messageId: "turn-1" }),
+          );
+          expect(harness.rangeRequests).toHaveLength(4);
+          return;
+        }
         const final = rangeWithMessages(
           harness,
           2,
@@ -753,11 +794,9 @@ describe("chat session viewport hydration: review fixes", () => {
           ...final,
           range: { ...final.range, reachedEnd: true },
         });
-        expect(
-          harness.handle.store
-            .getState()
-            .messages.some((message) => message.messageId === "turn-2"),
-        ).toBe(true);
+        expect(harness.handle.store.getState().messages).toContainEqual(
+          expect.objectContaining({ messageId: "turn-2" }),
+        );
         expect(harness.rangeRequests).toHaveLength(3);
       } finally {
         harness.handle.dispose();

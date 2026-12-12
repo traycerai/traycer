@@ -305,9 +305,8 @@ it("restores a bot reader inside a delayed assistant reply after a replacement i
   expect(scroller().dataset.scrollMode).toBe("free-scrolling");
 });
 
-it("restores a hidden bot reader on a cold reply when the eager gap grows over it", async () => {
+function coldReplyScene() {
   const ordinal = 28;
-  setLegendListMessageRowHeightOverrides(new Map([["message-29", 1_200]]));
   const reply = bubbleRow(ordinal, "Delayed reply", CUT_AT + ordinal, false);
   const rows = [...ROWS.slice(0, ordinal), reply, ...ROWS.slice(ordinal + 1)];
   const withoutReply = rows.filter((row) => row.id !== reply.id);
@@ -320,6 +319,13 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
     ordinal + 1,
     rows.slice(ordinal + 1).map((row) => row.id),
   );
+  return { ordinal, reply, rows, withoutReply, index, before, after };
+}
+
+it("restores a hidden bot reader on a cold reply when the eager gap grows over it", async () => {
+  const { ordinal, reply, rows, withoutReply, index, before, after } =
+    coldReplyScene();
+  setLegendListMessageRowHeightOverrides(new Map([["message-29", 1_200]]));
   const view = mount({
     ...scene(null, withoutReply),
     transcriptWindow: windowOf({ ...index, spans: [before, after] }),
@@ -359,6 +365,95 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   expect(saved?.offset).not.toBe(0);
 
   view.update({
+    transcriptWindow: {
+      ...windowOf({
+        ...index,
+        spans: [before],
+        staleSpans: [after],
+      }),
+      epoch: 2,
+    },
+  });
+  await settle();
+  view.update({ visible: true });
+  await settle();
+  expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+  view.update({
+    messages: rows,
+    transcriptWindow: {
+      ...windowOf({
+        ...index,
+        spans: [
+          span(
+            0,
+            rows.map((row) => row.id),
+          ),
+        ],
+      }),
+      epoch: 2,
+    },
+  });
+  await letTheRestoreRun();
+  const row = rowOf(reply.id);
+  if (row === null || saved === null) {
+    throw new Error("the saved reply is not restored");
+  }
+  const top =
+    row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  expect(Math.abs(top - saved.offset)).toBeLessThanOrEqual(2);
+  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+});
+
+it("keeps a visible bot reader on the reply above a cold eager gap", async () => {
+  const { ordinal, reply, rows, withoutReply, index, before, after } =
+    coldReplyScene();
+  const readingId = "message-27";
+  setLegendListMessageRowHeightOverrides(new Map([[readingId, 1_200]]));
+  const view = mount({
+    ...scene(null, withoutReply),
+    transcriptWindow: windowOf({ ...index, spans: [before, after] }),
+  });
+  await letTheRestoreRun();
+  view.update({
+    scrollRequest: {
+      kind: "message",
+      messageId: readingId,
+      blockId: null,
+      requestId: 72,
+    },
+  });
+  await letTheRestoreRun();
+  view.update({ scrollRequest: null });
+  const readingTop = (): number => {
+    const row = rowOf(readingId);
+    if (row === null) throw new Error("the reading reply is not mounted");
+    return (
+      row.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+    );
+  };
+  const expectReadingPlace = (): void => {
+    expect(Math.abs(readingTop() + 550)).toBeLessThanOrEqual(2);
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+  };
+  const expectLoadingRow = (): void => {
+    expect(
+      screen.getByTestId("chat-transcript-placeholder-row").dataset.ordinal,
+    ).toBe(String(ordinal));
+  };
+
+  await act(async () => {
+    const node = scroller();
+    const deltaY = readingTop() + 550;
+    fireEvent.wheel(node, { deltaY });
+    node.scrollTop += deltaY;
+    fireEvent.scroll(node);
+    await advanceLegendListTime(100);
+  });
+  await settle();
+  expectReadingPlace();
+  expectLoadingRow();
+
+  view.update({
     transcriptWindow: windowOf({
       ...index,
       spans: [before],
@@ -366,9 +461,9 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
     }),
   });
   await settle();
-  view.update({ visible: true });
-  await settle();
-  expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+  expectLoadingRow();
+  expectReadingPlace();
+
   view.update({
     messages: rows,
     transcriptWindow: windowOf({
@@ -382,14 +477,8 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
     }),
   });
   await letTheRestoreRun();
-  const row = rowOf(reply.id);
-  if (row === null || saved === null) {
-    throw new Error("the saved reply is not restored");
-  }
-  const top =
-    row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
-  expect(Math.abs(top - saved.offset)).toBeLessThanOrEqual(2);
-  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+  expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
+  expectReadingPlace();
 });
 
 describe("the first render of a chat whose saved place is in the closed fold", () => {

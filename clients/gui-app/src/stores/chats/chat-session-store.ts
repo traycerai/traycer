@@ -6958,10 +6958,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       state: ChatSessionState,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
+      const required = requiredHydrationOrdinalsOf(state);
       const planned = planTranscriptHydration(
         transcript,
         visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state),
+        required,
       );
       if (servedPrefix === null) return planned;
       if (
@@ -6975,10 +6976,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A subscriber may replan before shared-budget eviction runs. Keep the
       // boundary until the tail lands, even if the first plan made progress.
       if (planned.fromOrdinal >= servedPrefix.toOrdinal) return planned;
-      return {
-        fromOrdinal: planned.toOrdinal - 1,
-        toOrdinal: planned.toOrdinal,
-      };
+      // A jump or question can start waiting for a row in the lost prefix
+      // while the last row is in flight. Required rows are protected too.
+      let target = planned.toOrdinal - 1;
+      for (const ordinal of required) {
+        if (ordinal >= planned.fromOrdinal && ordinal < target)
+          target = ordinal;
+      }
+      return { fromOrdinal: target, toOrdinal: target + 1 };
     };
 
     const requestPlannedHydration = (): void => {
