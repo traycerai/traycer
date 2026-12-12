@@ -140,7 +140,7 @@ describe("The MCP servers page, viewing another host", () => {
         request.native === null
           ? {
               providers: CAPABLE.map((id) =>
-                providerState(id, { mcp: true, skills: false }),
+                providerState(id, { mcp: true }),
               ),
               native: null,
             }

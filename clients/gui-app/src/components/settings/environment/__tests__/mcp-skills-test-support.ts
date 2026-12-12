@@ -64,7 +64,7 @@ export const teamEnvironments = {
 /** A provider row of the catalog, with the native lists it advertises. */
 export function providerState(
   providerId: ProviderId,
-  lists: { readonly mcp: boolean; readonly skills: boolean },
+  lists: { readonly mcp: boolean },
 ): ProviderCliState {
   return {
     providerId,
@@ -101,17 +101,7 @@ export function providerState(
           }
         : null,
       plugins: null,
-      skills: lists.skills
-        ? {
-            actionScopes: {
-              list: ["global"],
-              add: [],
-              create: [],
-              import: [],
-              remove: [],
-            },
-          }
-        : null,
+      skills: null,
       modelProviders: null,
     },
     selected: { kind: "bundled" },
@@ -209,12 +199,12 @@ export function nativeScopeFor(listScopes: readonly ProviderNativeScope[]) {
   };
 }
 
-/** A provider whose MCP and Skills lists reach projects as well as global. */
+/** A provider whose MCP list reaches projects as well as global. */
 export function projectScopedProviderState(
   providerId: ProviderId,
 ): ProviderCliState {
-  const base = providerState(providerId, { mcp: true, skills: true });
-  const { mcp, skills } = base.nativeCapabilities;
+  const base = providerState(providerId, { mcp: true });
+  const { mcp } = base.nativeCapabilities;
   return {
     ...base,
     nativeCapabilities: {
@@ -226,16 +216,6 @@ export function projectScopedProviderState(
               ...mcp,
               actionScopes: {
                 ...mcp.actionScopes,
-                list: ["global", "project"],
-              },
-            },
-      skills:
-        skills === null
-          ? null
-          : {
-              ...skills,
-              actionScopes: {
-                ...skills.actionScopes,
                 list: ["global", "project"],
               },
             },

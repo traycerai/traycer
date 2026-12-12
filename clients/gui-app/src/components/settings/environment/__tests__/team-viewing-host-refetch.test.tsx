@@ -182,7 +182,7 @@ describe("TeamViewingHostBinding, a failed read from the viewing host", () => {
     });
     const page = mountPage(() => {
       answered();
-      const state = providerState("claude-code", { mcp: false, skills: false });
+      const state = providerState("claude-code", { mcp: false });
       return { providers: [state], native: null };
     });
     await viewingRead;

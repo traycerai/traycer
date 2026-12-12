@@ -461,7 +461,7 @@ describe("TeamProviders items", () => {
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
         providers: [
-          providerState("claude-code", { mcp: false, skills: false }),
+          providerState("claude-code", { mcp: false }),
         ],
         native: null,
       }),
@@ -560,10 +560,10 @@ describe("TeamProviders items", () => {
       "providers.list": () => ({
         providers: [
           {
-            ...providerState("claude-code", { mcp: false, skills: false }),
+            ...providerState("claude-code", { mcp: false }),
             packId: "claude-pack",
           },
-          providerState("codex", { mcp: false, skills: false }),
+          providerState("codex", { mcp: false }),
         ],
         native: null,
       }),
@@ -609,7 +609,7 @@ describe("TeamProviders items", () => {
         ]),
         "providers.list": () => ({
           providers: [
-            providerState("claude-code", { mcp: false, skills: false }),
+            providerState("claude-code", { mcp: false }),
           ],
           native: null,
         }),

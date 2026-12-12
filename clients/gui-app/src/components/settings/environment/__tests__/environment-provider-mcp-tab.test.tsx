@@ -111,7 +111,7 @@ function handlers(options: {
       request.native === null
         ? {
             providers: [
-              providerState("claude-code", { mcp: true, skills: false }),
+              providerState("claude-code", { mcp: true }),
             ],
             native: null,
           }
