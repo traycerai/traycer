@@ -76,7 +76,6 @@ import {
 } from "../use-task-bots";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
