@@ -279,8 +279,9 @@ function Mount(): ReactNode {
   );
 }
 
-function renderList(): void {
+async function renderList(): Promise<void> {
   render(<Mount />);
+  await screen.findByRole("tablist", { name: "Open tabs" });
 }
 
 function sectionKeys(): readonly (string | null)[] {
@@ -343,10 +344,10 @@ afterEach(() => {
 });
 
 describe("the task list's environment sections", () => {
-  it("draws Personal alone with its name, its count and its +, when it is the only environment", () => {
+  it("draws Personal alone with its name, its count and its +, when it is the only environment", async () => {
     world.environments = taskListEnvironments([PERSONAL], []);
     openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
-    renderList();
+    await renderList();
 
     expect(sectionKeys()).toEqual(["personal"]);
     const toggle = toggleOf("Personal");
@@ -357,9 +358,9 @@ describe("the task list's environment sections", () => {
     ).toBeTruthy();
   });
 
-  it("draws a team's section in directory order with a count of 0 and its +, though nothing of the team is open", () => {
+  it("draws a team's section in directory order with a count of 0 and its +, though nothing of the team is open", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
 
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
     const team = sectionOf(TEAM.environmentId);
@@ -372,10 +373,10 @@ describe("the task list's environment sections", () => {
     expect(team.querySelector("[data-strip-lane]")).toBeNull();
   });
 
-  it("draws a computer's group, ticked, with a plain button that starts a task on that computer and offers no factory", () => {
+  it("draws a computer's group, ticked, with a plain button that starts a task on that computer and offers no factory", async () => {
     world.environments = ALL;
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
 
     const group = sectionOf(`local:${HOST_A}`);
     expect(
@@ -396,9 +397,9 @@ describe("the task list's environment sections", () => {
     });
   });
 
-  it("puts Shared with me last, with no +, and only while it holds a row", () => {
+  it("puts Shared with me last, with no +, and only while it holds a row", async () => {
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
-    renderList();
+    await renderList();
 
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId, "shared"]);
     const shared = sectionOf("shared");
@@ -411,11 +412,11 @@ describe("the task list's environment sections", () => {
 
     cleanup();
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
     expect(sectionKeys()).not.toContain("shared");
   });
 
-  it("draws only the ticked environment, plus an unticked one holding just the open task", () => {
+  it("draws only the ticked environment, plus an unticked one holding just the open task", async () => {
     openTabs(
       [epicTab("a"), epicTab("t1"), epicTab("t2")],
       [mine("a"), inTeam("t1"), inTeam("t2")],
@@ -424,7 +425,7 @@ describe("the task list's environment sections", () => {
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [TEAM.environmentId],
     });
-    renderList();
+    await renderList();
 
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
     expect(rowsOf(TEAM.environmentId).map(([, id]) => id)).toEqual([
@@ -432,23 +433,23 @@ describe("the task list's environment sections", () => {
     ]);
   });
 
-  it("draws an unticked environment's section nowhere while its task is not open", () => {
+  it("draws an unticked environment's section nowhere while its task is not open", async () => {
     openTabs([epicTab("a"), epicTab("t1")], [mine("a"), inTeam("t1")], "a");
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [TEAM.environmentId],
     });
-    renderList();
+    await renderList();
 
     expect(sectionKeys()).toEqual(["personal"]);
   });
 
-  it("lists factories before tasks in a section, each kind in strip order and in a lane of its own", () => {
+  it("lists factories before tasks in a section, each kind in strip order and in a lane of its own", async () => {
     openTabs(
       [epicTab("t1"), epicTab("f1"), epicTab("t2"), epicTab("f2")],
       [mine("t1"), mineFactory("f1"), mine("t2"), mineFactory("f2")],
       "t1",
     );
-    renderList();
+    await renderList();
 
     expect(rowsOf("personal")).toEqual([
       ["personal:factory", "tab-epic-f1"],
@@ -465,13 +466,13 @@ describe("the task list's environment sections", () => {
     ]);
   });
 
-  it("numbers the Alt-digit order and the next-tab order by what is drawn: section by section, factories then tasks", () => {
+  it("numbers the Alt-digit order and the next-tab order by what is drawn: section by section, factories then tasks", async () => {
     openTabs(
       [epicTab("t1"), epicTab("c1"), epicTab("f1"), epicTab("t2")],
       [mine("t1"), inTeam("c1"), mineFactory("f1"), mine("t2")],
       "t1",
     );
-    renderList();
+    await renderList();
 
     expect(useTabVisualOrderStore.getState().keys).toEqual(
       ["f1", "t1", "t2", "c1"].map((id) => tabRefKey({ kind: "epic", id })),
@@ -480,13 +481,13 @@ describe("the task list's environment sections", () => {
 });
 
 describe("folding a section", () => {
-  it("remembers it by section key and draws only the open task's row, which the header's count still includes", () => {
+  it("remembers it by section key and draws only the open task's row, which the header's count still includes", async () => {
     openTabs(
       [epicTab("a"), epicTab("b"), epicTab("c")],
       [mine("a"), mine("b"), mine("c")],
       "b",
     );
-    renderList();
+    await renderList();
 
     fireEvent.click(toggleOf("Personal"));
 
@@ -501,9 +502,9 @@ describe("folding a section", () => {
     ]);
   });
 
-  it("folds each section on its own, and draws a folded section holding no open task as its header alone", () => {
+  it("folds each section on its own, and draws a folded section holding no open task as its header alone", async () => {
     openTabs([epicTab("a"), epicTab("t1")], [mine("a"), inTeam("t1")], "a");
-    renderList();
+    await renderList();
 
     fireEvent.click(toggleOf("acme"));
 
@@ -514,10 +515,10 @@ describe("folding a section", () => {
     expect(rowsOf(TEAM.environmentId)).toEqual([]);
   });
 
-  it("opens a folded section again when its header is pressed again", () => {
+  it("opens a folded section again when its header is pressed again", async () => {
     openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
     useSideTabStripStore.setState({ foldedSectionKeys: ["personal"] });
-    renderList();
+    await renderList();
     expect(rowsOf("personal").map(([, id]) => id)).toEqual(["tab-epic-a"]);
 
     fireEvent.click(toggleOf("Personal"));
@@ -531,9 +532,9 @@ describe("folding a section", () => {
 });
 
 describe("the + of a section", () => {
-  it("opens a menu named for the section whose New task starts a task in that environment, and whose New factory starts a factory there", () => {
+  it("opens a menu named for the section whose New task starts a task in that environment, and whose New factory starts a factory there", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
 
     openMenu(screen.getByRole("button", { name: "New in acme" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
@@ -543,9 +544,9 @@ describe("the + of a section", () => {
     });
   });
 
-  it("starts a factory in the section's environment from New factory", () => {
+  it("starts a factory in the section's environment from New factory", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
 
     openMenu(screen.getByRole("button", { name: "New in acme" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "New factory" }));
@@ -556,12 +557,12 @@ describe("the + of a section", () => {
     });
   });
 
-  it("unfolds the section it starts something in", () => {
+  it("unfolds the section it starts something in", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
     useSideTabStripStore.setState({
       foldedSectionKeys: [TEAM.environmentId, "personal"],
     });
-    renderList();
+    await renderList();
 
     openMenu(screen.getByRole("button", { name: "New in acme" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
@@ -571,7 +572,7 @@ describe("the + of a section", () => {
     ]);
   });
 
-  it("moves an empty new-task draft into the section asked, and leaves one with text where it was started", () => {
+  it("moves an empty new-task draft into the section asked, and leaves one with text where it was started", async () => {
     const draftId = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-1", null);
@@ -593,7 +594,7 @@ describe("the + of a section", () => {
       [],
       tabItemId({ kind: "draft", id: draftId }),
     );
-    renderList();
+    await renderList();
     expect(rowsOf("personal")).toHaveLength(1);
 
     openMenu(screen.getByRole("button", { name: "New in acme" }));
@@ -609,9 +610,9 @@ describe("the + of a section", () => {
 });
 
 describe("what the list no longer draws", () => {
-  it("has no Factories or Tasks heading, no empty card, no explainer and no category fold", () => {
+  it("has no Factories or Tasks heading, no empty card, no explainer and no category fold", async () => {
     openTabs([epicTab("a")], [mine("a")], "a");
-    renderList();
+    await renderList();
 
     expect(screen.queryByText("Factories")).toBeNull();
     expect(screen.queryByText("No factories yet.")).toBeNull();
