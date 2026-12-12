@@ -807,6 +807,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
+              ownerUserId={node.ownerUserId}
               isLiveSession={false}
               preContent={null}
               handle={replicaHandle}
@@ -882,6 +883,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
+              ownerUserId={node.ownerUserId}
               isLiveSession={false}
               preContent={null}
               handle={applied.handle}

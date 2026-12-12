@@ -149,7 +149,9 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
  * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
  * is offered and the chat holds messages, and always while it is in Detailed
  * view, which the pill is the way out of. Not in the tile the phone's header
- * is for, whose panel drawer holds the switch.
+ * is for, whose panel drawer holds the switch. A tile that heads its chat
+ * with the thread's header (`useHasThreadHeader`) draws none: the header row
+ * holds the switch.
  */
 export function useCourierDetailedViewToggleShown(
   chatId: string,
@@ -159,6 +161,63 @@ export function useCourierDetailedViewToggleShown(
   const detailed = useCourierDetailedView(chatId);
   const headerSwitches = useMobileHeaderChatId() === chatId;
   return offered && (hasMessages || detailed) && !headerSwitches;
+}
+
+/**
+ * Whose chat a tile shows: the computer that owns it (for a published copy
+ * the owner's computer, not the one serving the copy) and the person who owns
+ * it; `null` where the tile does not know.
+ */
+export interface TileChatOwner {
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
+/**
+ * Whether the tile heads its chat with `CourierThreadHeader`: the open task
+ * holds the chat with the bot it is a thread of, and that record is the
+ * tile's chat. A record of another computer or another person with the same
+ * id is another chat; an owner either side does not know does not tell them
+ * apart. That header carries the chat's eye, so no eye floats over the chat.
+ */
+export function hasThreadHeader(
+  s: Pick<OpenEpicState, "chats">,
+  chatId: string,
+  owner: TileChatOwner,
+): boolean {
+  if (!Object.hasOwn(s.chats.byId, chatId)) return false;
+  const chat = s.chats.byId[chatId];
+  if (chat.threadOf === undefined) return false;
+  return (
+    sameOrUnknown(chat.hostId, owner.hostId) &&
+    sameOrUnknown(chat.userId, owner.userId)
+  );
+}
+
+function sameOrUnknown(held: string | null, expected: string | null): boolean {
+  return held === null || expected === null || held === expected;
+}
+
+export function useHasThreadHeader(
+  chatId: string,
+  owner: TileChatOwner,
+): boolean {
+  return useMaybeEpicStore((s) => hasThreadHeader(s, chatId, owner), false);
+}
+
+/**
+ * Whether the thread's header row draws the eye: where the switch is offered
+ * and the thread holds messages, and always while it is in Detailed view. On
+ * a phone too, in the tile the header is for: the row is not over the
+ * person's bubbles, as a floating eye would be.
+ */
+export function useCourierThreadEyeShown(
+  chatId: string,
+  hasMessages: boolean,
+): boolean {
+  const offered = useCourierViewSwitchOffered(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  return offered && (hasMessages || detailed);
 }
 
 /**

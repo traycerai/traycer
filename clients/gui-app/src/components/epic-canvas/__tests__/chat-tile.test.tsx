@@ -1439,6 +1439,7 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
@@ -11165,6 +11166,67 @@ describe("<ChatTile />", () => {
     expect(
       screen.queryByText("Reconnecting to the host — sending is paused"),
     ).toBeNull();
+  });
+
+  it("heads another person's published copy with no thread header when a thread of the task has its chat id", async () => {
+    const handle = createPublishedChatSessionHandle({
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      ownerUserId: "someone-else",
+      title: CHAT_ARTIFACT.name,
+      createdAt: 1,
+      updatedAt: 1,
+      conversion: convertReplicaChat([], []),
+    });
+    act(() => {
+      handle.store.setState({
+        access: { role: "owner", ownerUserId: "someone-else", canAct: false },
+        worktreeBinding: null,
+        missingWorktreePaths: ["/Users/test/project"],
+      });
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      chatTileProviders(
+        queryClient,
+        <ChatTileSessionView
+          handle={handle}
+          node={CHAT_ARTIFACT}
+          viewTabId="tab-copy-thread-test"
+          tileId="pane-copy-thread-test"
+          isActive
+          currentEpicId={EPIC_ID}
+          ownerHostId={HOST_ID}
+          ownerUserId="someone-else"
+          restingSandbox={RESTING_COPY_SANDBOX}
+          readOnlyNotice={null}
+          isLiveSession={false}
+          preContent={null}
+        />,
+        HOST_ID,
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    });
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the task session");
+    // The task's own thread, by the same chat id and on the same computer.
+    const thread = chatProjection(CHAT_ARTIFACT.id, {
+      hostId: HOST_ID,
+      userId: "owner-1",
+      chatKind: "thread",
+      threadOf: "bot-of-the-thread",
+    });
+    act(() => {
+      epic.store.setState({
+        chats: { allIds: [thread.id], byId: { [thread.id]: thread } },
+      });
+    });
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
   });
 
   it("keeps resting-copy composer settings local while live settings persist", async () => {
