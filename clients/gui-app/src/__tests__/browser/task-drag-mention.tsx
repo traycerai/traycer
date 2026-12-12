@@ -956,6 +956,9 @@ function StableChatSlot(props: {
   readonly selected: boolean;
   readonly restored: boolean;
 }): ReactNode {
+  // A restored chat with no live session has no slot once it is not in front:
+  // its record stays for its pending editor, with nothing presenting it.
+  if (props.restored && !props.selected) return null;
   return (
     <div
       className={cn(
