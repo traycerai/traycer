@@ -221,7 +221,6 @@ export class UndeliveredSendsStore {
   private retry: DesktopStateTimer | null = null;
   private expiry: DesktopStateTimer | null = null;
   private readonly retiredAccounts = new Set<string>();
-  private accountEvidenceReady = (): boolean => true;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -274,18 +273,8 @@ export class UndeliveredSendsStore {
     });
   }
 
-  setAccountRetirementEvidence(ready: () => boolean): void {
-    this.accountEvidenceReady = ready;
-  }
-
-  accountRetirementEvidenceChanged(): void {
-    if (this.accountEvidenceReady() && this.state.kind !== "ready") this.load();
-    else this.emitAll();
-  }
-
   /** Read the file. Called once the service has loaded, before any window exists. */
   load(): void {
-    if (!this.accountEvidenceReady()) return;
     const fence = this.options.ledger.clearFence();
     if (fence === null) return;
     this.loadWithFence(fence);
@@ -518,8 +507,7 @@ export class UndeliveredSendsStore {
   /** Prepare the batch before main may mark its Chromium source imported. */
   prepareLegacy(
     offered: Readonly<Record<string, string>>,
-  ): Readonly<Record<string, string>> | null {
-    if (!this.accountEvidenceReady()) return null;
+  ): Readonly<Record<string, string>> {
     const { entries } = this.legacyEntries(offered);
     return Object.fromEntries(entries);
   }
@@ -562,7 +550,7 @@ export class UndeliveredSendsStore {
    * held, which makes image collection hold.
    */
   rootHashes(): Iterable<string> {
-    if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
+    if (this.state.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
     return undeliveredSendImageHashes(this.state.entries);
@@ -576,8 +564,6 @@ export class UndeliveredSendsStore {
    * only then may the stage that holds the batch go.
    */
   applyLegacy(entries: Readonly<Record<string, string>>): void {
-    if (!this.accountEvidenceReady())
-      throw new Error("account retirements are unread");
     if (this.state.kind !== "ready") this.load();
     const fence = this.options.ledger.clearFence();
     const ready = this.state;
@@ -654,8 +640,6 @@ export class UndeliveredSendsStore {
     request: UndeliveredSendsRequest,
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
-    if (!this.accountEvidenceReady())
-      return unavailable("account retirements are unread");
     // Nothing is read or written under a Clear before its proof, journal
     // included: the Clear's proven change empties the store and its journal.
     if (this.options.ledger.clearAwaitingProof()) {

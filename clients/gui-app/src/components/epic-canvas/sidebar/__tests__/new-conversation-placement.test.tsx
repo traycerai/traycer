@@ -228,6 +228,8 @@ const testState = vi.hoisted(() => ({
   followsEffective: { current: true },
   /** The Epic's placement memory write - what a create RECORDS. */
   recordPlacement: vi.fn<(hostId: string | null) => void>(),
+  /** The durable handoff write can refuse before chat creation starts. */
+  handoffWriteSucceeds: true,
   /** What `useEpicConversationPlacement` was asked to resolve. */
   placementInputs: [] as Array<{
     readonly epicId: string;
@@ -948,7 +950,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
 });
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
-  registerInitialChatHandoff: () => true,
+  registerInitialChatHandoff: () => testState.handoffWriteSucceeds,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),
@@ -1191,6 +1193,7 @@ beforeEach(() => {
   testState.pastePathsReachTarget = null;
   localHost.id = null;
   testState.recordPlacement.mockClear();
+  testState.handoffWriteSucceeds = true;
   testState.poolActionsEnabled = false;
   testState.poolEntry = null;
   testState.poolDirectoryListeners.clear();
@@ -2503,6 +2506,73 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     expect(testState.createChat).toHaveBeenCalledTimes(1);
     expect(testState.recordPlacement).toHaveBeenCalledWith("host-a");
   });
+
+  it.each([
+    { registration: "refused", saves: false, expectedPin: "host-a" },
+    { registration: "saved", saves: true, expectedPin: "host-b" },
+  ] as const)(
+    "keeps the Epic's host-a pin when the terminal-quoted host-b handoff is $registration, then records host-b only when saved",
+    async ({ saves, expectedPin }) => {
+      const hostA = "host-a";
+      const hostB = "host-b";
+      const surfaceKey = newConversationSurfaceKey("epic-1");
+      const authority = prepareRealPoolPlacement({
+        hosts: [
+          { hostId: hostA, kind: "remote", teamOwned: false },
+          { hostId: hostB, kind: "remote", teamOwned: false },
+        ],
+        sessionHostId: hostA,
+        hasTeam: false,
+        readyComputers: [hostA, hostB],
+      });
+      useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, hostA);
+      testState.handoffWriteSucceeds = saves;
+      appendTerminalQuoteToNewConversationDraft({
+        epicId: "epic-1",
+        terminalId: "terminal-on-host-b",
+        terminalTitle: "Host B shell",
+        terminalCwd: "/repo",
+        text: "quoted output from host B",
+      });
+
+      const view = renderModalHost({ hostId: hostB });
+      await screen.findByRole("button", { name: "Send" });
+      await waitFor(() =>
+        expect(testState.realPlacementResults.at(-1)).toMatchObject({
+          resolvedHostId: hostB,
+          namedHostDead: false,
+          hasClient: true,
+          pinSelection: hostA,
+          pinResolvedHostId: hostA,
+        }),
+      );
+      expect(
+        authority
+          .snapshot()
+          .leases.some(
+            (lease) => lease.hostId === hostB && lease.status === "ready",
+          ),
+      ).toBe(true);
+
+      act(() => testState.installEditor?.());
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      if (saves) {
+        await waitFor(() =>
+          expect(testState.createChat).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ hostId: hostB }),
+          ),
+        );
+      } else {
+        await screen.findByText("Your message couldn't be saved. Try again.");
+        expect(testState.createChat).not.toHaveBeenCalled();
+      }
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey],
+      ).toBe(expectedPin);
+      view.unmount();
+    },
+  );
 
   // `clearForAllHosts` reaches every host's copy of the
   // slot, so the "was anything staged" check that decides whether to toast
