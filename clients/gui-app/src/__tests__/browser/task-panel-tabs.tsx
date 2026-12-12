@@ -87,6 +87,8 @@ const runnerHost = createFixtureRunnerHost();
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "chat.search": { major: 1, minor: 0 },
+  // Agent rows offer Archive only where the host can archive.
+  "epic.setChatArchived": { major: 1, minor: 0 },
 });
 /** Chats the task does not hold, enough to overflow a phone's drawer. */
 const MANY_HITS = 15;
@@ -239,12 +241,13 @@ function artifact(
   age: number,
   kind: ArtifactProjection["kind"] = "spec",
   parentId: string | null = null,
+  layout: "folder" | "file" = "folder",
 ): ArtifactProjection {
   return {
     id,
     kind,
     title,
-    layout: "file",
+    layout,
     folderName: id,
     parentId,
     artifactRoomId: `${id}-room`,
@@ -256,7 +259,7 @@ function artifact(
 }
 
 const ARTIFACTS = [
-  artifact("task-panel-tabs-plan", "Release plan", 3_600_000),
+  artifact("task-panel-tabs-plan", "Release plan", 3_600_000, "spec", null),
   artifact("task-panel-tabs-notes", "Rollout notes", 7_200_000),
   // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
   // Artifacts leaves out.
