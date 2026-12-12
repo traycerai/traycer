@@ -54,6 +54,7 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  isOpenLandingDraft,
   LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -66,6 +67,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -1513,6 +1515,55 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("still creates the task of a send in flight when a second draft is opened, and leaves only the new draft open", async () => {
+    setSingleWorkspace();
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    imageStoreMocks.getImageBytes.mockResolvedValue(HELLO_BYTES);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    // The restored image keeps the first send in flight while the second
+    // draft opens.
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForHashImage("hash-restored", "first draft"),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    const [sending] = useLandingDraftStore.getState().drafts;
+    if (sending === undefined) throw new Error("expected the minted draft");
+    const second = useLandingDraftStore.getState().createDraft(null);
+
+    await waitFor(() => {
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
+    });
+    expect(
+      landingMocks.request.mock.calls.filter((c) => c[0] === "epic.create"),
+    ).toHaveLength(1);
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter(isOpenLandingDraft)
+          .map(({ id }) => id),
+      ).toEqual([second]);
+    });
+    expect(
+      useLandingDraftStore.getState().drafts.some((d) => d.id === sending.id),
+    ).toBe(false);
+
+    queryClient.clear();
+  });
+
   it("marks the first valid optimistic workspace binding as primary", async () => {
     setGlobalWorkspaceFolders({
       folders: [UNKNOWN_WORKSPACE_PATH, WORKSPACE_PATH],
@@ -2617,11 +2668,8 @@ describe("useLandingComposerActions", () => {
     const draftA = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-a", null);
-    const draftB = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-b", null);
     const refA = { kind: "draft" as const, id: draftA };
-    const refB = { kind: "draft" as const, id: draftB };
+    const refB = { kind: "epic" as const, id: "epic-partner" };
     useTabsStore.setState({
       items: [splitItem("focus-split", refA, refB, "right")],
       activeItemId: "focus-split",
@@ -2696,11 +2744,8 @@ describe("useLandingComposerActions", () => {
     const draftA = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-move-a", null);
-    const draftB = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-move-b", null);
     const refA = { kind: "draft" as const, id: draftA };
-    const refB = { kind: "draft" as const, id: draftB };
+    const refB = { kind: "epic" as const, id: "epic-partner" };
     useTabsStore.setState({
       items: [splitItem("move-split", refA, refB, "left")],
       activeItemId: "move-split",
@@ -2764,20 +2809,17 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("settles simultaneous exact-draft submissions in their own split members and preserves newer focus", async () => {
+  it("settles a draft opened beside the first sent one in its own split member and preserves newer focus", async () => {
     const draftA = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-dual-a", null);
-    const draftB = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-dual-b", null);
     const refA = { kind: "draft" as const, id: draftA };
-    const refB = { kind: "draft" as const, id: draftB };
+    const refPartner = { kind: "epic" as const, id: "epic-partner" };
     useTabsStore.setState({
-      items: [splitItem("dual-split", refA, refB, "left")],
+      items: [splitItem("dual-split", refA, refPartner, "left")],
       activeItemId: "dual-split",
       systemTabs: { history: null, settings: null },
-      stripOrder: [refA, refB],
+      stripOrder: [refA, refPartner],
     });
     const firstCreate = deferred<unknown>();
     const secondCreate = deferred<unknown>();
@@ -2809,10 +2851,33 @@ describe("useLandingComposerActions", () => {
     });
     await waitFor(() => expect(createCount).toBe(1));
     useTabsStore.setState({
-      items: [splitItem("dual-split", refA, refB, "right")],
+      items: [splitItem("dual-split", refA, refPartner, "right")],
       activeItemId: "dual-split",
       systemTabs: { history: null, settings: null },
-      stripOrder: [refA, refB],
+      stripOrder: [refA, refPartner],
+    });
+    firstCreate.resolve({ roomInfo: null });
+    await waitFor(() => {
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "split",
+        left: { kind: "tab", ref: { kind: "epic" } },
+        right: { kind: "tab", ref: refPartner },
+        focusedSide: "right",
+      });
+    });
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+
+    const draftB = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-dual-b", null);
+    const refB = { kind: "draft" as const, id: draftB };
+    const [settledLeft] = useTabsStore.getState().stripOrder;
+    if (settledLeft === undefined) throw new Error("expected settled tab");
+    useTabsStore.setState({
+      items: [splitItem("dual-split", settledLeft, refB, "right")],
+      activeItemId: "dual-split",
+      systemTabs: { history: null, settings: null },
+      stripOrder: [settledLeft, refB],
     });
     act(() => {
       result.current.submit({
@@ -2825,8 +2890,6 @@ describe("useLandingComposerActions", () => {
       });
     });
     await waitFor(() => expect(createCount).toBe(2));
-
-    firstCreate.resolve({ roomInfo: null });
     secondCreate.resolve({ roomInfo: null });
     await waitFor(() => {
       expect(useTabsStore.getState().items[0]).toMatchObject({
@@ -4726,8 +4789,8 @@ function setWorkspace(path: string, name: string): void {
 // compiling against a layout contract that no longer exists.
 function splitItem(
   id: string,
-  left: { readonly kind: "draft"; readonly id: string },
-  right: { readonly kind: "draft"; readonly id: string },
+  left: TabRef,
+  right: TabRef,
   focusedSide: "left" | "right",
 ): SplitStripItem {
   return {

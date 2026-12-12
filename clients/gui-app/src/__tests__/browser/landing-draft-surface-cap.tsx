@@ -53,7 +53,7 @@ import "@/index.css";
  * strip is reimplemented here.
  *
  * What the fixture supplies is only what the app supplies around them: the
- * provider stack (`tab-recovery.tsx`'s), two Start Pages in the tab strip, and
+ * provider stack (`tab-recovery.tsx`'s), one Start Page in the tab strip, and
  * a `terminal.list` answer so the panel's host probe reads "supported". The
  * panel opens collapsed with an unpicked "New tab" row active, which is the
  * state the tab strip's mount-time `scrollIntoView` acts on.
@@ -135,12 +135,9 @@ export function SignedInFixture(props: {
   return <>{props.children}</>;
 }
 
-/** Two Start Pages in the strip, the first active, as `tab-recovery.tsx` seeds one. */
-function seedStartPages(): ReadonlyArray<string> {
-  const draftIds = [
-    useLandingDraftStore.getState().createDraft(null),
-    useLandingDraftStore.getState().createDraft(null),
-  ];
+/** The device's one Start Page in the strip, active, as `tab-recovery.tsx` seeds one. */
+function seedStartPage(): void {
+  const draftIds = [useLandingDraftStore.getState().createDraft(null)];
   const layout: PersistedTabStripLayout = {
     version: 2,
     items: draftIds.map((id) => ({
@@ -157,7 +154,6 @@ function seedStartPages(): ReadonlyArray<string> {
     ...layout,
     stripOrder: draftIds.map((id) => ({ kind: "draft", id })),
   }));
-  return draftIds;
 }
 
 /** The unpicked "New tab" row active, the panel left collapsed (its default). */
@@ -165,19 +161,10 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
-const draftIds = seedStartPages();
+seedStartPage();
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
 useSettingsStore.setState({ uiFontSize: 16 });
-/** Selects the nth Start Page in the strip, as clicking its tab does. */
-Reflect.set(window, "__landingPanelRowScroll", {
-  activate: (index: number): void => {
-    useTabsStore.setState({
-      activeItemId: tabItemId({ kind: "draft", id: draftIds[index] }),
-    });
-  },
-});
-
 function buildRunnerHost(): MockRunnerHost {
   return new MockRunnerHost({
     signInUrl: "http://127.0.0.1:9/sign-in",

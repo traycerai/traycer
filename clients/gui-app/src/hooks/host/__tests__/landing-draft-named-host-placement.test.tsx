@@ -84,7 +84,11 @@ function publishFleet(
 }
 
 /** Opens `id` as a draft for `hostId` the way "Set up with an agent" does. */
-function openNamedDraft(id: string, hostId: string | null): void {
+function openNamedDraft(
+  id: string,
+  hostId: string | null,
+  closed: boolean,
+): void {
   useLandingDraftStore.getState().installLandingDraft({
     id,
     content: { type: "doc", content: [{ type: "paragraph" }] },
@@ -92,7 +96,7 @@ function openNamedDraft(id: string, hostId: string | null): void {
     lastTouchedAt: 1,
     settings: null,
     workspace: emptyLandingDraftWorkspaceSnapshot(),
-    closed: false,
+    closed,
     returnedSandbox: null,
     namedHostId: hostId,
     durability: "in-memory",
@@ -121,7 +125,7 @@ afterEach(() => {
 
 describe("a landing draft opened for a host", () => {
   it("places on that host, not on the effective host, while it is live", () => {
-    openNamedDraft(DRAFT, "host-a");
+    openNamedDraft(DRAFT, "host-a", false);
     publishFleet(
       [
         { hostId: "host-a", status: "ready" },
@@ -135,7 +139,7 @@ describe("a landing draft opened for a host", () => {
   });
 
   it("stays on that host after it dies and refuses Send, never falling back to the effective host", () => {
-    openNamedDraft(DRAFT, "host-a");
+    openNamedDraft(DRAFT, "host-a", false);
     publishFleet(
       [
         { hostId: "host-a", status: "dead" },
@@ -152,8 +156,9 @@ describe("a landing draft opened for a host", () => {
   });
 
   it("is unaffected by a second setup naming another host for another draft", () => {
-    openNamedDraft(DRAFT, "host-a");
-    openNamedDraft("draft-b", "host-b");
+    openNamedDraft(DRAFT, "host-a", false);
+    // The device keeps one open draft, so the other setup is a closed one.
+    openNamedDraft("draft-b", "host-b", true);
     publishFleet(
       [
         { hostId: "host-a", status: "ready" },

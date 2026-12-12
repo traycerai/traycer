@@ -191,7 +191,7 @@ describe("useHeaderTabForRef: live session-host subscription", () => {
       ...freshLandingMirrorState(),
       adoption: { state: "adopted" as const, hostId: "host-a" },
       origin: "own" as const,
-      closed: false,
+      closed: index > 0,
     }));
     useLandingDraftStore.setState({
       drafts,

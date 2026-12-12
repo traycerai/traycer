@@ -125,7 +125,7 @@ function landingDoc(input: {
   readonly revision: number;
   readonly content: JsonContent;
   readonly blobHashes: readonly string[];
-}): DraftDocument {
+}): Extract<DraftDocument, { readonly kind: "landing" }> {
   return {
     draftId: input.draftId,
     kind: "landing",
@@ -669,13 +669,19 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
   });
 
   it("drops draftIds across majors for a @1.0 host and applies held tombstones without a T2 delta call", async () => {
+    // Held closed by the host: the device keeps one open draft, and a row the
+    // device closed itself carries an unsent close, which a tombstone keeps.
+    const heldLanding = landingDoc({
+      draftId: "held-landing-v10",
+      revision: 1,
+      content: textDoc("to tombstone"),
+      blobHashes: [],
+    });
     applyLandingHostDocument(
-      landingDoc({
-        draftId: "held-landing-v10",
-        revision: 1,
-        content: textDoc("to tombstone"),
-        blobHashes: [],
-      }),
+      {
+        ...heldLanding,
+        portable: { ...heldLanding.portable, closed: true },
+      },
       textDoc("to tombstone"),
     );
     const liveLanding = landingDoc({

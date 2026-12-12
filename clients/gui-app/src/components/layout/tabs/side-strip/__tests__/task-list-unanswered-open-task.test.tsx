@@ -119,6 +119,7 @@ function sectionKeysOfOpenTask(
     environments,
     tickedIds: new Set(environments.map((environment) => environment.id)),
     viewerId: USER_ID,
+    activeItemId: null,
   });
   const model = groupTaskList({
     rows,

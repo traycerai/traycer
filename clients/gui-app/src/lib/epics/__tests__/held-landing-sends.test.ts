@@ -3687,7 +3687,11 @@ describe("a landing Send on the desktop", () => {
           .map(({ id }) => id),
       };
     };
-    expect(presented().tabs).toEqual([DRAFT, healthyId]);
+    // Writing the second draft closed the first, which stays a Drafts row.
+    expect(presented()).toEqual({
+      tabs: [healthyId],
+      draftRows: [DRAFT, healthyId],
+    });
     const observed: boolean[] = [];
     const stop = sibling.port.useLandingSendStamps.subscribe(({ view }) => {
       observed.push(view !== null);

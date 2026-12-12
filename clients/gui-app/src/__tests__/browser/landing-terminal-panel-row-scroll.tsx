@@ -29,7 +29,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabRef } from "@/stores/tabs/types";
 import "@/index.css";
 
 /**
@@ -43,7 +45,7 @@ import "@/index.css";
  * strip is reimplemented here.
  *
  * What the fixture supplies is only what the app supplies around them: the
- * provider stack (`tab-recovery.tsx`'s), two Start Pages in the tab strip, and
+ * provider stack (`tab-recovery.tsx`'s), the Start Page and a task tab in the tab strip, and
  * a `terminal.list` answer so the panel's host probe reads "supported". The
  * panel opens collapsed with an unpicked "New tab" row active, which is the
  * state the tab strip's mount-time `scrollIntoView` acts on.
@@ -125,29 +127,38 @@ export function SignedInFixture(props: {
   return <>{props.children}</>;
 }
 
-/** Two Start Pages in the strip, the first active, as `tab-recovery.tsx` seeds one. */
-function seedStartPages(): ReadonlyArray<string> {
-  const draftIds = [
-    useLandingDraftStore.getState().createDraft(null),
-    useLandingDraftStore.getState().createDraft(null),
+const TASK_TAB_ID = "landing-panel-row-scroll-task";
+
+/**
+ * The device's one Start Page in the strip, active, beside a task tab, as
+ * `tab-recovery.tsx` seeds one.
+ */
+function seedTabs(): ReadonlyArray<TabRef> {
+  const draftId = useLandingDraftStore.getState().createDraft(null);
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(TASK_TAB_ID, "landing-panel-row-scroll-epic", "Task");
+  const refs: ReadonlyArray<TabRef> = [
+    { kind: "draft", id: draftId },
+    { kind: "epic", id: TASK_TAB_ID },
   ];
   const layout: PersistedTabStripLayout = {
     version: 2,
-    items: draftIds.map((id) => ({
+    items: refs.map((ref) => ({
       kind: "tab",
-      id: tabItemId({ kind: "draft", id }),
-      ref: { kind: "draft", id },
+      id: tabItemId(ref),
+      ref,
     })),
-    activeItemId: tabItemId({ kind: "draft", id: draftIds[0] }),
+    activeItemId: tabItemId(refs[0]),
     activationHistory: [],
     systemTabs: { history: null, settings: null },
   };
   useTabsStore.setState((state) => ({
     ...state,
     ...layout,
-    stripOrder: draftIds.map((id) => ({ kind: "draft", id })),
+    stripOrder: [...refs],
   }));
-  return draftIds;
+  return refs;
 }
 
 /** The unpicked "New tab" row active, the panel left collapsed (its default). */
@@ -155,13 +166,13 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
-const draftIds = seedStartPages();
+const tabRefs = seedTabs();
 seedCollapsedPanelWithActiveTab();
-/** Selects the nth Start Page in the strip, as clicking its tab does. */
+/** Selects the nth tab in the strip (0 the Start Page, 1 the task), as clicking it does. */
 Reflect.set(window, "__landingPanelRowScroll", {
   activate: (index: number): void => {
     useTabsStore.setState({
-      activeItemId: tabItemId({ kind: "draft", id: draftIds[index] }),
+      activeItemId: tabItemId(tabRefs[index]),
     });
   },
 });

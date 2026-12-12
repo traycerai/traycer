@@ -197,6 +197,17 @@ function spyRegistryWrites() {
   return { setDraftContentSpy, setDraftSelectionSpy };
 }
 
+/**
+ * The device keeps one open draft: `draft-b` opens beside `draft-a`, which is
+ * closed with its text and stays readable for the runtimes under test.
+ */
+function createDraftBesideClosedDraft(): void {
+  const store = useLandingDraftStore.getState();
+  store.createDraftWithId("draft-a", null);
+  store.setDraftContent("draft-a", content("earlier text"), null);
+  store.createDraftWithId("draft-b", null);
+}
+
 describe("DraftRuntimeRegistry", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -213,9 +224,8 @@ describe("DraftRuntimeRegistry", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps two visible draft mirrors and their pending writes independent", () => {
-    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
-    useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+  it("keeps two draft mirrors and their pending writes independent", () => {
+    createDraftBesideClosedDraft();
     const draftA = draftRuntimeRegistry.attach("draft-a");
     const draftB = draftRuntimeRegistry.attach("draft-b");
     if (draftA === null || draftB === null) {
@@ -247,8 +257,7 @@ describe("DraftRuntimeRegistry", () => {
   });
 
   it("hydrates each runtime from its own durable draft rather than another mirror", () => {
-    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
-    useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+    createDraftBesideClosedDraft();
     useLandingDraftStore
       .getState()
       .setDraftContent("draft-a", content("persisted alpha"), null);
@@ -297,8 +306,7 @@ describe("DraftRuntimeRegistry", () => {
   });
 
   it("aggregates live roots from every runtime instead of one active composer", () => {
-    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
-    useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+    createDraftBesideClosedDraft();
     const draftA = draftRuntimeRegistry.attach("draft-a");
     const draftB = draftRuntimeRegistry.attach("draft-b");
     if (draftA === null || draftB === null) {
@@ -1471,8 +1479,7 @@ describe("DraftRuntimeRegistry", () => {
   });
 
   it("isolates a throwing pending writer to its own host row in a batch", () => {
-    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
-    useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+    createDraftBesideClosedDraft();
     const runtimeA = draftRuntimeRegistry.attach("draft-a");
     const runtimeB = draftRuntimeRegistry.attach("draft-b");
     if (runtimeA === null || runtimeB === null)

@@ -891,10 +891,11 @@ describe("useLandingDraftStore", () => {
   });
 
   it("createDraft always creates a new draft and sets it active", () => {
-    const { createDraft } = useLandingDraftStore.getState();
+    const { createDraft, setDraftContent } = useLandingDraftStore.getState();
     const first = createDraft(null);
     expect(first.length).toBeGreaterThan(0);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(first);
+    setDraftContent(first, textContent("first"), null);
 
     const second = createDraft(null);
     expect(second).not.toBe(first);
@@ -933,10 +934,12 @@ describe("useLandingDraftStore", () => {
   });
 
   it("keeps run settings independent per draft", () => {
-    const { createDraft, setDraftSettings } = useLandingDraftStore.getState();
+    const { createDraft, setDraftContent, setDraftSettings } =
+      useLandingDraftStore.getState();
     const mutableHaikuSettings = { ...HAIKU_SETTINGS };
     const mutableSonnetSettings = { ...SONNET_SETTINGS };
     const haikuDraftId = createDraft(mutableHaikuSettings);
+    setDraftContent(haikuDraftId, textContent("haiku"), null);
     const sonnetDraftId = createDraft(mutableSonnetSettings);
 
     setDraftSettings(sonnetDraftId, mutableSonnetSettings);
@@ -1198,6 +1201,9 @@ describe("useLandingDraftStore", () => {
       },
     });
     const draftA = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftA, textContent("draft a"), null);
 
     useWorkspaceFoldersStore.setState({
       byHost: {
@@ -1241,12 +1247,12 @@ describe("useLandingDraftStore", () => {
           },
           {
             id: "draft-b",
-            content: desktopTextContent(""),
+            content: desktopTextContent("kept for the Drafts control"),
             selection: null,
             lastTouchedAt: 1,
             settings: null,
             workspace: null,
-            closed: null,
+            closed: true,
           },
         ],
         activeLandingDraftId: "draft-a",
@@ -1510,11 +1516,11 @@ describe("useLandingDraftStore", () => {
   it("tabSourceRefs omit closed drafts so they stay out of the strip", () => {
     const { createDraft, setDraftContent, closeDraft } =
       useLandingDraftStore.getState();
-    const kept = createDraft(null);
-    setDraftContent(kept, textContent("open"), null);
     const hidden = createDraft(null);
     setDraftContent(hidden, textContent("hidden"), null);
     closeDraft(hidden);
+    const kept = createDraft(null);
+    setDraftContent(kept, textContent("open"), null);
     const draftRefs = tabSourceRefs().filter((ref) => ref.kind === "draft");
     expect(draftRefs.map((ref) => ref.id)).toEqual([kept]);
   });
@@ -1559,12 +1565,20 @@ describe("useLandingDraftStore", () => {
   });
 
   it("setActiveDraft switches the active draft", () => {
-    const { createDraft, setActiveDraft } = useLandingDraftStore.getState();
+    const { createDraft, setDraftContent, setActiveDraft, clearActiveDraft } =
+      useLandingDraftStore.getState();
     const a = createDraft(null);
+    setDraftContent(a, textContent("first"), null);
     const b = createDraft(null);
     expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
+
+    // `a` was closed by opening `b`, so it cannot be put in front.
     setActiveDraft(a);
-    expect(useLandingDraftStore.getState().activeDraftId).toBe(a);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
+
+    clearActiveDraft();
+    setActiveDraft(b);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(b);
   });
 
   it("clearActiveDraft clears the active marker without removing drafts", () => {
@@ -1580,11 +1594,12 @@ describe("useLandingDraftStore", () => {
   });
 
   it("keeps drafts owned by the landing store while epic tabs stay in canvas store", () => {
-    const { createDraft } = useLandingDraftStore.getState();
+    const { createDraft, setDraftContent } = useLandingDraftStore.getState();
     const epicTabId = useEpicCanvasStore
       .getState()
       .openEpicTab("epic-a", "Epic A");
     const a = createDraft(null);
+    setDraftContent(a, textContent("first"), null);
     const b = createDraft(null);
 
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([epicTabId]);
@@ -1599,7 +1614,7 @@ describe("useLandingDraftStore", () => {
       drafts: [
         {
           id: "draft-old",
-          content: EMPTY_LANDING_DRAFT_CONTENT,
+          content: textContent("old"),
           selection: null,
           lastTouchedAt: 0,
           settings: null,
@@ -1608,7 +1623,7 @@ describe("useLandingDraftStore", () => {
         },
         {
           id: "draft-old",
-          content: EMPTY_LANDING_DRAFT_CONTENT,
+          content: textContent("old"),
           selection: null,
           lastTouchedAt: 0,
           settings: null,
@@ -1795,7 +1810,7 @@ describe("useLandingDraftStore", () => {
             lastTouchedAt: 1,
             settings: null,
             workspace: null,
-            closed: null,
+            closed: true,
           },
           {
             id: "draft-window-b",
@@ -1818,6 +1833,7 @@ describe("useLandingDraftStore", () => {
         settings: null,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         ...freshLandingMirrorState(),
+        closed: true,
       },
       {
         id: "draft-window-b",
@@ -1893,6 +1909,9 @@ describe("useLandingDraftStore", () => {
     useLandingDraftStore
       .getState()
       .setDraftAccountFollowsDefault(followsId, true);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(followsId, textContent("wip"), null);
     const chosenId = useLandingDraftStore
       .getState()
       .createDraftWithId(RAW_TERMINAL_CHOSEN_DRAFT_ID, HAIKU_SETTINGS);
@@ -1914,11 +1933,20 @@ describe("useLandingDraftStore", () => {
     // a folder arrives.
     expect(outbound).toEqual(
       rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }).map(
-        ({ composerMode: _mode, ...row }) => ({
-          ...row,
-          settings: null,
-          workspaceSeedPending: true,
-        }),
+        ({ composerMode: _mode, ...row }) =>
+          row.id === followsId
+            ? {
+                ...row,
+                // Opening the second draft closed this one with its text.
+                content: desktopTextContent("wip"),
+                closed: true,
+                localContentEdit: true,
+                localContentEditId: outbound.find((r) => r.id === followsId)
+                  ?.localContentEditId,
+                settings: null,
+                workspaceSeedPending: true,
+              }
+            : { ...row, settings: null, workspaceSeedPending: true },
       ),
     );
 
@@ -2501,7 +2529,9 @@ describe("useLandingDraftStore", () => {
     it("resumes the draft the person opened by hand", () => {
       setMobileApp(true);
       const { createDraftWithId, openDraft } = useLandingDraftStore.getState();
+      const { setDraftContent } = useLandingDraftStore.getState();
       createDraftWithId("older", null);
+      setDraftContent("older", textContent("older text"), null);
       createDraftWithId("newer", null);
 
       openDraft("older");
@@ -2509,11 +2539,11 @@ describe("useLandingDraftStore", () => {
       expect(resumableLandingDraftId()).toBe("older");
     });
 
-    it("resumes nothing while no resume draft is set, though open drafts exist", () => {
+    it("resumes the one open draft mirrored from another device while no resume draft is set", () => {
       setMobileApp(true);
       installMirroredOpenDraft("mirrored", Date.now());
 
-      expect(resumableLandingDraftId()).toBeNull();
+      expect(resumableLandingDraftId()).toBe("mirrored");
     });
 
     it("resumes nothing once the resume draft is closed or deleted", () => {
@@ -2586,9 +2616,9 @@ describe("useLandingDraftStore", () => {
 
     it("still honors explicit restore ids in the mobile app", () => {
       setMobileApp(true);
-      const { createDraft, createDraftWithId } =
+      const { createDraft, createDraftWithId, setDraftContent } =
         useLandingDraftStore.getState();
-      createDraft(null);
+      setDraftContent(createDraft(null), textContent("first"), null);
       const restored = createDraftWithId("restored-draft", null);
       expect(restored).toBe("restored-draft");
       expect(useLandingDraftStore.getState().drafts).toHaveLength(2);

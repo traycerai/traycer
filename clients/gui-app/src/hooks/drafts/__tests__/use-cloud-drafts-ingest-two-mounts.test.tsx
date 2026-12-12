@@ -136,7 +136,8 @@ const HEAD: DraftHeadReaderRecord = {
     runSettings: null,
     composerMode: "chat",
     blobHashes: [],
-    closed: false,
+    // Closed: the device keeps one open draft, and an empty open mirror is dropped.
+    closed: true,
   },
 };
 

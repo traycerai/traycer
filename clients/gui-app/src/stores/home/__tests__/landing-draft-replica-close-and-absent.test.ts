@@ -490,12 +490,14 @@ describe("landing draft store: dropLandingAbsentFromList", () => {
   });
 
   it("drops a clean own mirror omitted from its host listing and keeps a listed one", () => {
+    // Closed, so the one-open-draft rule leaves it untouched and clean.
     const absent = baseDraft("absent-own", {
       adoption: { state: "adopted", hostId: "host-a" },
       ownerHostId: "host-a",
       origin: "own",
       generation: 2,
       syncedGeneration: 2,
+      closed: true,
     });
     const listed = baseDraft("listed-own", {
       adoption: { state: "adopted", hostId: "host-a" },

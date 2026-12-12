@@ -365,6 +365,7 @@ vi.mock("@/components/home/terminal-panel/landing-terminal-panel", () => ({
 
 const EPIC_A: TabRef = { kind: "epic", id: "epic-a" };
 const EPIC_B: TabRef = { kind: "epic", id: "epic-b" };
+const EPIC_C: TabRef = { kind: "epic", id: "epic-c" };
 const DRAFT_A: TabRef = { kind: "draft", id: "draft-a" };
 const DRAFT_B: TabRef = { kind: "draft", id: "draft-b" };
 const HISTORY: TabRef = { kind: "history", id: "history" };
@@ -682,7 +683,7 @@ describe("<TopLevelTabHost />", () => {
     ["Epic/draft", EPIC_A, DRAFT_A],
     ["Epic/History", EPIC_A, HISTORY],
     ["Epic/Settings", EPIC_A, SETTINGS],
-    ["draft/draft", DRAFT_A, DRAFT_B],
+    ["draft/Epic", DRAFT_A, EPIC_A],
     ["draft/History", DRAFT_A, HISTORY],
     ["draft/Settings", DRAFT_A, SETTINGS],
     ["History/Settings", HISTORY, SETTINGS],
@@ -755,12 +756,12 @@ describe("<TopLevelTabHost />", () => {
     expect(document.activeElement).toBe(action);
   });
 
-  it("keeps the activating composer focused in a real draft/draft split", async () => {
-    seedSources([DRAFT_A, DRAFT_B]);
-    setSplit(DRAFT_A, DRAFT_B, "left");
+  it("keeps the activating composer focused in a real Epic/draft split", async () => {
+    seedSources([EPIC_A, DRAFT_B]);
+    setSplit(EPIC_A, DRAFT_B, "left");
     render(
       <PrimaryFocusCoordinatorProvider>
-        {activatingHost(DRAFT_A, DRAFT_B)}
+        {activatingHost(EPIC_A, DRAFT_B)}
       </PrimaryFocusCoordinatorProvider>,
     );
 
@@ -845,7 +846,7 @@ describe("<TopLevelTabHost />", () => {
   });
 
   it("evicts and reconstructs mixed-kind bodies while keeping an empty chooser side free", async () => {
-    const refs = [EPIC_A, DRAFT_A, HISTORY, SETTINGS, EPIC_B, DRAFT_B];
+    const refs = [EPIC_A, DRAFT_A, HISTORY, SETTINGS, EPIC_B, EPIC_C];
     seedSources(refs);
     setSingle(EPIC_A, refs);
     render(<TopLevelTabHost />);
@@ -965,10 +966,13 @@ describe("<TopLevelTabHost />", () => {
   });
 
   it("focuses a maximized terminal when its draft is reconstructed after MRU eviction", async () => {
-    const refs = Array.from({ length: 6 }, (_value, index) => ({
-      kind: "draft" as const,
-      id: `draft-${index}`,
-    }));
+    const refs: ReadonlyArray<TabRef> = [
+      { kind: "draft", id: "draft-0" },
+      ...Array.from({ length: 5 }, (_value, index) => ({
+        kind: "epic" as const,
+        id: `epic-${index + 1}`,
+      })),
+    ];
     seedSources(refs);
     setSingle(refs[0], refs);
     const terminalStore = useLandingPanelStore.getState();
@@ -1047,9 +1051,9 @@ describe("<TopLevelTabHost />", () => {
     },
   );
 
-  it("mounts exactly one landing terminal panel for a draft/draft split", () => {
-    seedSources([DRAFT_A, DRAFT_B]);
-    setSplit(DRAFT_A, DRAFT_B, "right");
+  it("mounts exactly one landing terminal panel for an Epic/draft split", () => {
+    seedSources([EPIC_A, DRAFT_B]);
+    setSplit(EPIC_A, DRAFT_B, "right");
 
     render(<LandingTerminalHost />);
 
@@ -1096,15 +1100,14 @@ describe("<TopLevelTabHost />", () => {
     );
   });
 
-  it("keeps one gesture provider mounted while the panel portals between panes", () => {
-    seedSources([DRAFT_A, DRAFT_B]);
-    setSplit(DRAFT_A, DRAFT_B, "left");
+  it("keeps one gesture provider mounted while the panel moves to the pane of the draft that replaces it", () => {
+    seedSources([DRAFT_A]);
+    setSingle(DRAFT_A, [DRAFT_A]);
 
-    render(
+    const view = render(
       <>
         <LandingTerminalHost />
         <LandingTerminalPaneAnchor draftId={DRAFT_A.id} />
-        <LandingTerminalPaneAnchor draftId={DRAFT_B.id} />
       </>,
     );
 
@@ -1116,10 +1119,21 @@ describe("<TopLevelTabHost />", () => {
         .contains(screen.getByTestId("landing-terminal-panel-body")),
     ).toBe(true);
 
-    act(() => setSplit(DRAFT_A, DRAFT_B, "right"));
+    // The device keeps one open draft, so the panel moves when a second draft
+    // opened beside the first replaces it in the one draft tab.
+    act(() => {
+      useLandingDraftStore.getState().createDraftWithId(DRAFT_B.id, null);
+      setSingle(DRAFT_B, [DRAFT_B]);
+    });
+    view.rerender(
+      <>
+        <LandingTerminalHost />
+        <LandingTerminalPaneAnchor draftId={DRAFT_B.id} />
+      </>,
+    );
 
-    // The provider node survives the focus change: only the panel's DOM moves
-    // between panes, so the captured-gesture state the provider owns (pending
+    // The provider node survives the move: only the panel's DOM moves between
+    // panes, so the captured-gesture state the provider owns (pending
     // gesture, generation, open-episode draft) is never destroyed mid-flight.
     expect(screen.getByTestId("landing-terminal")).toBe(provider);
     expect(provider.dataset.draftId).toBe(DRAFT_B.id);
@@ -2176,8 +2190,13 @@ describe("TopLevelTabHost: a background epic's pending interview card cannot sna
     expect(surfaceRef(DRAFT_A).dataset.focused).toBe("true");
     expect(surfaceRef(EPIC_A).dataset.focused).toBe("false");
 
-    // "+" opens a second Start Page - a surface with no saved focus target of
-    // its own, which is the shape that reaches the composer focus registry.
+    // The device keeps one draft, so "+" lands on this one. Removing it first
+    // makes "+" open a fresh Start Page - a surface with no saved focus target
+    // of its own, which is the shape that reaches the composer focus registry.
+    act(() => {
+      useLandingDraftStore.getState().deleteDraft(DRAFT_A.id);
+    });
+    await settle();
     act(() => {
       activateTabIntent(navigate, newDraftTabIntent(null), undefined);
     });

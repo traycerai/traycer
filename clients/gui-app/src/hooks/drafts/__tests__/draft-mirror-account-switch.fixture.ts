@@ -70,7 +70,12 @@ export function hostDraft(
   };
 }
 
-function savedDraft(id: string, mirrored: boolean, edited: boolean) {
+function savedDraft(
+  id: string,
+  mirrored: boolean,
+  edited: boolean,
+  closed: boolean,
+) {
   return {
     id,
     content: content(id),
@@ -78,16 +83,17 @@ function savedDraft(id: string, mirrored: boolean, edited: boolean) {
     lastTouchedAt: 1,
     settings: null,
     workspace: null,
-    closed: false,
+    closed,
     ...(mirrored ? { mirrorHostId: host.hostId } : {}),
     ...(edited ? { localContentEdit: true as const } : {}),
   };
 }
 
+// The device keeps one open draft: the other saved rows are closed ones.
 const saved = [
-  savedDraft("outgoing-clean", true, false),
-  savedDraft("outgoing-dirty", true, true),
-  savedDraft("device-draft", false, false),
+  savedDraft("outgoing-clean", true, false, true),
+  savedDraft("outgoing-dirty", true, true, false),
+  savedDraft("device-draft", false, false, true),
 ];
 
 const closeWindows: Array<() => void> = [];
@@ -172,7 +178,17 @@ export const savedProjection = {
 };
 
 export function distinctListing(owner: string | null): DraftDocument[] {
-  return [hostDraft(owner === previous ? "outgoing-clean" : "incoming-clean")];
+  const row = hostDraft(
+    owner === previous ? "outgoing-clean" : "incoming-clean",
+  );
+  // The host holds the outgoing mirror closed, as the saved window does: the
+  // device keeps one open draft, and a row it had to close itself would be an
+  // unsent close that outlives the switch.
+  return [
+    owner === previous
+      ? { ...row, portable: { ...row.portable, closed: true } }
+      : row,
+  ];
 }
 
 export const acknowledgedProjection = { update: () => Promise.resolve(true) };

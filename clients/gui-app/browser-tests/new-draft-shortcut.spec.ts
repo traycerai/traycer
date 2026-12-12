@@ -144,8 +144,6 @@ async function open(
   const editor = page.locator(FOCUSED_EDITOR);
   await expect(editor).toBeVisible();
   await editor.click();
-  await page.keyboard.type("seed");
-  await expect(editor).toHaveText("seed");
   const first = await activeSurface(page);
   return { cdp: await page.context().newCDPSession(page), first };
 }
@@ -161,8 +159,23 @@ async function activeSurface(page: Page): Promise<string> {
 }
 
 /**
+ * Waits for the shortcut to land on the device's one open draft and mark it
+ * as the New task, and returns its surface (which is `draft`).
+ */
+async function landedSurface(page: Page, draft: string): Promise<string> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
+    )
+    .toBe("task");
+  expect(await activeSurface(page)).toBe(draft);
+  return draft;
+}
+
+/**
  * Waits for the new task the shortcut opened and returns its surface: the
- * focused one that is none of `previous`.
+ * focused one that is none of `previous`. Used where the open draft was
+ * put away first, so the shortcut mints a fresh one.
  */
 async function newSurface(
   page: Page,
@@ -215,16 +228,15 @@ function createRequests(page: Page): Promise<number> {
   return page.evaluate(() => window.__newDraftShortcut?.createRequests() ?? -1);
 }
 
-test("a warm window: the shortcut and 12 keys queued at once all reach the new Start Page's editor", async ({
+test("a warm window: the shortcut and 12 keys queued at once all reach the one Start Page's editor", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
 
   await queue(cdp, [...CTRL_N, ...typed(TWELVE_KEYS)]);
 
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
-  expect(await textOf(page, first)).toBe("seed");
 });
 
 test("an ownership read in flight with no cached answer: every queued key arrives, the editor is focused", async ({
@@ -235,7 +247,7 @@ test("an ownership read in flight with no cached answer: every queued key arrive
 
   await queue(cdp, [...CTRL_N, ...typed(TWELVE_KEYS)]);
 
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
   await expect(
     page.locator(
@@ -259,6 +271,11 @@ test("a failing ownership read refetched on each mount: keys arrive, Send follow
   await settle(page, "network-error");
   await expect.poll(() => heldReads(page)).toBe(0);
 
+  // The shortcut lands on the open draft without mounting it again, so the
+  // draft is put away (empty, it goes) for the shortcut to mount a fresh one.
+  await page.evaluate(() => {
+    window.__newDraftShortcut?.closeActiveDraft();
+  });
   await queue(cdp, CTRL_N);
   const surface = await newSurface(page, first);
   await expect.poll(() => heldReads(page)).toBe(1);
@@ -285,7 +302,7 @@ test("the read settling mid-word and mid-composition loses, moves and doubles no
   await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
 
   await queue(cdp, CTRL_N);
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await queue(cdp, typed("hel"));
   await expect.poll(() => textOf(page, surface)).toBe("hel");
   await settle(page, "personal");
@@ -331,7 +348,7 @@ test("Enter while the ownership read is in flight sends nothing, now or after th
   await expect.poll(() => heldReads(page)).toBeGreaterThan(0);
 
   await queue(cdp, CTRL_N);
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await queue(cdp, typed("hi"));
   await expect.poll(() => textOf(page, surface)).toBe("hi");
   await queue(cdp, ENTER);
@@ -385,14 +402,14 @@ test("a warm window: the new Start Page's editor holds focus before the task tha
     .poll(() => page.evaluate(() => window.__focusAfterShortcutTask ?? null))
     .not.toBeNull();
   const recorded = await page.evaluate(() => window.__focusAfterShortcutTask);
-  expect(recorded?.surface).not.toBe(first);
+  expect(recorded?.surface).toBe(first);
   expect(recorded?.editorFocused).toBe(true);
 });
 
 test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
   const { cdp, first } = await open(page, "cached");
   await queue(cdp, CTRL_N);
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await queue(cdp, typed("go"));
   await expect.poll(() => textOf(page, surface)).toBe("go");
 
@@ -401,11 +418,12 @@ test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
   await expect.poll(() => createRequests(page)).toBe(1);
 });
 
-test("a warm window: the shortcut opens a new task, marked as one, with its bot's greeting", async ({
+test("a warm window: the shortcut marks the one empty Start Page as a new task, with its bot's greeting", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
-  // The first page is a plain draft; the new one is drawn with the greeting.
+  // The one page is a plain empty draft until the shortcut marks it as the
+  // New task, which draws it with the greeting.
   await expect
     .poll(() =>
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
@@ -414,7 +432,7 @@ test("a warm window: the shortcut opens a new task, marked as one, with its bot'
 
   await queue(cdp, CTRL_N);
 
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
   await expect
     .poll(() =>
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
@@ -430,12 +448,12 @@ test("a warm window: the shortcut opens a new task, marked as one, with its bot'
   );
 });
 
-test("a warm window: the shortcut again goes back to the open new task and opens no second one", async ({
+test("a warm window: the shortcut again goes back to the one new task and opens no second one", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
   await queue(cdp, CTRL_N);
-  const surface = await newSurface(page, first);
+  const surface = await landedSurface(page, first);
 
   await queue(cdp, CTRL_N);
   await nextFrames(page, 10);

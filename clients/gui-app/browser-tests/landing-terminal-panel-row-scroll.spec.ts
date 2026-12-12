@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { z } from "zod";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The Start Page's collapsed terminal panel is parked past its row's right
 // edge (a negative right margin at the open width), and the panel's tab strip
@@ -118,7 +118,7 @@ function expectRowUnscrolledAndCentred(reading: Reading): void {
     .toBeLessThan(1);
 }
 
-async function activateStartPage(page: Page, index: number): Promise<void> {
+async function activateTab(page: Page, index: number): Promise<void> {
   await page.evaluate(
     `window.__landingPanelRowScroll.activate(${String(index)})`,
   );
@@ -134,20 +134,18 @@ test("a collapsed panel with an active tab leaves the Start Page row unscrolled 
   expectRowUnscrolledAndCentred(await readRow(page));
 });
 
-test("switching Start Pages re-mounts the panel without scrolling either row", async ({
+test("leaving the Start Page for a task tab and coming back leaves its row unscrolled and centred", async ({
   page,
 }) => {
   await watchPanelTabScrollIntoView(page);
   await page.goto(fixture("landing-terminal-panel-row-scroll"));
   await expect.poll(() => panelTabScrollCalls(page)).toBeGreaterThan(0);
 
-  for (const index of [1, 0]) {
-    const before = await panelTabScrollCalls(page);
-    await activateStartPage(page, index);
-    // The panel re-portals into the newly focused page's row, which remounts
-    // it and fires its tab strip's scrollIntoView again.
-    await expect.poll(() => panelTabScrollCalls(page)).toBeGreaterThan(before);
+  await activateTab(page, 1);
+  await expect(page.locator(VISIBLE_ROW)).toHaveCount(0);
+  await activateTab(page, 0);
+  await expect(page.locator(VISIBLE_ROW)).toBeVisible();
+  await nextFrames(page, 4);
 
-    expectRowUnscrolledAndCentred(await readRow(page));
-  }
+  expectRowUnscrolledAndCentred(await readRow(page));
 });

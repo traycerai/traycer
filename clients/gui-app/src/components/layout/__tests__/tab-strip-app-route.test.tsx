@@ -349,15 +349,10 @@ describe("app route tab-strip navigation", () => {
     resetStores();
   });
 
-  it("switches from an epic tab to open settings, history, and draft tabs", async () => {
+  it("switches from an epic tab to the open history tab and a draft tab", async () => {
     const epicTabId = useEpicCanvasStore
       .getState()
       .openEpicTab("epic-current", "Current Epic");
-    useTabsStore.getState().openSystemTab({
-      kind: "settings",
-      name: "Settings",
-      lastPath: "/settings/general",
-    });
     useTabsStore.getState().openSystemTab({
       kind: "history",
       name: "History",
@@ -367,26 +362,7 @@ describe("app route tab-strip navigation", () => {
     const router = renderAppAt(`/epics/epic-current/${epicTabId}`);
     await screen.findByTestId("epic-route-session-body");
 
-    fireEvent.click(screen.getByTestId("tab-settings-settings"));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/general");
-    });
-
-    await router.navigate({
-      to: "/epics/$epicId/$tabId",
-      params: { epicId: "epic-current", tabId: epicTabId },
-      search: {
-        focusedAt: undefined,
-        focusArtifactId: undefined,
-        focusAgentPublicId: undefined,
-        focusThreadId: undefined,
-        migrationSource: undefined,
-        focusPaneId: undefined,
-        focusTileInstanceId: undefined,
-      },
-    });
-    await flushNav();
-    fireEvent.click(screen.getByTestId("tab-history-history"));
+    fireEvent.click(screen.getByTestId("history-button"));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/epics");
     });

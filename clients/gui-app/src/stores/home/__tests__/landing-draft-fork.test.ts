@@ -110,14 +110,13 @@ describe("landing draft store: forkDraft", () => {
 
   it("does not move activeDraftId when the source was not the active draft", () => {
     const sourceId = useLandingDraftStore.getState().createDraft(null);
-    const otherActiveId = useLandingDraftStore.getState().createDraft(null);
-    useLandingDraftStore.getState().setActiveDraft(otherActiveId);
-    expect(useLandingDraftStore.getState().activeDraftId).toBe(otherActiveId);
+    useLandingDraftStore.getState().clearActiveDraft();
+    expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
 
     const nextId = "forked-draft-inactive-source";
     const ok = useLandingDraftStore.getState().forkDraft(sourceId, nextId);
     expect(ok).toBe(true);
-    expect(useLandingDraftStore.getState().activeDraftId).toBe(otherActiveId);
+    expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
   });
 
   it("returns false when nextId already exists", () => {

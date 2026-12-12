@@ -1,6 +1,9 @@
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  replacingLandingDraft,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -23,6 +26,12 @@ import type { TabRef } from "@/stores/tabs/types";
  * tab exactly as they were).
  */
 export function forkLandingDraftInPlace(sourceId: string): string | null {
+  // The fork and its source are one draft, open together until the source
+  // is retired.
+  return replacingLandingDraft(() => forkInPlace(sourceId));
+}
+
+function forkInPlace(sourceId: string): string | null {
   const nextId = allocateLandingDraftId();
   let replaced: TabRef | null;
   try {

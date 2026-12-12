@@ -868,6 +868,7 @@ describe("a task the list reads by id", () => {
       environments: taskListEnvironments([], []),
       tickedIds: new Set(),
       viewerId: USER_ID,
+      activeItemId: null,
     });
     expect(rows.map((row) => [row.id, makeTaskAFactoryAction(row)])).toEqual([
       ["epic-unread", null],

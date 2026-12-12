@@ -45,6 +45,7 @@ import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
 import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import {
   FIXTURE_ORGANIZATION_OWNER_ID,
@@ -65,6 +66,9 @@ import "@/index.css";
  *
  * `window.__mobileTaskListDrawerProbe.setTheme` switches mode and palette
  * through the real settings store and theme applier.
+ *
+ * `?drafts=1` opens six stored drafts and opens
+ * Settings and History after the tasks.
  *
  * `?hosts=N` (1 to 6, default 6) lists fewer hosts; `?tasks=N` (default 14)
  * opens fewer tasks. `?group=1` (low in the list) or `?group=high` (under the open task) puts three tasks in the "Work" group
@@ -320,6 +324,7 @@ useLayoutStore.setState({
   arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
 });
 seedTasks();
+if (params.get("drafts") === "1") seedDraftsAndSystemTabs();
 if (params.get("app") === "1") setMobileApp(true);
 useMobileNavStore.getState().setOpen(true);
 
