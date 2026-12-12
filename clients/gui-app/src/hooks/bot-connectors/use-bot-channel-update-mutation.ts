@@ -40,7 +40,8 @@ interface PressedChannelUpdate {
   readonly drawn: BotConnectorSignIn;
   readonly origin: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
-  readonly onConnected: () => void;
+  /** What a Connect runs before Slack holds the handle; null for none. */
+  readonly picture: (() => Promise<boolean>) | null;
 }
 
 /**
@@ -48,12 +49,13 @@ interface PressedChannelUpdate {
  * handle, or has retired it. A refusal leaves the channel as it was. A press
  * runs wholly under the client, sign-in and bot it was pressed for: its call
  * and its answer's place in the read come from that press, whatever the
- * section shows by the time it answers.
+ * section shows by the time it answers. A Connect first settles the bot's
+ * picture, and fails, enabling nothing, if that does not land.
  */
 export function useBotChannelUpdateMutation(
   bot: ConnectorBotKey,
-  /** Called once Slack holds the bot's handle after a Connect. */
-  onConnected: () => void,
+  /** What a Connect runs before Slack holds the handle; null for none. */
+  connectPicture: (() => Promise<boolean>) | null,
 ): UseMutationResult<SlackConnectedChannel, Error, BotChannelUpdate> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
@@ -63,7 +65,7 @@ export function useBotChannelUpdateMutation(
     BotChannelUpdate,
     PressedChannelUpdate
   >(
-    () => {
+    (update) => {
       const drawn = viewer.signIn;
       const origin = liveSignIn(viewer.client, drawn);
       if (drawn === null || origin === null) {
@@ -75,7 +77,7 @@ export function useBotChannelUpdateMutation(
         drawn,
         origin,
         bot,
-        onConnected,
+        picture: update.enabled ? connectPicture : null,
       };
     },
     {
@@ -97,6 +99,10 @@ async function sendChannelUpdate(
   // and so may a call that did not answer.
   const refreshEveryRead = (): Promise<void> =>
     refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
+  const { picture } = pressed;
+  if (picture !== null && !(await picture())) {
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
+  }
   try {
     const { channel } = await sendBotConnectorCall(
       client,
@@ -113,7 +119,6 @@ async function sendChannelUpdate(
       pressed.origin,
     );
     queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(key, [channel]);
-    if (update.enabled && channel.enabled) pressed.onConnected();
     await refreshEveryRead();
     return channel;
   } catch (error: unknown) {

@@ -30,6 +30,14 @@ import {
   type SlackChannelRefusal,
   type SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorBotPicturePendingReaderSchema,
+  connectorBotPictureResponseReaderSchema,
+  connectorBotPictureUploadSchema,
+  connectorBotPictureWriteSchema,
+  type ConnectorBotPicturePending,
+  type ConnectorBotPictureResponse,
+} from "@traycer/protocol/environment/connector-bot-picture";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type {
   EnvironmentHttpMethod,
@@ -77,6 +85,18 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     op: z.literal("audience.update"),
     write: connectorBotAudienceWriteSchema,
   }),
+  z.strictObject({
+    op: z.literal("picture.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("picture.stage"),
+    upload: connectorBotPictureUploadSchema,
+  }),
+  z.strictObject({
+    op: z.literal("picture.update"),
+    write: connectorBotPictureWriteSchema,
+  }),
 ]);
 
 export type BotConnectorSettingsRequest = z.infer<
@@ -116,6 +136,18 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "audience.update";
       readonly audience: ConnectorBotAudienceResponse;
+    }
+  | {
+      readonly op: "picture.get";
+      readonly picture: ConnectorBotPictureResponse;
+    }
+  | {
+      readonly op: "picture.stage";
+      readonly pending: ConnectorBotPicturePending;
+    }
+  | {
+      readonly op: "picture.update";
+      readonly picture: ConnectorBotPictureResponse;
     };
 
 /**
@@ -128,6 +160,8 @@ export type BotConnectorSettingsAnswer =
  *  - `channel_refused`  — Slack refused the handle for a known reason (409).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `invalid`          — the server will not take this picture: not a PNG it
+ *                         accepts, or too large (400, 413 on a picture call).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -138,6 +172,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "invalid" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -145,6 +180,7 @@ export type BotConnectorSettingsResult =
   | BotConnectorSettingsFailure;
 
 interface RouteCall {
+  readonly root: "connector-bindings" | "connector-avatars";
   readonly method: EnvironmentHttpMethod;
   readonly path: string;
   readonly query: Readonly<Record<string, string>> | null;
@@ -171,6 +207,7 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
     case "options.list": {
       const { cursor, ...rest } = request.query;
       return {
+        root: "connector-bindings",
         method: "GET",
         path: "options",
         query: cursor === undefined ? rest : { ...rest, cursor },
@@ -179,17 +216,31 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
     }
     case "bindings.list":
       return {
+        root: "connector-bindings",
         method: "GET",
         path: "",
         query: botQuery(request.bot),
         body: null,
       };
     case "bindings.create":
-      return { method: "POST", path: "", query: null, body: request.binding };
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "",
+        query: null,
+        body: request.binding,
+      };
     case "bindings.update":
-      return { method: "PUT", path: "", query: null, body: request.binding };
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "",
+        query: null,
+        body: request.binding,
+      };
     case "bindings.remove":
       return {
+        root: "connector-bindings",
         method: "DELETE",
         path: "",
         query: {
@@ -200,6 +251,7 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
       };
     case "channels.list":
       return {
+        root: "connector-bindings",
         method: "GET",
         path: "channels",
         query: botQuery(request.bot),
@@ -207,6 +259,7 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
       };
     case "channels.update":
       return {
+        root: "connector-bindings",
         method: "PUT",
         path: "channels",
         query: null,
@@ -214,6 +267,7 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
       };
     case "audience.get":
       return {
+        root: "connector-bindings",
         method: "GET",
         path: "audience",
         query: botQuery(request.bot),
@@ -221,8 +275,33 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
       };
     case "audience.update":
       return {
+        root: "connector-bindings",
         method: "PUT",
         path: "audience",
+        query: null,
+        body: request.write,
+      };
+    case "picture.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "picture",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "picture.stage":
+      return {
+        root: "connector-avatars",
+        method: "POST",
+        path: "pending",
+        query: null,
+        body: request.upload,
+      };
+    case "picture.update":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "picture",
         query: null,
         body: request.write,
       };
@@ -283,6 +362,24 @@ function answerOf(
         ? { op: "audience.get", audience: parsed.data }
         : { op: "audience.update", audience: parsed.data };
     }
+    case "picture.get": {
+      const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, picture: parsed.data } : null;
+    }
+    case "picture.stage": {
+      // The server binds exactly the version the upload named.
+      const parsed = connectorBotPicturePendingReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.expectedUpdatedAt === request.upload.expectedUpdatedAt
+        ? { op: request.op, pending: parsed.data }
+        : null;
+    }
+    case "picture.update": {
+      const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
+      return parsed.success && parsed.data.pictureId === request.write.pictureId
+        ? { op: request.op, picture: parsed.data }
+        : null;
+    }
   }
 }
 
@@ -318,7 +415,18 @@ function conflictOf(body: unknown): BotConnectorSettingsFailure {
   return { kind: "unavailable" };
 }
 
-function failureOf(status: number, body: unknown): BotConnectorSettingsFailure {
+function isPictureCall(request: BotConnectorSettingsRequest): boolean {
+  return request.op === "picture.stage" || request.op === "picture.update";
+}
+
+function failureOf(
+  request: BotConnectorSettingsRequest,
+  status: number,
+  body: unknown,
+): BotConnectorSettingsFailure {
+  if ((status === 400 || status === 413) && isPictureCall(request)) {
+    return { kind: "invalid" };
+  }
   switch (status) {
     case 401:
       return { kind: "unauthorized" };
@@ -339,8 +447,8 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
     : `${serverBaseUrl}/`;
   const url = new URL(
     call.path.length === 0
-      ? "api/connector-bindings"
-      : `api/connector-bindings/${call.path}`,
+      ? `api/${call.root}`
+      : `api/${call.root}/${call.path}`,
     base,
   );
   if (call.query !== null) {
@@ -396,7 +504,7 @@ export async function botConnectorSettingsViaHttp(
   }
   const body = parsedText(answer.text);
   if (answer.status < 200 || answer.status >= 300) {
-    return failureOf(answer.status, body);
+    return failureOf(request, answer.status, body);
   }
   const parsed = answerOf(request, body);
   return parsed === null

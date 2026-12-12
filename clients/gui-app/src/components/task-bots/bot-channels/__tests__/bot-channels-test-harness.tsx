@@ -10,11 +10,8 @@ import {
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { BotAvatarPublisherProvider } from "@/hooks/bot-connectors/bot-avatar-publisher-provider";
-import {
-  AMBER_LOOK,
-  BLUE_LOOK,
-} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
+import { BLUE_LOOK } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -55,22 +52,6 @@ function Harness(props: HarnessOptions): ReactNode {
       />
       <button
         type="button"
-        onClick={() => {
-          form.appearanceSaved(BLUE_LOOK);
-        }}
-      >
-        Mascot saved: blue
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          form.appearanceSaved(AMBER_LOOK);
-        }}
-      >
-        Mascot saved: amber
-      </button>
-      <button
-        type="button"
         disabled={form.saveBlocked}
         onClick={() => {
           void saveAll(form.writes).then(setSaved);
@@ -91,9 +72,9 @@ export function HarnessTree(props: {
   return (
     <QueryClientProvider client={props.queryClient}>
       <BotConnectorSettingsClientContext value={props.server.client}>
-        <BotAvatarPublisherProvider publisher={props.options.publisher}>
+        <BotPictureRoutesContext value={props.options.pictureRoutes}>
           <Harness {...props.options} />
-        </BotAvatarPublisherProvider>
+        </BotPictureRoutesContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );

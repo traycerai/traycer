@@ -7,6 +7,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
   BotChannelWrite,
   ConnectorBindingWrite,
@@ -20,12 +21,6 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import type {
-  BotAvatarPublisher,
-  BotAvatarStep,
-  BotPictureRead,
-  StagedBotPicture,
-} from "@/hooks/bot-connectors/bot-avatar-sync";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -116,6 +111,20 @@ interface ServerState {
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
+  /** The picture the bot's settings name; `updatedAt` is the settings version. */
+  picture: ConnectorBotPictureResponse;
+  /** Fails each picture.get with this. */
+  pictureFailure: BotConnectorSettingsFailure | null;
+  /** Holds the next picture reads, one gate each, in turn. */
+  pictureGates: Array<Promise<void>>;
+  /** Runs just after a picture.get is answered. */
+  onPictureRead: (() => void) | null;
+  /** Fails each picture.stage with this. */
+  pictureStageFailure: BotConnectorSettingsFailure | null;
+  /** A picture.update stores the picture, then answers unavailable. */
+  pictureUpdateLost: boolean;
+  /** Runs just after a picture.stage is answered. */
+  onPictureStaged: (() => void) | null;
 }
 
 /**
@@ -277,6 +286,111 @@ function answerBindingUpdate(
   return { kind: "ok", answer: { op: "bindings.update", binding: updated } };
 }
 
+type ReadRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "channels.list" | "bindings.list" | "options.list" | "audience.get" }
+>;
+
+/** The reads of the bot's settings, as the server holds them, unless told to fail. */
+function answerRead(
+  state: ServerState,
+  request: ReadRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "channels.list":
+      return (
+        state.channelsFailure ?? {
+          kind: "ok",
+          answer: { op: "channels.list", channels: state.channels },
+        }
+      );
+    case "bindings.list":
+      return (
+        state.bindingsFailure ?? {
+          kind: "ok",
+          answer: { op: "bindings.list", bindings: listedBindings(state) },
+        }
+      );
+    case "options.list":
+      return answerOptions(state, request.query.cursor !== undefined);
+    case "audience.get":
+      return (
+        state.audienceFailure ?? {
+          kind: "ok",
+          answer: { op: "audience.get", audience: state.audience },
+        }
+      );
+  }
+}
+
+type PictureRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: "picture.get" | "picture.stage" | "picture.update" }
+>;
+
+/** The picture ops: a stage mints an id, an update names it under the version it was staged against. */
+function pictureAnswers(
+  state: ServerState,
+): (request: PictureRequest) => BotConnectorSettingsResult {
+  let stagedPictures = 0;
+  let pictureWrites = 0;
+  return (request) => {
+    switch (request.op) {
+      case "picture.get":
+        return (
+          state.pictureFailure ?? {
+            kind: "ok",
+            answer: { op: "picture.get", picture: state.picture },
+          }
+        );
+      case "picture.stage": {
+        if (state.pictureStageFailure !== null) {
+          return state.pictureStageFailure;
+        }
+        stagedPictures += 1;
+        // The server binds exactly the version the upload named.
+        const staged: BotConnectorSettingsResult = {
+          kind: "ok",
+          answer: {
+            op: "picture.stage",
+            pending: {
+              pictureId: `picture-${String(stagedPictures)}`,
+              expectedUpdatedAt: request.upload.expectedUpdatedAt,
+            },
+          },
+        };
+        if (state.onPictureStaged !== null) state.onPictureStaged();
+        return staged;
+      }
+      case "picture.update": {
+        const { pictureId, expectedUpdatedAt } = request.write;
+        const named = state.picture.pictureId === pictureId;
+        if (!named && expectedUpdatedAt !== state.picture.updatedAt) {
+          return { kind: "stale" };
+        }
+        if (!named) {
+          // The picture shares the settings version with the audience.
+          pictureWrites += 1;
+          const updatedAt = new Date(
+            Date.parse(LATER) + pictureWrites * 1_000,
+          ).toISOString();
+          state.picture = {
+            pictureId,
+            pictureUrl: `https://pictures.example.test/${String(pictureId)}`,
+            updatedAt,
+          };
+          state.audience = { ...state.audience, updatedAt };
+        }
+        if (state.pictureUpdateLost) return { kind: "unavailable" };
+        return {
+          kind: "ok",
+          answer: { op: "picture.update", picture: state.picture },
+        };
+      }
+    }
+  };
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -301,36 +415,26 @@ export function createServer(init: Partial<ServerState>): Server {
     onBindingUpdateFailure: null,
     removeGate: null,
     removalAnsweredAt: null,
+    picture: { pictureId: null, pictureUrl: null, updatedAt: STAMP },
+    pictureFailure: null,
+    pictureGates: [],
+    onPictureRead: null,
+    pictureStageFailure: null,
+    pictureUpdateLost: false,
+    onPictureStaged: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
+  const answerPicture = pictureAnswers(state);
   const answer = (
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult => {
     switch (request.op) {
       case "channels.list":
-        return (
-          state.channelsFailure ?? {
-            kind: "ok",
-            answer: { op: "channels.list", channels: state.channels },
-          }
-        );
       case "bindings.list":
-        return (
-          state.bindingsFailure ?? {
-            kind: "ok",
-            answer: { op: "bindings.list", bindings: listedBindings(state) },
-          }
-        );
       case "options.list":
-        return answerOptions(state, request.query.cursor !== undefined);
       case "audience.get":
-        return (
-          state.audienceFailure ?? {
-            kind: "ok",
-            answer: { op: "audience.get", audience: state.audience },
-          }
-        );
+        return answerRead(state, request);
       case "audience.update":
         if (state.audienceUpdateFailure !== null) {
           return state.audienceUpdateFailure;
@@ -358,6 +462,10 @@ export function createServer(init: Partial<ServerState>): Server {
           (stored) => stored.id !== request.query.bindingId,
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
+      case "picture.get":
+      case "picture.stage":
+      case "picture.update":
+        return answerPicture(request);
     }
   };
   const respond = async (
@@ -375,6 +483,14 @@ export function createServer(init: Partial<ServerState>): Server {
       const asked = answer(request);
       const gate = state.audienceGates.shift();
       if (gate !== undefined) await gate;
+      return asked;
+    }
+    if (request.op === "picture.get") {
+      // As asked, like the audience: a held read answers what it was asked.
+      const asked = answer(request);
+      const gate = state.pictureGates.shift();
+      if (gate !== undefined) await gate;
+      if (state.onPictureRead !== null) state.onPictureRead();
       return asked;
     }
     if (request.op === "options.list" && state.optionsGate !== null) {
@@ -408,8 +524,8 @@ export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
 }
 
 export interface HarnessOptions {
-  /** The avatar wire the section publishes through; null sends nothing. */
-  readonly publisher: BotAvatarPublisher | null;
+  /** Whether the server serves the bot picture routes. */
+  readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
   readonly canEdit: boolean;
@@ -446,7 +562,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
 }
 
 export const EDITABLE: HarnessOptions = {
-  publisher: null,
+  pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",
   canEdit: true,
@@ -515,87 +631,4 @@ export function signOut(): void {
     moveIdentity(null);
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
-}
-
-/** An avatar wire that records its calls, and answers them as scripted. */
-interface RecordingPublisher {
-  readonly publisher: BotAvatarPublisher;
-  readonly stages: Array<{
-    readonly bot: ConnectorBotKey;
-    readonly png: Uint8Array;
-  }>;
-  readonly commits: Array<{
-    readonly bot: ConnectorBotKey;
-    readonly staged: StagedBotPicture;
-  }>;
-  /** The next stage calls' answers, in turn; past them a stage is done. */
-  readonly stageScript: Array<() => Promise<BotAvatarStep<StagedBotPicture>>>;
-  /** The next commit calls' answers, in turn; past them a commit is done. */
-  readonly commitScript: Array<() => Promise<BotAvatarStep<null>>>;
-  readonly reads: ConnectorBotKey[];
-  /**
-   * The next settings reads' answers, in turn; past them a read answers the
-   * last committed picture, at the revision the last stage was bound to.
-   */
-  readonly readScript: Array<() => Promise<BotAvatarStep<BotPictureRead>>>;
-}
-
-/** What a stage answers once it is done: a new picture and revision each time. */
-export function stagedPicture(call: number): StagedBotPicture {
-  return {
-    pictureId: `picture-${String(call)}`,
-    expectedUpdatedAt: `revision-${String(call)}`,
-  };
-}
-
-export function createPublisher(): RecordingPublisher {
-  const stages: RecordingPublisher["stages"] = [];
-  const commits: RecordingPublisher["commits"] = [];
-  const stageScript: RecordingPublisher["stageScript"] = [];
-  const commitScript: RecordingPublisher["commitScript"] = [];
-  const reads: RecordingPublisher["reads"] = [];
-  const readScript: RecordingPublisher["readScript"] = [];
-  let committedPicture: string | null = null;
-  const publisher: BotAvatarPublisher = {
-    stage: (upload) => {
-      stages.push({ bot: upload.bot, png: upload.png });
-      const next = stageScript.shift();
-      if (next !== undefined) return next();
-      return Promise.resolve({
-        kind: "done",
-        value: stagedPicture(stages.length),
-      });
-    },
-    commit: (request) => {
-      commits.push({ bot: request.bot, staged: request.staged });
-      const next = commitScript.shift();
-      if (next !== undefined) return next();
-      committedPicture = request.staged.pictureId;
-      return Promise.resolve({ kind: "done", value: null });
-    },
-    read: (request) => {
-      reads.push(request.bot);
-      const next = readScript.shift();
-      if (next !== undefined) return next();
-      return Promise.resolve({
-        kind: "done",
-        value: {
-          pictureId: committedPicture,
-          updatedAt:
-            stages.length === 0
-              ? null
-              : stagedPicture(stages.length).expectedUpdatedAt,
-        },
-      });
-    },
-  };
-  return {
-    publisher,
-    stages,
-    commits,
-    stageScript,
-    commitScript,
-    reads,
-    readScript,
-  };
 }
