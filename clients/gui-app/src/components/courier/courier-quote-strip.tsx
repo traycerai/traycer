@@ -79,7 +79,11 @@ export function CourierQuoteStrip(props: {
     <button
       type="button"
       data-testid="courier-bubble-quote"
-      onClick={() => {
+      onClick={(event) => {
+        // The jump takes the reader away from this bubble, and the list
+        // later moves the row that holds it; a strip still focused there is
+        // scrolled back into view by the browser, undoing the jump.
+        event.currentTarget.blur();
         quoteJump.jump(landing);
       }}
       style={style}
