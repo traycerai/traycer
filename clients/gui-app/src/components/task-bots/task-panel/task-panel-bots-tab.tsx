@@ -1,4 +1,4 @@
-import { use, useState, type ReactNode } from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -57,6 +57,7 @@ import {
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
+  PanelListHeading,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -69,6 +70,7 @@ import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { TeammateBotRows } from "./task-panel-teammate-rows";
 import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
+import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -91,6 +93,7 @@ export function TaskPanelBotsTab(props: {
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const [query, setQuery] = useState("");
   const searching = query.trim().length > 0;
+  useReportSearching(searching);
   // A tile's "Reveal in Sidebar" lands on a row of the list, which a query
   // hides: a new reveal clears the query.
   const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
@@ -117,6 +120,22 @@ export function TaskPanelBotsTab(props: {
   );
 }
 
+/**
+ * Tells the column's Bots header whether search results stand in for the
+ * list, and that they no longer do once the list leaves. The phone drawer has
+ * no such header to tell.
+ */
+function useReportSearching(searching: boolean): void {
+  const setSearching = use(TaskBotsSearchingContext)?.setSearching ?? null;
+  useEffect(() => {
+    if (setSearching === null) return undefined;
+    setSearching(searching);
+    return () => {
+      setSearching(false);
+    };
+  }, [searching, setSearching]);
+}
+
 function TaskBotsList(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -131,10 +150,9 @@ function TaskBotsList(props: {
   const teammateBots = use(TeammateTaskBotsContext);
   return (
     <>
-      <PanelGroupHeading
+      <PanelListHeading
         label="Bots"
         count={props.bots.length + teammateBots.length}
-        end={null}
         add={
           addBot === null ? null : (
             <PanelIconButton

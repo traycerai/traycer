@@ -16,7 +16,7 @@ export function sendsLegacyApplier(
       const entries = store.prepareLegacy(
         legacyBatchSchemas.sends.parse(batch).entries,
       );
-      return Promise.resolve(entries === null ? null : { entries });
+      return Promise.resolve({ entries });
     },
     apply: (batch) => {
       store.applyLegacy(legacyBatchSchemas.sends.parse(batch).entries);

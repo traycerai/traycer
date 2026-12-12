@@ -328,6 +328,7 @@ function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
   return {
     ...getLeftPanelDefinition(panelId),
     Body: SAMPLE_PANEL_BODIES[panelId],
+    Count: null,
     Add: null,
     Actions: null,
     Subtitle: null,

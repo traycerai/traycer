@@ -1,10 +1,22 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  use,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { ChevronRightIcon, CornerDownRight, Lock } from "lucide-react";
+import { ChevronRightIcon, Lock } from "lucide-react";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchCenteredSnippet,
@@ -51,6 +63,7 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
+import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import { NotUpdatedLine, TeammateLine } from "./task-panel-teammate-rows";
 import { useNotUpdatedWords } from "./use-not-updated-words";
 import {
@@ -72,6 +85,10 @@ export function TaskBotsSearchField(props: {
   const inputRef = useRef<HTMLInputElement>(null);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  // Under the column's panel header the box starts the list: nothing above
+  // it to tuck under, and a box pulled up would sit over the first row. The
+  // gap under it is outside its fill, so the first row's focus ring shows.
+  const headingless = use(ListNamedByPanelHeaderContext);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An empty box leaves Escape to whatever holds the panel. The phone's
     // drawer hears Escape before the box does, and leaves a box with text
@@ -85,8 +102,10 @@ export function TaskBotsSearchField(props: {
     // Held at the top of the panel's scroller, over the rows scrolled under
     // it, in the surface it sits on.
     <div
+      data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 -mt-1.5 pt-1.5 pb-1",
+        "sticky top-0 z-10 pt-1.5 pb-1",
+        headingless ? "mb-1" : "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
@@ -357,20 +376,50 @@ function SearchResultRow(props: RowProps): ReactNode {
     case "teammate-thread":
       return <TeammateResultRow {...props} subject={subject} />;
     case "other":
-      return (
-        <ResultRowView
-          {...props}
-          lead={null}
-          title={titleOf(subject)}
-          kindLabel={KIND_LABEL[subject.titleKind]}
-          line={null}
-          lineNamesKind={false}
-          openable
-          notice={null}
-          lineWraps={false}
-        />
-      );
+      return <OtherResultRow {...props} subject={subject} />;
   }
+}
+
+/**
+ * A chat of the task the panel lists under no bot: the mark its tab wears, or
+ * the lock when it is read-only or set aside, as the panel's own rows show;
+ * no mark for a chat the task does not place.
+ */
+function OtherResultRow(
+  props: RowProps & {
+    readonly subject: Extract<TaskSearchSubject, { readonly kind: "other" }>;
+  },
+): ReactNode {
+  const { subject } = props;
+  const hostId = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, subject.chatId)?.hostId ?? null,
+    null,
+  );
+  const chat = { chatId: subject.chatId, ownerUserId: null, hostId };
+  const placed = useMaybeEpicStore(
+    (state) => taskChatMarkKind(state, chat) !== null,
+    false,
+  );
+  const powers = useChatRowPowers(subject.chatId, hostId);
+  const mark =
+    powers === "full" ? (
+      <TaskChatMark chat={chat} className="size-3.5" fallback={null} />
+    ) : (
+      <Lock className="size-3.5" aria-hidden />
+    );
+  return (
+    <ResultRowView
+      {...props}
+      lead={placed ? mark : null}
+      title={titleOf(subject)}
+      kindLabel={KIND_LABEL[subject.titleKind]}
+      line={null}
+      lineNamesKind={false}
+      openable
+      notice={null}
+      lineWraps={false}
+    />
+  );
 }
 
 function ThreadResultRow(
@@ -435,9 +484,12 @@ function ownLead(
     );
   }
   if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
+  // The marks the tabs wear: the thread mark, and an agent's worker mark.
   return subject.kind === "thread" ? (
-    <CornerDownRight className="size-3.5" aria-hidden />
-  ) : null;
+    <ThreadMark className="size-3.5" />
+  ) : (
+    <WorkerMark className="size-3.5" />
+  );
 }
 
 /** What a result is called as a thing, for its accessible name. */
