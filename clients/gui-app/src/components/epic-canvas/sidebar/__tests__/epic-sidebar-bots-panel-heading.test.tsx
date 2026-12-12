@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   chatProjection,
   coolAllEpics,
@@ -22,6 +23,7 @@ import { TaskPanelSkillsTab } from "@/components/task-bots/task-panel/task-panel
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
@@ -80,6 +82,32 @@ vi.mock(
 // runtime; the lists' headings do not.
 vi.mock("@/components/task-bots/task-panel/task-panel-footer-text", () => ({
   useTaskPanelFooterText: () => null,
+}));
+
+// The column asks the task's cloud list for teammates' bots; the case that
+// needs one hands them over here, and every other case has none.
+const teammateRows = vi.hoisted(() => ({
+  value: [] as ReadonlyArray<CloudChatSummaryV13>,
+}));
+vi.mock(
+  "@/components/task-bots/task-panel/use-teammate-task-bots",
+  async (original) => {
+    const actual =
+      await original<
+        typeof import("@/components/task-bots/task-panel/use-teammate-task-bots")
+      >();
+    return {
+      ...actual,
+      useTeammateTaskBots: () =>
+        teammateTaskBots(teammateRows.value, {
+          statesKinds: true,
+          artifactIds: [],
+        }),
+    };
+  },
+);
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Dana",
 }));
 
 const EPIC_ID = "bots-heading-epic";
@@ -196,6 +224,7 @@ beforeEach(() => {
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   startNewBot.mockReset();
+  teammateRows.value = [];
   openBotWithDraft.mockReset();
 });
 
@@ -221,6 +250,45 @@ describe("the task column's Bots panel", () => {
       1,
     );
     expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("counts a teammate's bot with the task's own, and lists its row in the section", () => {
+    teammateRows.value = [
+      {
+        identity: {
+          taskId: EPIC_ID,
+          chatId: "their-bot",
+          ownerUserId: "dana-user",
+        },
+        ownerHostId: "dana-host",
+        createdAt: 100,
+        visibility: "task",
+        title: "Dana's helper",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        isArchived: false,
+        runSettingsSummary: null,
+        metadataUpdatedAt: 200,
+        headSha256: null,
+        publishedAt: null,
+        throughRecordSeq: null,
+        isOwnedByViewer: false,
+        chatKind: "bot",
+      },
+    ];
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
+      1,
+    );
+    const theirs = within(section).getByTestId("task-panel-teammate-bot-row");
+    expect(within(theirs).getByText("Dana's helper")).toBeTruthy();
+    expect(
+      within(section)
+        .getByText("Bots", { exact: true })
+        .compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("follows the task's bots", () => {
