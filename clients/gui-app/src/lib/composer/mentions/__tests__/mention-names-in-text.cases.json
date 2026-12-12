@@ -1116,6 +1116,66 @@
    "input": "**_@types/node_**",
    "kept": "**_@types/node_**",
    "dropped": "@types/node"
+  },
+  {
+   "input": "Use `@chat:` to refer to a chat",
+   "kept": "Use `@chat:` to refer to a chat",
+   "dropped": "Use @chat: to refer to a chat"
+  },
+  {
+   "input": "`@chat:`—ask @chat:t/b",
+   "kept": "`@chat:`—ask @Ada",
+   "dropped": "@chat:—ask @Ada"
+  },
+  {
+   "input": "`@epic:` and `@chat:t/`",
+   "kept": "`@epic:` and `@chat:t/`",
+   "dropped": "@epic: and @chat:t/"
+  },
+  {
+   "input": "see @epic:, then",
+   "kept": "see @epic:, then",
+   "dropped": "see @epic:, then"
+  },
+  {
+   "input": "see @chat:t/. ok",
+   "kept": "see @chat:t/. ok",
+   "dropped": "see @chat:t/. ok"
+  },
+  {
+   "input": "@chat:/b",
+   "kept": "@chat:/b",
+   "dropped": "@chat:/b"
+  },
+  {
+   "input": "(@chat:)",
+   "kept": "(@chat:)",
+   "dropped": "(@chat:)"
+  },
+  {
+   "input": "**@chat:t/**",
+   "kept": "**@chat:t/**",
+   "dropped": "@chat:t/"
+  },
+  {
+   "input": "@chat:t",
+   "kept": "@chat:t",
+   "dropped": "@chat:t"
+  },
+  {
+   "input": "@spec:t/",
+   "kept": "@spec:t/",
+   "dropped": "@spec:t/"
+  },
+  {
+   "input": "@chat:任务/",
+   "kept": "@chat:任务/",
+   "dropped": "@chat:任务/"
+  },
+  {
+   "input": "`@chat:t/b`",
+   "kept": "`@Ada`",
+   "dropped": "@Ada"
   }
  ]
 }

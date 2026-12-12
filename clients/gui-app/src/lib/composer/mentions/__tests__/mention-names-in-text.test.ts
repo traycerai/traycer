@@ -198,6 +198,13 @@ describe("mentionNamesInText: a token inside marks and brackets", () => {
 });
 
 describe("mentionedEpicIds", () => {
+  it.each(["Use `@chat:` to refer to a chat", "@chat:/b"])(
+    "finds no task in %s, which names none",
+    (text) => {
+      expect(mentionedEpicIds(text)).toEqual([]);
+    },
+  );
+
   it("lists each task a mention belongs to once", () => {
     expect(
       mentionedEpicIds("@chat:e1/c1 @epic:e1 @spec:e2/a1 @src/main.ts"),
