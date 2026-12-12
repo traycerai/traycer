@@ -225,6 +225,9 @@ class FakeBinding implements PushBindingPluginSlice {
     Promise<{ readonly generation: number }>
   >();
   private providerGeneration = 0;
+  private currentProviderToken: string | null = null;
+  private providerTokenCallSequence = 0;
+  private lastSuccessfulProviderTokenCall = 0;
   rejectBoot = false;
   bootGate: Promise<void> | null = null;
   bootStarted: () => void = () => undefined;
@@ -313,15 +316,33 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly token: string;
   }): Promise<{ readonly generation: number }> {
     this.providerTokens.push(options.token);
+    const callSequence = ++this.providerTokenCallSequence;
     const gate = this.providerTokenGates.get(options.token);
     let result: { readonly generation: number };
     if (gate !== undefined) {
       result = await gate;
+      if (callSequence > this.lastSuccessfulProviderTokenCall) {
+        this.lastSuccessfulProviderTokenCall = callSequence;
+        if (this.currentProviderToken === options.token) {
+          result = { generation: this.providerGeneration };
+        } else {
+          this.currentProviderToken = options.token;
+          this.providerGeneration = result.generation;
+        }
+      } else if (this.currentProviderToken === options.token) {
+        result = { generation: this.providerGeneration };
+      }
     } else {
       if (this.rejectedProviderTokens.has(options.token)) {
         throw new Error("provider handoff failed");
       }
-      this.providerGeneration += 1;
+      if (callSequence > this.lastSuccessfulProviderTokenCall) {
+        this.lastSuccessfulProviderTokenCall = callSequence;
+        if (this.currentProviderToken !== options.token) {
+          this.currentProviderToken = options.token;
+          this.providerGeneration += 1;
+        }
+      }
       result = { generation: this.providerGeneration };
     }
     this.providerTokenCompletions.push(options.token);
@@ -961,6 +982,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("does not send through either transport when native has not applied the startup login", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     binding.unappliedCommitSeqs.add(1);
     const input = setup({
@@ -974,6 +996,10 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() =>
       expect(input.push.registrationState()).not.toBe("idle"),
     );
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toEqual(["provider-token"]),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.nativeRegisters).toEqual([]);
     expect(input.registers).toEqual([]);
@@ -1014,18 +1040,54 @@ describe("MobilePushRegistration native registration consumer", () => {
       generation: 1,
       bearer: bearer("family-a"),
     });
-    const replacementRegisters = binding.nativeRegisters.slice(1);
-    expect(replacementRegisters.length).toBeGreaterThan(0);
-    expect(
-      replacementRegisters.every(
-        ({ incarnation, bearer: sentBearer }) =>
-          incarnation === 8 && sentBearer === bearer("family-b"),
-      ),
-    ).toBe(true);
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+    ]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("does not duplicate a confirmed native register for an unchanged credential notification", async () => {
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    vi.useFakeTimers();
+
+    const registerGate = deferred<void>();
+    const registerStarted = deferred<void>();
+    binding.registerGate = registerGate.promise;
+    binding.registerStarted = () => registerStarted.resolve(undefined);
+    input.plugin.emitRegistration("provider-token");
+    await registerStarted.promise;
+
+    input.source.notifyCurrent();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    binding.registerGate = null;
+    registerGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
     expect(input.registers).toEqual([]);
   });
 
   it("does not stamp a same-user bearer whose family transition was not applied", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
@@ -1039,6 +1101,10 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signIn(credentials(bearer("family-b"), "user-a"));
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
     input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toHaveLength(2),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
@@ -1124,6 +1190,41 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(input.registers).toEqual([]);
   });
 
+  it("uses a refreshed same-family bearer after the same-address handoff settles", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const handoff = deferred<{ readonly generation: number }>();
+    binding.providerTokenGates.set("provider-token", handoff.promise);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toEqual(["provider-token"]),
+    );
+
+    const refreshedBearer = bearer("family-a").replace(
+      "signature",
+      "signature-refreshed-during-handoff",
+    );
+    input.source.current = credentials(refreshedBearer, "user-a");
+    input.source.notifyCurrent();
+    await vi.waitFor(() => expect(input.plugin.permissionChecks).toBe(2));
+    handoff.resolve({ generation: 1 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+    ]);
+    expect(binding.providerTokens).toEqual(["provider-token"]);
+    expect(input.registers).toEqual([]);
+  });
+
   it("leaves a mismatched native token summary pending and retries the current provider token", async () => {
     const binding = new FakeBinding([]);
     binding.nativeRegisterQueue.push(
@@ -1142,6 +1243,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(1),
+    );
     expect(input.push.registrationState()).toBe("pending");
 
     input.plugin.emitRegistration("provider-token");
@@ -1156,6 +1260,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("does not send a refreshed bearer whose family is not the committed native family", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
@@ -1169,6 +1274,10 @@ describe("MobilePushRegistration native registration consumer", () => {
     input.source.notifyCurrent();
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
     input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toHaveLength(2),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
@@ -1291,7 +1400,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       registerResult: OK_WITH_ANSWER,
       removeResult: OK_WITH_ANSWER,
     });
-    await startAndWait(input);
+    await startRegistered(input, "provider-token");
     input.plugin.holdNextPermissionCheck(permissionGate.promise, () =>
       permissionStarted.resolve(undefined),
     );
@@ -1301,14 +1410,12 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signIn(credentials(bearer("family-b"), "user-b"));
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
     permissionGate.resolve(undefined);
-    input.plugin.emitRegistration("provider-token");
-    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
 
-    expect(binding.nativeRegisters[0]).toMatchObject({
-      bearer: bearer("family-b"),
-      incarnation: 8,
-      generation: 1,
-    });
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+    ]);
     expect(input.registers).toEqual([]);
   });
 
@@ -1391,6 +1498,50 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(binding.nativeRegisters).toEqual([]);
     expect(input.registers).toEqual([]);
     expect(input.removes).toEqual([]);
+  });
+
+  it("drops a held provider handoff across sign-out even when the same bearer returns", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const handoff = deferred<{ readonly generation: number }>();
+    binding.providerTokenGates.set("provider-token", handoff.promise);
+    const sameLogin = credentials(bearer("family-a"), "user-a");
+    const input = setup({
+      current: sameLogin,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toEqual(["provider-token"]),
+    );
+
+    const close = holdTransition(binding);
+    const signOut = input.source.signOut();
+    await close.started;
+    await signOut;
+    await input.source.signIn(sameLogin);
+    handoff.resolve({ generation: 1 });
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toContain("provider-token"),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toEqual([]);
+    expect(input.registers).toEqual([]);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+
+    expect(binding.nativeRegisters[0]).toMatchObject({
+      incarnation: 8,
+      generation: 1,
+      bearer: sameLogin.token,
+    });
+    expect(input.registers).toEqual([]);
   });
 
   it("uses T2 after T1 provider handoff resolves late", async () => {
@@ -1583,6 +1734,40 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(binding.nativeRegisters).toHaveLength(1);
   });
 
+  it("does not resume a granted credential notification after bound sign-out", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+
+    const permission = holdPermission(input);
+    input.source.notifyCurrent();
+    await permission.started;
+    const close = holdTransition(binding);
+    const signOut = input.source.signOut();
+    await close.started;
+    await signOut;
+
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
+    expect(input.registers).toEqual([]);
+    expect(input.removes).toEqual([]);
+  });
+
   it("closes a bound account natively on sign-out and never sends its register through JS", async () => {
     const binding = new FakeBinding([]);
     const input = setup({
@@ -1639,6 +1824,42 @@ describe("MobilePushRegistration native registration consumer", () => {
       bearer: bearer("family-b"),
       incarnation: 8,
     });
+    expect(input.registers).toEqual([]);
+  });
+
+  it("holds a same-bearer re-registration behind the pending native sign-out", async () => {
+    const binding = new FakeBinding([]);
+    const sameLogin = credentials(bearer("family-a"), "user-a");
+    const input = setup({
+      current: sameLogin,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+
+    const close = holdTransition(binding);
+    const signOut = input.source.signOut();
+    await close.started;
+    await signOut;
+    await input.source.signIn(sameLogin);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toHaveLength(2),
+    );
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: sameLogin.token },
+    ]);
+    expect(input.registers).toEqual([]);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: sameLogin.token },
+      { incarnation: 8, generation: 1, bearer: sameLogin.token },
+    ]);
     expect(input.registers).toEqual([]);
   });
 
@@ -1745,7 +1966,23 @@ describe("MobilePushRegistration native registration consumer", () => {
     oldResult.resolve(
       nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
     );
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(2),
+    );
+
+    const followupGate = deferred<void>();
+    const followupStarted = deferred<void>();
+    binding.registerGate = followupGate.promise;
+    binding.registerStarted = () => followupStarted.resolve(undefined);
     await vi.advanceTimersByTimeAsync(1_000);
+    await followupStarted.promise;
+    expect(
+      window.localStorage.getItem("traycer.push.mutedSeverities:user-a"),
+    ).toBe(JSON.stringify(["done"]));
+    expect(binding.nativeRegisterCompletions).toHaveLength(2);
+
+    binding.registerGate = null;
+    followupGate.resolve(undefined);
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(3));
 
     expect(
@@ -1886,7 +2123,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(input.registers).toEqual([]);
   });
 
-  it("uses the latest bearer and provider address after legacy boot settlement", async () => {
+  it("drops the old provider address after legacy boot settlement", async () => {
     const binding = new FakeBinding([]);
     binding.mode = "legacy-dev";
     const bootGate = deferred<void>();
@@ -1902,9 +2139,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     input.push.start(input.source, NO_RESUME);
     await bootStarted.promise;
     input.plugin.emitRegistration("provider-token-one");
-    input.source.current = credentials("opaque-bearer-b", "user-a");
-    input.source.notifyCurrent();
-    await vi.waitFor(() => expect(input.plugin.permissionChecks).toBe(2));
     input.plugin.emitRegistration("provider-token-two");
     expect(input.registers).toEqual([]);
 
@@ -1913,9 +2147,10 @@ describe("MobilePushRegistration native registration consumer", () => {
     bootGate.resolve(undefined);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(input.registers[0]).toEqual({
-      bearer: "opaque-bearer-b",
+      bearer: "opaque-bearer-a",
       body: {
         token: "provider-token-two",
         platform: "ios",
@@ -1924,6 +2159,48 @@ describe("MobilePushRegistration native registration consumer", () => {
       },
     });
     expect(binding.nativeRegisters).toEqual([]);
+    expect(input.registers).toHaveLength(1);
+  });
+
+  it("drops the old bearer after legacy boot settlement with the same provider address", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const bootGate = deferred<void>();
+    const bootStarted = deferred<void>();
+    binding.bootGate = bootGate.promise;
+    binding.bootStarted = () => bootStarted.resolve(undefined);
+    const input = setup({
+      current: credentials("opaque-bearer-a", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await bootStarted.promise;
+    input.plugin.emitRegistration("provider-token");
+    input.source.current = credentials("opaque-bearer-b", "user-a");
+    input.source.notifyCurrent();
+    await vi.waitFor(() => expect(input.plugin.permissionChecks).toBe(2));
+    expect(input.registers).toEqual([]);
+
+    binding.bootGate = null;
+    vi.useFakeTimers();
+    bootGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(input.registers[0]).toEqual({
+      bearer: "opaque-bearer-b",
+      body: {
+        token: "provider-token",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+    expect(binding.nativeRegisters).toEqual([]);
+    expect(input.registers).toHaveLength(1);
   });
 
   it("uses the released JS transport only when native boot selects legacy-dev", async () => {
@@ -2250,8 +2527,12 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
 
-    expect(binding.nativeRegisters[0].generation).toBe(1);
-    expect(binding.providerTokens.at(-1)).toBe("provider-token-two");
+    expect(binding.nativeRegisters[0].generation).toBe(2);
+    expect(binding.providerTokens).toEqual([
+      "provider-token-one",
+      "provider-token-two",
+      "provider-token-two",
+    ]);
     expect(input.registers).toEqual([]);
   });
 
@@ -2416,6 +2697,48 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(binding.nativeRegisters).toEqual([]);
   });
 
+  it("registers the refreshed same-account bearer after its sign-out cleanup", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const input = setup({
+      current: credentials("opaque-bearer-old", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await remove.started;
+    await input.source.signIn(credentials("opaque-bearer-refreshed", "user-a"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    expect(input.registers).toHaveLength(1);
+
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1]).toEqual({
+      bearer: "opaque-bearer-refreshed",
+      body: {
+        token: "provider-token",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+    expect(input.networkLog.slice(-3)).toEqual([
+      "remove:end:opaque-bearer-old:provider-token:ok",
+      "register:start:opaque-bearer-refreshed:provider-token",
+      "register:end:opaque-bearer-refreshed:provider-token:ok",
+    ]);
+  });
+
   it("releases a legacy-dev register after cleanup returns a network error", async () => {
     const binding = new FakeBinding([]);
     binding.mode = "legacy-dev";
@@ -2467,15 +2790,20 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signOut();
     await remove.started;
     input.plugin.permission = "denied";
+    const permission = holdPermission(input);
     await input.source.signIn(credentials("opaque-bearer-b", "user-b"));
-    await vi.waitFor(() =>
-      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
-    );
+    await permission.started;
     remove.resolve(OK_WITH_ANSWER);
     await vi.waitFor(() =>
       expect(input.networkLog).toContain(
         "remove:end:opaque-bearer-a:provider-token-one:ok",
       ),
+    );
+    expect(input.registers).toHaveLength(1);
+
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
     );
 
     expect(input.registers).toHaveLength(1);
@@ -2568,7 +2896,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() => expect(input.registers).toHaveLength(1));
     const permissionGate = deferred<void>();
     const permissionStarted = deferred<void>();
-    input.plugin.permission = "denied";
     input.plugin.holdNextPermissionCheck(permissionGate.promise, () =>
       permissionStarted.resolve(undefined),
     );
@@ -2579,6 +2906,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signOut();
     await remove.started;
     permissionGate.resolve(undefined);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
     remove.resolve(OK_WITH_ANSWER);
     await vi.waitFor(() =>
       expect(input.networkLog).toContain(
@@ -2609,11 +2939,16 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signOut();
     await firstRemove.started;
     await input.source.signIn(sameLogin);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+
     const secondRemove = holdRemove(input);
     await input.source.signOut();
     await secondRemove.started;
+    const permission = holdPermission(input);
     await input.source.signIn(sameLogin);
-    input.plugin.emitRegistration("provider-token");
+    await permission.started;
     expect(input.registers).toHaveLength(1);
 
     secondRemove.resolve(OK_WITH_ANSWER);
@@ -2638,6 +2973,12 @@ describe("MobilePushRegistration native registration consumer", () => {
         mutedSeverities: [],
       },
     });
+
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(3),
+    );
+    expect(input.registers).toHaveLength(2);
   });
 
   it("uses the newest preference after a released register waits behind sign-out cleanup", async () => {
@@ -2653,6 +2994,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
     input.plugin.emitRegistration("provider-token-one");
     await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    vi.useFakeTimers();
     const remove = holdRemove(input);
 
     await input.source.signOut();
@@ -2660,6 +3002,8 @@ describe("MobilePushRegistration native registration consumer", () => {
     await input.source.signIn(credentials("opaque-bearer-b", "user-b"));
     await input.push.setMutedSeverities("user-b", ["done"]);
     input.plugin.emitRegistration("provider-token-two");
+    expect(input.registers).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(input.registers).toHaveLength(1);
 
     remove.resolve(OK_WITH_ANSWER);

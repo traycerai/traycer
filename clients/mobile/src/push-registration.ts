@@ -260,10 +260,15 @@ export class MobilePushRegistration {
   private registrationInFlight = false;
   /** A registration asked for while one was in flight; sent once it settles. */
   private registrationDeferred = false;
-  /** An unchanged provider event received during a native registration. */
-  private unchangedProviderDeferred = false;
+  /** Provider or credential notifications that a confirmed native write can satisfy. */
+  private coalescibleRegistrationDeferred = false;
   /** The pending scheduled re-registration, if one is waiting. */
   private scheduledRegistrationTimer: number | null = null;
+  /**
+   * Whether a confirmed native write of the current state answers every
+   * reason behind that timer.
+   */
+  private scheduledRegistrationCoalescible = false;
   private userId: string | null = null;
   private clickHandler: ((payload: unknown) => void) | null = null;
   private readonly pendingClicks: unknown[] = [];
@@ -342,7 +347,7 @@ export class MobilePushRegistration {
       void binding
         .addListener("registrationRequired", () => {
           this.lastRegisteredKey = null;
-          this.scheduleRegistration(0);
+          this.scheduleRegistration(0, false);
         })
         .catch(logPushFailure("attach binding listener"));
       this.startBinding(binding, tokenStore);
@@ -350,10 +355,6 @@ export class MobilePushRegistration {
 
     void this.options.plugin
       .addListener("registration", (token) => {
-        const unchangedInFlight =
-          this.bindingMode === "native" &&
-          this.registrationInFlight &&
-          this.deviceToken === token.value;
         // First: the platform's callback is the authority on the provider
         // address, and its generation fences any stamp built from an older one.
         if (binding !== null) {
@@ -373,11 +374,7 @@ export class MobilePushRegistration {
         this.clearProviderRegistrationTimer();
         this.deviceToken = token.value;
         this.cleanupToken = token.value;
-        if (unchangedInFlight) {
-          this.unchangedProviderDeferred = true;
-          return;
-        }
-        void this.registerCurrentToken();
+        void this.registerCurrentToken(true);
       })
       .catch(() => this.failProviderRegistration("listener-error"));
     void this.options.plugin
@@ -528,11 +525,12 @@ export class MobilePushRegistration {
     // A new incarnation (another login, or the same user in a new session
     // family) is not registered, whatever key the last login had accepted;
     // nor is a bearer that takes the released path after a bound login. A
+    // confirmed native write under the new incarnation registers it. A
     // recovered failure cleared the incarnation and held registrations back,
     // so it registers even when there is none before or after.
     if (result.incarnation !== previous || recovered) {
       this.lastRegisteredKey = null;
-      if (credentials !== null) this.scheduleRegistration(0);
+      if (credentials !== null) this.scheduleRegistration(0, !recovered);
     }
   }
 
@@ -664,7 +662,7 @@ export class MobilePushRegistration {
   }
 
   async retryRegistration(): Promise<void> {
-    await this.registerIfGranted(false, true);
+    await this.registerIfGranted(false, true, false);
   }
 
   private async revalidateOnResume(): Promise<void> {
@@ -686,7 +684,7 @@ export class MobilePushRegistration {
     )
       return;
     this.lastResumeRevalidationAt = now;
-    await this.registerIfGranted(true, true);
+    await this.registerIfGranted(true, true, false);
   }
 
   private setRegistrationState(state: PushRegistrationState): void {
@@ -741,7 +739,7 @@ export class MobilePushRegistration {
     const permission = await this.options.plugin.requestPermissions();
     const state = toPushPermissionState(permission.receive);
     if (state === "granted") {
-      await this.registerIfGranted(true, true);
+      await this.registerIfGranted(true, true, false);
     }
     return state;
   }
@@ -842,7 +840,7 @@ export class MobilePushRegistration {
       // Native holds the edit durably; the cache only feeds sync reads.
       this.rememberMuted(userId, normalized);
     }
-    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+    this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, false);
   }
 
   /**
@@ -895,6 +893,9 @@ export class MobilePushRegistration {
         // branch is never reached there at all).
         return;
       }
+      // A sign-in, refreshed bearer or sign-out during the permission check
+      // registers (or cleans up) for itself; this change would only repeat it.
+      if (this.bearerToken !== credentials.token) return;
       // Idempotent with the OS; the provider token arrives (again) on the
       // `registration` event, which registers it below. This is also where an
       // Android build with no `google-services.json` gives up: Firebase never
@@ -903,7 +904,7 @@ export class MobilePushRegistration {
       if (this.deviceToken === null) {
         await this.registerWithProvider();
       } else {
-        await this.registerCurrentToken();
+        await this.registerCurrentToken(true);
       }
     } catch {
       this.setRegistrationState("failed");
@@ -921,6 +922,7 @@ export class MobilePushRegistration {
   private async registerIfGranted(
     permissionKnownGranted: boolean,
     refresh: boolean,
+    coalesceIfConfirmed: boolean,
   ): Promise<void> {
     const wantedKey = this.wantedRegistrationKey();
     if (
@@ -949,7 +951,7 @@ export class MobilePushRegistration {
       if (refresh || this.deviceToken === null) {
         await this.registerWithProvider();
       } else {
-        await this.registerCurrentToken();
+        await this.registerCurrentToken(coalesceIfConfirmed);
       }
     } catch {
       this.setRegistrationState("failed");
@@ -973,8 +975,17 @@ export class MobilePushRegistration {
    *   - failed, rejected or lost: the key stays cleared, so the next resume
    *     sends whatever is wanted then. That holds even when the wanted set is
    *     one the server accepted earlier: a lost response may have changed it.
+   *
+   * `coalesceIfConfirmed` marks a send that only asks for the current state
+   * (a provider or credential notification, a new incarnation, a state that
+   * moved under a request). A native write confirmed applied for exactly the
+   * state wanted when it settles answers such a send, whether it arrived
+   * during the request or still waits on the scheduled timer. Every other
+   * reason sends again once the request settles.
    */
-  private async registerCurrentToken(): Promise<void> {
+  private async registerCurrentToken(
+    coalesceIfConfirmed: boolean,
+  ): Promise<void> {
     // An unstamped sign-out remove still out would delete the row this writes,
     // or close its binding, if it landed later. Its request has its own
     // timeout, and a failed one holds nothing back. Waited for before anything
@@ -982,7 +993,11 @@ export class MobilePushRegistration {
     // a later one drops this request.
     while (this.signOutRemoves !== null) await this.signOutRemoves;
     if (this.registrationInFlight) {
-      this.registrationDeferred = true;
+      if (coalesceIfConfirmed && this.bindingMode === "native") {
+        this.coalescibleRegistrationDeferred = true;
+      } else {
+        this.registrationDeferred = true;
+      }
       return;
     }
     const token = this.deviceToken;
@@ -1009,7 +1024,7 @@ export class MobilePushRegistration {
       // grace runs to its own end before this bearer goes out.
       const remainingMs = this.expiredBearerHold.graceEndsAt - now;
       if (remainingMs > 0) {
-        this.scheduleRegistration(remainingMs);
+        this.scheduleRegistration(remainingMs, false);
         return;
       }
     }
@@ -1065,7 +1080,7 @@ export class MobilePushRegistration {
               this.deviceToken === token &&
               this.signOutRemoves === null
             ) {
-              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS, false);
             }
             return;
           }
@@ -1082,7 +1097,7 @@ export class MobilePushRegistration {
           if (nativeRegister.reopen && this.incarnation === incarnation) {
             this.incarnation = nativeRegister.incarnation;
             this.lastRegisteredKey = null;
-            this.scheduleRegistration(0);
+            this.scheduleRegistration(0, false);
             return;
           }
           if (
@@ -1092,7 +1107,7 @@ export class MobilePushRegistration {
           ) {
             if (this.bearerToken === bearer && this.deviceToken === token) {
               this.providerHandoff = null;
-              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS, false);
             }
             return;
           }
@@ -1159,19 +1174,22 @@ export class MobilePushRegistration {
       this.registrationInFlight = false;
       const deferred = this.registrationDeferred;
       this.registrationDeferred = false;
-      const retryUnchangedProvider =
-        this.unchangedProviderDeferred && !nativeConfirmedApplied;
-      this.unchangedProviderDeferred = false;
+      const retryCoalescible =
+        this.coalescibleRegistrationDeferred && !nativeConfirmedApplied;
+      this.coalescibleRegistrationDeferred = false;
       const wantedKey = this.wantedRegistrationKey();
-      if (
-        wantedKey !== null &&
-        (deferred ||
-          retryUnchangedProvider ||
-          wantedKey !== key ||
-          this.bearerToken !== bearer ||
-          revision !== this.registrationRevision)
+      const unmoved =
+        wantedKey === key &&
+        this.bearerToken === bearer &&
+        revision === this.registrationRevision;
+      if (wantedKey !== null && (deferred || retryCoalescible || !unmoved)) {
+        this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, !deferred);
+      } else if (
+        nativeConfirmedApplied &&
+        unmoved &&
+        this.scheduledRegistrationCoalescible
       ) {
-        this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+        this.cancelScheduledRegistration();
       }
     }
     // Only native can verify the echoed hash and durably confirm the item.
@@ -1181,7 +1199,7 @@ export class MobilePushRegistration {
         revision === this.registrationRevision
       ) {
         this.setRegistrationState("failed");
-        this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+        this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS, false);
       }
       return;
     }
@@ -1225,7 +1243,7 @@ export class MobilePushRegistration {
     }
     const wantedKey = this.wantedRegistrationKey();
     if (wantedKey !== null && wantedKey !== this.lastRegisteredKey) {
-      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS, true);
     }
   }
 
@@ -1267,13 +1285,20 @@ export class MobilePushRegistration {
 
   /**
    * (Re)arms one trailing send through the late-grant path, which sends only
-   * while signed in with permission granted.
+   * while signed in with permission granted. The send carries every reason
+   * merged into it, so it stays `coalescible` (see `registerCurrentToken`)
+   * only while each of them is.
    */
-  private scheduleRegistration(delayMs: number): void {
+  private scheduleRegistration(delayMs: number, coalescible: boolean): void {
+    const merged =
+      coalescible &&
+      (this.scheduledRegistrationTimer === null ||
+        this.scheduledRegistrationCoalescible);
     this.cancelScheduledRegistration();
+    this.scheduledRegistrationCoalescible = merged;
     this.scheduledRegistrationTimer = window.setTimeout(() => {
       this.scheduledRegistrationTimer = null;
-      void this.registerIfGranted(false, false);
+      void this.registerIfGranted(false, false, merged);
     }, delayMs);
   }
 
