@@ -3364,11 +3364,56 @@ describe("useLandingComposerActions", () => {
       expect(useHostLocalTasksStore.getState().accountId).toBe("user-landing");
       expect(
         useHostLocalTasksStore.getState().syncingTasks.get(epicId),
-      ).toEqual({
+      ).toMatchObject({
         hostId: TEST_HOST_ID,
         teamId: null,
       });
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toContainEqual(
+        expect.objectContaining({
+          epicId,
+          taskEnvironment: { teamId: null, environmentId: null },
+        }),
+      );
       expect(hasDraft(draftId)).toBe(false);
+      queryClient.clear();
+    });
+
+    it("records the selected team and environment on the create handoff", async () => {
+      const draftId = markedDraft(
+        "draft-team",
+        {
+          ...TASK_INTRO,
+          environment: {
+            id: "env-acme",
+            bucket: "team",
+            ownerId: "team-acme",
+            hostId: null,
+          },
+        },
+        "Plan it",
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
+      const target = { teamId: "team-acme", environmentId: "env-acme" };
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toMatchObject({
+        hostId: TEST_HOST_ID,
+        teamId: target.teamId,
+      });
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toContainEqual(
+        expect.objectContaining({ epicId, taskEnvironment: target }),
+      );
       queryClient.clear();
     });
 
@@ -3397,6 +3442,11 @@ describe("useLandingComposerActions", () => {
       expect(useHostLocalTasksStore.getState().syncingTasks.has(epicId)).toBe(
         false,
       );
+      const handoff = Object.values(
+        useInitialChatHandoffStore.getState().handoffs,
+      ).find((entry) => entry.epicId === epicId);
+      expect(handoff).toBeDefined();
+      expect(handoff).not.toHaveProperty("taskEnvironment");
       queryClient.clear();
     });
 

@@ -23,6 +23,7 @@ import type {
   GetTaskContextsResponse,
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { CREATE_RACE_WINDOW_MS } from "@/lib/epics/session-created-epics";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   hostQueryKeys,
@@ -104,6 +105,7 @@ const world = vi.hoisted(() => {
     online: new Set<string>(),
     labels: new Map<string, string>(),
     listing: [] as readonly unknown[],
+    directoryReady: true,
     binding: {} as object,
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
@@ -305,9 +307,17 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async () => {
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_B,
 }));
-vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: { environments: DIRECTORY } }),
-}));
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useEnvironmentListQuery: () => {
+      useSyncExternalStore(world.subscribe, () => world.version);
+      return {
+        data: world.directoryReady ? { environments: DIRECTORY } : undefined,
+      };
+    },
+  };
+});
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
   useRereadEnvironmentListOnFocus: () => undefined,
 }));
@@ -627,6 +637,7 @@ beforeEach(() => {
     world.online.clear();
     world.labels.clear();
     world.listing = [];
+    world.directoryReady = true;
   });
   connect(HOST_B, "Bo's PC");
   signIn(USER_1);
@@ -649,7 +660,10 @@ describe("a new task syncing to its environment", () => {
   it("keeps a personal task in Personal from opening through a local answer and cloud listing", async () => {
     const task = "new-personal";
     connect(HOST_A, "Pro").keeps.add(task);
-    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, null);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: null,
+      environmentId: null,
+    });
 
     renderList([{ epicId: task, hostId: HOST_A }]);
     expect(groupKeys()).toEqual(["task:personal"]);
@@ -671,10 +685,74 @@ describe("a new task syncing to its environment", () => {
     ).toBe(true);
   });
 
+  it("keeps the selected team while the directory loads and the tab binds to the creating host", async () => {
+    const task = "new-team-before-directory";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER_1, userName: "U", email: "u@example.com" },
+        { userId: USER_1, username: "U" },
+        [{ teamId: TEAM.ownerId, slug: "acme", avatarUrl: null }],
+      );
+    world.change(() => {
+      world.directoryReady = false;
+    });
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
+    const rerender = renderList([{ epicId: task, hostId: null }]);
+    await waitFor(() =>
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true),
+    );
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+    act(() => {
+      world.change(() => {
+        world.directoryReady = true;
+      });
+      rerender([{ epicId: task, hostId: HOST_A }]);
+    });
+    expect(
+      commits.every(
+        ({ keys }) =>
+          keys.length === 1 && keys[0] === `task:${TEAM.environmentId}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("returns a stale syncing task to its computer after the create race window", async () => {
+    const task = "stale-sync";
+    connect(HOST_A, "Pro").keeps.add(task);
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    await waitFor(() =>
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true),
+    );
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+          teamId: null,
+          environmentId: null,
+        });
+      });
+      expect(groupKeys()).toEqual(["task:personal"]);
+      act(() => {
+        vi.advanceTimersByTime(CREATE_RACE_WINDOW_MS);
+      });
+      expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns to the computer when a still-local task stops syncing", async () => {
     const task = "paused-sync";
     connect(HOST_A, "Pro").keeps.add(task);
-    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, null);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: null,
+      environmentId: null,
+    });
     renderList([{ epicId: task, hostId: HOST_A }]);
     await waitFor(() => {
       expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
@@ -689,9 +767,10 @@ describe("a new task syncing to its environment", () => {
   it("uses the team target until an authoritative cloud listing places the task in Personal", async () => {
     const task = "new-team";
     connect(HOST_A, "Pro").keeps.add(task);
-    useHostLocalTasksStore
-      .getState()
-      .beginTaskSync(USER_1, task, HOST_A, TEAM.ownerId);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
 
     renderList([{ epicId: task, hostId: HOST_A }]);
     expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo } from "react";
+import { useCallback, useEffect, useId, useMemo } from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
@@ -201,9 +201,8 @@ export interface OpenTaskFacts {
 /**
  * What may speak for each open task (`placedOpenTask`): the task list's
  * loaded pages, which this never pages further, and the word of the host
- * serving its tab (`servingHostById`, the list's host for the rest) for the
- * signed-in account only, as that host's probe reported it. Nothing here
- * reads a task through any other host.
+ * serving its tab for the signed-in account only. Until a session binds,
+ * probe the computer that accepted the create if known, then the list's host.
  */
 export function useOpenTaskFacts(
   openEpicIds: readonly string[],
@@ -220,8 +219,11 @@ export function useOpenTaskFacts(
   const syncingTasks = useHostLocalTasksStore((state) =>
     state.accountId === viewerId ? state.syncingTasks : null,
   );
-  const servingHostOf = (id: string): string | null =>
-    servingHostById.get(id) ?? listHostId;
+  const servingHostOf = useCallback(
+    (id: string): string | null =>
+      servingHostById.get(id) ?? syncingTasks?.get(id)?.hostId ?? listHostId,
+    [listHostId, servingHostById, syncingTasks],
+  );
   // Encoded so a new listing that asks the same leaves the probes alone.
   const askKey = JSON.stringify(
     openEpicIds.flatMap((id) => {
@@ -246,8 +248,8 @@ export function useOpenTaskFacts(
     const syncing = new Map<string, string | null>();
     const cloud: string[] = [];
     for (const id of openEpicIds) {
-      const servingHost = servingHostById.get(id);
-      const hostId = servingHost ?? listHostId;
+      const target = syncingTasks?.get(id);
+      const hostId = servingHostOf(id);
       const read = hostTaskReadOf(readsOfHost(reads, hostId), id);
       const placement = placedOpenTask({
         id,
@@ -265,14 +267,8 @@ export function useOpenTaskFacts(
         (read !== undefined && read.row !== null && read.local === false)
       ) {
         cloud.push(id);
-      } else {
-        const target = syncingTasks?.get(id);
-        if (
-          target !== undefined &&
-          (servingHost === undefined || servingHost === target.hostId)
-        ) {
-          syncing.set(id, target.teamId);
-        }
+      } else if (target !== undefined && hostId === target.hostId) {
+        syncing.set(id, target.teamId);
       }
     }
     return {
@@ -281,15 +277,7 @@ export function useOpenTaskFacts(
       syncingTeamById: syncing,
       cloudSaid: cloud,
     };
-  }, [
-    cloudTaskIds,
-    listHostId,
-    listing,
-    openEpicIds,
-    reads,
-    servingHostById,
-    syncingTasks,
-  ]);
+  }, [cloudTaskIds, listing, openEpicIds, reads, servingHostOf, syncingTasks]);
   useKeptInCloud(viewerId, cloudSaid);
   return {
     openEpicIds,
@@ -332,9 +320,9 @@ function askPairs(askKey: string): ReadonlyArray<readonly [string, string]> {
 
 /**
  * The task list's rows for the strip's open tabs, with the facts that placed
- * them: each open task is read where its own tab's host serves it (the list's
- * host where its session names none), and the environment switcher is told
- * which computers have a group of tasks kept only on them. The list mounts
+ * them: each open task is read where its own tab's host serves it, and the
+ * environment switcher is told which computers have a group of tasks
+ * kept only on them. The list mounts
  * `HostLocalTasksProbes` for `facts.unkindedIdsByHost`, which is how a host
  * other than the list's answers.
  */

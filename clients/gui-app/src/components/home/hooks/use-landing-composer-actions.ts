@@ -83,7 +83,10 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
-import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
+import {
+  useHostLocalTasksStore,
+  type TaskSyncTarget,
+} from "@/stores/layout/host-local-tasks-store";
 import {
   markEpicCreatedThisSession,
   unmarkEpicCreatedThisSession,
@@ -149,6 +152,7 @@ import {
 } from "@/lib/epics/epic-existence-poll";
 import {
   beginLandingSend,
+  rememberTaskEnvironment,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
 import {
@@ -933,6 +937,11 @@ export function useLandingComposerActions(
         const dispatchWithOwner = (owner: LandingOwnerTeam | null): void => {
           try {
             if (!canStartOwnedCreate()) return;
+            const taskEnvironment = taskEnvironmentForCreate(
+              userId,
+              introAtSend,
+              owner,
+            );
 
             // A message this device did not save is not sent; the draft stays, and
             // nothing is remembered for an epic that is never created.
@@ -947,6 +956,7 @@ export function useLandingComposerActions(
                 worktreeIntent: workspaceContext.worktreeIntent,
                 placement: null,
                 opensNewTask: true,
+                ...(taskEnvironment === undefined ? {} : { taskEnvironment }),
                 messageId,
                 clientActionId,
                 createdAt: now,
@@ -1043,13 +1053,12 @@ export function useLandingComposerActions(
                   },
                 );
               }
-              rememberTaskEnvironment({
+              rememberTaskEnvironment(
                 userId,
                 epicId,
-                hostId: activeHostId,
-                intro: introAtSend,
-                owner,
-              });
+                activeHostId,
+                taskEnvironment,
+              );
               landIntroDraft({
                 intro: introAtSend,
                 epicId,
@@ -2018,13 +2027,12 @@ export function useLandingComposerActions(
       // The task itself lives on this placement, as an in-task agent on
       // another host does, so the marker below names it.
       markEpicCreatedThisSession(epicId, hostId);
-      rememberTaskEnvironment({
-        userId: dispatchUserId,
+      rememberTaskEnvironment(
+        dispatchUserId,
         epicId,
         hostId,
-        intro,
-        owner: args.owner,
-      });
+        taskEnvironmentForCreate(dispatchUserId, intro, args.owner),
+      );
       const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
@@ -2498,25 +2506,29 @@ function lastRunSettingsOf(
  * The create owner already accounts for the draft's choice or the host's
  * default. A computer-only draft deliberately stays under its computer.
  */
-function rememberTaskEnvironment(input: {
-  readonly userId: string | null;
-  readonly epicId: string;
-  readonly hostId: string;
-  readonly intro: LandingDraftIntro | null;
-  readonly owner: LandingOwnerTeam | null;
-}): void {
-  const { userId, epicId, hostId, intro, owner } = input;
+function taskEnvironmentForCreate(
+  userId: string | null,
+  intro: LandingDraftIntro | null,
+  owner: LandingOwnerTeam | null,
+): TaskSyncTarget | undefined {
   const { status, contextMetadata } = useAuthStore.getState();
   if (
     intro?.environment.bucket === "local" ||
     userId !== contextMetadata?.userId ||
     !authorizesCloudCapability(status)
   ) {
-    return;
+    return undefined;
   }
-  useHostLocalTasksStore
-    .getState()
-    .beginTaskSync(userId, epicId, hostId, owner?.teamId ?? null);
+  return {
+    teamId: owner?.teamId ?? null,
+    environmentId:
+      intro?.environment.bucket === "team" &&
+      intro.accountId === userId &&
+      !intro.provisional &&
+      intro.environment.ownerId === owner?.teamId
+        ? intro.environment.id
+        : null,
+  };
 }
 
 function discardRetiredLandingEpic(input: {
