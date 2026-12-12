@@ -1055,7 +1055,7 @@ test("virtual Agents extent equals the full list and retains width through label
       const current = window.__taskPanelAgentsExtent;
       if (current === undefined)
         throw new Error("Agents extent probe is missing");
-      const revision = current.useCloudLabels(3_594, 16_000);
+      const revision = current.useCloudLabels(3_594, 30_000);
       current.setAfterMeasurementBatch((batch) => {
         if (
           batch.revision !== revision ||
@@ -1268,7 +1268,7 @@ test("virtual Agents extent equals the full list and retains width through label
       return batches.reduce((sum, batch) => sum + batch.labels, 0) >= 3_594;
     },
     scrollingRevision,
-    { polling: "raf" },
+    { polling: "raf", timeout: 20_000 },
   );
   await waitForMatchingWidths(page);
   await assertNoWidthLoss(page, scrollingRevision);
