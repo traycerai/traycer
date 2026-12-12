@@ -198,6 +198,7 @@ interface Rig {
   readonly state: { mode: HostLifecycleMode; installing: boolean };
   readonly counts: {
     gate: number;
+    seal: number;
     readPolicy: number;
     authorize: number;
     authorizeNow: number;
@@ -246,6 +247,7 @@ function buildRigWithForegroundReader(
   };
   const counts = {
     gate: 0,
+    seal: 0,
     readPolicy: 0,
     authorize: 0,
     authorizeNow: 0,
@@ -550,8 +552,10 @@ function buildRigWithForegroundReader(
           events.push("gate");
           return Promise.resolve(scenario.gate === "proceed");
         },
-        seal: async () =>
-          scenario.seal === "grant" ? () => undefined : undefined,
+        seal: async () => {
+          counts.seal += 1;
+          return scenario.seal === "grant" ? () => undefined : undefined;
+        },
         restorePresentation: () => undefined,
         windowJoined: () => scenario.windowJoined,
       }),
@@ -1348,8 +1352,23 @@ describe("user quit: unsynced-edits gate", () => {
     });
 
     it(`${mode}: a seal the gate refuses authorizes no host stop and leaves the app open`, async () => {
-      const rig = buildRig(scenario({ mode, seal: "refuse" }));
+      const rig = buildRig(
+        scenario({
+          mode,
+          seal: "refuse",
+          prompts:
+            mode === "ask"
+              ? [
+                  {
+                    via: "renderer",
+                    decision: { kind: "stop", force: false, remember: false },
+                  },
+                ]
+              : [],
+        }),
+      );
       await quit(rig);
+      expect(rig.counts.seal).toBe(1);
       expect(rig.stopRequests).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
       expect(rig.counts.stayOpen).toBe(1);
