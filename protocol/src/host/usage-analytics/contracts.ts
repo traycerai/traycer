@@ -5,6 +5,8 @@ import {
   type DowngradeResult,
 } from "@traycer/protocol/framework/index";
 import {
+  hostSandboxResourcesRequestSchema,
+  hostSandboxResourcesResponseSchema,
   hostSandboxUsageSummaryRequestSchema,
   hostSandboxUsageSummaryResponseSchema,
   hostUsageSummaryRequestSchema,
@@ -284,4 +286,11 @@ export const hostSandboxUsageSummaryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostSandboxUsageSummaryRequestSchema,
   responseSchema: hostSandboxUsageSummaryResponseSchema,
+});
+
+export const hostSandboxResourcesV10 = defineRpcContract({
+  method: "host.usage.sandboxResources",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostSandboxResourcesRequestSchema,
+  responseSchema: hostSandboxResourcesResponseSchema,
 });

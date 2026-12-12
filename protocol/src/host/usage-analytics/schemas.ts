@@ -439,3 +439,95 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
 export type HostSandboxUsageSummaryResponse = z.infer<
   typeof hostSandboxUsageSummaryResponseSchema
 >;
+
+const sandboxResourcesOwnerSchema = lazySchema(() =>
+  usageDashboardOwnerScopeSchema.and(
+    z.union([
+      z.object({ kind: z.literal("mine") }),
+      z.object({ kind: z.literal("environment") }),
+    ]),
+  ),
+);
+const sandboxResourcesCountSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+);
+const sandboxResourcesSeriesSchema = lazySchema(() =>
+  z.object({
+    avg: z.array(z.number().finite().nonnegative().nullable()),
+    peak: z.array(z.number().finite().nonnegative().nullable()),
+    sandboxes: z.array(sandboxResourcesCountSchema.nullable()),
+  }),
+);
+export const hostSandboxResourcesRequestSchema = lazySchema(() =>
+  z.object({
+    scope: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("sandbox"),
+        sandboxId: z.string().min(1).max(36),
+      }),
+      z.object({
+        kind: z.literal("owner"),
+        owner: sandboxResourcesOwnerSchema,
+      }),
+    ]),
+    fromAtMs: sandboxResourcesCountSchema,
+    toAtMs: sandboxResourcesCountSchema,
+    timezone: z.string().min(1).max(100),
+  }),
+);
+export const hostSandboxResourcesResponseSchema = lazySchema(() =>
+  z
+    .object({
+      coverage: z.enum(["complete", "unavailable", "not-offered"]),
+      grain: z.enum(["minute", "hour", "day"]),
+      at: z.array(sandboxResourcesCountSchema),
+      settledThroughMs: sandboxResourcesCountSchema,
+      asleep: z.array(z.boolean()),
+      cpuUsed: sandboxResourcesSeriesSchema,
+      cpuGiven: sandboxResourcesSeriesSchema,
+      memoryUsed: sandboxResourcesSeriesSchema,
+      memoryGiven: sandboxResourcesSeriesSchema,
+      diskUsed: sandboxResourcesSeriesSchema,
+      diskGiven: sandboxResourcesSeriesSchema,
+      keptAsleep: sandboxResourcesSeriesSchema,
+      diskRead: sandboxResourcesSeriesSchema,
+      diskWrite: sandboxResourcesSeriesSchema,
+      diskActivityMeasured: z.boolean(),
+      sandboxes: z
+        .array(
+          z.object({ sandboxId: z.string().min(1).max(36), label: z.string() }),
+        )
+        .max(200),
+    })
+    .refine(
+      (response) => {
+        const length = response.at.length;
+        return (
+          response.asleep.length === length &&
+          [
+            response.cpuUsed,
+            response.cpuGiven,
+            response.memoryUsed,
+            response.memoryGiven,
+            response.diskUsed,
+            response.diskGiven,
+            response.keptAsleep,
+            response.diskRead,
+            response.diskWrite,
+          ].every(
+            (value) =>
+              value.avg.length === length &&
+              value.peak.length === length &&
+              value.sandboxes.length === length,
+          )
+        );
+      },
+      { message: "series and asleep must match at length" },
+    ),
+);
+export type HostSandboxResourcesRequest = z.infer<
+  typeof hostSandboxResourcesRequestSchema
+>;
+export type HostSandboxResourcesResponse = z.infer<
+  typeof hostSandboxResourcesResponseSchema
+>;
