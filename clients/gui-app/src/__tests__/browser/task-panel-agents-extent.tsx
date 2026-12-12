@@ -7,7 +7,10 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { TaskPanelAgentsTab } from "@/components/task-bots/task-panel/task-panel-agents-tab";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
-import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import {
+  TaskPanelCanvasScreenProvider,
+  useOpenTaskBots,
+} from "@/components/task-bots/task-panel/use-task-bots";
 import { panelTimeLabel } from "@/components/task-bots/task-panel/task-thread-state";
 import { ThemeProvider } from "@/providers/theme-provider";
 import {
@@ -64,6 +67,7 @@ interface MeasurementBatch {
   readonly startedAt: number;
   readonly finishedAt: number;
   readonly durationMs: number;
+  readonly frame: number;
 }
 
 interface ExtentFrame {
@@ -355,6 +359,7 @@ function isCloudList(query: {
 }
 
 const measurements: MeasurementBatch[] = [];
+let animationFrame = 0;
 let afterMeasurementBatch: ((batch: MeasurementBatch) => void) | null = null;
 const frames: ExtentFrame[] = [];
 let revision = 0;
@@ -428,6 +433,7 @@ Element.prototype.remove = function (): void {
       startedAt: pass.startedAt,
       finishedAt,
       durationMs: finishedAt - pass.startedAt,
+      frame: animationFrame,
     };
     measurements.push(batch);
     afterMeasurementBatch?.(batch);
@@ -480,6 +486,7 @@ function widths(): readonly [number, number] {
 }
 
 function sampleFrame(): void {
+  animationFrame += 1;
   if (Number.isNaN(firstFrame)) firstFrame = performance.now();
   if (document.querySelector('[data-extent-pane="virtual"]') !== null) {
     const [virtualWidth, referenceWidth] = widths();
@@ -608,12 +615,14 @@ function TeammateRows(props: {
           data-extent-pane="virtual"
           className="h-[460px] w-[360px] overflow-auto px-2"
         >
-          <TaskPanelAgentsTab
-            epicId={EPIC_ID}
-            tabId="task-panel-extent-virtual"
-            sessionHostId={HOST_ID}
-            bots={bots}
-          />
+          <TaskPanelCanvasScreenProvider>
+            <TaskPanelAgentsTab
+              epicId={EPIC_ID}
+              tabId="task-panel-extent-virtual"
+              sessionHostId={HOST_ID}
+              bots={bots}
+            />
+          </TaskPanelCanvasScreenProvider>
         </div>
         {!virtualOnlyMode && (
           <div
@@ -621,12 +630,14 @@ function TeammateRows(props: {
             className="fixed left-[-12000px] top-0 h-[1000000px] w-[360px] overflow-auto px-2"
             style={{ height: "1000000px", visibility: "hidden" }}
           >
-            <TaskPanelAgentsTab
-              epicId={EPIC_ID}
-              tabId="task-panel-extent-reference"
-              sessionHostId={HOST_ID}
-              bots={bots}
-            />
+            <TaskPanelCanvasScreenProvider>
+              <TaskPanelAgentsTab
+                epicId={EPIC_ID}
+                tabId="task-panel-extent-reference"
+                sessionHostId={HOST_ID}
+                bots={bots}
+              />
+            </TaskPanelCanvasScreenProvider>
           </div>
         )}
       </div>

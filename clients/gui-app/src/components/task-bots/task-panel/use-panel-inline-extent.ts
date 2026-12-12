@@ -16,8 +16,7 @@ interface ExtentResult {
 }
 
 // Small sets finish before paint; larger sets leave room for other frame work.
-const SINGLE_PASS_LIMIT = 2048;
-const DEFERRED_BATCH_SIZE = 512;
+const BATCH_SIZE = 512;
 
 function loadedLabelFaces(
   document: Document,
@@ -355,8 +354,7 @@ export function usePanelInlineExtent(
     const missing = [...new Set(candidates.map(({ label }) => label))].filter(
       (label) => !cache.current.has(label),
     );
-    const deferred = missing.length > SINGLE_PASS_LIMIT;
-    const batchSize = deferred ? DEFERRED_BATCH_SIZE : SINGLE_PASS_LIMIT;
+    const deferred = missing.length > BATCH_SIZE;
     let cursor = 0;
     let frame: number | null = null;
     let yielded = deferred;
@@ -370,7 +368,7 @@ export function usePanelInlineExtent(
         layer.remove();
         return;
       }
-      const labels = missing.slice(cursor, cursor + batchSize);
+      const labels = missing.slice(cursor, cursor + BATCH_SIZE);
       const spans = labels.map((label) => {
         const span = document.createElement("span");
         span.className =
