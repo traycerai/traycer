@@ -1142,8 +1142,6 @@ function CourierUserMessageActionsLine(props: {
     <CourierBubbleLine
       place={input.place}
       align={props.align}
-      // The person's row ends on its line's room.
-      gapOnly={false}
       actions={userMessageCourierLineActions(props.scope, input, more)}
     />
   );
@@ -1316,10 +1314,10 @@ function UserMessageTombstonedProfileFooter({
     <span
       className={cn(
         "flex items-center gap-1.5 text-ui-xs text-muted-foreground",
-        // Under the actions pill, which hangs 12px below the bubble, it
+        // Under the actions pill, which hangs 8px below the bubble, it
         // stands lower by as much as it gives back below, so its row keeps
         // its height.
-        courierSkin && !touch ? "mt-3 -mb-2" : "mt-1",
+        courierSkin && !touch ? "mt-2 -mb-1" : "mt-1",
       )}
     >
       <HarnessIcon harnessId={harnessId} />

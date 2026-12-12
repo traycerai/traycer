@@ -514,7 +514,6 @@ export function AssistantMessageBody({
       return stopped === null ? null : <StoppedBeforeResponding />;
     }
   }
-  const gapEndKey = partEndingOnGap(runState, partItems);
   return (
     // The row's own turn, for a report from an error anywhere inside it -
     // nested subagent cards included (`ChatRowTurnContext`).
@@ -560,7 +559,6 @@ export function AssistantMessageBody({
                   elapsedStartedAt,
                   completedAt,
                 })}
-                gapOnly={key === gapEndKey}
               />
             );
           }
@@ -646,20 +644,6 @@ export function AssistantMessageBody({
 }
 
 /**
- * The key of the item a row ends on when only the 8px gap of its row follows
- * it: any part of a running turn, which the list ends at that gap until the
- * turn ends (a bot's conversation draws no working line in the row). `null`
- * for any other row.
- */
-function partEndingOnGap(
-  runState: ChatMessageRunState | null,
-  partItems: ReadonlyArray<{ readonly key: string }>,
-): string | null {
-  if (runState === null) return null;
-  return partItems.at(-1)?.key ?? null;
-}
-
-/**
  * The turn's card a bot's bubble shows under "Turn": the Detailed view's own
  * turn card, or `null` when it would state nothing, so the bubble's card
  * draws no heading over an empty card.
@@ -707,7 +691,6 @@ function CourierTextItem({
   nextStepActions,
   sentAt,
   turnDetails,
-  gapOnly,
 }: {
   readonly id: string;
   readonly messageId: string;
@@ -717,8 +700,6 @@ function CourierTextItem({
   readonly sentAt: number;
   /** The turn's details card, as the Detailed view's turn footer draws it. */
   readonly turnDetails: ReactNode;
-  /** Whether its row ends 8px under it, as {@link partEndingOnGap} reads. */
-  readonly gapOnly: boolean;
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
@@ -788,12 +769,7 @@ function CourierTextItem({
               </CourierStampedBubble>
             </CourierBotBubble>
           </ChatBlockNavigationAnchor>
-          <CourierBubbleLine
-            place="edge"
-            align="start"
-            gapOnly={gapOnly}
-            actions={actions}
-          />
+          <CourierBubbleLine place="edge" align="start" actions={actions} />
         </div>
         {scope === null ? null : (
           <CourierThreadChip
@@ -813,12 +789,7 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine
-        place="below"
-        align="start"
-        gapOnly={gapOnly}
-        actions={actions}
-      />
+      <CourierBubbleLine place="below" align="start" actions={actions} />
     </div>
   );
 }

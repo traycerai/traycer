@@ -52,25 +52,12 @@ const LINE =
   "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
 
 /**
- * Where the 24px pill sits on its bubble's bottom edge. `centred` straddles
- * the edge, 12px over the bubble's 13px border and bottom inset, so clear of
- * its last line, and 12px in the gap under it, over no more than the empty top
- * of a card 8px below. `inside` keeps most of it over the bubble and hangs 7px
- * into that gap, clear of the card but over the bottom of the bubble's last
- * line and its time.
+ * Where the 20px pill sits on its bubble's bottom edge: 12px over the
+ * bubble's 13px border and bottom inset, so clear of its last line and its
+ * time, and 8px below it, within the gap every item after a bubble leaves and
+ * inside a row that ends 8px under its bubble.
  */
-const EDGE_PLACEMENTS = {
-  centred: "-bottom-3",
-  inside: "-bottom-1.75",
-} as const;
-
-const EDGE_PLACEMENT: keyof typeof EDGE_PLACEMENTS = "centred";
-
-/**
- * A pill whose row ends 8px under its bubble, a list item that paints nothing
- * outside its own box, rises to hang no lower than that.
- */
-const EDGE_IN_GAP = "-bottom-2";
+const ON_THE_EDGE = "-bottom-2";
 
 /**
  * The line under a bubble: the bubble's actions, shown while the bubble is
@@ -80,9 +67,8 @@ const EDGE_IN_GAP = "-bottom-2";
  *
  * Driven by a mouse it is a pill on the bubble's bottom edge, by the corner on
  * the bubble's side, drawn at the `edge`: inside the box that holds just the
- * bubble, which places it. It takes no room, so nothing moves when it shows,
- * and it hangs into the gap under the bubble only as far as `gapOnly` (the
- * bubble's row ends 8px under it) allows. On the touch line
+ * bubble, which places it. It takes no room, so nothing moves when it shows.
+ * On the touch line
  * ({@link useCourierTouchLine}) it is drawn `below` the bubble and its thread
  * instead, and opens on a tap, in place, growing its row while it is open. A
  * bubble draws both places; each draws only its own.
@@ -90,7 +76,6 @@ const EDGE_IN_GAP = "-bottom-2";
 export function CourierBubbleLine(props: {
   readonly place: "edge" | "below";
   readonly align: "start" | "end";
-  readonly gapOnly: boolean;
   readonly actions: ReactNode;
 }): ReactNode {
   const touch = useCourierTouchLine();
@@ -129,7 +114,7 @@ export function CourierBubbleLine(props: {
         "absolute z-10 flex items-center rounded-full bg-background px-0.5 shadow-xs ring-1 ring-input ring-inset",
         // Clear of the bubble's rounded corner, on its straight edge.
         end ? "right-5" : "left-5",
-        props.gapOnly ? EDGE_IN_GAP : EDGE_PLACEMENTS[EDGE_PLACEMENT],
+        ON_THE_EDGE,
         OPEN_ON_POINT,
       )}
     >
@@ -258,7 +243,7 @@ function MoreMenuItem(props: {
 /** The button an entry is drawn as when it is More's only one. */
 function soleEntryButton(
   entry: CourierBubbleMoreEntry,
-  size: "icon" | "icon-xs",
+  size: "icon" | "icon-2xs",
 ): ReactNode {
   return <CopyTextButton entry={entry} size={size} />;
 }
@@ -269,7 +254,7 @@ function soleEntryButton(
  */
 function CopyTextButton(props: {
   readonly entry: CourierBubbleMoreEntry;
-  readonly size: "icon" | "icon-xs";
+  readonly size: "icon" | "icon-2xs";
 }): ReactNode {
   return (
     <>
@@ -293,7 +278,7 @@ function CopyTextButton(props: {
 
 export function BubbleActionButton(props: {
   readonly label: string;
-  readonly size: "icon" | "icon-xs";
+  readonly size: "icon" | "icon-2xs";
   readonly onClick: () => void;
   readonly children: ReactNode;
 }): ReactNode {

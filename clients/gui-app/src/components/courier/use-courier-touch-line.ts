@@ -12,7 +12,7 @@ export function useCourierTouchLine(): boolean {
   return phone || coarse;
 }
 
-/** A bubble action's button size: a finger's on the touch line. */
-export function useCourierActionSize(): "icon" | "icon-xs" {
-  return useCourierTouchLine() ? "icon" : "icon-xs";
+/** A bubble action's button size: a finger's on the touch line, else the pill's. */
+export function useCourierActionSize(): "icon" | "icon-2xs" {
+  return useCourierTouchLine() ? "icon" : "icon-2xs";
 }
