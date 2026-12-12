@@ -2,6 +2,7 @@ import { use, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { TooltipsSuppressedContext } from "@/components/ui/tooltip-wrapper";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { CHAT_POWERS_ROW_LINE } from "@/lib/bots-in-tasks/chat-powers";
@@ -245,15 +246,17 @@ export function useNotUpdatedWords(
 
 /**
  * A row's mark for a chat its own computer has not labelled yet: a lock and
- * its short line, with the notice read out; under it where there is no hover
- * (the phone's drawer), else on the row's own hover and focus (`PanelRow`'s
- * `notice`).
+ * its short line, and the notice once: under it where there is no hover (the
+ * phone's drawer); else carried by the row's own tooltip on hover and focus
+ * (`PanelRow`'s `notice`), which a screen reader hears as the row's
+ * description, or read out here where tooltips are off.
  */
 export function NotUpdatedLine(props: {
   readonly words: NotUpdatedWords;
   readonly inDrawer: boolean;
 }): ReactNode {
   const { words } = props;
+  const tooltipsOff = use(TooltipsSuppressedContext);
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span
@@ -263,9 +266,11 @@ export function NotUpdatedLine(props: {
         <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
         <span className="min-w-0">{words.line}</span>
       </span>
-      <span className={props.inDrawer ? "min-w-0" : "sr-only"}>
-        {words.notice}
-      </span>
+      {props.inDrawer ? (
+        <span className="min-w-0">{words.notice}</span>
+      ) : tooltipsOff ? (
+        <span className="sr-only">{words.notice}</span>
+      ) : null}
     </span>
   );
 }
