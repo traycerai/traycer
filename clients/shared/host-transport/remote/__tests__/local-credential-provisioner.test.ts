@@ -204,4 +204,54 @@ describe("LocalCredentialProvisioner", () => {
       vi.useRealTimers();
     }
   });
+
+  it("retries mint after an undelivered credential expires without another observation", async () => {
+    const expiryScheduled = Promise.withResolvers<() => void>();
+    const retryScheduled = Promise.withResolvers<() => void>();
+    const sendStarted = Promise.withResolvers<void>();
+    const secondMintStarted = Promise.withResolvers<void>();
+    const delivery = Promise.withResolvers<boolean>();
+    let mintCount = 0;
+    const provisioner = new LocalCredentialProvisioner({
+      hostId: HOST_ID,
+      liveMint: () => () => {
+        mintCount += 1;
+        if (mintCount === 1)
+          return Promise.resolve(provisioned("expired-undelivered-token"));
+        if (mintCount === 2) {
+          secondMintStarted.resolve();
+          return Promise.resolve({
+            kind: "pending-elsewhere",
+            retryAfterMs: 5_000,
+          });
+        }
+        throw new Error("unexpected mint retry");
+      },
+      isCurrent: () => true,
+      schedule: (callback, delayMs) => {
+        if (delayMs === 60_000) expiryScheduled.resolve(callback);
+        else retryScheduled.resolve(callback);
+        return () => undefined;
+      },
+      send: () => {
+        sendStarted.resolve();
+        return delivery.promise;
+      },
+    });
+
+    provisioner.observe("missing", true);
+    await sendStarted.promise;
+    const expireCredential = await expiryScheduled.promise;
+    expireCredential();
+    const retryMint = await retryScheduled.promise;
+
+    expect(mintCount).toBe(1);
+    retryMint();
+    await secondMintStarted.promise;
+    expect(mintCount).toBe(2);
+
+    delivery.resolve(false);
+    await delivery.promise;
+    provisioner.close();
+  });
 });

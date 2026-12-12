@@ -470,6 +470,8 @@ describe("buildHostStreamClient for a local host", () => {
     };
 
     let muxStream: IStreamSession | null = null;
+    let secondClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+    let secondStream: IStreamSession | null = null;
     try {
       discoverySocket.fireOpen();
       await discoveryOpen.promise;
@@ -488,9 +490,28 @@ describe("buildHostStreamClient for a local host", () => {
       expect(FakeNativeWebSocket.instances).toHaveLength(2);
       expect(muxSocket.sentBinary).toHaveLength(2);
       expect(discoverySocket.closed).toBeNull();
+
+      secondClient = await build(provider, cloudVerdictOf(provider));
+      const secondSubscriptionSent = Promise.withResolvers<void>();
+      const reader = new ChunkReassembler(undefined);
+      muxSocket.onBinarySend = (bytes) => {
+        const message = reader.accept(decodeMuxFrame(bytes));
+        if (message?.type === MuxFrameType.SUBSCRIBE)
+          secondSubscriptionSent.resolve();
+      };
+      secondStream = secondClient.subscribe("epic.subscribe", {
+        epicId: "epic-bearer-cache-reuse",
+      });
+      await secondSubscriptionSent.promise;
+
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+      expect(FakeNativeWebSocket.instances[1]).toBe(muxSocket);
+      expect(muxSocket.closed).toBeNull();
     } finally {
       discoveryStream.close();
       muxStream?.close();
+      secondStream?.close();
+      secondClient?.close("test-finished");
       client.close("test-finished");
     }
   });
