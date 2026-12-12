@@ -2391,6 +2391,104 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(postsTo(harness, connectPath)).toHaveLength(1);
   });
 
+  /** The services cache row, as the hook stores it: the answer and its sequence. */
+  function heldConnectorsAnswer(harness: TeamPageHarness): {
+    readonly key: readonly unknown[];
+    readonly sequence: number;
+  } {
+    const entries = harness.queryClient.getQueriesData({
+      queryKey: ["environment", "connector-services"],
+    });
+    const entry = entries.at(0);
+    if (entry === undefined) throw new Error("no connector services read");
+    const held = entry[1];
+    if (
+      typeof held !== "object" ||
+      held === null ||
+      !("sequence" in held) ||
+      typeof held.sequence !== "number"
+    ) {
+      throw new Error("the connector services read holds no sequence");
+    }
+    return { key: entry[0], sequence: held.sequence };
+  }
+
+  it("keeps a newer answer that reached the cache while a conflicted Connect was in flight", async () => {
+    const harness = mountLinear({
+      status: "disconnected",
+      snapshot: () => FIRST,
+      custom: [],
+    });
+    harness.cloudResponses.set(`POST ${connectPath}`, () => ({
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict" }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Linear" });
+
+    // Every later read fails, so nothing but the answer written below can be
+    // what the row renders once this press settles.
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 500,
+      text: JSON.stringify({}),
+    }));
+    const held = heldConnectorsAnswer(harness);
+    const connect = within(serverRow("Linear")).getByRole("button", {
+      name: "Connect",
+    });
+
+    // The newer answer lands before the click is handled and after the row it
+    // presses was rendered, so the press carries the snapshot on screen while
+    // the cache already holds the next one. Dispatching the event inside the
+    // same act keeps that order: a flush between the two would re-render the
+    // row and the press would carry the newer snapshot instead.
+    await act(async () => {
+      harness.queryClient.setQueryData(held.key, {
+        sequence: held.sequence + 1,
+        value: {
+          connectors: [
+            {
+              catalogueId: "linear",
+              tools: {
+                status: "disconnected",
+                serverId: SELECTED_TOOLS_SERVER_ID,
+              },
+              events: null,
+              actionSnapshot: FRESH,
+            },
+          ],
+        },
+      });
+      connect.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
+    expect(postsTo(harness, connectPath).at(0)?.body).toEqual({
+      catalogueId: "linear",
+      actionSnapshot: FIRST,
+    });
+
+    // The refused press spent the answer it carried, not the one that replaced
+    // it: the newer answer is unspent, so the row stays readable and its next
+    // press sends that snapshot.
+    expect(
+      await screen.findByText("Couldn't connect. Try again."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(2));
+    expect(
+      postsTo(harness, connectPath).map((request) => request.body),
+    ).toEqual([
+      { catalogueId: "linear", actionSnapshot: FIRST },
+      { catalogueId: "linear", actionSnapshot: FRESH },
+    ]);
+  });
+
   it("keeps the typed token when Save conflicts, and the second Save sends the fresh snapshot", async () => {
     let fresh = false;
     const harness = mountLinear({

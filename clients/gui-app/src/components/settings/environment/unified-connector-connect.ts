@@ -5,7 +5,6 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
-  ConnectorRevisionConflictError,
   listConfigurationConnectors,
   startConfigurationConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
@@ -303,7 +302,11 @@ async function openStartedInstall(
       actionSnapshot,
     );
   } catch (error) {
-    if (error instanceof ConnectorRevisionConflictError) {
+    // Same rule as the tools send: a start that left spends the snapshot it
+    // carried, and a conflict is only the case the server names.
+    if (definitiveReadRefusal(error)) {
+      await retireMissingRead(attempt);
+    } else {
       await refreshCapturedServices(attempt);
     }
     throw error;
@@ -448,12 +451,29 @@ async function connectTools(
   } else {
     proceed(attempt);
   }
-  const connected = await connectConfigurationMcpServer(
-    attempt.cloud,
-    attempt.environmentId,
-    createdId,
-    fence,
-  );
+  let connected: {
+    readonly authorizationUrl: string | null;
+    readonly reason: string | null;
+  };
+  try {
+    connected = await connectConfigurationMcpServer(
+      attempt.cloud,
+      attempt.environmentId,
+      createdId,
+      fence,
+    );
+  } catch (error) {
+    // This send left, so the rendered absence or snapshot it was fenced to is
+    // spent whatever came back - a refusal, or a body this build cannot read.
+    // Only a returned reason reaches the branch below, so a throw has to
+    // reload that read here or a retry would send the same stamp again.
+    if (definitiveReadRefusal(error)) {
+      await retireMissingRead(attempt);
+    } else {
+      await refreshCapturedServices(attempt);
+    }
+    throw error;
+  }
   if (connected.reason !== null) {
     await refreshCapturedServices(attempt);
     refuse();

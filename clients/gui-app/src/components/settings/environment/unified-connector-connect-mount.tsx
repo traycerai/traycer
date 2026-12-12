@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
@@ -12,7 +12,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
   invalidateBotConnectorSettings,
-  returnedHandoffRow,
+  readHandoffReturn,
   type ConnectorHandoff,
   type ConnectorOwedStep,
 } from "@/hooks/environment/use-direct-connector-action";
@@ -79,42 +79,64 @@ interface ConnectorReturnWatch {
 }
 
 /**
- * Watches for the return from a hand-off. An early focus - back in the app
- * before the vendor page is finished - leaves the watch in place; it is
- * retired by the return that reads the written part connected, or by either
- * lifetime ending: the watch's own sign-in and view, and the press's, which
- * for a chat card includes the proposal it was pressed on. The watch holds no
- * rendered answer, so the write's own refresh does not end it.
+ * Watches for the return from a hand-off, and answers with the function that
+ * retires it. An early focus - back in the app before the vendor page is
+ * finished - leaves the watch in place; it is retired by the return that reads
+ * the written part connected, by a return that reads the row moved off the
+ * server this write was for, or by either lifetime ending: the watch's own
+ * sign-in and view, and the press's, which for a chat card includes the
+ * proposal it was pressed on. The watch holds no rendered answer, so the
+ * write's own refresh does not end it.
+ *
+ * A moved row is terminal because this write can no longer be the one that
+ * connects the part; leaving the watch in place would let a later read that
+ * finds the first server connected again - by another press, or by the
+ * selection moving back - run the step this hand-off owed.
  *
  * The row it answers with is freshly read, and is the only snapshot a step
  * owed after this return may be started against.
  */
-function watchConnectorReturn(watch: ConnectorReturnWatch): void {
+function watchConnectorReturn(watch: ConnectorReturnWatch): () => void {
   let checking = false;
   const alive = (): boolean =>
     watch.watching.current() && watch.handoff.lifetime();
+  const stop = (): void => {
+    window.removeEventListener("focus", returned);
+  };
   const returned = (): void => {
     if (checking) return;
     if (!alive()) {
-      window.removeEventListener("focus", returned);
+      stop();
       return;
     }
     const cloud = watch.cloudSource?.() ?? null;
     if (cloud === null) return;
     checking = true;
-    void returnedHandoffRow(
+    void readHandoffReturn(
       cloud,
       watch.environmentId,
       watch.handoff,
       alive,
-    ).then((row) => {
+    ).then((answer) => {
       checking = false;
-      if (row === null || !alive() || !cloud.onOriginSignIn()) return;
-      window.removeEventListener("focus", returned);
-      watch.onConnected(watch.environmentId, watch.handoff, row);
+      if (answer.kind === "moved") {
+        stop();
+        return;
+      }
+      if (answer.kind === "pending" || !alive() || !cloud.onOriginSignIn()) {
+        return;
+      }
+      stop();
+      watch.onConnected(watch.environmentId, watch.handoff, answer.row);
     });
   };
   window.addEventListener("focus", returned);
+  return stop;
+}
+
+/** One watch per part of one service: a later attempt replaces the earlier one. */
+function watchKey(environmentId: string, handoff: ConnectorHandoff): string {
+  return [environmentId, handoff.catalogueId, handoff.part].join("\u0000");
 }
 
 /** Binds the signed-in app's Connect so a chat card can run it. */
@@ -129,6 +151,7 @@ export function UnifiedConnectorConnectMount(): null {
     authorizesCloudCapability(state.status),
   );
   const environments = useEnvironmentListQuery(authorized);
+  const watches = useRef(new Map<string, () => void>());
   function placeWatch(environmentId: string, handoff: ConnectorHandoff): void {
     const watching = captureConnectorServicesContinuation({
       environmentId,
@@ -138,12 +161,19 @@ export function UnifiedConnectorConnectMount(): null {
       authorized,
     });
     if (watching === null) return;
-    watchConnectorReturn({
+    const key = watchKey(environmentId, handoff);
+    // A second attempt on the same part of the same service replaces the watch
+    // the first one placed. Two live watches would read the same return - a
+    // card's committed proposal outlives either press - and each would start
+    // the step that return still owes.
+    watches.current.get(key)?.();
+    const stop = watchConnectorReturn({
       environmentId,
       handoff,
       watching,
       cloudSource,
       onConnected: (returnedEnvironmentId, press, row) => {
+        watches.current.delete(key);
         void queries.invalidateQueries({
           queryKey: connectorServicesScopeKey(returnedEnvironmentId, viewerId),
         });
@@ -151,6 +181,7 @@ export function UnifiedConnectorConnectMount(): null {
         startOwedStep(returnedEnvironmentId, press, row);
       },
     });
+    watches.current.set(key, stop);
   }
   /**
    * The step the service still owes, started against the row this return read

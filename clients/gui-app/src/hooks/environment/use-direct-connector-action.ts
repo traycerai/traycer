@@ -16,8 +16,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   connectorServicesScopeKey,
   retireUnreplacedConnectorRead,
-  useConnectorServicesPressRead,
-  type ConnectorPressRollback,
+  type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
 import {
   onPressedSignIn,
@@ -67,8 +66,14 @@ interface DirectConnectorScope {
   readonly viewCurrent: () => boolean;
 }
 
-type DirectConnectorAction = DirectConnectorScope & {
+export type DirectConnectorAction = DirectConnectorScope & {
   readonly actionSnapshot: ConnectorServiceActionSnapshot;
+  /**
+   * The rendered combined read `actionSnapshot` was taken from, captured in
+   * the render that produced it. A refused write spends that answer, and only
+   * that answer may be retired when the reload leaves it in place.
+   */
+  readonly read: ConnectorServicesFencedRead | null;
 } & (
     | { readonly kind: "start"; readonly provider: DirectStartProvider }
     | {
@@ -138,34 +143,67 @@ function handoffPartConnected(
 }
 
 /**
+ * What one read on a browser return says about the part the hand-off wrote:
+ * it connected, the row moved off the server that write was for, or neither
+ * yet. "moved" is terminal for the hand-off - its write can no longer be the
+ * one that connects this part - while "pending" is the ordinary answer before
+ * the vendor page is finished and leaves the watch in place.
+ */
+export type HandoffReturn =
+  | { readonly kind: "connected"; readonly row: EnvironmentConnectorSummary }
+  | { readonly kind: "moved" }
+  | { readonly kind: "pending" };
+
+const HANDOFF_PENDING: HandoffReturn = { kind: "pending" };
+
+/** The row's tools part now names a different server than this write connected. */
+function handoffServerMoved(
+  handoff: ConnectorHandoff,
+  row: EnvironmentConnectorSummary,
+): boolean {
+  if (handoff.part !== "tools" || handoff.serverId === null) return false;
+  const tools = row.tools;
+  return (
+    tools !== null &&
+    tools.serverId !== null &&
+    tools.serverId !== handoff.serverId
+  );
+}
+
+/**
  * A browser return counts only when the part this hand-off wrote now reads
  * connected on the same sign-in, and for a tools part only while the row
  * still selects the server that write connected. Opening the page alone is
  * not a connect, and a service that still owes a step is not connected as a
  * whole, so the whole-service test would never pass for it.
  *
- * Answers with the row it read, which is the only snapshot a step owed after
- * this return may fence against.
+ * A connected answer carries the row it read, which is the only snapshot a
+ * step owed after this return may fence against. A moved answer is reported
+ * apart from an ordinary early one, so a selection that moves while the page
+ * is open ends the watch instead of leaving it to be revived by a later read
+ * that finds the first server connected again.
  */
-export async function returnedHandoffRow(
+export async function readHandoffReturn(
   cloud: EnvironmentCloud,
   environmentId: string,
   handoff: ConnectorHandoff,
   current: () => boolean,
-): Promise<EnvironmentConnectorSummary | null> {
-  if (!current() || !cloud.onOriginSignIn()) return null;
+): Promise<HandoffReturn> {
+  if (!current() || !cloud.onOriginSignIn()) return HANDOFF_PENDING;
   let listed;
   try {
     listed = await listConfigurationConnectors(cloud, environmentId);
   } catch {
-    return null;
+    return HANDOFF_PENDING;
   }
-  if (!current() || !cloud.onOriginSignIn()) return null;
+  if (!current() || !cloud.onOriginSignIn()) return HANDOFF_PENDING;
   const row = listed.connectors.find(
     (item) => item.catalogueId === handoff.catalogueId,
   );
-  if (row === undefined || !handoffPartConnected(handoff, row)) return null;
-  return row;
+  if (row === undefined) return HANDOFF_PENDING;
+  if (handoffServerMoved(handoff, row)) return { kind: "moved" };
+  if (!handoffPartConnected(handoff, row)) return HANDOFF_PENDING;
+  return { kind: "connected", row };
 }
 
 type DirectConnectorResult =
@@ -214,15 +252,12 @@ export function useDirectConnectorAction() {
   const openLink = useOpenLink();
   const viewerId = useCloudChatViewerId();
   const auth = useHostBinding()?.auth ?? null;
-  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     DirectConnectorResult,
     Error,
     DirectConnectorAction,
-    PressedCloudSave,
-    ConnectorPressRollback
+    PressedCloudSave
   >(() => press(null), {
-    onMutate: (action) => ({ read: pressRead(action.environmentId) }),
     mutationFn: (action, pressed) =>
       onPressedSignIn(
         pressed,
@@ -244,7 +279,7 @@ export function useDirectConnectorAction() {
       if ("url" in result) return;
       await invalidateBotConnectorSettings(queries);
     },
-    onSettled: async (_result, error, action, rollback) => {
+    onSettled: async (_result, error, action) => {
       invalidateConfigurationReads(queries, action.environmentId, [
         "environment.configuration.mcpServers.list",
         "environment.configuration.items",
@@ -256,7 +291,7 @@ export function useDirectConnectorAction() {
       // and the reload above left the rendered answer in place - it failed
       // too, or answered a body this build cannot read - a retry would send
       // that same stamp again, so the row goes back to a read instead.
-      const read = rollback?.read ?? null;
+      const read = action.read;
       if (
         error === null ||
         error instanceof UnsentDirectWriteError ||

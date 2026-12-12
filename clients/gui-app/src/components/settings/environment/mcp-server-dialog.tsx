@@ -22,11 +22,11 @@ import {
   AgentSpinningDots,
   MutedAgentSpinner,
 } from "@/components/ui/agent-spinning-dots";
-import type { RenderedMcpServerFence } from "@traycer-clients/shared/environment/configuration-settings";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import {
   useConfigurationMcpServerSave,
   type EnvironmentMcpServer,
+  type GuardedConnectorFence,
   type McpServerEnableOutcome,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
@@ -73,7 +73,7 @@ export function McpServerDialog(props: {
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
   /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
-  readonly fence: RenderedMcpServerFence | "pending" | null;
+  readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {

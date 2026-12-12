@@ -907,6 +907,55 @@ describe("connectUnifiedConnectorService", () => {
     });
   });
 
+  it("reloads the spent absence when the Connect after a usable fresh read throws", async () => {
+    const trace: string[] = [];
+    const input = renderedInput(
+      "github",
+      ABSENT_SNAPSHOT,
+      () => true,
+      () => true,
+    );
+    const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
+    const cloud = cloudFor((request) => {
+      const listed = listedOrNull(request);
+      if (listed !== null) return listed;
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        // The read after the create is usable and names the server it made,
+        // so the fence this Connect carries is the fresh one.
+        return trace.some((line) => line === `POST ${MCP_SERVERS_PATH}`)
+          ? {
+              status: 200,
+              body: { connectors: [createdGithubRow(CREATED_SNAPSHOT)] },
+            }
+          : { status: 200, body: { connectors: [absentGithubRow()] } };
+      }
+      if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
+        return { status: 201, body: { server: mcpServer() } };
+      }
+      // The Connect answers a body this build cannot read, so it throws
+      // instead of returning a reason: the send still left, and the absence
+      // the press was fenced to is spent.
+      if (request.path === CONNECT_PATH && request.method === "POST") {
+        return { status: 200, body: {} };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    expect(
+      trace.filter((line) => line === `POST ${MCP_SERVERS_PATH}`),
+    ).toHaveLength(1);
+    expect(
+      trace.filter((line) => line === `POST ${CONNECT_PATH}`),
+    ).toHaveLength(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: input.captured.query.queryKey,
+    });
+  });
+
   it("reloads the captured read when the row pressed is not in the read it answers", async () => {
     const trace: string[] = [];
     const input = renderedInput(

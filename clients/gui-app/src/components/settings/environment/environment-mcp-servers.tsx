@@ -19,7 +19,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import {
   invalidateBotConnectorSettings,
-  returnedHandoffRow,
+  readHandoffReturn,
   useDirectConnectorAction,
 } from "@/hooks/environment/use-direct-connector-action";
 import type {
@@ -36,6 +36,8 @@ import {
 import {
   connectorServiceConnected,
   useConnectorServices,
+  useRenderedConnectorServicesRead,
+  type ConnectorServicesFencedRead,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import type { McpListData } from "@/hooks/providers/native-response-map";
@@ -67,14 +69,12 @@ import {
   useConfigurationMcpServersQuery,
   useConnectorAction,
   type EnvironmentMcpServer,
+  type GuardedConnectorFence,
   type McpServerSave,
   useFencedMcpServerRemove,
   useFencedMcpServerSetEnabled,
 } from "@/hooks/environment/team/use-mcp-servers";
-import type {
-  ConfigurationConnectorServer,
-  RenderedMcpServerFence,
-} from "@traycer-clients/shared/environment/configuration-settings";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   isHostTransportFailure,
   toastFromHostError,
@@ -246,6 +246,17 @@ interface ListedServerAddress {
 }
 
 /**
+ * The combined rows this page rendered, and the read they came from. They are
+ * one value so that a stamp taken from a row can only be fenced to the read
+ * that row was rendered from, whatever the cache holds by the time the write
+ * it carries settles.
+ */
+interface RenderedConnectorRows {
+  readonly rows: readonly EnvironmentConnectorSummary[];
+  readonly read: ConnectorServicesFencedRead | null;
+}
+
+/**
  * The two reads of one catalogue address do not agree: the combined row
  * renders no tools server yet, or the server it names is gone from the list or
  * no longer sits at this catalogue address. Either way this address has no
@@ -272,32 +283,42 @@ function toolsReadsDisagree(input: {
 
 /** A catalogue create's rendered absence; "pending" while the read on screen predates a row. */
 function renderedAbsenceFence(
-  combined: readonly EnvironmentConnectorSummary[],
+  combined: RenderedConnectorRows,
   catalogueId: string,
-): RenderedMcpServerFence | "pending" | null {
-  const row = combined.find((item) => item.catalogueId === catalogueId);
+): GuardedConnectorFence | "pending" | null {
+  const row = combined.rows.find((item) => item.catalogueId === catalogueId);
   if (row === undefined || row.tools === null) return null;
   if (row.tools.serverId !== null) return "pending";
-  return { catalogueId: row.catalogueId, actionSnapshot: row.actionSnapshot };
+  return {
+    stamp: { catalogueId: row.catalogueId, actionSnapshot: row.actionSnapshot },
+    read: combined.read,
+  };
 }
 
 /** The selected tools row's rendered fence; "pending" while the two reads disagree. */
 function renderedToolsFence(
-  combined: readonly EnvironmentConnectorSummary[],
+  combined: RenderedConnectorRows,
   server: ListedServerAddress,
   listed: readonly ListedServerAddress[],
-): RenderedMcpServerFence | "pending" | null {
-  const service = combined.find(
+): GuardedConnectorFence | "pending" | null {
+  const service = combined.rows.find(
     (row) => row.tools?.serverId === server.serverId,
   );
   if (service === undefined) {
-    return toolsReadsDisagree({ url: server.url, combined, listed })
+    return toolsReadsDisagree({
+      url: server.url,
+      combined: combined.rows,
+      listed,
+    })
       ? "pending"
       : null;
   }
   return {
-    catalogueId: service.catalogueId,
-    actionSnapshot: service.actionSnapshot,
+    stamp: {
+      catalogueId: service.catalogueId,
+      actionSnapshot: service.actionSnapshot,
+    },
+    read: combined.read,
   };
 }
 
@@ -397,7 +418,7 @@ function ListedConnectorButtons(props: {
 
 function ListedConnectorRow(props: {
   readonly server: ConfigurationConnectorServer;
-  readonly combined: readonly EnvironmentConnectorSummary[];
+  readonly combined: RenderedConnectorRows;
   /** Every server the list read holds, not the searched subset on screen. */
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly combinedUnavailable: boolean;
@@ -417,7 +438,7 @@ function ListedConnectorRow(props: {
 }): ReactNode {
   const model = listedConnectorModel(
     props.server,
-    props.combined,
+    props.combined.rows,
     props.combinedUnavailable,
     props.listed,
   );
@@ -427,12 +448,16 @@ function ListedConnectorRow(props: {
     props.directPending,
     props.waiting,
   );
-  const fence =
-    model.service === undefined
+  const service = model.service;
+  const fence: GuardedConnectorFence | null =
+    service === undefined
       ? null
       : {
-          catalogueId: model.service.catalogueId,
-          actionSnapshot: model.service.actionSnapshot,
+          stamp: {
+            catalogueId: service.catalogueId,
+            actionSnapshot: service.actionSnapshot,
+          },
+          read: props.combined.read,
         };
   const listedCanEdit = props.canEdit && !model.uncertain;
   return (
@@ -476,7 +501,7 @@ function ConnectorWriteDialogs(props: {
     readonly entry: ConnectorCatalogueEntry;
     readonly name: string;
   } | null;
-  readonly combined: readonly EnvironmentConnectorSummary[];
+  readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly combinedUnavailable: boolean;
   readonly onCloseFallback: () => void;
@@ -586,7 +611,7 @@ function useInstallReturnRefresh(input: {
       void held.refetch();
       const origin = held.cloudSource?.() ?? null;
       if (origin === null) return;
-      void returnedHandoffRow(
+      void readHandoffReturn(
         origin,
         environmentId,
         {
@@ -597,8 +622,12 @@ function useInstallReturnRefresh(input: {
           lifetime: held.pageCurrent,
         },
         held.pageCurrent,
-      ).then((row) => {
-        if (row === null || !held.pageCurrent() || !origin.onOriginSignIn()) {
+      ).then((answer) => {
+        if (
+          answer.kind !== "connected" ||
+          !held.pageCurrent() ||
+          !origin.onOriginSignIn()
+        ) {
           return;
         }
         held.onReturned();
@@ -663,6 +692,9 @@ function EnvironmentMcpServers({
   const action = useConnectorAction();
   const direct = useDirectConnectorAction();
   const mutateDirect = direct.mutate;
+  // Captured in the render the rows below are built from, so every stamp this
+  // page sends travels with the answer it was read from.
+  const renderedRead = useRenderedConnectorServicesRead(services.answer);
   const pageCurrent = useCallback(
     (): boolean => viewAlive.current && serviceViewAllowed(),
     [serviceViewAllowed],
@@ -724,6 +756,7 @@ function EnvironmentMcpServers({
           provider: step,
           environmentId: source.environmentId,
           actionSnapshot,
+          read: renderedRead,
           viewCurrent: pageCurrent,
         },
         {
@@ -741,6 +774,7 @@ function EnvironmentMcpServers({
       mutateDirect,
       openLink,
       pageCurrent,
+      renderedRead,
       runner,
       setIssue,
       setAwaitingInstall,
@@ -837,7 +871,10 @@ function EnvironmentMcpServers({
   }
   const servicesNotice = connectorServicesNotice(environmentId, services, name);
   const combinedUnavailable = servicesReadMissing(environmentId, services.data);
-  const combined = connectorServiceRows(services);
+  const combined: RenderedConnectorRows = {
+    rows: connectorServiceRows(services),
+    read: renderedRead,
+  };
   const matches = (text: string): boolean =>
     text.toLowerCase().includes(search.trim().toLowerCase());
   const servers = query.data
@@ -853,7 +890,7 @@ function EnvironmentMcpServers({
   const available = CONNECTOR_CATALOGUE.filter(
     (entry) => matches(entry.name) || matches(entry.category),
   ).filter((entry) => {
-    const service = combined.find((row) => row.catalogueId === entry.id);
+    const service = combined.rows.find((row) => row.catalogueId === entry.id);
     if (environmentId !== null) {
       return (
         service !== undefined &&
@@ -989,6 +1026,7 @@ function EnvironmentMcpServers({
           environmentId,
           catalogueId,
           actionSnapshot: service.actionSnapshot,
+          read: renderedRead,
           viewCurrent: pageCurrent,
         },
         {
@@ -1006,8 +1044,11 @@ function EnvironmentMcpServers({
         environmentId,
         serverId: toolsServerId,
         fence: {
-          catalogueId: service.catalogueId,
-          actionSnapshot: service.actionSnapshot,
+          stamp: {
+            catalogueId: service.catalogueId,
+            actionSnapshot: service.actionSnapshot,
+          },
+          read: renderedRead,
         },
       },
       null,
@@ -1025,9 +1066,12 @@ function EnvironmentMcpServers({
     }
     if (step.kind === "unavailable") return;
     if (step.kind === "tools") {
-      const fence = {
-        catalogueId: service.catalogueId,
-        actionSnapshot: service.actionSnapshot,
+      const fence: GuardedConnectorFence = {
+        stamp: {
+          catalogueId: service.catalogueId,
+          actionSnapshot: service.actionSnapshot,
+        },
+        read: renderedRead,
       };
       if (step.serverId !== null) {
         run(
@@ -1179,7 +1223,7 @@ function EnvironmentMcpServers({
         ) : null}
         <ul className="flex flex-col gap-2">
           {available.map((entry) => {
-            const service = combined.find(
+            const service = combined.rows.find(
               (row) => row.catalogueId === entry.id,
             );
             const ownedService =
@@ -1214,7 +1258,7 @@ function EnvironmentMcpServers({
                           catalogueEntry(server.url)?.id === entry.id &&
                           toolsReadsDisagree({
                             url: server.url,
-                            combined,
+                            combined: combined.rows,
                             listed: query.data,
                           }),
                       )
@@ -1477,7 +1521,7 @@ function McpServerRow(props: {
   readonly providers: readonly ProviderId[];
   readonly canEdit: boolean;
   readonly canToggle: boolean;
-  readonly fence: RenderedMcpServerFence | null;
+  readonly fence: GuardedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server } = props;
@@ -1866,7 +1910,7 @@ function McpServerCardBody(props: {
   readonly using: readonly ProviderId[];
   readonly total: number;
   readonly canEdit: boolean;
-  readonly fence: RenderedMcpServerFence | null;
+  readonly fence: GuardedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onDetail: (line: string | null) => void;
 }): ReactNode {
@@ -1927,7 +1971,7 @@ function McpOpenEditor(props: {
   readonly lists: readonly ToolListQuery[];
   readonly toolsKnown: boolean;
   readonly canEdit: boolean;
-  readonly fence: RenderedMcpServerFence | null;
+  readonly fence: GuardedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onDetail: (line: string | null) => void;
 }): ReactNode {
@@ -2163,7 +2207,7 @@ function endpointPutRequest(
   server: EnvironmentMcpServer,
   endpoint: string,
   environmentId: string,
-  fence: RenderedMcpServerFence | null,
+  fence: GuardedConnectorFence | null,
 ): McpServerSave | null {
   const form = formForEndpoint(server, endpoint);
   if (!mcpServerReady(form, UNCHANGED_CREDENTIAL)) return null;

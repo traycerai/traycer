@@ -3,9 +3,9 @@ import type {
   EnvironmentMcpServerCredentialV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
-import type { RenderedMcpServerFence } from "@traycer-clients/shared/environment/configuration-settings";
 import type {
   EnvironmentMcpServer,
+  GuardedConnectorFence,
   McpServerSave,
 } from "@/hooks/environment/team/use-mcp-servers";
 
@@ -201,7 +201,7 @@ export function mcpServerSave(
   form: McpServerForm,
   server: EnvironmentMcpServer | null,
   environmentId: string,
-  fence: RenderedMcpServerFence | null,
+  fence: GuardedConnectorFence | null,
 ): McpServerSave {
   return {
     request: {
