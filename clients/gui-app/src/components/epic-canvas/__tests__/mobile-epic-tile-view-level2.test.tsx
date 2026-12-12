@@ -615,6 +615,12 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     it("is drawn by the tile bar, so a swipe or a comment tap has a drawer to open", () => {
       setPhoneLayoutOnly(false);
       desktopChrome.menus = true;
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.setState({
+        items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+        activeItemId: `tab:epic:${TAB_ID}`,
+        stripOrder: [ref],
+      });
       renderView();
       expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
 

@@ -11,6 +11,7 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -120,7 +121,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
           <EpicViewTabContext.Provider value={tabId}>
-            {props.children}
+            <SnapshotLoadingProvider
+              value={{ snapshotLoaded: true, snapshotFetchError: null }}
+            >
+              {props.children}
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>
@@ -251,7 +256,9 @@ describe("the phone's task drawer menu for the chat behind it", () => {
   async function expectMenuWithoutDetailedView(): Promise<void> {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("task-panel-more"));
-    const menu = await screen.findByRole("menu");
+    const usage = await screen.findByTestId("epic-usage-menu-item");
+    const menu = usage.closest('[role="menu"]');
+    if (menu === null) throw new Error("the menu is not open");
     expect(
       screen.queryByRole("menuitem", { name: /detailed view/i }),
     ).toBeNull();
@@ -264,6 +271,9 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       if (index > 0)
         expect(isSeparator(el) && isSeparator(children[index - 1])).toBe(false);
     });
+    expect(children[children.indexOf(usage) - 1].getAttribute("role")).toBe(
+      "separator",
+    );
   }
 
   it("leaves Files, Comments and Sharing out of the menu: they are tabs of the panel's row", async () => {
