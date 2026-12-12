@@ -18,6 +18,10 @@ import type { TimerHandle } from "../timer-handle";
 import type { RequestOfMethod, ResponseOfMethod } from "../host-messenger";
 import type { ReconnectAllOptions } from "../host-stream-client";
 import { REMOTE_SESSION_LINGER_MS } from "./config";
+import {
+  RemoteDialDemand,
+  type RemoteDialInterest,
+} from "./remote-dial-demand";
 import type { IRemoteSession } from "./remote-session";
 import { createInertStreamSession } from "../ws-stream-client";
 
@@ -34,7 +38,7 @@ import { createInertStreamSession } from "../ws-stream-client";
  * key's live-consumer count and hands back a per-consumer `IRemoteSession`
  * view; calling that view's `close()` releases this consumer's reference
  * rather than tearing down the shared connection directly. When the count
- * reaches zero the session is NOT torn down immediately - it lingers, still
+ * reaches zero an ordinary session lingers, still
  * connected, for `REMOTE_SESSION_LINGER_MS`, and a re-acquire inside that
  * window adopts the warm session and cancels the teardown (the S1 ticket
  * deferred this; the immediate-teardown behavior made every consumer
@@ -135,6 +139,7 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  readonly dialDemand: RemoteDialDemand;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
@@ -356,6 +361,8 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
  * any consumer in the call stack (the process-wide wake sweep).
  */
 export interface RemoteSessionAcquirePolicy {
+  /** Absent for an ordinary user of the session. */
+  readonly dialDemand?: RemoteDialInterest;
   /** See {@link CacheEntry.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
 }
@@ -385,6 +392,7 @@ export function acquireRemoteSession<
   createSession: (
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
+    dialDemand: RemoteDialInterest,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
@@ -455,11 +463,14 @@ export function acquireRemoteSession<
     // entry stays open until its release, or until its renewal is withheld,
     // but must dial nothing more, while a current entry keeps dialing through
     // its keep-warm linger.
+    const dialDemand = new RemoteDialDemand();
     const session = createSession(
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
       () => entry !== undefined && !entry.superseded,
+      dialDemand,
     );
     const created: CacheEntry = {
+      dialDemand,
       session,
       identity,
       proactiveWakeEligible: policy.proactiveWakeEligible,
@@ -522,6 +533,7 @@ export function acquireRemoteSession<
     entry.lingerTimer = null;
   }
   entry.refCount += 1;
+  const releaseDemand = entry.dialDemand.retain(policy.dialDemand);
   if (entry.refCount === 1) {
     // BORROWABILITY changed (0 -> 1 consumers, and any linger just cancelled):
     // this entry has just gained a live non-poller owner, which is the whole
@@ -555,15 +567,14 @@ export function acquireRemoteSession<
   const session = entry.session as IRemoteSession<RpcRegistry, StreamRegistry>;
 
   let released = false;
-  const release = (): void => {
-    if (released) {
-      return;
-    }
-    released = true;
+  let pendingCalls = 0;
+  const dropView = (): void => {
     // Always the CAPTURED entry's refCount, never a key-string relookup: if a
     // fresh entry has been re-created under the same key, a late release
     // (a discarded render's view, or a holder of an entry the superseded
     // eviction above displaced) must never touch the successor's refCount.
+    const backgroundOnly = entry.dialDemand.read() !== "interactive";
+    releaseDemand();
     entry.refCount -= 1;
     if (entry.refCount > 0) {
       return;
@@ -580,7 +591,9 @@ export function acquireRemoteSession<
       notifyReadinessChanged();
       return;
     }
-    if (entry.superseded || entry.session.isClosed()) {
+    if (backgroundOnly || entry.superseded || entry.session.isClosed()) {
+      // A background permit belongs to the live feed. Lingering after its
+      // last release would let the reconnect loop dial without that permit.
       // Superseded: marked while this consumer still held it - the host
       // re-keyed or moved underneath a live reference, so
       // `closeSupersededIdentities` could not take it then and nothing sweeps
@@ -649,7 +662,7 @@ export function acquireRemoteSession<
         : session.isSilentFor(ms),
     terminalFatal: () => session.terminalFatal(),
     noiseSuite: () => session.noiseSuite(),
-    sendUnary: (
+    sendUnary: async (
       method,
       params,
       idempotencyKey,
@@ -659,21 +672,23 @@ export function acquireRemoteSession<
       replayMustBeKeyed,
       versionSelection,
     ) => {
-      if (entry.keyRetired) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostTransportFailureError({
-              code: "RPC_ERROR",
-              message: "Remote session is closed",
-              requestId: SESSION_CLOSE_REQUEST_ID,
-              method,
-              fatalDetails: null,
-            }),
-          ),
+      if (released || entry.keyRetired) {
+        throw markRequestNotSent(
+          new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "Remote session is closed",
+            requestId: SESSION_CLOSE_REQUEST_ID,
+            method,
+            fatalDetails: null,
+          }),
         );
       }
-      return session
-        .sendUnary(
+      // Switching the selected computer releases the messenger's view
+      // before its outstanding calls necessarily have an answer. Keep its
+      // demand until settlement, even when only a copy feed shares it.
+      pendingCalls += 1;
+      try {
+        const result = await session.sendUnary(
           method,
           params,
           idempotencyKey,
@@ -682,21 +697,23 @@ export function acquireRemoteSession<
           responseTimeoutMs,
           replayMustBeKeyed,
           versionSelection,
-        )
-        .then((result) => {
-          if (entry.keyRetired) {
-            const error = new HostTransportFailureError({
-              code: "RPC_ERROR",
-              message: "Remote session is closed",
-              requestId: SESSION_CLOSE_REQUEST_ID,
-              method,
-              fatalDetails: null,
-            });
-            markMayHaveReachedHost(error);
-            throw error;
-          }
-          return result;
-        });
+        );
+        if (entry.keyRetired) {
+          const error = new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "Remote session is closed",
+            requestId: SESSION_CLOSE_REQUEST_ID,
+            method,
+            fatalDetails: null,
+          });
+          markMayHaveReachedHost(error);
+          throw error;
+        }
+        return result;
+      } finally {
+        pendingCalls -= 1;
+        if (released && pendingCalls === 0) dropView();
+      }
     },
     subscribe: (method, params) =>
       entry.keyRetired
@@ -776,7 +793,11 @@ export function acquireRemoteSession<
         : (session.getReadyPoolStreamHandshake?.() ?? null),
     subscribeMethodSupport: (listener) =>
       session.subscribeMethodSupport(listener),
-    close: release,
+    close: () => {
+      if (released) return;
+      released = true;
+      if (pendingCalls === 0) dropView();
+    },
   };
 }
 

@@ -136,6 +136,8 @@ const MAX_BACKGROUND_CONNECTING = 3;
 const DRAIN_ORDER: readonly DialPriority[] = ["interactive", "background"];
 
 export interface DialTicket {
+  /** Reclassify a waiting dial. A granted slot keeps its accounting. */
+  setPriority(priority: DialPriority): void;
   /** Settles when this dial is granted its slot; never if it is cancelled first. */
   readonly granted: Promise<void>;
   /**
@@ -175,7 +177,7 @@ export interface DialGate {
 }
 
 interface QueueEntry {
-  readonly priority: DialPriority;
+  priority: DialPriority;
   readonly start: () => void;
   started: boolean;
   cancelled: boolean;
@@ -206,13 +208,8 @@ export function createDialGate(): DialGate {
   };
   const totalConnecting = (): number =>
     connectingByPriority.interactive + connectingByPriority.background;
-  /**
-   * Re-entrancy guard. A `start` that fails synchronously releases its own
-   * slot, which re-enters `pump` from inside `pump`'s own loop. The loop
-   * re-reads the counts on every iteration and so already handles the freed
-   * slot; letting the inner call proceed would instead recurse once per queued
-   * entry.
-   */
+  // A synchronous failure during start frees its slot inside the loop.
+  // The loop sees it directly, so it need not schedule a second pump.
   let pumping = false;
 
   /**
@@ -294,6 +291,17 @@ export function createDialGate(): DialGate {
       queueMicrotask(pump);
       return {
         granted,
+        setPriority(next): void {
+          if (entry.started || entry.cancelled || entry.priority === next)
+            return;
+          const previous = queues[entry.priority];
+          const index = previous.indexOf(entry);
+          if (index < 0) return;
+          previous.splice(index, 1);
+          entry.priority = next;
+          queues[next].push(entry);
+          queueMicrotask(pump);
+        },
         cancel(): boolean {
           if (entry.started || entry.cancelled) return false;
           // Left in place for `takeNext` to skip. Splicing it out would be an
@@ -306,7 +314,14 @@ export function createDialGate(): DialGate {
           if (!entry.started || entry.released) return;
           entry.released = true;
           connectingByPriority[entry.priority] -= 1;
-          pump();
+          // Let a batch teardown cancel its queued dials before a socket
+          // closed in the same turn hands them a slot.
+          if (
+            !pumping &&
+            (queues.interactive.length || queues.background.length)
+          ) {
+            queueMicrotask(pump);
+          }
         },
       };
     },

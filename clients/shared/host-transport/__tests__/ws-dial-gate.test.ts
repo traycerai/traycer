@@ -10,6 +10,23 @@ async function flush(): Promise<void> {
 }
 
 describe("createDialGate: the concurrent-handshake cap and its queueing rules", () => {
+  it("does not start a queued feed while its batch is being closed", async () => {
+    const gate = createDialGate();
+    const start = vi.fn();
+    const feeds = Array.from({ length: 4 }, () =>
+      gate.acquire("background", start),
+    );
+    await Promise.all(feeds.slice(0, 3).map((ticket) => ticket.granted));
+    for (const ticket of feeds) {
+      if (!ticket.cancel()) ticket.release();
+    }
+    const chat = gate.acquire("interactive", () => undefined);
+    await chat.granted;
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(gate.stats()).toMatchObject({ connectingBackground: 0, queued: 0 });
+    chat.release();
+  });
+
   it("starts exactly MAX_CONNECTING of 20 enqueued dials, then one more per release", async () => {
     const gate = createDialGate();
     const started: number[] = [];

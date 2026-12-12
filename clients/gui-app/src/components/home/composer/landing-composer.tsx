@@ -11,6 +11,7 @@ import {
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
@@ -2023,6 +2024,7 @@ export function LandingComposerAttachmentStrip(props: {
   readonly onRemoveImage: (id: string) => void;
   readonly hostId: string | null;
 }): ReactNode {
+  const { visible } = useTabSurfaceActivity();
   // Draft-first, over the local-only landing fetcher rather than instead of it.
   // A restored draft's chip used to have exactly one source - this window's
   // partition - and the blob cache retries a failed fetch four times inside
@@ -2036,6 +2038,9 @@ export function LandingComposerAttachmentStrip(props: {
     useLandingImageFetcher(),
     props.hostId,
   );
+  // The tab host can retain this composer after hiding its surface. Drop the
+  // image leases so only visible consumers keep a shared fetch foreground.
+  if (!visible) return null;
   return (
     <AttachmentStrip
       content={props.content}

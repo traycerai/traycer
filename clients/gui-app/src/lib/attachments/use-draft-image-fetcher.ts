@@ -47,14 +47,16 @@ export function useDraftFirstImageFetcher(
   return useMemo<ScopedImageBytesFetcher>(
     () => ({
       scopeKey: JSON.stringify(["draft-image", hostId ?? "", base.scopeKey]),
+      abortUnobservedFetch: true,
       fetch: async (hash, signal): Promise<ImageBytesResult> => {
         // The target is resolved per FETCH: a draft mirror is acquired and
         // released as tiles mount, so one captured at render time can name a
         // session that is already gone.
-        const bytes = await resolveDraftImageBytes(
-          hash,
-          draftImageByteTargetForHost(hostId),
-        );
+        const bytes = await resolveDraftImageBytes(hash, {
+          ...draftImageByteTargetForHost(hostId),
+          waitSignal: signal,
+        });
+        signal.throwIfAborted();
         if (bytes !== null) {
           // The draft stores keep raw bytes with no sniffed header, so this
           // leg has no media-type verdict of its own and the chip's declared

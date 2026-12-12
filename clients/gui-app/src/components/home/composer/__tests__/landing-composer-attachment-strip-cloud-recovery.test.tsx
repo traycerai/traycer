@@ -20,13 +20,20 @@
  * `ImageAttachmentChip`, `useImageBlobUrlState`, the blob cache, an empty
  * IndexedDB partition and the real recovery module. Only the host RPC is faked.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import * as imageRecovery from "@/lib/drafts/cloud-draft-image-recovery";
+import {
+  claimCloudDraftTurn,
+  resetCloudDraftReadAdmissionForTests,
+} from "@/lib/drafts/cloud-draft-read-admission";
+import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { LandingComposerAttachmentStrip } from "@/components/home/composer/landing-composer";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -129,7 +136,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  imageBlobCache.clear();
   resetCloudDraftImageRecoveryForTests();
+  resetCloudDraftReadAdmissionForTests();
+  vi.restoreAllMocks();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   if (originalCreateObjectURLDescriptor !== undefined) {
     Object.defineProperty(
@@ -141,6 +151,107 @@ afterEach(() => {
 });
 
 describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", () => {
+  it("lets the visible retained surface's image start before the hidden surface's queued image", async () => {
+    const bytesA = uniqueBytes(7);
+    const bytesB = uniqueBytes(8);
+    const hashA = await sha256HexOf(bytesA);
+    const hashB = await sha256HexOf(bytesB);
+    const requests: string[] = [];
+    const request = ((_method: string, params: { ref: { sha256: string } }) => {
+      const hash = params.ref.sha256;
+      requests.push(hash);
+      const bytes = hash === hashA ? bytesA : bytesB;
+      return Promise.resolve({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      });
+    }) as FakeRequest;
+    const client = { request, requestWithOptions: request };
+    recordCloudDraftImageSources({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [hashA],
+    });
+    recordCloudDraftImageSources({
+      identity: { ...IDENTITY, chatId: "draft-2" },
+      hostId: "host-a",
+      client,
+      hashes: [hashB],
+    });
+    const held = Array.from({ length: 4 }, (_, index) => {
+      const turn = claimCloudDraftTurn({
+        chatId: `holder-${index}`,
+        identityKey: `holder-${index}`,
+        headSha256: "head",
+        isFocused: undefined,
+        isCurrent: () => true,
+      });
+      if (turn === null || turn.status !== "go") {
+        throw new Error("missing slot");
+      }
+      return turn;
+    });
+    const cloudRead = vi.spyOn(imageRecovery, "readCloudDraftImageBytes");
+    const surfaces = (aVisible: boolean, splitVisible: boolean) => (
+      <>
+        <TabSurfaceActivityProvider
+          activity={{ visible: aVisible, focused: aVisible }}
+        >
+          <LandingComposerAttachmentStrip
+            content={imageDoc(hashA)}
+            onRemoveImage={() => undefined}
+            hostId="host-a"
+          />
+        </TabSurfaceActivityProvider>
+        <TabSurfaceActivityProvider
+          activity={{ visible: splitVisible, focused: false }}
+        >
+          <LandingComposerAttachmentStrip
+            content={imageDoc(hashA)}
+            onRemoveImage={() => undefined}
+            hostId="host-a"
+          />
+        </TabSurfaceActivityProvider>
+        <TabSurfaceActivityProvider
+          activity={{ visible: !aVisible, focused: !aVisible }}
+        >
+          <LandingComposerAttachmentStrip
+            content={imageDoc(hashB)}
+            onRemoveImage={() => undefined}
+            hostId="host-a"
+          />
+        </TabSurfaceActivityProvider>
+      </>
+    );
+    const view = render(surfaces(true, true));
+    await waitFor(() =>
+      expect(cloudRead).toHaveBeenCalledWith(hashA, expect.anything()),
+    );
+    const aCalls = cloudRead.mock.calls.filter(([hash]) => hash === hashA);
+    expect(aCalls).toHaveLength(1);
+    const signal = aCalls.at(0)?.[1];
+    if (signal === undefined) throw new Error("missing shared wait signal");
+    view.rerender(surfaces(false, true));
+    expect(signal.aborted).toBe(false);
+    expect(
+      cloudRead.mock.calls.filter(([hash]) => hash === hashA),
+    ).toHaveLength(1);
+    await waitFor(() =>
+      expect(cloudRead).toHaveBeenCalledWith(hashB, expect.anything()),
+    );
+    view.rerender(surfaces(false, false));
+    expect(signal.aborted).toBe(true);
+    const first = held.at(0);
+    if (first === undefined) throw new Error("missing first slot");
+    first.release();
+    await waitFor(() => expect(requests).toEqual([hashB, hashA]));
+    for (const turn of held) turn.release();
+  });
+
   it("renders a hash-only chip from the cloud on its own first fetch, with the partition empty", async () => {
     const bytes = uniqueBytes(5);
     const hash = await sha256HexOf(bytes);

@@ -130,6 +130,8 @@ export interface ScopedImageBytesFetcher {
    */
   readonly scopeKey: string;
   readonly fetch: ImageBytesFetcher;
+  /** End an unobserved fetch immediately while retaining resolved URLs on grace. */
+  readonly abortUnobservedFetch?: boolean;
 }
 
 /**

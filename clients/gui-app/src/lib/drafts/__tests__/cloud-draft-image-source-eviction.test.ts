@@ -239,14 +239,17 @@ describe("cloud-draft-image-recovery - source eviction", () => {
     }
 
     // The rooted hash still resolves from the cloud after all that overflow.
-    const rootedResult = await readCloudDraftImageBytes(rootedHash);
+    const rootedResult = await readCloudDraftImageBytes(rootedHash, undefined);
     expect(rootedResult).toEqual(rootedBytes);
     expect(await getImageBytes(rootedHash)).toEqual(rootedBytes);
 
     // The early UNROOTED hash was evicted: its source is gone, so the lazy
     // leg answers null issuing no request at all - proving this isn't merely
     // "eviction never runs".
-    const evictedResult = await readCloudDraftImageBytes(earlyUnrootedHash);
+    const evictedResult = await readCloudDraftImageBytes(
+      earlyUnrootedHash,
+      undefined,
+    );
     expect(evictedResult).toBeNull();
     expect(earlyCalls).toHaveLength(0);
   });

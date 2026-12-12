@@ -333,8 +333,7 @@ function backgroundTurn(chatId: string): CloudDraftTurnInput {
     chatId,
     identityKey: chatId,
     headSha256: "head",
-    hash: null,
-    priority: "background",
+    isFocused: undefined,
     isCurrent: () => true,
   };
 }

@@ -121,6 +121,7 @@ import {
   acquireRemoteSession,
   type RemoteSessionIdentity,
 } from "../active-remote-sessions";
+import { RemoteDialDemand } from "../remote-dial-demand";
 import {
   HOST_STATUS_LIVENESS_PROBE,
   readRemoteTrafficDebugClosedSessions,
@@ -10525,7 +10526,7 @@ describe("RemoteSession clock-skew park", () => {
   );
 
   it(
-    "re-attaches on the clock-corrected edge, with no reload and no new credential",
+    "releases a feed slot on adopting a clock park and requests it again on correction",
     async () => {
       const relay = new FakeRelayHost();
       const lease = new MutableBearerLease("clock-skewed-token", "user-1");
@@ -10534,11 +10535,14 @@ describe("RemoteSession clock-skew park", () => {
         openIndex === 0
           ? { kind: "fatal", details: unauthorizedDetails() }
           : { kind: "ack" };
+      const dialDemand = new RemoteDialDemand();
+      const leaveChat = dialDemand.retain(undefined);
       const session = new RemoteSession({
         ...buildSessionOptions(relay, lease, {
           revalidateForReconnect: () => Promise.resolve("rotated" as const),
         }),
         clock: clock.signal,
+        dialDemand,
       });
       try {
         session.start();
@@ -10548,10 +10552,27 @@ describe("RemoteSession clock-skew park", () => {
         );
         expect(session.isReady()).toBe(false);
 
-        // The user fixes the clock. Nothing else happens - no retry tap, no
-        // wake, no new bearer.
+        leaveChat();
+        let held = true;
+        const request = vi.fn(() => {
+          held = true;
+        });
+        const leaveFeed = dialDemand.retain({
+          read: () => (held ? "background" : "waiting"),
+          subscribe: () => () => undefined,
+          request,
+          release: () => {
+            held = false;
+          },
+        });
+        expect(held).toBe(false);
+        expect(request).not.toHaveBeenCalled();
+
         clock.recover();
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(held).toBe(false);
+        leaveFeed();
         expect(relay.openGrants).toEqual([
           "clock-skewed-token",
           "clock-skewed-token",
