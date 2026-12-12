@@ -225,21 +225,31 @@ describe("the notes before a decision", () => {
   it.each([
     {
       made: { kind: "team", name: "Acme" } as const,
+      by: byBot("Scribe"),
       line: "Already in use on Acme's computers. Declining removes it there.",
     },
     {
       made: { kind: "user", name: "Dana" } as const,
+      by: byPerson("Dana"),
       line: "Already in use on Dana's own computers. Declining removes it there.",
     },
     {
       made: { kind: "team", name: null } as const,
+      by: byBot("Scribe"),
       line: "Already in use on other computers. Declining removes it there.",
     },
   ])(
     "says where a change not held back is already in use: $line",
-    async ({ made, line }) => {
+    async ({ made, by, line }) => {
       const shell = shellWaiting(
-        [waitingChange({ version: "w1", name: "notes", environment: made })],
+        [
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            environment: made,
+            by,
+          }),
+        ],
         { frozen: false },
       );
       mountSkillsPage(shell, "team", "admin");
@@ -247,45 +257,9 @@ describe("the notes before a decision", () => {
 
       const review = await openReview(user);
 
-      expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).getByText(line)).toBeDefined();
     },
   );
-
-  it.each([
-    {
-      by: "a person",
-      change: waitingChange({
-        version: "w1",
-        name: "notes",
-        by: byPerson("Dana"),
-      }),
-    },
-    { by: "a bot", change: CHANGE },
-  ])(
-    "says a change from $by not held back is already in use",
-    async ({ change }) => {
-      const shell = shellWaiting([change], { frozen: false });
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-
-      const review = await openReview(user);
-
-      expect(within(review).getByText(/^Already in use on /)).toBeTruthy();
-    },
-  );
-
-  it("says nothing of use for Traycer's update on a skill that is not frozen, because it is used nowhere until accepted", async () => {
-    const shell = shellWaiting(
-      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
-      { frozen: false },
-    );
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const review = await openReview(user);
-
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
-  });
 
   it("says nothing of use where the skill is frozen, because the change is used nowhere", async () => {
     const shell = shellWaiting([CHANGE], { frozen: true });
@@ -730,42 +704,25 @@ describe("deciding", () => {
   });
 });
 
-describe("a change filed by Traycer", () => {
-  function shellWithTraycerChange(): SkillStoreShell {
-    return shellWaiting(
+describe("a change filed by Traycer on a built-in", () => {
+  it("reads Traycer as who asked in the strip, the skill's dialog and the review, which does not say the change is in use", async () => {
+    const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
-      {},
+      { frozen: false, builtIn: { name: "notes", settled: "app-1" } },
     );
-  }
-
-  it("reads Traycer as who asked on the strip's line", async () => {
-    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
-
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-
-    expect(within(strip).getByText(/^Traycer · /)).toBeTruthy();
-  });
-
-  it("reads Traycer in the skill dialog's waiting line", async () => {
-    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(within(strip).getByText(/^Traycer · /)).toBeDefined();
 
     await user.click(within(strip).getByRole("button", { name: "notes" }));
-
+    const skill = await screen.findByRole("dialog");
     expect(
-      within(await screen.findByRole("dialog")).getByText(
-        "Traycer wants to change this.",
-      ),
-    ).toBeTruthy();
-  });
+      within(skill).getByText("Traycer wants to change this."),
+    ).toBeDefined();
+    await user.click(within(skill).getByRole("button", { name: "Review" }));
 
-  it("reads Traycer in the review's byline", async () => {
-    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
-    const user = userEvent.setup();
-
-    const review = await openReview(user);
-
-    expect(within(review).getByText(/^Change from Traycer/)).toBeTruthy();
+    expect(await screen.findByText(/^Change from Traycer/)).toBeDefined();
+    expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });
