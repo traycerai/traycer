@@ -23,6 +23,11 @@
  * moves the time onto its own line but leaves the copy in place: a measure of
  * the text's height, such as the one that decides Show more, must not change
  * with what that measure itself shows.
+ *
+ * The time sits over the copy only where `CourierStampedBubble` found the copy
+ * drawn on the bubble's last line (`data-courier-stamp-inline`). An ending
+ * these rules do not reach, however deep or of whatever kind, has no copy, and
+ * the time keeps its own line under it.
  */
 
 [data-courier-stamp-frame]
@@ -337,161 +342,7 @@
   white-space: nowrap;
 }
 
-[data-courier-stamp-frame]:has(
-    > [data-courier-stamp-body]
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child,
-    > [data-courier-stamp-body]
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :last-child
-      > :is(
-        p,
-        h1,
-        h2,
-        h3,
-        h4,
-        h5,
-        h6,
-        li,
-        blockquote,
-        [data-courier-stamp-text]
-      ):last-child
-  )
+[data-courier-stamp-frame][data-courier-stamp-inline]
   > [data-courier-bubble-stamp] {
   position: absolute;
   inset-inline-end: 0;

@@ -1,27 +1,28 @@
-import type { CSSProperties, ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
-import { useTimestampDrawn } from "@/components/chat/use-timestamp-drawn";
+import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
+import { hasRenderableMessageTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
  * What a bubble's corner reads: the time it was sent, or, while the person's
- * message is not with the model yet, its status in the time's place, with the
- * time it will show once it is, where it is known.
+ * message is not with the model yet, its status in the time's place.
  */
 export type CourierBubbleMark =
   | { readonly kind: "time"; readonly time: CourierBubbleTime }
-  | {
-      readonly kind: "status";
-      readonly label: string;
-      readonly time: CourierBubbleTime | null;
-    };
+  | { readonly kind: "status"; readonly label: string };
 
 /**
  * The least room the person's bubble keeps for its corner, as wide as the
  * widest status it shows there ("Setting up…", 5.3em in the app's type) with
- * a margin for a fallback face. A status and the time after it then take the
- * same room, so the swap moves no line.
+ * a margin for a fallback face.
  */
 const PERSON_STAMP_MIN = "5.75em";
 
@@ -29,15 +30,19 @@ const PERSON_STAMP_MIN = "5.75em";
  * A bubble's content with its time in the bubble's bottom-right corner, in
  * small type. The time shares the last line of text when the line has room for
  * it and takes a short line of its own inside the bubble when it does not, or
- * when the content ends on something other than text: a code block, a table,
- * images. `courier-bubble-stamp.css` holds how: the last line of text ends on
- * a hidden copy of the label, so it wraps as the label would.
+ * when the content ends on anything but a line of text: a code block, a table,
+ * images, a list deeper than the room is kept in. `courier-bubble-stamp.css`
+ * holds how: the last line of text ends on a hidden copy of the label, so it
+ * wraps as the label would, and the time sits over that copy only where the
+ * copy is found drawn.
  *
- * The Layout setting that hides message times hides it; a status shows
- * whatever that setting says, as the transcript's sender line does. The time
- * is a `<time>` naming the full instant, after the text in reading order.
- * `faded` draws the content fainter, as the person's message is until the
- * host accepts it, and leaves the corner at full strength.
+ * The person's bubble keeps the same room whatever its corner reads, a status
+ * or any clock this device writes, so its row keeps its height when the host
+ * accepts it. The Layout setting that hides message times hides the corner,
+ * status included, and then no room is kept at all; the status is still
+ * announced, and the content still drawn fainter until accepted (`faded`).
+ * The time is a `<time>` naming the full instant, after the text in reading
+ * order.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
@@ -46,29 +51,51 @@ export function CourierStampedBubble(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { mark } = props;
-  // `NaN` names no instant: a status is drawn whatever the setting says.
-  const timeDrawn = useTimestampDrawn(
-    mark?.kind === "time" ? mark.time.at : Number.NaN,
-  );
-  const stamped = mark !== null && (mark.kind === "status" || timeDrawn);
+  const timesShown = useTimestampsShown();
+  const stamped =
+    timesShown &&
+    mark !== null &&
+    (mark.kind === "status" || hasRenderableMessageTime(mark.time.at));
+  const room = stamped ? roomLabel(props.side, mark) : null;
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  // Whether the copy is drawn on the last line decides where the time goes,
+  // read from the content as drawn, so an ending the copy does not reach
+  // leaves the time on its own line. Only the content's shape changes it.
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const body = bodyRef.current;
+    if (room === null || frame === null || body === null) return;
+    const place = (): void => {
+      frame.toggleAttribute("data-courier-stamp-inline", endsOnCopy(body));
+    };
+    place();
+    const observer = new MutationObserver(place);
+    observer.observe(body, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      frame.removeAttribute("data-courier-stamp-inline");
+    };
+  }, [room]);
   // The same elements with or without a stamp, so the content is never
   // remounted when one comes or goes.
   return (
     <div
+      ref={frameRef}
       data-courier-stamp-frame={stamped ? "" : undefined}
       className="relative"
       style={
-        stamped
-          ? ({
-              "--courier-stamp": JSON.stringify(roomLabel(mark)),
-              // The person's side keeps room for its widest status as well.
+        room === null
+          ? undefined
+          : ({
+              "--courier-stamp": JSON.stringify(room),
               "--courier-stamp-min":
                 props.side === "person" ? PERSON_STAMP_MIN : "0",
             } as CSSProperties)
-          : undefined
       }
     >
       <div
+        ref={bodyRef}
         data-courier-stamp-body=""
         className={props.faded ? "opacity-55" : undefined}
       >
@@ -80,12 +107,33 @@ export function CourierStampedBubble(props: {
 }
 
 /**
- * The label the last line of text keeps room for: the time's, the one a
- * status gives way to included, so the swap keeps the room.
+ * The label the last line of text keeps room for: on the person's side the
+ * widest clock this device writes, whatever the corner reads now, and on the
+ * bot's, whose times do not change, its own.
  */
-function roomLabel(mark: CourierBubbleMark): string {
-  if (mark.kind === "time") return mark.time.label;
-  return mark.time?.label ?? mark.label;
+function roomLabel(side: "bot" | "person", mark: CourierBubbleMark): string {
+  if (side === "person" || mark.kind === "status") {
+    return courierWidestClockLabel();
+  }
+  return mark.time.label;
+}
+
+/**
+ * Whether the content's last line ends on the copy: some element on its chain
+ * of last children carries it, which only the copy marks with empty
+ * alternative text.
+ */
+function endsOnCopy(body: HTMLElement): boolean {
+  for (
+    let element = body.lastElementChild;
+    element !== null;
+    element = element.lastElementChild
+  ) {
+    if (getComputedStyle(element, "::after").content.endsWith(' / ""')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

@@ -140,6 +140,7 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTimestampsShown } from "./use-timestamp-drawn";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
@@ -748,6 +749,10 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const quoteColor = useCourierBubbleQuoteColor();
 
+  // The room a bot's conversation keeps for the time in the corner is part of
+  // the text's height, and its coming or going changes no box the observer
+  // sees once the text is clamped: measured again when the setting moves it.
+  const timesShown = useTimestampsShown();
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -759,7 +764,7 @@ function UserMessageDisplayView({
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, []);
+  }, [timesShown]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);
@@ -976,7 +981,7 @@ function userMessageMark(
   status: string | null,
   time: CourierBubbleTime | null,
 ): CourierBubbleMark | null {
-  if (status !== null) return { kind: "status", label: `${status}…`, time };
+  if (status !== null) return { kind: "status", label: `${status}…` };
   return time === null ? null : { kind: "time", time };
 }
 
