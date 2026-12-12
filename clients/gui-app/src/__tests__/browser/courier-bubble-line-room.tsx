@@ -190,13 +190,29 @@ function botRow(
   };
 }
 
-const SVG = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>');
-const LONG = Array.from({ length: 30 }, (_, i) => `Line ${String(i)} of a long message the person pasted in.`).join("\n\n");
+const SVG =
+  "data:image/svg+xml;base64," +
+  btoa(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>',
+  );
+const LONG = Array.from(
+  { length: 30 },
+  (_, i) => `Line ${String(i)} of a long message the person pasted in.`,
+).join("\n\n");
 
 function quoted(id: string, at: number, message: string): ToolSegment {
   return toolSegment(id, at, {
-    agentMessageSend: { receiverAgentId: COURIER_PERSON_RECIPIENT, message, responseId: `${id}-r`, expectReply: false },
-    quotedPersonMessage: { messageId: "message-0", text: "Earlier: can you check the release notes?", senderUserId: VIEWER_ID },
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message,
+      responseId: `${id}-r`,
+      expectReply: false,
+    },
+    quotedPersonMessage: {
+      messageId: "message-0",
+      text: "Earlier: can you check the release notes?",
+      senderUserId: VIEWER_ID,
+    },
   });
 }
 
@@ -205,26 +221,60 @@ function conversation(): ChatMessage[] {
   const later = START + 2 * DAY_MS;
   return [
     personRow(0, at(0), "Person one: can you check the release notes?"),
-    botRow(1, at(1), [bubble("oneline", at(1), "Oneline: done."), QUESTION_ANSWERED]),
-    botRow(2, at(1), [bubble("wrapped", at(1), say("Answered")), APPROVAL_DECIDED]),
+    botRow(1, at(1), [
+      bubble("oneline", at(1), "Oneline: done."),
+      QUESTION_ANSWERED,
+    ]),
+    botRow(2, at(1), [
+      bubble("wrapped", at(1), say("Answered")),
+      APPROVAL_DECIDED,
+    ]),
     botRow(3, at(1), [
       bubble("pair-first", at(1), say("Pair first")),
       bubble("pair-second", at(1), say("Pair second")),
     ]),
     botRow(4, at(1), [bubble("next-bot", at(1), say("Next bot"))]),
-    botRow(5, at(1), [bubble("code", at(1), "Code: run this\n\n```sh\nbun run test --filter courier\nbun run lint\n```")]),
-    botRow(6, at(1), [bubble("table", at(1), "Table: results\n\n| check | result |\n| --- | --- |\n| lint | passed |\n| tests | passed |")]),
-    botRow(7, at(1), [bubble("image", at(1), `Image: the chart\n\n![chart](${SVG})`)]),
-    botRow(8, at(1), [quoted("quote", at(1), "Quote: yes, that one is checked.")]),
-    botRow(9, at(1), [bubble("list", at(1), "List: what changed\n\n- the notes\n- the changelog")]),
+    botRow(5, at(1), [
+      bubble(
+        "code",
+        at(1),
+        "Code: run this\n\n```sh\nbun run test --filter courier\nbun run lint\n```",
+      ),
+    ]),
+    botRow(6, at(1), [
+      bubble(
+        "table",
+        at(1),
+        "Table: results\n\n| check | result |\n| --- | --- |\n| lint | passed |\n| tests | passed |",
+      ),
+    ]),
+    botRow(7, at(1), [
+      bubble("image", at(1), `Image: the chart\n\n![chart](${SVG})`),
+    ]),
+    botRow(8, at(1), [
+      quoted("quote", at(1), "Quote: yes, that one is checked."),
+    ]),
+    botRow(9, at(1), [
+      bubble(
+        "list",
+        at(1),
+        "List: what changed\n\n- the notes\n- the changelog",
+      ),
+    ]),
     botRow(10, at(1), [bubble("last", at(1), say("Last bot"))]),
     personRow(11, at(2), "Person short: ok."),
     personRow(12, at(2), LONG),
-    personRow(13, at(2), "Person wrapped: one more thing, is the changelog final, and did the second run of the checks pass on every platform?"),
+    personRow(
+      13,
+      at(2),
+      "Person wrapped: one more thing, is the changelog final, and did the second run of the checks pass on every platform?",
+    ),
     botRow(14, at(3), [bubble("end", at(3), say("End"))]),
     personRow(15, at(4), "Person before day: thanks."),
     personRow(16, later, "Person after day: back again two days later."),
-    botRow(17, later + MINUTE_MS, [bubble("later", later + MINUTE_MS, say("Later"))]),
+    botRow(17, later + MINUTE_MS, [
+      bubble("later", later + MINUTE_MS, say("Later")),
+    ]),
   ];
 }
 
