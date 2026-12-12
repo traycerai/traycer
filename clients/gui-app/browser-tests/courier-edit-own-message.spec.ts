@@ -29,8 +29,9 @@ async function waitForListAtRest(page: Page): Promise<void> {
   await page.evaluate(
     ({ selector, quietMs }) =>
       new Promise<void>((resolve) => {
-        const node = document.querySelector(selector);
-        if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+        const found = document.querySelector(selector);
+        if (!(found instanceof HTMLElement)) throw new Error("no scroller");
+        const node: HTMLElement = found;
         let timer = window.setTimeout(done, quietMs);
         function done(): void {
           node.removeEventListener("scroll", restart);

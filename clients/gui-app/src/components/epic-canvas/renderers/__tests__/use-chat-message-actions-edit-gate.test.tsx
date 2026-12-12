@@ -293,6 +293,9 @@ function acceptedEdit(clientActionId: string): AcceptedChatAction {
     restoreWorktreeIntent: null,
     displayWorktreeIntent: null,
     connectionEpoch: 0,
+    // Neither the pending edit nor the transcript has shown the host the
+    // replacement message yet.
+    confirmedByHost: false,
   };
 }
 
