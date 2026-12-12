@@ -29,6 +29,7 @@ import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { landFactory, whenSandboxFirstChat } from "./factory-landing";
 import { introChoiceSent } from "./intro-scripts";
@@ -135,9 +136,12 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 /**
  * Open the person's new task or factory: the open draft of that kind when
  * there is one, else a fresh draft marked with `spec`: `provisional` when
- * `spec` was read before the environment directory answered. An open draft
- * with nothing in it yet moves to `spec`'s environment; one the person has
- * written in stays where it was started.
+ * `spec` is the window's default read before the environment directory
+ * answered. An open draft moves to `spec`'s environment only while it is
+ * untouched: nothing in it, stored or still being written, and nothing on
+ * its way into it (an upload, a dictation, a send). Otherwise it keeps its
+ * environment and opens as it is. One picked for its environment stays there,
+ * however the directory answers.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
@@ -150,12 +154,14 @@ export function openIntroDraft(
     const draft = useLandingDraftStore
       .getState()
       .drafts.find((candidate) => candidate.id === existing);
-    if (
-      draft !== undefined &&
-      draft.intro?.environment.id !== spec.environment.id &&
-      isLandingDraftEmpty(draft)
-    ) {
-      markIntroDraft(existing, spec, provisional);
+    const intro = draft?.intro;
+    if (draft !== undefined && intro !== undefined) {
+      if (intro.environment.id !== spec.environment.id) {
+        if (untouched(draft)) markIntroDraft(existing, spec, provisional);
+      } else if (intro.provisional === true && !provisional) {
+        const { provisional: _provisional, ...picked } = intro;
+        useLandingDraftStore.getState().setDraftIntro(existing, picked);
+      }
     }
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
@@ -165,6 +171,17 @@ export function openIntroDraft(
   );
   navigateToTabIntent(navigate, newDraftTabIntent(null), options);
   claimOpenedDraft(before, spec, provisional);
+}
+
+/**
+ * Whether a draft has nothing of the person's in it or on its way: its
+ * stored row is empty and its editor has nothing waiting to be written there
+ * (`workInFlight`, which also holds an upload, a dictation and a send).
+ */
+function untouched(draft: LandingDraftTab): boolean {
+  return (
+    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
+  );
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -260,7 +277,9 @@ function factoryAdmission(
 /**
  * A computer-only draft's task is kept on its group's computer, `groupHostId`,
  * so it is created there and never on a sandbox. That computer is named as its
- * group names it. A group with no computer recorded is this computer's.
+ * group names it. A group with no computer recorded is this computer's. A
+ * team's computer makes every task it creates the team's, so a computer-only
+ * task can't be kept there; the person is sent to the team instead.
  */
 function localAdmission(
   groupHostId: string | null,
@@ -280,7 +299,13 @@ function localAdmission(
   if (host === null) return null;
   const elsewhere =
     groupHostId === null ? !host.isThisComputer : host.hostId !== groupHostId;
-  return elsewhere ? `This task is kept on ${keeper}. Pick ${keeper}.` : null;
+  if (elsewhere) return `This task is kept on ${keeper}. Pick ${keeper}.`;
+  if (host.owner.kind === "unknown") return COMPUTER_OWNER_UNKNOWN;
+  if (host.owner.kind === "team") {
+    const subject = groupHostId === null ? "This computer" : keeper;
+    return `${subject} belongs to ${host.owner.name}. Start this task under ${host.owner.name} instead.`;
+  }
+  return null;
 }
 
 /** A Personal draft's task runs on the person's own computers and sandboxes. */
@@ -325,18 +350,19 @@ function teamAdmission(
 
 /**
  * Whether a marked draft's owner was fixed when it opened, so the create
- * sends it as it is rather than asking the computer for one. A Local draft
- * leaves the owner to the computer, as the Start Page does.
+ * sends it as it is rather than asking the computer for one. Every marked
+ * draft's is: its environment names it.
  */
 export function introDraftPinsOwner(draftId: string | null): boolean {
-  const intro = introDraftNow(draftId);
-  return intro !== null && intro.environment.bucket !== "local";
+  return introDraftNow(draftId) !== null;
 }
 
 /**
- * The owner a marked draft's create sends: Personal for a Personal draft, the
- * environment's team for a team draft. A Local draft keeps the composer's own
- * owner; a team the person has left is refused before it is sent.
+ * The owner a marked draft's create sends, the one place it is decided from
+ * the draft's environment: the person's for a Personal draft and for a
+ * computer-only one (whose computer is checked to be no team's before it is
+ * sent), the environment's team for a team draft. A team the person has
+ * left is refused before it is sent.
  */
 export function useIntroDraftOwner(
   draftId: string | null,
@@ -370,8 +396,9 @@ function introDraftOwner(
 ): LandingOwnerTeam | null {
   if (intro === null) return composerOwner;
   const environment = intro.environment;
-  if (environment.bucket === "personal") return null;
-  if (environment.bucket === "local") return composerOwner;
+  if (environment.bucket === "personal" || environment.bucket === "local") {
+    return null;
+  }
   const team = teams.find(
     (candidate) => candidate.teamId === environment.ownerId,
   );

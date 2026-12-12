@@ -165,17 +165,19 @@ export interface NewTaskOptions {
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
-  const named =
-    options.environmentId === null
-      ? undefined
-      : target.environments.find(
-          (environment) => environment.id === options.environmentId,
-        );
-  const spec = named === undefined ? target.spec : newTaskSpecIn(named);
-  // Only the default place is still a guess before the directory answers;
-  // one the person picked from a section stays where it was picked.
-  const provisional =
-    !target.answered && spec.environment.id === target.spec.environment.id;
+  let spec = target.spec;
+  if (options.environmentId !== null) {
+    const named = target.environments.find(
+      (environment) => environment.id === options.environmentId,
+    );
+    // A place the person picked that the list no longer has opens nothing,
+    // rather than somewhere they did not pick.
+    if (named === undefined) return;
+    spec = newTaskSpecIn(named);
+  }
+  // Only the window's default is a guess before the directory answers; a
+  // place the person picked stays theirs.
+  const provisional = options.environmentId === null && !target.answered;
   openIntroDraft(
     target.navigate,
     spec,
