@@ -13,7 +13,6 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
-import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type {
   CreateChatRequestV17,
@@ -22,7 +21,6 @@ import type {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
 import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 import {
   BASE_COMPUTER_METHODS,
@@ -70,21 +68,7 @@ export function chatRow(
 /** A stored row of a chat's transcript: Traycer's greeting, the person's message. */
 export type TranscriptRow = "greeting" | "person";
 
-/** What a chat's session is doing: which turn runs, and whether a send of the person's is on its way. */
-export interface SessionActivity {
-  readonly turn: "none" | "greeting" | "peer-job" | "no-message-id";
-  readonly pendingHumanSend: boolean;
-}
-
-export const IDLE: SessionActivity = { turn: "none", pendingHumanSend: false };
-export const GREETING_RUNNING: SessionActivity = {
-  turn: "greeting",
-  pendingHumanSend: false,
-};
-
 interface ChatSessionFixture {
-  /** The stream connects; no snapshot has arrived. */
-  readonly openConnection: () => void;
   readonly loadEmpty: () => void;
 }
 
@@ -143,24 +127,15 @@ export interface App {
   readonly unsettledOnHost: (chatId: string) => string | null;
   /** The person's account name, as the greeting takes their first name from it. */
   readonly signInAs: (userName: string) => void;
-  /** Every `agent.stop` the host was sent, in order. */
-  readonly stopRequests: Array<{
-    readonly epicId: string;
-    readonly agentId: string;
-    readonly cascade: boolean;
-  }>;
-  /** Every `stop` frame the chats' streams were sent, in order, by the turn each names. */
-  readonly stopFrames: Array<{ readonly turnId: string | null }>;
-  /** The chat's snapshot is loaded, holding `rows`, all of it, in order, and `activity`. */
+  /** The chat's snapshot is loaded, holding `rows`, all of it, in order. */
   readonly setSessionRows: (
     chatId: string,
     rows: ReadonlyArray<TranscriptRow>,
-    activity: SessionActivity,
   ) => void;
-  /** Opens one more tab of the chat, as `instanceId`. */
-  readonly openChatTabAs: (chatId: string, instanceId: string) => void;
-  /** The person closes the tab `instanceId`. */
-  readonly closeTabInstance: (instanceId: string) => void;
+  /** Whether a bot opened in this window is drawn as new while it loads. */
+  readonly isFreshBot: (chatId: string) => boolean;
+  /** The bot of the task whose create on its computer has not settled, if any. */
+  readonly unsettledBot: () => string | null;
   readonly putRows: (
     rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV110>,
   ) => void;
@@ -255,7 +230,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     { createChatSessionStore },
     { IMMEDIATE_STREAM_FLUSH_COORDINATOR },
     { CHAT_STORE_TEST_ENVIRONMENT },
-    { recordChatGreeting, readChatGreeting },
+    { recordChatGreeting, readChatGreeting, readUnsettledBotCreate },
     { useComposerRunSettingsStore },
     { createHostQueryInvalidator },
     { ChatGreetingWatcher },
@@ -292,8 +267,6 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   const hostEntry = { ...mockLocalHostEntry, hostId };
   const createChatRequests: CreateChatRequestV17[] = [];
   const archiveRequests: SetChatArchivedRequest[] = [];
-  const stopRequests: App["stopRequests"] = [];
-  const stopFrames: App["stopFrames"] = [];
   const heldCreates: Array<() => void> = [];
   let answerExtra: { greetingStarted?: boolean } = {};
   const handshake = new Map<string, SchemaVersion>([
@@ -345,14 +318,6 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             );
           }
           return { chatId: request.chatId, ...answerExtra };
-        },
-        "agent.stop": (request: {
-          readonly epicId: string;
-          readonly agentId: string;
-          readonly cascade: boolean;
-        }) => {
-          stopRequests.push(request);
-          return { stoppedAgentIds: [request.agentId] };
         },
         "epic.setChatArchived": (request: SetChatArchivedRequest) => {
           archiveRequests.push(request);
@@ -522,11 +487,11 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     greetingMode: (chatId) => readChatGreeting(chatId)?.mode ?? null,
     greetingStarted: (chatId) =>
       readChatGreeting(chatId)?.greetingStarted ?? null,
+    isFreshBot: startThread.isFreshBot,
+    unsettledBot: () => readUnsettledBotCreate(TASK_ID, hostId),
     unsettledOnHost: (chatId) =>
       readChatGreeting(chatId)?.unsettledOnHostId ?? null,
-    stopRequests,
-    stopFrames,
-    setSessionRows: (chatId, rows, activity) => {
+    setSessionRows: (chatId, rows) => {
       const session = chatRegistry
         .getChatSessionRegistry()
         .peek(TASK_ID, chatId, hostId);
@@ -559,80 +524,12 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
           sessionAnchor: null,
         };
       });
-      const running = activity.turn !== "none";
-      const turnMessageId = {
-        none: null,
-        greeting: botGreetingMessageId(chatId),
-        "peer-job": "peer-job-message",
-        "no-message-id": null,
-      }[activity.turn];
-      const activeTurn: ChatActiveTurn | null = running
-        ? {
-            turnId: `turn-of-${activity.turn}`,
-            status: "running",
-            harnessId: "claude",
-            model: "claude-test-model",
-            reasoningEffort: null,
-            serviceTier: null,
-            agentMode: "regular",
-            profileId: null,
-            userMessageId: turnMessageId,
-            startedAt: 1,
-            updatedAt: 1,
-            sameTurnSteeringSupported: false,
-          }
-        : null;
-      const pendingUserMessages: PendingUserMessage[] =
-        activity.pendingHumanSend
-          ? [
-              {
-                clientActionId: "pending-send",
-                messageId: "pending-send-message",
-                content,
-                attachments: [],
-                sender: { type: "user", userId: OWNER_ID },
-                settings: {
-                  harnessId: "claude",
-                  model: "claude-test-model",
-                  permissionMode: "supervised",
-                  reasoningEffort: null,
-                  serviceTier: null,
-                  agentMode: "regular",
-                  profileId: null,
-                  ultracode: false,
-                },
-                timestamp: 9,
-                restore: { content, browserAnnotations: [] },
-                accountContext: { type: "PERSONAL" },
-                deliveryPolicy: null,
-                restoreWorktreeIntent: null,
-              },
-            ]
-          : [];
       session.store.setState((state) => ({
         snapshotLoaded: true,
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
         messages,
         transcriptWindow: { ...state.transcriptWindow, rowCount: rows.length },
-        runStatus: running ? "running" : "idle",
-        turnInProgress: running,
-        activeTurn,
-        pendingUserMessages,
       }));
-    },
-    openChatTabAs: (chatId, instanceId) => {
-      useEpicCanvasStore.getState().openTileInTab(tabId, {
-        id: chatId,
-        instanceId,
-        type: "chat",
-        name: "Chat",
-        hostId,
-      });
-    },
-    closeTabInstance: (instanceId) => {
-      act(() => {
-        closeTaskTile(TASK_ID, tabId, instanceId);
-      });
     },
     signInAs: (userName) => {
       useAuthStore
@@ -682,11 +579,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
               streamClientFactory: (_epicId, _chatId, callbacks) => {
                 captured.value = callbacks;
                 return {
-                  sendAction: (frame) => {
-                    if (frame.kind === "stop") {
-                      stopFrames.push({ turnId: frame.turnId });
-                    }
-                  },
+                  sendAction: () => undefined,
                   sameTurnSteeringProtocolSupported: () => true,
                   draftBlobBridgeSupported: () => true,
                   requestTranscriptRange: () => undefined,
@@ -697,11 +590,6 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             }),
         );
       return {
-        openConnection: () => {
-          const callbacks = captured.value;
-          if (callbacks === null) throw new Error("stream never opened");
-          callbacks.onConnectionStatus("open", null, null, null);
-        },
         loadEmpty: () => {
           const callbacks = captured.value;
           if (callbacks === null) throw new Error("stream never opened");
