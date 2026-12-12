@@ -8,7 +8,12 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  type Point,
+} from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A chat restored at startup whose saved conversation has not arrived keeps
@@ -149,6 +154,29 @@ test.beforeEach(async () => {
   await nextFrames(page, 2);
 });
 
+/**
+ * A point inside the visible box and as near as it gets to the corner of the
+ * hidden chat's box under it, where the two overlap: the drop collision would
+ * give the hidden box if it took drops. The reviewer's repro dropped on the
+ * left of the visible box for the same reason.
+ */
+async function pointNearHiddenBox(page: Page): Promise<Point> {
+  const visible = await releaseBox(page).boundingBox();
+  const hidden = await record(page, RUNNER_TILE_ID)
+    .locator('[role="textbox"]')
+    .first()
+    .boundingBox();
+  if (visible === null || hidden === null) throw new Error("no box layout");
+  const left = Math.max(visible.x, hidden.x);
+  const top = Math.max(visible.y, hidden.y);
+  const right = Math.min(visible.x + visible.width, hidden.x + hidden.width);
+  const bottom = Math.min(visible.y + visible.height, hidden.y + hidden.height);
+  if (right <= left || bottom <= top) {
+    throw new Error("the hidden box does not overlap the visible one");
+  }
+  return { x: left + 6, y: top + 6 };
+}
+
 async function dragTo(
   page: Page,
   input: {
@@ -161,7 +189,7 @@ async function dragTo(
   await page.mouse.down();
   await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
   expect(await dragging(page)).toBe(true);
-  const end = await centreOf(releaseBox(page));
+  const end = await pointNearHiddenBox(page);
   await page.mouse.move(end.x, end.y, { steps: 12 });
   await nextFrames(page, 2);
   if (input.over !== null) await input.over();
