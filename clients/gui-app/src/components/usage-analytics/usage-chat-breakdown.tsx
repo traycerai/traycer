@@ -3,6 +3,10 @@ import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-sum
 import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { useMaybeEpicTreeNodeTitle } from "@/lib/epic-selectors";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 type UsageChatBucket = UsageSummaryResponse["summary"]["chatBuckets"][number];
 
@@ -24,6 +28,11 @@ export interface UsageChatBreakdownProps {
  * child agent is its own chat, so this list doubles as the by-agent view
  * with no separate wire shape) - else from `chatTitles`. The tree is read
  * tolerantly: a bot tab opens this panel with no epic session around it.
+ *
+ * A bot's row wears its mascot beside its name, in its own look, as its row
+ * in Bots does. A thread's or an agent's row does not, and neither does a row
+ * the open task holds no record for (one not loaded, or one this viewer is
+ * not served): there is no look to draw it in.
  */
 export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
   if (props.rows.length === 0) {
@@ -79,12 +88,22 @@ function UsageChatBreakdownRow(props: {
   const title =
     (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled agent";
   const tokens = sumTokenTotals(row.tokens);
+  const isBot = useChatTitleKind(row.chatId) === "bot";
   return (
     <tr
       className="border-b border-border/40 last:border-b-0"
       data-testid={`usage-chat-breakdown-row-${row.chatId}`}
     >
-      <td className="py-1.5 pr-3 wrap-anywhere text-foreground">{title}</td>
+      <td className="py-1.5 pr-3 wrap-anywhere text-foreground">
+        {isBot ? (
+          <span className="flex min-w-0 items-center gap-2">
+            <UsageBotMascot chatId={row.chatId} />
+            <span className="min-w-0">{title}</span>
+          </span>
+        ) : (
+          title
+        )}
+      </td>
       <td className="py-1.5 pr-3 text-right tabular-nums text-muted-foreground">
         {tokens.toLocaleString()}
       </td>
@@ -93,4 +112,15 @@ function UsageChatBreakdownRow(props: {
       </td>
     </tr>
   );
+}
+
+/**
+ * A bot's mascot in its saved look. Drawn only for a chat the open task holds
+ * as a bot, so the task's store is there to read.
+ */
+function UsageBotMascot(props: { readonly chatId: string }): ReactNode {
+  const appearance = useEpicStore(
+    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
+  );
+  return <BotMascot chatId={props.chatId} appearance={appearance} />;
 }
