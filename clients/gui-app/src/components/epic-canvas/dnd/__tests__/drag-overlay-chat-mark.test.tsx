@@ -21,18 +21,18 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const EPIC_ID = "epic-drag-marks";
 
-function chatTile(id: string): EpicCanvasTileRef {
+function chatTile(id: string, hostId: string): EpicCanvasTileRef {
   return {
     id,
     instanceId: `${id}-tile`,
     type: "chat",
     name: `Chip ${id}`,
-    hostId: "host-a",
+    hostId,
   };
 }
 
-function dragAndRender(chatId: string): HTMLElement {
-  const tile = chatTile(chatId);
+function dragAndRender(chatId: string, hostId: string): HTMLElement {
+  const tile = chatTile(chatId, hostId);
   const source: EpicCanvasArtifactTabDragData = {
     kind: ARTIFACT_TAB_DND_TYPE,
     epicId: EPIC_ID,
@@ -70,7 +70,7 @@ describe("a dragged chat tab's chip", () => {
       chatProjection("thread-1", { chatKind: "thread", threadOf: "bot-1" }),
       chatProjection("agent-1", { chatKind: "agent", parentId: "bot-1" }),
     ]);
-    const chip = dragAndRender(chatId);
+    const chip = dragAndRender(chatId, "host-a");
     expect(chip.querySelector(selector)).not.toBeNull();
     expect(chip.querySelectorAll('[data-testid^="bot-mascot-"]').length).toBe(
       chatId === "bot-1" ? 1 : 0,
@@ -78,8 +78,15 @@ describe("a dragged chat tab's chip", () => {
   });
 
   it("keeps the chat glyph when the task is not open", () => {
-    const chip = dragAndRender("bot-1");
+    const chip = dragAndRender("bot-1", "host-a");
     expect(chip.querySelector(".lucide-message-square")).not.toBeNull();
     expect(chip.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
+  it("keeps the chat glyph for a bot's id on another host than the record's", () => {
+    warmEpic(EPIC_ID, [chatProjection("bot-1", { chatKind: "bot" })]);
+    const chip = dragAndRender("bot-1", "host-b");
+    expect(chip.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(chip.querySelector(".lucide-message-square")).not.toBeNull();
   });
 });

@@ -99,18 +99,18 @@ function entryIcon(chatId: string): ReactNode {
   );
 }
 
-function chip(chatId: string): ReactNode {
+function chip(chatId: string, epicId: string): ReactNode {
   const mention: MentionAttachment = {
     kind: "mention",
     contextType: "chat",
-    path: `chat:${EPIC_ID}/${chatId}`,
+    path: `chat:${epicId}/${chatId}`,
     pathKind: null,
     relPath: null,
     absolutePath: null,
     workspacePath: null,
     label: chatId,
     description: "",
-    epicId: EPIC_ID,
+    epicId,
     artifactId: null,
     artifactType: null,
     chatId,
@@ -163,15 +163,21 @@ describe("the @-menu's chat row icon", () => {
 
 describe("an inserted chat mention's chip", () => {
   it("wears the mark of the chat's kind", () => {
-    expect(marks(renderIn(true, chip("bot-1")))).toEqual(MASCOT("bot-1"));
+    expect(marks(renderIn(true, chip("bot-1", EPIC_ID)))).toEqual(
+      MASCOT("bot-1"),
+    );
     cleanup();
-    expect(marks(renderIn(true, chip("thread-1")))).toEqual(THREAD);
+    expect(marks(renderIn(true, chip("thread-1", EPIC_ID)))).toEqual(THREAD);
     cleanup();
-    expect(marks(renderIn(true, chip("agent-1")))).toEqual(WORKER);
+    expect(marks(renderIn(true, chip("agent-1", EPIC_ID)))).toEqual(WORKER);
   });
 
   it("keeps the chat glyph with no open task", () => {
-    expect(marks(renderIn(false, chip("bot-1")))).toEqual(GLYPH);
+    expect(marks(renderIn(false, chip("bot-1", EPIC_ID)))).toEqual(GLYPH);
+  });
+
+  it("keeps the chat glyph for a mention of another task whose chat id names this task's bot", () => {
+    expect(marks(renderIn(true, chip("bot-1", "elsewhere")))).toEqual(GLYPH);
   });
 });
 

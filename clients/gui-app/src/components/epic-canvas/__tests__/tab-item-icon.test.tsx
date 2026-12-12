@@ -59,8 +59,12 @@ const TASK_CHATS: ReadonlyArray<ChatProjection> = [
   }),
 ];
 
+function chatTileOn(id: string, hostId: string): EpicCanvasTileRef {
+  return { id, instanceId: id, type: "chat", name: "Chat", hostId };
+}
+
 function chatTile(id: string): EpicCanvasTileRef {
-  return { id, instanceId: id, type: "chat", name: "Chat", hostId: "host-a" };
+  return chatTileOn(id, "host-a");
 }
 
 function renderIcon(tab: EpicCanvasTileRef): HTMLElement {
@@ -106,6 +110,7 @@ describe("TabItemIcon for a chat tab", () => {
   it("draws no mark for a collaborator's published tab that shares the id of the viewer's own thread", () => {
     // The row under that id is the viewer's, so it is another chat's record.
     const icon = renderIcon(publishedCopy("collaborator"));
+    expect(icon.querySelector(".lucide-lock")).not.toBeNull();
     expect(icon.querySelector('[data-testid="thread-mark"]')).toBeNull();
     expect(icon.querySelector('[data-testid="worker-mark"]')).toBeNull();
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
@@ -120,6 +125,12 @@ describe("TabItemIcon for a chat tab", () => {
     const icon = renderIcon(chatTile("thread-x"));
     expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
+  it("draws no mascot for a tab of the same chat id on another host than the record's", () => {
+    const icon = renderIcon(chatTileOn("bot-x", "host-b"));
+    expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(icon.querySelector(".lucide-message-square")).not.toBeNull();
   });
 
   it.each(["bot-x", "bot-archived"])(

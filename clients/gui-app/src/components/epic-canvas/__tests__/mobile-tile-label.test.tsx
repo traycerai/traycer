@@ -28,8 +28,12 @@ afterEach(() => {
   coolAllEpics();
 });
 
+function chatTileOn(id: string, hostId: string): EpicCanvasTileRef {
+  return { id, instanceId: id, type: "chat", name: id, hostId };
+}
+
 function chatTile(id: string): EpicCanvasTileRef {
-  return { id, instanceId: id, type: "chat", name: id, hostId: "host-a" };
+  return chatTileOn(id, "host-a");
 }
 
 function renderIcon(tile: EpicCanvasTileRef): HTMLElement {
@@ -82,5 +86,11 @@ describe("MobileTileLabel's icon for a chat tile", () => {
     expect(
       icon.querySelector('[data-testid="bot-mascot-bot-1"]'),
     ).not.toBeNull();
+  });
+
+  it("is the chat glyph, no mascot, for a bot's id on another host than the record's", () => {
+    const icon = renderIcon(chatTileOn("bot-1", "host-b"));
+    expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(icon.querySelector(".lucide-message-square")).not.toBeNull();
   });
 });

@@ -72,11 +72,11 @@ function renderIcon(
 }
 
 function live(chatId: string): TaskChatTabIdentity {
-  return { chatId, ownerUserId: null };
+  return { chatId, ownerUserId: null, hostId: "host-a" };
 }
 
 function published(chatId: string, ownerUserId: string): TaskChatTabIdentity {
-  return { chatId, ownerUserId };
+  return { chatId, ownerUserId, hostId: "host-a" };
 }
 
 const BOT = chat("bot", { chatKind: "bot" });
@@ -176,6 +176,26 @@ describe("TaskChatTabIcon", () => {
     renderIcon([BOT], published("bot", "user-2"));
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
     expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
+  });
+
+  it("keeps the fallback, no mascot, when the tab's host is not the record's host", () => {
+    renderIcon([BOT], { chatId: "bot", ownerUserId: null, hostId: "host-b" });
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    expect(screen.queryByTestId("bot-mascot-bot")).toBeNull();
+  });
+
+  it("draws the record's mark when the tab's host is unknown", () => {
+    renderIcon([BOT], { chatId: "bot", ownerUserId: null, hostId: null });
+    expect(screen.queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
+  it("draws the mark when the record's host is null", () => {
+    renderIcon([chat("bot-no-host", { chatKind: "bot", hostId: null })], {
+      chatId: "bot-no-host",
+      ownerUserId: null,
+      hostId: "host-b",
+    });
+    expect(screen.queryByTestId("bot-mascot-bot-no-host")).not.toBeNull();
   });
 
   it("draws the mark for a published copy whose owner wrote the row", () => {
