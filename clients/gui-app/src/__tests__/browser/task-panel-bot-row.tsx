@@ -344,7 +344,6 @@ recordNegotiatedHostManifest(HOST_ID, {
         "epic.setChatMemory": { major: 1, minor: 0 },
         "epic.getChatMemory": { major: 1, minor: 0 },
         "epic.setChatAppearance": { major: 1, minor: 0 },
-        "epic.updateChatRunSettings": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
       }
     : {}),
