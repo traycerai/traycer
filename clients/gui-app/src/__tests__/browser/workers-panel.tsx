@@ -199,9 +199,52 @@ if (TEAMMATE) {
     contextMetadata: { userId: "viewer-user", username: "Viewer" },
   });
 }
+// `?cloud=hold` answers the list only once `__cloudListProbe.release` is
+// called; `?cloud=fail` fails its first answer and answers the teammate's row
+// from the next read on (`__cloudListProbe.refetch` asks again).
+const CLOUD_MODE = new URLSearchParams(window.location.search).get("cloud");
+let releaseCloudList: () => void = () => undefined;
+const cloudListHeld = new Promise<void>((resolve) => {
+  releaseCloudList = resolve;
+});
+let cloudListReads = 0;
 const CLOUD_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
-  "epic.listCloudChats": () =>
-    Promise.resolve({ chats: TEAMMATE ? [TEAMMATE_ROW] : [] }),
+  "epic.listCloudChats": () => {
+    cloudListReads += 1;
+    const answer = { chats: TEAMMATE ? [TEAMMATE_ROW] : [] };
+    if (CLOUD_MODE === "hold") return cloudListHeld.then(() => answer);
+    if (CLOUD_MODE === "fail" && cloudListReads === 1) {
+      return Promise.reject(new Error("the computer did not answer"));
+    }
+    return Promise.resolve(answer);
+  },
+};
+
+interface CloudListProbe {
+  readonly release: () => void;
+  readonly refetch: () => void;
+  readonly hideTree: (hidden: boolean) => void;
+}
+
+declare global {
+  interface Window {
+    __cloudListProbe?: CloudListProbe;
+  }
+}
+
+window.__cloudListProbe = {
+  release: releaseCloudList,
+  refetch: () => {
+    void queryClient.invalidateQueries();
+  },
+  // A tree with no layout cannot serve a reveal: the request waits.
+  hideTree: (hidden) => {
+    const region = document.querySelector(
+      '[data-testid="epic-chat-tree-region"]',
+    );
+    if (region instanceof HTMLElement)
+      region.style.display = hidden ? "none" : "";
+  },
 };
 
 const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
