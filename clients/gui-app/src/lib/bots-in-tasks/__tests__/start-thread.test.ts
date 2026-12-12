@@ -1,5 +1,6 @@
 import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
+import { threadPreviewTitle } from "@/lib/bots-in-tasks/start-thread";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   BOT_ID,
@@ -96,6 +97,28 @@ describe("a thread's name", () => {
     ]);
     expect(app.threadDisplayTitle("", "")).toBe("New thread");
     expect(app.threadDisplayTitle("", null)).toBe("New thread");
+  });
+});
+
+describe("a thread preview's cut", () => {
+  const FAMILY = "\u{1F680}\u{1F9D1}\u{1F3FD}\u200D\u{1F4BB}";
+
+  it.each([
+    [
+      "inside the first emoji",
+      `${"x".repeat(44)} @${FAMILY}`,
+      `${"x".repeat(44)} @\u2026`,
+    ],
+    [
+      "after the first emoji and before the multi-part one",
+      `${"x".repeat(42)} @${FAMILY}`,
+      `${"x".repeat(42)} @\u{1F680}\u2026`,
+    ],
+  ])("cuts a line %s between graphemes", (_what, line, cut) => {
+    const title = threadPreviewTitle(line);
+
+    expect(title).toBe(cut);
+    expect(title.isWellFormed()).toBe(true);
   });
 });
 

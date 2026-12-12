@@ -18,6 +18,7 @@ export {
   createBotThread,
   createsThreads,
   startFreshThread,
-  threadTitleFromText,
+  threadPreviewLine,
+  threadPreviewTitle,
   type BotThreadAnchor,
 } from "./start-thread";

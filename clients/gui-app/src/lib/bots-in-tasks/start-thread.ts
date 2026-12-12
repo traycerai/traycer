@@ -13,6 +13,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
   beginPendingChatCreation,
@@ -117,20 +118,39 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
   );
 }
 
-/** A message's first line without markdown marks, cut to a tab's width. */
-export function threadTitleFromText(text: string): string {
-  const line =
+/**
+ * A message's first line with text in it, without the mark that starts a
+ * heading, quote or list item. The marks inside the line stay, for
+ * `mentionNamesInText` to take out around the mentions and `@` words they
+ * must not touch.
+ */
+export function threadPreviewLine(text: string): string {
+  return (
     text
       .split(/\r\n?|\n/)
       .map((candidate) =>
         candidate
           .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-          .replace(/[*_`~]/g, "")
           .trim(),
       )
-      .find((candidate) => candidate.length > 0) ?? "";
-  if (line.length <= TITLE_MAX_CHARS) return line;
-  return `${line.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
+      .find((candidate) => withoutMarkdownMarks(candidate).trim().length > 0) ??
+    ""
+  );
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** A preview line cut to a tab's width. */
+export function threadPreviewTitle(line: string): string {
+  const trimmed = line.trim();
+  if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
+  // Cut between graphemes, so an emoji or an accented letter is never split.
+  let cut = 0;
+  for (const { index, segment } of GRAPHEMES.segment(trimmed)) {
+    if (index + segment.length > TITLE_MAX_CHARS - 1) break;
+    cut = index + segment.length;
+  }
+  return `${trimmed.slice(0, cut).trimEnd()}…`;
 }
 
 /**
