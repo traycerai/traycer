@@ -103,6 +103,9 @@ for (const archive of ["", "&archive=all"]) {
     const teammateRow = page.getByTestId(
       "epic-sidebar-cloud-item-wp-old-sweep",
     );
+    const teammateHighlighted = page.locator(
+      '[data-testid="epic-sidebar-cloud-item-wp-old-sweep"][data-sidebar-reveal-highlighted="true"]',
+    );
     const localRow = page.getByTestId("epic-sidebar-item-wp-old-sweep");
 
     await page.getByTestId("archived-chat-tab").click({ button: "right" });
@@ -119,9 +122,15 @@ for (const archive of ["", "&archive=all"]) {
     }
     await settled(page);
 
-    await expect(teammateRow).not.toHaveAttribute(
-      "data-sidebar-reveal-highlighted",
-      "true",
-    );
+    await expect(teammateHighlighted).toHaveCount(0);
+
+    // The fixture does draw the teammate's row: with every bot shown and
+    // Working off it is in the tree, and no reveal lit it.
+    await page.getByTestId("chat-tree-bot-picker").click();
+    await page.getByRole("option", { name: /All bots/ }).click();
+    const working = page.getByRole("switch", { name: "Working" });
+    if (await working.isChecked()) await working.click();
+    await expect(teammateRow).toBeVisible();
+    await expect(teammateHighlighted).toHaveCount(0);
   });
 }
