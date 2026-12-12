@@ -9,6 +9,7 @@ import {
   connectorInstallStartBodySchema,
   connectorInstallStartResponseReaderSchema,
   connectorInstallStartResponseSchema,
+  sentryConnectorInstallStartResponseReaderSchema,
   sentryConnectorInstallStartResponseSchema,
   sentryConnectorInstallCallbackBodySchema,
   slackConnectorInstallStartResponseSchema,
@@ -147,23 +148,78 @@ describe("connector install action contracts", () => {
     ).toBe(false);
   });
 
-  it("requires each provider start response to use its provider origin", () => {
+  it("requires the Slack start response to use the Slack origin", () => {
     const slackUrl = "https://slack.com/oauth/v2/authorize";
-    const sentryUrl = "https://sentry.io/oauth/authorize";
     expect(
       slackConnectorInstallStartResponseSchema.parse({ url: slackUrl }),
     ).toEqual({ url: slackUrl });
     expect(
-      sentryConnectorInstallStartResponseSchema.parse({ url: sentryUrl }),
-    ).toEqual({ url: sentryUrl });
-    expect(
-      slackConnectorInstallStartResponseSchema.safeParse({ url: sentryUrl })
-        .success,
+      slackConnectorInstallStartResponseSchema.safeParse({
+        url: "https://sentry.io/oauth/authorize",
+      }).success,
     ).toBe(false);
+  });
+
+  it("answers a Sentry start with consent at the exact Sentry origin or a connected outcome", () => {
+    const sentryUrl = "https://sentry.io/oauth/authorize";
+    const authorization = { kind: "authorization_required", url: sentryUrl };
+    for (const schema of [
+      sentryConnectorInstallStartResponseSchema,
+      sentryConnectorInstallStartResponseReaderSchema,
+    ]) {
+      expect(schema.parse(authorization)).toEqual(authorization);
+      expect(schema.parse({ kind: "connected" })).toEqual({
+        kind: "connected",
+      });
+      for (const response of [
+        { url: sentryUrl },
+        { kind: "unknown", url: sentryUrl },
+        { kind: "authorization_required" },
+        { ...authorization, url: "https://slack.com/oauth/v2/authorize" },
+        { ...authorization, url: "http://sentry.io/oauth/authorize" },
+        {
+          ...authorization,
+          url: "https://sentry.io.attacker.example/oauth/authorize",
+        },
+        {
+          ...authorization,
+          url: "https://user:password@sentry.io/oauth/authorize",
+        },
+        { ...authorization, url: "not a URL" },
+      ]) {
+        expect(schema.safeParse(response).success).toBe(false);
+      }
+    }
+  });
+
+  it("keeps the Sentry start serializer strict and lets the reader strip additive fields", () => {
+    const sentryUrl = "https://sentry.io/oauth/authorize";
+    const authorization = { kind: "authorization_required", url: sentryUrl };
+    for (const response of [
+      { ...authorization, futureResponseFact: true },
+      { ...authorization, credentials: { token: "secret" } },
+      { kind: "connected", url: sentryUrl },
+      { kind: "connected", futureResponseFact: true },
+    ]) {
+      expect(
+        sentryConnectorInstallStartResponseSchema.safeParse(response).success,
+      ).toBe(false);
+    }
+
     expect(
-      sentryConnectorInstallStartResponseSchema.safeParse({ url: slackUrl })
-        .success,
-    ).toBe(false);
+      sentryConnectorInstallStartResponseReaderSchema.parse({
+        ...authorization,
+        futureResponseFact: true,
+      }),
+    ).toEqual(authorization);
+    // A connected outcome carries no URL, even from a newer server.
+    expect(
+      sentryConnectorInstallStartResponseReaderSchema.parse({
+        kind: "connected",
+        url: sentryUrl,
+        futureResponseFact: true,
+      }),
+    ).toEqual({ kind: "connected" });
   });
 
   it("validates Slack and Sentry callback bodies with provider-specific limits", () => {
