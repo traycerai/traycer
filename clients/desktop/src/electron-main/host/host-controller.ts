@@ -6353,6 +6353,12 @@ export class HostController {
         )
           return { kind: "ok", value: { activated: false } };
         try {
+          // Explicit restarts also need to exclude the previous process
+          // from readiness. Only the idle monitor binds the CLI stop to it.
+          const before =
+            origin === null
+              ? await readPidMetadataState(this.layout.pidMetadataFile)
+              : null;
           const result = await this.streamBundled<unknown>([
             "host",
             "update",
@@ -6382,7 +6388,7 @@ export class HostController {
             : null;
           const activated =
             isPlainObject(lifecycle) && lifecycle.postSwapAction === "restart";
-          if (activated && origin !== null) {
+          if (activated) {
             const installed = await readDesktopHostInstallRecord(this.layout);
             if (
               installed === null ||
@@ -6395,9 +6401,17 @@ export class HostController {
             // The CLI can verify the catalog version even when the archive
             // omitted its runtime. Only the replacement can supply that stamp.
             if (installed.runtimeVersion === null) {
+              if (before?.kind === "indeterminate") {
+                return this.deferredAfterServiceCycle<ActivateInstalledOk>(
+                  HOST_UPDATE_NOTICES.waitingToActivate,
+                );
+              }
+              const previousPid =
+                origin?.pid ??
+                (before?.kind === "parsed" ? before.snapshot.pid : null);
               try {
                 await this.completeServiceStart(
-                  origin.pid,
+                  previousPid,
                   target.installGeneration,
                   installed.version,
                   false,

@@ -5225,93 +5225,131 @@ describe("platform matrix", () => {
     expect(waitForHostReady).not.toHaveBeenCalled();
   });
 
-  it("clears the update menu after an idle handoff restarts a host with no runtime stamp", async () => {
-    const target = {
-      kind: "host" as const,
-      attemptId: "activation-after-apply",
-      generation: 4,
-      sequence: 9,
-      installGeneration: encodeInstallGeneration(appliedMacInstall),
-    };
-    stagePackagedMacApply(
-      "manual",
-      { desktopActivationHandoff: "armed", desktopActivationTarget: target },
-      null,
-    );
-    const origin = { pid: process.pid + 1, startIdentity: "linux:boot-a 4242" };
-    writePidMetadata("production", {
-      pid: origin.pid,
-      version: "1.7.0",
-      processStartIdentity: origin.startIdentity,
-    });
-    const controller = newController("production");
-    const listener = vi.fn();
-    controller.onIdleActivationHandoff(listener);
-    expect(await controller.applyStaged("manual", false)).toMatchObject({
-      kind: "deferred",
-      message: HOST_UPDATE_NOTICES.restartWhenIdle,
-    });
-    expect(listener).toHaveBeenCalledExactlyOnceWith(target);
-    expect(waitForHostReady).not.toHaveBeenCalled();
-
-    writeActivationPark({
-      ...target,
-      installedVersion: appliedMacInstall.version,
-    });
-    const startedAt = "2026-02-01T00:00:01.000Z";
-    vi.mocked(waitForHostReady).mockResolvedValue({
-      ready: true,
-      version: appliedMacInstall.version,
-      pid: process.pid,
-      startedAt,
-      reason: "ready",
-    });
-    vi.mocked(streamBundledTraycerCliJson).mockImplementationOnce(async () => {
+  it.each(["automatic", "restart now", "force"] as const)(
+    "clears the update menu after restarting a host with no runtime stamp (%s handoff)",
+    async (mode) => {
+      const target = {
+        kind: "host" as const,
+        attemptId: "activation-after-apply",
+        generation: 4,
+        sequence: 9,
+        installGeneration: encodeInstallGeneration(appliedMacInstall),
+      };
+      stagePackagedMacApply(
+        "manual",
+        { desktopActivationHandoff: "armed", desktopActivationTarget: target },
+        null,
+      );
+      const origin = {
+        pid: process.pid + 1,
+        startIdentity: "linux:boot-a 4242",
+      };
       writePidMetadata("production", {
+        pid: origin.pid,
+        version: "1.7.0",
+        processStartIdentity: origin.startIdentity,
+      });
+      const controller = newController("production");
+      const listener = vi.fn();
+      controller.onIdleActivationHandoff(listener);
+      expect(await controller.applyStaged("manual", false)).toMatchObject({
+        kind: "deferred",
+        message: HOST_UPDATE_NOTICES.restartWhenIdle,
+      });
+      expect(listener).toHaveBeenCalledExactlyOnceWith(target);
+      expect(waitForHostReady).not.toHaveBeenCalled();
+
+      writeActivationPark({
+        ...target,
+        installedVersion: appliedMacInstall.version,
+      });
+      const startedAt = "2026-02-01T00:00:01.000Z";
+      vi.mocked(waitForHostReady).mockResolvedValue({
+        ready: true,
         version: appliedMacInstall.version,
         pid: process.pid,
         startedAt,
+        reason: "ready",
       });
-      return { data: { serviceLifecycle: { postSwapAction: "restart" } } };
-    });
-    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
-      if (!args.includes("stamp-runtime"))
-        return availableSnapshotFixture("1.8.0", ["1.8.0"]);
-      writeInstallRecord("production", {
-        ...appliedMacInstall,
-        runtimeVersion: "1.8.0",
+      vi.mocked(streamBundledTraycerCliJson).mockImplementationOnce(
+        async () => {
+          writePidMetadata("production", {
+            version: appliedMacInstall.version,
+            pid: process.pid,
+            startedAt,
+          });
+          return { data: { serviceLifecycle: { postSwapAction: "restart" } } };
+        },
+      );
+      vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+        if (!args.includes("stamp-runtime"))
+          return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+        writeInstallRecord("production", {
+          ...appliedMacInstall,
+          runtimeVersion: "1.8.0",
+        });
+        return { outcome: "stamped" };
       });
-      return { outcome: "stamped" };
-    });
 
-    expect(
-      await controller.activateIdleHandoffWhenIdle(target, origin),
-    ).toEqual({ kind: "ok", value: { activated: true } });
-    expect(waitForHostReady).toHaveBeenCalledExactlyOnceWith(
-      expect.any(Number),
-      expect.any(String),
-      expect.any(Number),
-      origin.pid,
-    );
-    expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        "host",
-        "stamp-runtime",
-        "--expected-install-generation",
-        target.installGeneration,
-        "--observed-pid",
-        String(process.pid),
-        "--observed-started-at",
-        startedAt,
-        "--observed-runtime-version",
-        "1.8.0",
-      ]),
-    );
-    const status = await controller.getStatus();
-    expect(status.activation).toBe("activated");
-    expect(deriveHostUpdateMenuVersion(status)).toBeNull();
-    expect(registerHostLoginItem).not.toHaveBeenCalled();
-  });
+      const outcome =
+        mode === "automatic"
+          ? await controller.activateIdleHandoffWhenIdle(target, origin)
+          : await controller.activateIdleHandoff(target, mode === "force");
+      expect(outcome).toEqual({ kind: "ok", value: { activated: true } });
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: [
+            "host",
+            "update",
+            "--intent",
+            "activate",
+            "--expect-attempt",
+            target.attemptId,
+            "--expect-generation",
+            String(target.generation),
+            "--expect-sequence",
+            String(target.sequence),
+            "--release",
+            appliedMacInstall.version,
+            ...(mode === "force" ? ["--force"] : []),
+            ...(mode === "automatic"
+              ? [
+                  "--require-cooperative-stop",
+                  "--expect-origin-pid",
+                  String(origin.pid),
+                  "--expect-origin-start-identity",
+                  origin.startIdentity,
+                ]
+              : []),
+          ],
+        }),
+      );
+      expect(waitForHostReady).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Number),
+        expect.any(String),
+        expect.any(Number),
+        origin.pid,
+      );
+      expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          "host",
+          "stamp-runtime",
+          "--expected-install-generation",
+          target.installGeneration,
+          "--observed-pid",
+          String(process.pid),
+          "--observed-started-at",
+          startedAt,
+          "--observed-runtime-version",
+          "1.8.0",
+        ]),
+      );
+      const status = await controller.getStatus();
+      expect(status.activation).toBe("activated");
+      expect(deriveHostUpdateMenuVersion(status)).toBeNull();
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    },
+  );
 
   it("accepts the activation completed by the capable launch apply without another cycle", async () => {
     stagePackagedMacApply(
@@ -8465,71 +8503,116 @@ describe("platform matrix", () => {
     );
   });
 
-  it("Force submits the exact host park acknowledged by the private handoff", async () => {
-    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
-    writeInstallRecord("production", {
-      version: "1.7.0",
-      runtimeVersion: null,
-    });
-    const target = {
-      kind: "host",
-      attemptId: "activation-attempt-1",
-      generation: 4,
-      sequence: 9,
-      installGeneration: activationInstallGeneration,
-    } as const;
-    writeActivationPark(target);
-    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) =>
-      opts.args[1] === "activation-handoff"
-        ? { data: { outcome: "armed", target } }
-        : { data: { serviceLifecycle: { postSwapAction: "restart" } } },
-    );
-    const controller = newController("production");
+  it.each(["force", "restart now"] as const)(
+    "%s submits the exact host park acknowledged by the private handoff without a prior host",
+    async (mode) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: null,
+      });
+      const target = {
+        kind: "host",
+        attemptId: "activation-attempt-1",
+        generation: 4,
+        sequence: 9,
+        installGeneration: activationInstallGeneration,
+      } as const;
+      writeActivationPark(target);
+      const startedAt = "2026-02-01T00:00:00.000Z";
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args[1] === "activation-handoff") {
+            return { data: { outcome: "armed", target } };
+          }
+          writePidMetadata("production", {
+            version: "1.7.0",
+            pid: process.pid,
+            startedAt,
+          });
+          return { data: { serviceLifecycle: { postSwapAction: "restart" } } };
+        },
+      );
+      vi.mocked(waitForHostReady).mockResolvedValue({
+        ready: true,
+        version: "1.7.0",
+        pid: process.pid,
+        startedAt,
+        reason: "ready",
+      });
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue({
+        outcome: "stamped",
+      });
+      const controller = newController("production");
 
-    const armed = controller.armIdleActivation();
-    const forced = controller.activateInstalled(true, false);
+      const armed = controller.armIdleActivation();
+      const forced =
+        mode === "force" ? controller.activateInstalled(true, false) : null;
 
-    expect(await armed).toMatchObject({
-      kind: "busy",
-      continuation: "activate",
-      activationTarget: target,
-    });
-    await expect(forced).resolves.toEqual({
-      kind: "ok",
-      value: { activated: true },
-    });
-    expect(
-      await readUpdateAttemptRecord(getHostFsLayout("production").rootDir),
-    ).toMatchObject({
-      kind: "valid",
-      value: {
-        attemptId: target.attemptId,
-        generation: target.generation,
-        sequence: target.sequence,
-        phase: "waiting-to-activate",
-      },
-    });
-    expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        args: [
+      expect(await armed).toMatchObject({
+        kind: "busy",
+        continuation: "activate",
+        activationTarget: target,
+      });
+      const activation =
+        forced ?? controller.activateIdleHandoff(target, false);
+      await expect(activation).resolves.toEqual({
+        kind: "ok",
+        value: { activated: true },
+      });
+      expect(waitForHostReady).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Number),
+        expect.any(String),
+        expect.any(Number),
+        null,
+      );
+      expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.arrayContaining([
           "host",
-          "update",
-          "--intent",
-          "activate",
-          "--expect-attempt",
-          target.attemptId,
-          "--expect-generation",
-          String(target.generation),
-          "--expect-sequence",
-          String(target.sequence),
-          "--release",
+          "stamp-runtime",
+          "--expected-install-generation",
+          target.installGeneration,
+          "--observed-pid",
+          String(process.pid),
+          "--observed-started-at",
+          startedAt,
+          "--observed-runtime-version",
           "1.7.0",
-          "--force",
-        ],
-      }),
-    );
-  });
+        ]),
+      );
+      expect(
+        await readUpdateAttemptRecord(getHostFsLayout("production").rootDir),
+      ).toMatchObject({
+        kind: "valid",
+        value: {
+          attemptId: target.attemptId,
+          generation: target.generation,
+          sequence: target.sequence,
+          phase: "waiting-to-activate",
+        },
+      });
+      expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          args: [
+            "host",
+            "update",
+            "--intent",
+            "activate",
+            "--expect-attempt",
+            target.attemptId,
+            "--expect-generation",
+            String(target.generation),
+            "--expect-sequence",
+            String(target.sequence),
+            "--release",
+            "1.7.0",
+            ...(mode === "force" ? ["--force"] : []),
+          ],
+        }),
+      );
+    },
+  );
 
   it("Force does not adopt a different same-target park present before the handoff returns", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
