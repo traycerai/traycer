@@ -26,7 +26,10 @@ import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-ins
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { deleteDatabaseWhenClosed } from "@/lib/composer/__tests__/fake-idb";
-import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
+import {
+  HELD_BODY_JOURNAL_DB_NAME,
+  heldBodyJournal,
+} from "@/lib/persist/held-body-journal";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import type { ComponentProps, ReactElement } from "react";
 import type { DesktopAppUpdatesBridge } from "@/lib/windows/types";
@@ -2938,6 +2941,42 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         return { prompt, ask, respondToQuitRequest };
       }
 
+      // Each test has its own database. The journal emits stored after the
+      // transaction commits, including when an ACK removes the last cut.
+      async function waitForJournalCommit(change: () => void | Promise<void>) {
+        const stored = Promise.withResolvers<void>();
+        const unsubscribe = heldBodyJournal.observe({
+          writerReleased: () => undefined,
+          cleared: () => undefined,
+          stored: () => stored.resolve(),
+        });
+        try {
+          await act(async () => {
+            await change();
+            await stored.promise;
+          });
+        } finally {
+          unsubscribe();
+        }
+      }
+
+      async function finishPaste(finish: Deferred<unknown>) {
+        const registry = getOpenEpicRegistry();
+        const ordinaryWorkDone = Promise.withResolvers<void>();
+        const unsubscribe = registry.subscribe(() => {
+          if (registry.getUnsyncedExitSnapshot().length === 0)
+            ordinaryWorkDone.resolve();
+        });
+        try {
+          await act(async () => {
+            finish.resolve({ committed: true });
+            await ordinaryWorkDone.promise;
+          });
+        } finally {
+          unsubscribe();
+        }
+      }
+
       it("keeps an image cut in the exit snapshot until the real paste Finish settles", async () => {
         const m = await mountMovable(plainSeed());
         vi.stubGlobal("indexedDB", new IDBFactory());
@@ -2948,18 +2987,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
         const { prompt, ask, respondToQuitRequest } = mountQuitPrompt();
         try {
-          m.pasteImage();
-          await waitFor(() =>
-            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
-          );
-          await waitFor(() => {
-            expect(
-              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
-            ).toBeGreaterThan(0);
-          });
-          await waitFor(async () =>
-            expect(await journalKeys()).toHaveLength(1),
-          );
+          await waitForJournalCommit(m.pasteImage);
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+          expect(
+            m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+          ).toBeGreaterThan(0);
+          expect(await journalKeys()).toHaveLength(1);
           expect(images(m.editor)).toHaveLength(1);
           const snapshot = getOpenEpicRegistry().getUnsyncedExitSnapshot();
           expect(snapshot).toEqual([
@@ -2968,20 +3001,19 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           ask("image-cut", snapshot);
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
 
-          act(() => finish.resolve({ committed: true }));
-          await waitFor(() =>
-            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]),
-          );
-          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await finishPaste(finish);
+          await m.rig.firstBodyWrite;
+          expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]);
+          expect(m.rig.outboundWrites).toHaveLength(1);
           // The cut is held in the journal until the host takes its write, and
           // a Quit does not go ahead while it is.
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
           expect(respondToQuitRequest).not.toHaveBeenCalled();
-          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
-          await waitFor(async () => expect(await journalKeys()).toEqual([]));
-          await waitFor(() =>
-            expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull(),
+          await waitForJournalCommit(() =>
+            m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id),
           );
+          expect(await journalKeys()).toEqual([]);
+          expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
           expect(respondToQuitRequest).toHaveBeenCalledWith({
             requestId: "image-cut",
             decision: "proceed",
@@ -3005,40 +3037,20 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const registry = getOpenEpicRegistry();
         const { prompt, ask, respondToQuitRequest } = mountQuitPrompt();
         try {
-          m.pasteImage();
-          await waitFor(() =>
-            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
-          );
-          await waitFor(() => {
-            expect(
-              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
-            ).toBeGreaterThan(0);
-          });
-          await waitFor(async () =>
-            expect(await journalKeys()).toHaveLength(1),
-          );
+          await waitForJournalCommit(m.pasteImage);
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+          expect(
+            m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+          ).toBeGreaterThan(0);
+          expect(await journalKeys()).toHaveLength(1);
           expect(registry.getUnsyncedExitSnapshot()).not.toEqual([]);
           ask("first", registry.getUnsyncedExitSnapshot());
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
 
           // Freeze the deadline while the paste finishes and the write leaves.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          const ordinaryWorkDone = Promise.withResolvers<void>();
-          const unsubscribe = registry.subscribe(() => {
-            if (registry.getUnsyncedExitSnapshot().length === 0)
-              ordinaryWorkDone.resolve();
-          });
-          try {
-            await act(async () => {
-              finish.resolve({ committed: true });
-              await Promise.all([
-                m.rig.firstBodyWrite,
-                ordinaryWorkDone.promise,
-              ]);
-            });
-          } finally {
-            unsubscribe();
-          }
+          await finishPaste(finish);
+          await m.rig.firstBodyWrite;
           expect(m.rig.outboundWrites).toHaveLength(1);
           expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
           expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
@@ -3077,14 +3089,14 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           // The host takes the write late: that Quit goes ahead. The rig
           // settles on real timers, so the clock is handed back first.
           vi.useRealTimers();
-          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
-          await waitFor(async () => expect(await journalKeys()).toEqual([]));
-          await waitFor(() =>
-            expect(respondToQuitRequest).toHaveBeenLastCalledWith({
-              requestId: "second",
-              decision: "proceed",
-            }),
+          await waitForJournalCommit(() =>
+            m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id),
           );
+          expect(await journalKeys()).toEqual([]);
+          expect(respondToQuitRequest).toHaveBeenLastCalledWith({
+            requestId: "second",
+            decision: "proceed",
+          });
           expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
           expect(respondToQuitRequest).toHaveBeenCalledTimes(2);
         } finally {
@@ -3107,15 +3119,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         try {
           await m.rig.disconnect(NODE_A.id);
           const words = "typed offline";
-          act(() => {
+          await waitForJournalCommit(async () => {
             m.editor.commands.insertContent(words);
-          });
-          await act(async () => {
             await m.rig.handle.flush();
           });
-          await waitFor(() =>
-            expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
-          );
+          expect(registry.countJournaledCutsAwaitingSync()).toBe(1);
           const keys = await journalKeys();
           expect(keys).toHaveLength(1);
           expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
@@ -3151,8 +3159,10 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           await m.rig.firstBodyWrite;
           expect(m.rig.replayOutboundWrites(NODE_A.id, 0)).toContain(words);
           expect(respondToQuitRequest).toHaveBeenCalledTimes(1);
-          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
-          await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          await waitForJournalCommit(() =>
+            m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id),
+          );
+          expect(await journalKeys()).toEqual([]);
           expect(respondToQuitRequest).toHaveBeenCalledTimes(2);
           expect(respondToQuitRequest).toHaveBeenLastCalledWith({
             requestId: "later",
@@ -3180,30 +3190,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const registry = getOpenEpicRegistry();
         try {
           // Two cuts of one task, both stored on this device.
-          m.pasteImage();
-          await waitFor(() =>
-            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
-          );
-          act(() => finishes[0].resolve({ committed: true }));
-          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
-          m.pasteImage();
-          await waitFor(() =>
-            expect(imageOperations.commit).toHaveBeenCalledTimes(2),
-          );
-          act(() => finishes[1].resolve({ committed: true }));
-          await waitFor(() =>
-            expect(registry.countJournaledCutsAwaitingSync()).toBe(2),
-          );
-          await waitFor(() =>
-            expect(registry.getUnsyncedExitSnapshot()).toEqual([]),
-          );
+          await waitForJournalCommit(m.pasteImage);
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+          await finishPaste(finishes[0]);
+          await m.rig.firstBodyWrite;
+          expect(m.rig.outboundWrites).toHaveLength(1);
+          await waitForJournalCommit(m.pasteImage);
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2);
+          await finishPaste(finishes[1]);
+          expect(registry.countJournaledCutsAwaitingSync()).toBe(2);
+          expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
 
           const before = registry.getUnsyncedQuitSnapshot();
           expect(before).toMatchObject([{ epicId: EPIC_ID, queueSize: 0 }]);
-          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
-          await waitFor(() =>
-            expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
+          await waitForJournalCommit(() =>
+            m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id),
           );
+          expect(registry.countJournaledCutsAwaitingSync()).toBe(1);
           expect(registry.getUnsyncedQuitSnapshot()).toEqual(before);
           expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
           expect(await journalKeys()).toHaveLength(1);
