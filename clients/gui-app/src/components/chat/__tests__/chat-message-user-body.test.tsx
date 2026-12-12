@@ -2924,6 +2924,44 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
     });
 
+    it("keeps the room for its corner the same for a status and for any clock", () => {
+      const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
+        const { container } = render(
+          <CourierThreadContext value={marks}>
+            <Conversation bubbles>
+              <UserMessageBody actions={null} message={message} />
+            </Conversation>
+          </CourierThreadContext>,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        cleanup();
+        return frame?.style.getPropertyValue("--courier-stamp");
+      };
+      const marksAt = (at: number): CourierThreadMarks => ({
+        ...MARKS,
+        personBubbleTime: new Map([
+          ["message-1", { at, label: courierClockLabel(at) }],
+        ]),
+      });
+      const text = plainUserMessage("Investigate this failure.");
+
+      const status = roomOf({ ...text, statusLabel: "Sending" }, MARKS);
+      const beforeNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 11, 59).getTime()),
+      );
+      const atNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
+      );
+
+      expect(status).toBeTruthy();
+      expect(beforeNoon).toBe(status);
+      expect(atNoon).toBe(status);
+    });
+
     it("is hidden by the Layout timestamps setting, which keeps Sending…", () => {
       const { rerender } = render(
         <Stamped

@@ -180,6 +180,47 @@ for (const { name, use } of VIEWPORTS) {
       expect(read.stampTop).toBeGreaterThanOrEqual(read.codeBottom);
     });
 
+    test("a bubble ending on a three-deep list keeps its time below the last words", async ({
+      page,
+    }) => {
+      await open(page, "");
+      const bubble = bubbleHolding(page, "Third level of the list");
+      await bubble.scrollIntoViewIfNeeded();
+
+      const read = await bubble.evaluate((node) => {
+        const stamp = node.querySelector("[data-testid=courier-bubble-stamp]");
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let lastText: Text | null = null;
+        for (let next = walker.nextNode(); next; next = walker.nextNode()) {
+          if (
+            next instanceof Text &&
+            next.data.trim() !== "" &&
+            !stamp?.contains(next)
+          ) {
+            lastText = next;
+          }
+        }
+        if (stamp === null || lastText === null) throw new Error("no text");
+        const range = document.createRange();
+        range.selectNodeContents(lastText);
+        const words = range.getBoundingClientRect();
+        const time = stamp.getBoundingClientRect();
+        return {
+          text: lastText.data.trim(),
+          words: { top: words.top, bottom: words.bottom },
+          overlaps:
+            time.left < words.right &&
+            time.right > words.left &&
+            time.top < words.bottom &&
+            time.bottom > words.top,
+          stampTop: time.top,
+        };
+      });
+      expect(read.text).toBe("Third level of the list");
+      expect(read.overlaps).toBe(false);
+      expect(read.stampTop).toBeGreaterThanOrEqual(read.words.bottom);
+    });
+
     test("the last row keeps its height when the host accepts the message", async ({
       page,
     }) => {
@@ -220,10 +261,17 @@ test.describe("desktop hover", () => {
       .filter({ hasText: "Sure, on it." });
 
     await bubbleHolding(page, "Sure, on it.").hover();
-    // The actions appearing prove the hover landed.
-    await expect(
-      row.getByRole("button", { name: "Reply" }).first(),
-    ).toBeVisible();
+    // The actions are interactive, not just laid out, once the hover landed.
+    const reply = row.getByRole("button", { name: "Reply" }).first();
+    await expect(reply).toBeVisible();
+    await expect
+      .poll(() =>
+        reply.evaluate((node) => {
+          const style = getComputedStyle(node);
+          return style.opacity === "1" && style.pointerEvents !== "none";
+        }),
+      )
+      .toBe(true);
     await nextFrames(page, 3);
 
     expect(await rowHeights(page)).toEqual(before);
@@ -258,6 +306,13 @@ function unsettledLengths(
             resolve();
           });
         });
+      // The disclosure by its name: "Message details" is also aria-expanded.
+      const hasShowMore = (row: Element): boolean =>
+        [...row.querySelectorAll("button")].some((button) =>
+          /Show (more|less)/u.test(
+            button.getAttribute("aria-label") ?? button.textContent,
+          ),
+        );
       const rows = document.querySelectorAll("[data-row-key]");
       const last = rows[rows.length - 1];
       if (last === undefined) throw new Error("no row");
@@ -271,13 +326,13 @@ function unsettledLengths(
         );
         await frame();
         await frame();
-        let toggle = last.querySelector("button[aria-expanded]") !== null;
+        let toggle = hasShowMore(last);
         let height = last.getBoundingClientRect().height;
         let flips = 0;
         let heightChanges = 0;
         for (let seen = 0; seen < frames; seen += 1) {
           await frame();
-          const now = last.querySelector("button[aria-expanded]") !== null;
+          const now = hasShowMore(last);
           const nowHeight = last.getBoundingClientRect().height;
           if (now !== toggle) flips += 1;
           if (nowHeight !== height) heightChanges += 1;
@@ -448,5 +503,79 @@ test.describe("desktop, a bubble ending on a quote", () => {
     });
     expect(read.after).toBe("close-quote");
     expect(read.stampTop).toBeGreaterThanOrEqual(read.textBottom);
+  });
+});
+
+test.describe("phone 390 wide, times hidden", () => {
+  test.use({
+    viewport: { width: 390, height: 500 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("a reader scrolled up keeps the row they read when the host accepts", async ({
+    page,
+  }) => {
+    await open(page, "?timestamps=hidden");
+    await settledRowHeights(page);
+    await page.getByTestId("chat-messages-scroll").evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await nextFrames(page, 10);
+    const last = page.locator("[data-row-key]").last();
+    const reading = page
+      .locator("[data-row-key]")
+      .filter({ hasText: "Sure, on it." });
+    await expect(reading).toBeVisible();
+    // The last row is out of view, below the list's frame.
+    const frame = await boxOf(page.getByTestId("chat-messages-scroll"));
+    expect(await last.count()).toBeLessThanOrEqual(1);
+    if ((await last.count()) === 1) {
+      expect((await boxOf(last)).top).toBeGreaterThan(frame.bottom);
+    }
+    const before = (await boxOf(reading)).top;
+
+    await page.evaluate(() => {
+      window.__bubbleTime?.accept();
+    });
+    await nextFrames(page, 15);
+
+    expect(Math.abs((await boxOf(reading)).top - before)).toBeLessThanOrEqual(
+      1,
+    );
+  });
+
+  test("a message of 177 characters shows Show more only while its text is clipped", async ({
+    page,
+  }) => {
+    await open(page, "?timestamps=hidden");
+    await page.evaluate((text) => {
+      window.__bubbleTime?.setLastText(text);
+    }, SENTENCE.repeat(2).slice(0, 177).trimEnd());
+    await nextFrames(page, 6);
+    await expect(page.getByText("Sending…")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__bubbleTime?.accept();
+    });
+    await expect(page.getByText("Sending…")).toHaveCount(0);
+    await nextFrames(page, 10);
+
+    const read = await page
+      .locator("[data-row-key]")
+      .last()
+      .evaluate((row) => {
+        const content = row.querySelector("[data-chat-find-unit]");
+        if (content === null) throw new Error("no content");
+        const toggles = [...row.querySelectorAll("button")].filter((button) =>
+          /Show (more|less)/u.test(button.textContent),
+        );
+        return {
+          toggles: toggles.length,
+          clipped: content.scrollHeight > content.clientHeight,
+        };
+      });
+    expect(read.toggles === 0 || read.clipped).toBe(true);
   });
 });

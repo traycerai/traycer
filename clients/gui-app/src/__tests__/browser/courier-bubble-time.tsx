@@ -37,8 +37,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `ChatMessages` list under the bubble view's skin, over a short
  * conversation of today: the person's run of two messages, the bot's bubbles
- * ending on a short line, a wrapped paragraph, a list, a code block and a
- * table, the person's long message, and last the person's message the host
+ * ending on a short line, a wrapped paragraph, a list, a code block, a
+ * table, a quote and a list nested three deep, the person's long message, and last the person's message the host
  * has not accepted yet. `?timestamps=hidden` is the Layout setting that hides
  * message times. `window.__bubbleTime.accept()` is the host accepting the last
  * message, and `setLastText` gives that message another text, for a sweep
@@ -148,6 +148,10 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
       "| Suite | Before | After |\n| --- | --- | --- |\n| unit | 60s | 30s |\n| browser | 90s | 30s |",
     ],
     ["quote", "The report says:\n\n> Nothing runs slower than before."],
+    [
+      "nested",
+      "The steps are:\n\n- First step\n  - Second step\n    - Third level of the list",
+    ],
   ]),
   person(
     5,
