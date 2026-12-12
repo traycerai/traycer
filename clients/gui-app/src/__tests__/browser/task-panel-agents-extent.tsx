@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -52,6 +58,8 @@ const CLOUD_AGENT_COUNT =
 const INITIAL_LABEL_COUNT = 150;
 const NOW = Date.now();
 const DAY_MS = 24 * 60 * 60 * 1000;
+const widthOracleMode =
+  new URLSearchParams(window.location.search).get("widthOracle") === "1";
 const virtualOnlyMode =
   new URLSearchParams(window.location.search).get("mode") === "virtual-only";
 const oracleWidthParam = new URLSearchParams(window.location.search).get(
@@ -102,6 +110,9 @@ interface ExtentProbe {
   ) => void;
   readonly framesForRevision: (revision: number) => ReadonlyArray<ExtentFrame>;
   readonly revisionStartedAt: (revision: number) => number | null;
+  readonly revisionCommit: (
+    revision: number,
+  ) => { readonly at: number; readonly frame: number } | null;
   readonly currentWidths: () => readonly [number, number];
   readonly currentUiFont: () => string;
   readonly fontChange: (family: string, size: number) => number;
@@ -182,10 +193,12 @@ function makeCloudRows(
   ];
   for (let index = 0; index < CLOUD_AGENT_COUNT; index += 1) {
     const chatId = `task-panel-extent-agent-${String(index).padStart(4, "0")}`;
-    const parentChatId =
-      index === 0 || index >= 421
-        ? CLOUD_BOT_ID
-        : `task-panel-extent-agent-${String(index - 1).padStart(4, "0")}`;
+    const nested = widthOracleMode
+      ? index >= 417 && index <= 420
+      : index > 0 && index < 421;
+    const parentChatId = nested
+      ? `task-panel-extent-agent-${String(index - 1).padStart(4, "0")}`
+      : CLOUD_BOT_ID;
     let title = `Cloud agent ${String(index).padStart(4, "0")}`;
     if (index < 421)
       title = `Deep cloud agent ${String(index).padStart(2, "0")}`;
@@ -369,6 +382,10 @@ let revision = 0;
 let firstFrame = Number.NaN;
 const firstCloudFrames = new Map<"virtual" | "reference", FirstCloudFrame>();
 const revisionStarts = new Map<number, number>([[0, performance.now()]]);
+const revisionCommits = new Map<
+  number,
+  { readonly at: number; readonly frame: number }
+>();
 interface MeasuredPass {
   readonly pane: "virtual" | "reference";
   readonly revision: number;
@@ -553,6 +570,7 @@ function Fixture(): ReactNode {
       framesForRevision: (selected) =>
         frames.filter((entry) => entry.revision === selected),
       revisionStartedAt: (selected) => revisionStarts.get(selected) ?? null,
+      revisionCommit: (selected) => revisionCommits.get(selected) ?? null,
       currentWidths: widths,
       currentUiFont: () =>
         document.documentElement.style.getPropertyValue("--traycer-font-ui"),
@@ -611,12 +629,20 @@ function TeammateRows(props: {
 }): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   const teammates = teammateTaskBots(props.rows);
+  useLayoutEffect(() => {
+    if (!revisionCommits.has(revision))
+      revisionCommits.set(revision, {
+        at: performance.now(),
+        frame: animationFrame,
+      });
+  }, [props.rows]);
   return (
     <TeammateTaskBotsContext value={teammates}>
       <div className="min-h-screen bg-canvas p-4 text-canvas-foreground">
         <div
           data-extent-pane="virtual"
           className="h-[460px] w-[360px] overflow-auto px-2"
+          style={widthOracleMode ? { width: "64px" } : undefined}
         >
           <TaskPanelCanvasScreenProvider>
             <TaskPanelAgentsTab
@@ -631,7 +657,11 @@ function TeammateRows(props: {
           <div
             data-extent-pane="reference"
             className="fixed left-[-12000px] top-0 h-[1000000px] w-[360px] overflow-auto px-2"
-            style={{ height: "1000000px", visibility: "hidden" }}
+            style={{
+              height: widthOracleMode ? "10000000px" : "1000000px",
+              visibility: "hidden",
+              width: widthOracleMode ? "64px" : undefined,
+            }}
           >
             <TaskPanelCanvasScreenProvider>
               <TaskPanelAgentsTab

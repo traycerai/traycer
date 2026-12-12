@@ -25,158 +25,6 @@ interface FirstCloudFrame {
   readonly referenceWidth: number;
 }
 
-interface FontChangeDiagnosticFrame {
-  readonly at: number;
-  readonly panes: Readonly<
-    Record<
-      "virtual" | "reference",
-      {
-        readonly scrollWidth: number;
-        readonly clientWidth: number;
-        readonly scrollLeft: number;
-      }
-    >
-  >;
-  readonly floors: Readonly<
-    Record<
-      "virtual" | "reference",
-      {
-        readonly inlineWidth: string;
-        readonly inlineHeight: string;
-        readonly inlineInsetInlineStart: string;
-        readonly left: number;
-        readonly top: number;
-        readonly width: number;
-        readonly height: number;
-      } | null
-    >
-  >;
-  readonly rootSettings: {
-    readonly inlineFontSize: string;
-    readonly uiFont: string;
-    readonly monoFont: string;
-    readonly codeFontSize: string;
-  };
-}
-
-interface ResizeObserverDeliveryDiagnostic {
-  readonly at: number;
-  readonly observerId: number;
-  readonly entryCount: number;
-  readonly targets: ReadonlyArray<ResizeObserverTargetDiagnostic>;
-}
-
-interface ResizeObserverTargetDiagnostic {
-  readonly targetId: number;
-  readonly kind: string;
-  readonly tagName: string;
-  readonly id: string;
-  readonly classAttribute: string;
-  readonly registrationStack?: string;
-  readonly depth: number;
-  readonly box: ResizeObserverBoxOptions;
-  readonly dataIndex: string | null;
-  readonly rowKey: string | null;
-  readonly width: number | null;
-  readonly height: number | null;
-}
-
-interface ResizeObserverRegistrationSnapshot {
-  readonly observerId: number;
-  readonly constructorStack: string;
-  readonly observedTargetCount: number;
-  readonly targets: ReadonlyArray<ResizeObserverTargetDiagnostic>;
-}
-
-interface RootTypographyDiagnostic {
-  readonly at: number;
-  readonly attributeName: string | null;
-  readonly className: string;
-  readonly inlineFontSize: string;
-  readonly uiFont: string;
-  readonly monoFont: string;
-  readonly codeFontSize: string;
-}
-
-interface FontSetDiagnostic {
-  readonly at: number;
-  readonly type: "loadingdone" | "loadingerror";
-  readonly faces: ReadonlyArray<{
-    readonly family: string;
-    readonly status: FontFaceLoadStatus;
-  }>;
-}
-
-interface WindowErrorDiagnostic {
-  readonly at: number;
-  readonly message: string;
-  readonly filename: string;
-  readonly line: number;
-  readonly column: number;
-  readonly activeObservers: ReadonlyArray<ResizeObserverRegistrationSnapshot>;
-  readonly recentDeliveries: ReadonlyArray<ResizeObserverDeliveryDiagnostic>;
-  readonly rowShellCount: number;
-  readonly rowShells: ReadonlyArray<{
-    readonly targetId: number;
-    readonly pane: string;
-    readonly dataIndex: string;
-    readonly rowKey: string;
-  }>;
-}
-
-interface AncestorClassDiagnostic {
-  readonly at: number;
-  readonly pane: "virtual" | "reference";
-  readonly ancestor: string;
-  readonly className: string;
-}
-
-interface WindowResizeDiagnostic {
-  readonly at: number;
-  readonly devicePixelRatio: number;
-}
-
-interface PanelLifecycleDiagnostic {
-  readonly at: number;
-  readonly action: "added" | "removed";
-  readonly kind: "pane" | "region";
-  readonly pane: string;
-  readonly identity: number;
-  readonly paneConnected: boolean;
-  readonly paneIsOriginal: boolean;
-  readonly regionConnected: boolean;
-  readonly regionIsOriginal: boolean;
-  readonly indexedShellCount: number;
-  readonly agentRowCount: number;
-  readonly cloudRowCount: number;
-}
-
-interface PanelContinuityDiagnostic {
-  readonly at: number;
-  readonly phase: "before" | "after";
-  readonly pane: string;
-  readonly paneConnected: boolean;
-  readonly paneIsOriginal: boolean;
-  readonly regionConnected: boolean;
-  readonly regionIsOriginal: boolean;
-  readonly indexedShellCount: number;
-  readonly agentRowCount: number;
-  readonly cloudRowCount: number;
-}
-
-interface OriginalPaneDiagnostic {
-  readonly pane: string;
-  readonly host: HTMLElement;
-  readonly region: HTMLElement;
-}
-
-interface MeasurementLayerAppendDiagnostic {
-  readonly at: number;
-  readonly pane: string | null;
-  readonly firstLabel: string;
-  readonly stack: string;
-}
-
 interface LongTaskDiagnostic {
   readonly startTime: number;
   readonly duration: number;
@@ -200,23 +48,6 @@ interface PendingScrollWitness {
   readonly scrollTopAfterScrollOut: number | null;
 }
 
-interface ExtentDiagnosticState {
-  enabled: boolean;
-  active: boolean;
-  readonly frames: FontChangeDiagnosticFrame[];
-  readonly deliveries: ResizeObserverDeliveryDiagnostic[];
-  readonly rootMutations: RootTypographyDiagnostic[];
-  readonly fontEvents: FontSetDiagnostic[];
-  readonly windowErrors: WindowErrorDiagnostic[];
-  readonly ancestorClassMutations: AncestorClassDiagnostic[];
-  readonly windowResizes: WindowResizeDiagnostic[];
-  readonly measurementLayerAppends: MeasurementLayerAppendDiagnostic[];
-  readonly ancestorObservers: MutationObserver[];
-  readonly panelLifecycle: PanelLifecycleDiagnostic[];
-  readonly panelContinuity: PanelContinuityDiagnostic[];
-  readonly originalPanes: OriginalPaneDiagnostic[];
-}
-
 interface ExtentProbe {
   readonly ready: boolean;
   readonly cloudAgentCount: number;
@@ -232,6 +63,10 @@ interface ExtentProbe {
   ) => void;
   readonly framesForRevision: (revision: number) => ReadonlyArray<ExtentFrame>;
   readonly revisionStartedAt: (revision: number) => number | null;
+  readonly revisionCommit: (revision: number) => {
+    readonly at: number;
+    readonly frame: number;
+  } | null;
   readonly currentWidths: () => readonly [number, number];
   readonly currentUiFont: () => string;
   readonly fontChange: (family: string, size: number) => number;
@@ -244,7 +79,6 @@ interface ExtentProbe {
 declare global {
   interface Window {
     __taskPanelAgentsExtent?: ExtentProbe;
-    __taskPanelExtentDiagnostics?: ExtentDiagnosticState;
     __taskPanelLongTaskTrace?: LongTaskTrace;
     __taskPanelDiagnosticWindowErrors?: ReadonlyArray<{
       readonly at: number;
@@ -343,6 +177,83 @@ function expectBatchSchedule(
   for (let index = 1; index < batches.length; index += 1) {
     expect(batches[index].frame).toBeGreaterThan(batches[index - 1].frame);
   }
+}
+
+async function requireOffscreenOracle(page: Page): Promise<number> {
+  const result = await page.evaluate(() => {
+    const reference = document.querySelector<HTMLElement>(
+      '[data-extent-pane="reference"]',
+    );
+    const virtual = document.querySelector<HTMLElement>(
+      '[data-extent-pane="virtual"]',
+    );
+    const target = "task-panel-extent-agent-0420";
+    const row = reference?.querySelector<HTMLElement>(
+      `[data-chat-id="${target}"]`,
+    );
+    const shell = row?.closest<HTMLElement>("[data-index]");
+    const virtualRow = virtual?.querySelector<HTMLElement>(
+      `[data-chat-id="${target}"]`,
+    );
+    if (
+      reference === null ||
+      virtual === null ||
+      shell === null ||
+      shell === undefined ||
+      virtualRow === null ||
+      virtualRow === undefined
+    )
+      throw new Error("the offscreen width witness is missing");
+    const parent = shell.parentNode;
+    if (parent === null) throw new Error("the reference witness is detached");
+    const next = shell.nextSibling;
+    const width = reference.scrollWidth;
+    shell.remove();
+    const withoutWitness = reference.scrollWidth;
+    parent.insertBefore(shell, next);
+    const port = virtual.getBoundingClientRect();
+    const box = virtualRow.getBoundingClientRect();
+    return {
+      width,
+      withoutWitness,
+      clientWidth: virtual.clientWidth,
+      witnessIndex: Number(shell.dataset.index),
+      referenceRows: reference.querySelectorAll(
+        '[data-testid="task-panel-cloud-agent-row"]',
+      ).length,
+      witnessOffscreen: box.bottom <= port.top || box.top >= port.bottom,
+    };
+  });
+  expect(result.referenceRows).toBe(3_594);
+  expect(result.witnessIndex).toBeGreaterThan(100);
+  expect(result.width).toBeGreaterThan(result.clientWidth);
+  expect(result.witnessOffscreen).toBe(true);
+  expect(result.withoutWitness).toBeLessThan(result.width);
+  return result.width;
+}
+
+async function requireVirtualWitness(
+  page: Page,
+  oracleWidth: number,
+): Promise<void> {
+  const state = await page.evaluate(() => {
+    const port = document.querySelector<HTMLElement>(
+      '[data-extent-pane="virtual"]',
+    );
+    const witness = port?.querySelector<HTMLElement>(
+      '[data-chat-id="task-panel-extent-agent-0420"]',
+    );
+    if (port === null || witness === null || witness === undefined)
+      throw new Error("the virtual width witness is missing");
+    const portBox = port.getBoundingClientRect();
+    const rowBox = witness.getBoundingClientRect();
+    return {
+      clientWidth: port.clientWidth,
+      offscreen: rowBox.bottom <= portBox.top || rowBox.top >= portBox.bottom,
+    };
+  });
+  expect(oracleWidth).toBeGreaterThan(state.clientWidth);
+  expect(state.offscreen).toBe(true);
 }
 
 async function assertNoWidthLoss(page: Page, revision: number): Promise<void> {
@@ -703,261 +614,7 @@ async function waitForVirtualCoverage(page: Page): Promise<void> {
     .toBe(true);
 }
 
-async function startFontChangeDiagnostics(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const diagnostics = window.__taskPanelExtentDiagnostics;
-    if (diagnostics === undefined)
-      throw new Error("Extent diagnostics are missing");
-    diagnostics.enabled = true;
-    diagnostics.active = true;
-    diagnostics.frames.length = 0;
-    diagnostics.deliveries.length = 0;
-
-    const samplePane = (name: "virtual" | "reference") => {
-      const pane = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${name}"]`,
-      );
-      if (pane === null) throw new Error(`${name} extent pane is missing`);
-      const region =
-        pane.querySelector<HTMLElement>("[data-index]")?.parentElement;
-      const floor = region?.querySelector<HTMLElement>(
-        ":scope > [aria-hidden='true']",
-      );
-      const floorBox = floor?.getBoundingClientRect();
-      return {
-        pane: {
-          scrollWidth: pane.scrollWidth,
-          clientWidth: pane.clientWidth,
-          scrollLeft: pane.scrollLeft,
-        },
-        floor:
-          floor === null || floor === undefined || floorBox === undefined
-            ? null
-            : {
-                inlineWidth: floor.style.width,
-                inlineHeight: floor.style.height,
-                inlineInsetInlineStart: floor.style.insetInlineStart,
-                left: floorBox.left,
-                top: floorBox.top,
-                width: floorBox.width,
-                height: floorBox.height,
-              },
-      };
-    };
-    const sample = (): void => {
-      if (!diagnostics.active) return;
-      const virtual = samplePane("virtual");
-      const reference = samplePane("reference");
-      const root = document.documentElement;
-      diagnostics.frames.push({
-        at: performance.now(),
-        panes: {
-          virtual: virtual.pane,
-          reference: reference.pane,
-        },
-        floors: {
-          virtual: virtual.floor,
-          reference: reference.floor,
-        },
-        rootSettings: {
-          inlineFontSize: root.style.fontSize,
-          uiFont: root.style.getPropertyValue("--traycer-font-ui"),
-          monoFont: root.style.getPropertyValue("--traycer-font-mono"),
-          codeFontSize: root.style.getPropertyValue("--code-font-size"),
-        },
-      });
-      requestAnimationFrame(sample);
-    };
-    sample();
-  });
-}
-
-async function stopFontChangeDiagnostics(page: Page): Promise<{
-  readonly frames: ReadonlyArray<FontChangeDiagnosticFrame>;
-  readonly deliveries: ReadonlyArray<ResizeObserverDeliveryDiagnostic>;
-}> {
-  return page.evaluate(() => {
-    const diagnostics = window.__taskPanelExtentDiagnostics;
-    if (diagnostics === undefined)
-      throw new Error("Extent diagnostics are missing");
-    diagnostics.active = false;
-    diagnostics.enabled = false;
-    return {
-      frames: diagnostics.frames.slice(),
-      deliveries: diagnostics.deliveries.slice(),
-    };
-  });
-}
-
-async function startRevisionDiagnostics(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const diagnostics = window.__taskPanelExtentDiagnostics;
-    if (diagnostics === undefined)
-      throw new Error("Extent diagnostics are missing");
-    diagnostics.enabled = true;
-    diagnostics.deliveries.length = 0;
-    diagnostics.ancestorClassMutations.length = 0;
-    diagnostics.windowResizes.length = 0;
-    diagnostics.measurementLayerAppends.length = 0;
-    diagnostics.ancestorObservers.length = 0;
-    diagnostics.panelLifecycle.length = 0;
-    diagnostics.panelContinuity.length = 0;
-    diagnostics.originalPanes.length = 0;
-    const nodeIds = new WeakMap<Node, number>();
-    let nextNodeId = 1;
-    const nodeId = (node: Node): number => {
-      const previous = nodeIds.get(node);
-      if (previous !== undefined) return previous;
-      const next = nextNodeId;
-      nextNodeId += 1;
-      nodeIds.set(node, next);
-      return next;
-    };
-    const captureContinuity = (
-      original: OriginalPaneDiagnostic,
-      phase: "before" | "after",
-    ): void => {
-      const currentHost = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${original.pane}"]`,
-      );
-      const currentRegion =
-        currentHost?.querySelector<HTMLElement>(
-          '[data-testid="task-panel-agents"]',
-        ) ?? null;
-      const statsHost = currentHost ?? original.host;
-      diagnostics.panelContinuity.push({
-        at: performance.now(),
-        phase,
-        pane: original.pane,
-        paneConnected: currentHost?.isConnected ?? false,
-        paneIsOriginal: currentHost === original.host,
-        regionConnected: currentRegion?.isConnected ?? false,
-        regionIsOriginal: currentRegion === original.region,
-        indexedShellCount: statsHost.querySelectorAll("[data-index]").length,
-        agentRowCount: statsHost.querySelectorAll(
-          '[data-testid="task-panel-agent-row"]',
-        ).length,
-        cloudRowCount: statsHost.querySelectorAll(
-          '[data-testid="task-panel-cloud-agent-row"]',
-        ).length,
-      });
-    };
-    for (const pane of ["virtual", "reference"] as const) {
-      const scroller = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${pane}"]`,
-      );
-      if (scroller === null) throw new Error(`${pane} extent pane is missing`);
-      const region = scroller.querySelector<HTMLElement>(
-        '[data-testid="task-panel-agents"]',
-      );
-      if (region === null) throw new Error(`${pane} Agents region is missing`);
-      const original = { pane, host: scroller, region };
-      diagnostics.originalPanes.push(original);
-      captureContinuity(original, "before");
-      let ancestor: HTMLElement | null = scroller;
-      while (ancestor !== null) {
-        const target = ancestor;
-        const observer = new MutationObserver(() => {
-          diagnostics.ancestorClassMutations.push({
-            at: performance.now(),
-            pane,
-            ancestor: `${target.tagName.toLowerCase()}${target.id === "" ? "" : `#${target.id}`}`,
-            className: target.className.toString(),
-          });
-        });
-        observer.observe(target, {
-          attributes: true,
-          attributeFilter: ["class"],
-        });
-        diagnostics.ancestorObservers.push(observer);
-        ancestor = ancestor.parentElement;
-      }
-    }
-    // Keep pane and region identity together when React replaces only part of a test pane.
-    const describeCandidate = (
-      candidate: HTMLElement,
-      action: "added" | "removed",
-    ): void => {
-      const isPane = candidate.dataset.extentPane !== undefined;
-      const kind = isPane ? "pane" : "region";
-      const host = isPane
-        ? candidate
-        : candidate.closest<HTMLElement>("[data-extent-pane]");
-      const pane = host?.dataset.extentPane;
-      if (pane === undefined) return;
-      const original = diagnostics.originalPanes.find(
-        (entry) => entry.pane === pane,
-      );
-      if (original === undefined) return;
-      const currentHost = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${pane}"]`,
-      );
-      const currentRegion =
-        currentHost?.querySelector<HTMLElement>(
-          '[data-testid="task-panel-agents"]',
-        ) ?? null;
-      const localHost = host ?? currentHost ?? original.host;
-      const localRegion =
-        kind === "region"
-          ? candidate
-          : localHost.querySelector<HTMLElement>(
-              '[data-testid="task-panel-agents"]',
-            );
-      diagnostics.panelLifecycle.push({
-        at: performance.now(),
-        action,
-        kind,
-        pane,
-        identity: nodeId(candidate),
-        paneConnected: currentHost?.isConnected ?? false,
-        paneIsOriginal: currentHost === original.host,
-        regionConnected: currentRegion?.isConnected ?? false,
-        regionIsOriginal: currentRegion === original.region,
-        indexedShellCount: localHost.querySelectorAll("[data-index]").length,
-        agentRowCount: localHost.querySelectorAll(
-          '[data-testid="task-panel-agent-row"]',
-        ).length,
-        cloudRowCount: localHost.querySelectorAll(
-          '[data-testid="task-panel-cloud-agent-row"]',
-        ).length,
-      });
-      if (localRegion !== null) nodeId(localRegion);
-    };
-    const describeChangedSubtree = (
-      root: Node,
-      action: "added" | "removed",
-    ): void => {
-      if (!(root instanceof HTMLElement)) return;
-      const candidates = new Set<HTMLElement>();
-      if (root.matches('[data-extent-pane], [data-testid="task-panel-agents"]'))
-        candidates.add(root);
-      for (const candidate of root.querySelectorAll<HTMLElement>(
-        '[data-extent-pane], [data-testid="task-panel-agents"]',
-      ))
-        candidates.add(candidate);
-      for (const candidate of candidates) describeCandidate(candidate, action);
-    };
-    const lifecycleObserver = new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes)
-          describeChangedSubtree(node, "added");
-        for (const node of record.removedNodes)
-          describeChangedSubtree(node, "removed");
-      }
-    });
-    lifecycleObserver.observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
-    diagnostics.ancestorObservers.push(lifecycleObserver);
-  });
-}
-
-async function measureFullListLabels(
-  page: Page,
-  testInfo: TestInfo,
-  diagnosticOnly: boolean,
-) {
+async function measureFullListLabels(page: Page) {
   const labelBenchmarks: Array<{
     readonly requestedLabels: number;
     readonly distinctLabels: number;
@@ -977,122 +634,12 @@ async function measureFullListLabels(
     { labels: 2_560, firstDaysAgo: 18_000 },
     { labels: 3_594, firstDaysAgo: 8_000 },
   ]) {
-    if (diagnosticOnly && benchmark.labels === 2_048)
-      await startRevisionDiagnostics(page);
     const benchmarkRevision = await page.evaluate((request) => {
       const current = window.__taskPanelAgentsExtent;
       if (current === undefined)
         throw new Error("Agents extent probe is missing");
       return current.useCloudLabels(request.labels, request.firstDaysAgo);
     }, benchmark);
-    if (diagnosticOnly && benchmark.labels === 2_048) {
-      await page.waitForFunction(
-        (selectedRevision) => {
-          const batches =
-            window.__taskPanelAgentsExtent
-              ?.measurementBatches()
-              .filter((batch) => batch.revision === selectedRevision) ?? [];
-          const totals = ["virtual", "reference"].map((pane) =>
-            batches
-              .filter((batch) => batch.pane === pane)
-              .reduce((sum, batch) => sum + batch.labels, 0),
-          );
-          return totals.every((total) => total >= 2_048);
-        },
-        benchmarkRevision,
-        { polling: "raf" },
-      );
-      const batchDiagnostic = await page.evaluate((selectedRevision) => {
-        const probe = window.__taskPanelAgentsExtent;
-        const diagnostics = window.__taskPanelExtentDiagnostics;
-        if (probe === undefined || diagnostics === undefined)
-          throw new Error("Task panel diagnostics are missing");
-        const revisionStartedAt = probe.revisionStartedAt(selectedRevision);
-        if (revisionStartedAt === null)
-          throw new Error("Benchmark revision start time is missing");
-        const inRevision = (at: number): boolean => at >= revisionStartedAt;
-        for (const original of diagnostics.originalPanes) {
-          const currentHost = document.querySelector<HTMLElement>(
-            `[data-extent-pane="${original.pane}"]`,
-          );
-          const currentRegion =
-            currentHost?.querySelector<HTMLElement>(
-              '[data-testid="task-panel-agents"]',
-            ) ?? null;
-          const statsHost = currentHost ?? original.host;
-          diagnostics.panelContinuity.push({
-            at: performance.now(),
-            phase: "after",
-            pane: original.pane,
-            paneConnected: currentHost?.isConnected ?? false,
-            paneIsOriginal: currentHost === original.host,
-            regionConnected: currentRegion?.isConnected ?? false,
-            regionIsOriginal: currentRegion === original.region,
-            indexedShellCount:
-              statsHost.querySelectorAll("[data-index]").length,
-            agentRowCount: statsHost.querySelectorAll(
-              '[data-testid="task-panel-agent-row"]',
-            ).length,
-            cloudRowCount: statsHost.querySelectorAll(
-              '[data-testid="task-panel-cloud-agent-row"]',
-            ).length,
-          });
-        }
-        diagnostics.enabled = false;
-        for (const observer of diagnostics.ancestorObservers)
-          observer.disconnect();
-        diagnostics.ancestorObservers.length = 0;
-        return {
-          revision: selectedRevision,
-          revisionStartedAt,
-          distinctLabels: probe.distinctCloudLabelCount(),
-          batches: probe
-            .measurementBatches()
-            .filter((batch) => batch.revision === selectedRevision),
-          rootMutations: diagnostics.rootMutations.filter((record) =>
-            inRevision(record.at),
-          ),
-          fontEvents: diagnostics.fontEvents.filter((record) =>
-            inRevision(record.at),
-          ),
-          ancestorClassMutations: diagnostics.ancestorClassMutations.filter(
-            (record) => inRevision(record.at),
-          ),
-          panelLifecycle: diagnostics.panelLifecycle.filter((record) =>
-            inRevision(record.at),
-          ),
-          panelContinuity: diagnostics.panelContinuity,
-          resizeObserverDeliveries: diagnostics.deliveries.filter((record) =>
-            inRevision(record.at),
-          ),
-          windowResizes: diagnostics.windowResizes.filter((record) =>
-            inRevision(record.at),
-          ),
-          measurementLayerAppends: diagnostics.measurementLayerAppends.filter(
-            (record) => inRevision(record.at),
-          ),
-          windowErrors: diagnostics.windowErrors,
-          revisionWindowErrors: diagnostics.windowErrors.filter((record) =>
-            inRevision(record.at),
-          ),
-        };
-      }, benchmarkRevision);
-      console.warn(
-        "2048-label extent diagnostic",
-        JSON.stringify(batchDiagnostic, null, 2),
-      );
-      await testInfo.attach("task-panel-2048-label-diagnostics.json", {
-        body: JSON.stringify(batchDiagnostic, null, 2),
-        contentType: "application/json",
-      });
-      const totals = ["virtual", "reference"].map((pane) =>
-        batchDiagnostic.batches
-          .filter((batch) => batch.pane === pane)
-          .reduce((sum, batch) => sum + batch.labels, 0),
-      );
-      expect(totals).toEqual([benchmark.labels, benchmark.labels]);
-      return null;
-    }
     await waitForRevisionMeasurements(
       page,
       benchmarkRevision,
@@ -1172,382 +719,6 @@ async function measureFullListLabels(
   );
 
   return labelBenchmarks;
-}
-
-async function setupExtentDiagnostics(
-  page: Page,
-  diagnosticOnly: boolean,
-  traceResizeObservers: boolean,
-) {
-  const browserEvents: Array<{
-    readonly at: number;
-    readonly source: "pageerror" | "console";
-    readonly type: string;
-    readonly message: string;
-  }> = [];
-  if (diagnosticOnly) {
-    page.on("pageerror", (error) => {
-      browserEvents.push({
-        at: Date.now(),
-        source: "pageerror",
-        type: "error",
-        message: error.message,
-      });
-    });
-    page.on("console", (message) => {
-      if (
-        message.type() !== "error" &&
-        !message.text().includes("ResizeObserver loop")
-      )
-        return;
-      browserEvents.push({
-        at: Date.now(),
-        source: "console",
-        type: message.type(),
-        message: message.text(),
-      });
-    });
-  }
-  if (diagnosticOnly || traceResizeObservers)
-    await page.addInitScript(() => {
-      const NativeResizeObserver = window.ResizeObserver;
-      const diagnostics: ExtentDiagnosticState = {
-        enabled: false,
-        active: false,
-        frames: [],
-        deliveries: [],
-        rootMutations: [],
-        fontEvents: [],
-        windowErrors: [],
-        ancestorClassMutations: [],
-        windowResizes: [],
-        measurementLayerAppends: [],
-        ancestorObservers: [],
-        panelLifecycle: [],
-        panelContinuity: [],
-        originalPanes: [],
-      };
-      window.__taskPanelExtentDiagnostics = diagnostics;
-      const targetIds = new WeakMap<Element, number>();
-      const observerIds = new WeakMap<ResizeObserver, number>();
-      const observerTargets = new Map<
-        number,
-        Map<Element, ResizeObserverTargetDiagnostic>
-      >();
-      const observerConstructorStacks = new Map<number, string>();
-      const observerRegistrationStacks = new Map<
-        number,
-        Map<Element, string>
-      >();
-      let nextTargetId = 1;
-      let nextObserverId = 1;
-      const describeTarget = (
-        target: Element,
-        box: ResizeObserverBoxOptions,
-        width: number | null,
-        height: number | null,
-      ): ResizeObserverTargetDiagnostic => {
-        let targetId = targetIds.get(target);
-        if (targetId === undefined) {
-          targetId = nextTargetId;
-          nextTargetId += 1;
-          targetIds.set(target, targetId);
-        }
-        let kind = "other";
-        if (
-          target instanceof HTMLSpanElement &&
-          target.textContent ===
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-        )
-          kind = "font-probe";
-        else if (
-          target instanceof HTMLElement &&
-          target.dataset.extentPane !== undefined
-        )
-          kind = `${target.dataset.extentPane}-scroller`;
-        else if (
-          target instanceof HTMLElement &&
-          target.dataset.index !== undefined
-        )
-          kind = "row-shell";
-        const shell =
-          target instanceof HTMLElement && target.dataset.index !== undefined;
-        return {
-          targetId,
-          kind,
-          tagName: target.tagName.toLowerCase(),
-          id: target.id,
-          classAttribute: target.getAttribute("class") ?? "",
-          depth: (() => {
-            let depth = 0;
-            let node: Element | null = target;
-            while (node !== null) {
-              depth += 1;
-              node = node.parentElement;
-            }
-            return depth;
-          })(),
-          box,
-          dataIndex: shell ? (target.dataset.index ?? null) : null,
-          rowKey: shell ? (target.dataset.rowKey ?? null) : null,
-          width,
-          height,
-        };
-      };
-      const sampleTargets = (
-        targets: Iterable<ResizeObserverTargetDiagnostic>,
-      ): ReadonlyArray<ResizeObserverTargetDiagnostic> => {
-        const all = [...targets];
-        const otherTargets = all.filter(
-          (target) => target.kind !== "row-shell",
-        );
-        const rowTargets = all
-          .filter((target) => target.kind === "row-shell")
-          .sort(
-            (left, right) => Number(left.dataIndex) - Number(right.dataIndex),
-          );
-        const shellSamples =
-          rowTargets.length <= 16
-            ? rowTargets
-            : [...rowTargets.slice(0, 8), ...rowTargets.slice(-8)];
-        return [...otherTargets, ...shellSamples];
-      };
-      const measuredLayers = new WeakSet<Element>();
-      Element.prototype.append = function (...nodes: (Node | string)[]): void {
-        const firstSpan = nodes.find(
-          (node): node is HTMLSpanElement => node instanceof HTMLSpanElement,
-        );
-        if (
-          diagnostics.enabled &&
-          firstSpan !== undefined &&
-          this instanceof HTMLElement &&
-          this.style.position === "absolute" &&
-          this.style.contain.includes("layout") &&
-          !measuredLayers.has(this)
-        ) {
-          measuredLayers.add(this);
-          const pane =
-            this.parentElement?.closest<HTMLElement>("[data-extent-pane]");
-          diagnostics.measurementLayerAppends.push({
-            at: performance.now(),
-            pane: pane?.dataset.extentPane ?? null,
-            firstLabel: firstSpan.textContent,
-            stack: new Error().stack ?? "",
-          });
-        }
-        for (const node of nodes) {
-          this.appendChild(
-            typeof node === "string"
-              ? this.ownerDocument.createTextNode(node)
-              : node,
-          );
-        }
-      };
-      window.addEventListener("resize", () => {
-        if (!diagnostics.enabled) return;
-        diagnostics.windowResizes.push({
-          at: performance.now(),
-          devicePixelRatio: window.devicePixelRatio,
-        });
-      });
-      window.addEventListener("error", (event) => {
-        if (!(event instanceof ErrorEvent)) return;
-        const rowShells = Array.from(
-          document.querySelectorAll<HTMLElement>("[data-index]"),
-        );
-        const shellSamples =
-          rowShells.length <= 16
-            ? rowShells
-            : [...rowShells.slice(0, 8), ...rowShells.slice(-8)];
-        const errorDiagnostic: WindowErrorDiagnostic = {
-          at: performance.now(),
-          message: event.message,
-          filename: event.filename,
-          line: event.lineno,
-          column: event.colno,
-          activeObservers: (() => {
-            const recentlyDelivered = new Set(
-              diagnostics.deliveries
-                .slice(-12)
-                .map((delivery) => delivery.observerId),
-            );
-            return [...observerTargets]
-              .filter(
-                ([observerId, targets]) =>
-                  targets.size > 0 &&
-                  (recentlyDelivered.has(observerId) ||
-                    [...targets.values()].some(
-                      (target) => target.kind !== "row-shell",
-                    )),
-              )
-              .slice(-64)
-              .map(([observerId, targets]) => ({
-                observerId,
-                observedTargetCount: targets.size,
-                targets: sampleTargets(
-                  [...targets].map(([target, details]) => ({
-                    ...details,
-                    registrationStack:
-                      observerRegistrationStacks.get(observerId)?.get(target) ??
-                      "",
-                  })),
-                ),
-                constructorStack:
-                  observerConstructorStacks.get(observerId) ?? "",
-              }));
-          })(),
-          recentDeliveries: diagnostics.deliveries.slice(-12),
-          rowShellCount: rowShells.length,
-          rowShells: shellSamples.map((shell) => ({
-            targetId: describeTarget(shell, "border-box", null, null).targetId,
-            pane:
-              shell.closest<HTMLElement>("[data-extent-pane]")?.dataset
-                .extentPane ?? "unknown",
-            dataIndex: shell.dataset.index ?? "",
-            rowKey: shell.dataset.rowKey ?? "",
-          })),
-        };
-        diagnostics.windowErrors.push(errorDiagnostic);
-        if (diagnostics.windowErrors.length > 25)
-          diagnostics.windowErrors.splice(
-            0,
-            diagnostics.windowErrors.length - 25,
-          );
-        console.warn(
-          `Task panel native window ErrorEvent ${JSON.stringify(errorDiagnostic)}`,
-        );
-      });
-      const installDocumentObservers = (): void => {
-        const root = document.querySelector<HTMLElement>("html");
-        if (root === null) return;
-        const recordRootMutation = (attributeName: string | null): void => {
-          diagnostics.rootMutations.push({
-            at: performance.now(),
-            attributeName,
-            className: root.className,
-            inlineFontSize: root.style.fontSize,
-            uiFont: root.style.getPropertyValue("--traycer-font-ui"),
-            monoFont: root.style.getPropertyValue("--traycer-font-mono"),
-            codeFontSize: root.style.getPropertyValue("--code-font-size"),
-          });
-        };
-        new MutationObserver((records) => {
-          for (const record of records)
-            recordRootMutation(record.attributeName);
-        }).observe(root, {
-          attributes: true,
-          attributeFilter: ["class", "style", "data-theme"],
-        });
-        const recordFontEvent = (
-          type: "loadingdone" | "loadingerror",
-          event: Event,
-        ): void => {
-          const faces =
-            event instanceof FontFaceSetLoadEvent
-              ? Array.from(event.fontfaces, (face) => ({
-                  family: face.family,
-                  status: face.status,
-                }))
-              : [];
-          diagnostics.fontEvents.push({
-            at: performance.now(),
-            type,
-            faces,
-          });
-        };
-        document.fonts.addEventListener("loadingdone", (event) =>
-          recordFontEvent("loadingdone", event),
-        );
-        document.fonts.addEventListener("loadingerror", (event) =>
-          recordFontEvent("loadingerror", event),
-        );
-      };
-      if (document.querySelector("html") === null) {
-        const rootWaiter = new MutationObserver(() => {
-          if (document.querySelector("html") === null) return;
-          rootWaiter.disconnect();
-          installDocumentObservers();
-        });
-        rootWaiter.observe(document, { childList: true, subtree: true });
-      } else {
-        installDocumentObservers();
-      }
-      window.ResizeObserver = class extends NativeResizeObserver {
-        constructor(callback: ResizeObserverCallback) {
-          const observerId = nextObserverId;
-          nextObserverId += 1;
-          const targets = new Map<Element, ResizeObserverTargetDiagnostic>();
-          const targetStacks = new Map<Element, string>();
-          super((entries, observer) => {
-            const delivered = entries.map((entry) => {
-              const registered = targets.get(entry.target);
-              const box = registered?.box ?? "content-box";
-              return describeTarget(
-                entry.target,
-                box,
-                entry.contentRect.width,
-                entry.contentRect.height,
-              );
-            });
-            if (delivered.length > 0) {
-              diagnostics.deliveries.push({
-                at: performance.now(),
-                observerId,
-                entryCount: entries.length,
-                targets: sampleTargets(delivered),
-              });
-              if (diagnostics.deliveries.length > 100)
-                diagnostics.deliveries.splice(
-                  0,
-                  diagnostics.deliveries.length - 100,
-                );
-            }
-            callback(entries, observer);
-          });
-          observerIds.set(this, observerId);
-          observerTargets.set(observerId, targets);
-          observerConstructorStacks.set(observerId, new Error().stack ?? "");
-          observerRegistrationStacks.set(observerId, targetStacks);
-        }
-
-        override observe(
-          target: Element,
-          options: ResizeObserverOptions | undefined,
-        ): void {
-          const observerId = observerIds.get(this);
-          if (observerId !== undefined) {
-            const targets = observerTargets.get(observerId);
-            targets?.set(
-              target,
-              describeTarget(target, options?.box ?? "content-box", null, null),
-            );
-            observerRegistrationStacks
-              .get(observerId)
-              ?.set(target, new Error().stack ?? "");
-          }
-          super.observe(target, options);
-        }
-
-        override unobserve(target: Element): void {
-          const observerId = observerIds.get(this);
-          if (observerId !== undefined) {
-            observerTargets.get(observerId)?.delete(target);
-            observerRegistrationStacks.get(observerId)?.delete(target);
-          }
-          super.unobserve(target);
-        }
-
-        override disconnect(): void {
-          const observerId = observerIds.get(this);
-          if (observerId !== undefined) {
-            observerTargets.get(observerId)?.clear();
-            observerRegistrationStacks.get(observerId)?.clear();
-          }
-          super.disconnect();
-        }
-      };
-    });
-  return browserEvents;
 }
 
 async function checkInitialCloudFrame(page: Page, probe: ExtentSnapshot) {
@@ -1642,14 +813,6 @@ async function checkInitialCloudFrame(page: Page, probe: ExtentSnapshot) {
 test("virtual Agents extent equals the full list and retains width through label batches", async ({
   page,
 }, testInfo: TestInfo) => {
-  const testStartedAt = Date.now();
-  const diagnosticOnly = process.env.EXTENT_DIAGNOSTIC_ONLY === "1";
-  const traceResizeObservers = process.env.EXTENT_RO_TRACE === "1";
-  const browserEvents = await setupExtentDiagnostics(
-    page,
-    diagnosticOnly,
-    traceResizeObservers,
-  );
   await page.goto(fixture("task-panel-agents-extent"));
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
@@ -1723,8 +886,6 @@ test("virtual Agents extent equals the full list and retains width through label
   const narrowWidths = (await extentSnapshot(page, null)).widths;
   expect(narrowWidths[0]).toBe(narrowWidths[1]);
 
-  const fontDiagnosticStartedAt = Date.now();
-  if (diagnosticOnly) await startFontChangeDiagnostics(page);
   const witnessRevision = await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
@@ -1746,38 +907,6 @@ test("virtual Agents extent equals the full list and retains width through label
   await nextFrames(page, 2);
   await waitForMatchingWidths(page);
   await assertNoWidthLoss(page, witnessRevision);
-  const afterFontScrollLeft = await virtualScrollport.evaluate(
-    (element) => element.scrollLeft,
-  );
-  const fontDiagnosticFinishedAt = Date.now();
-  if (diagnosticOnly) {
-    const fontChangeDiagnostics = await stopFontChangeDiagnostics(page);
-    const fontBrowserEvents = browserEvents.filter(
-      (event) =>
-        event.at >= fontDiagnosticStartedAt &&
-        event.at <= fontDiagnosticFinishedAt,
-    );
-    const startupBrowserEvents = browserEvents.filter(
-      (event) =>
-        event.at >= testStartedAt && event.at < fontDiagnosticStartedAt,
-    );
-    const diagnosticReport = {
-      afterFontScrollLeft,
-      frames: fontChangeDiagnostics.frames,
-      observerDeliveries: fontChangeDiagnostics.deliveries,
-      startupBrowserEvents,
-      browserEvents: fontBrowserEvents,
-    };
-    console.warn(
-      "Wide font extent geometry trace",
-      JSON.stringify(diagnosticReport, null, 2),
-    );
-    await testInfo.attach("task-panel-font-change-diagnostics.json", {
-      body: JSON.stringify(diagnosticReport, null, 2),
-      contentType: "application/json",
-    });
-  }
-
   const changedFontRevision = await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
@@ -1883,12 +1012,7 @@ test("virtual Agents extent equals the full list and retains width through label
     window.__taskPanelLongTaskTrace = { available, observer, entries };
   });
 
-  const labelBenchmarks = await measureFullListLabels(
-    page,
-    testInfo,
-    diagnosticOnly,
-  );
-  if (labelBenchmarks === null) return;
+  const labelBenchmarks = await measureFullListLabels(page);
 
   const cloudTargetId = "task-panel-extent-agent-3000";
   await scrollRowByDirection(page, cloudTargetId);
@@ -2175,25 +1299,6 @@ test("virtual Agents extent equals the full list and retains width through label
     contentType: "application/json",
   });
   console.warn("Task panel Agents extent measurements", report);
-  if (traceResizeObservers) {
-    const observerTrace = await page.evaluate(() => {
-      const diagnostics = window.__taskPanelExtentDiagnostics;
-      if (diagnostics === undefined)
-        throw new Error("ResizeObserver trace diagnostics are missing");
-      return {
-        windowErrors: diagnostics.windowErrors,
-        deliveries: diagnostics.deliveries,
-      };
-    });
-    console.warn(
-      "Task panel ResizeObserver ErrorEvent trace",
-      JSON.stringify(observerTrace, null, 2),
-    );
-    await testInfo.attach("task-panel-resize-observer-errors.json", {
-      body: JSON.stringify(observerTrace, null, 2),
-      contentType: "application/json",
-    });
-  }
   const twoThousandLabelResult = labelBenchmarks.find(
     (benchmark) => benchmark.requestedLabels === 2_048,
   );
@@ -2207,6 +1312,24 @@ test("virtual Agents extent equals the full list and retains width through label
     }),
   );
 });
+
+async function horizontalGeometry(page: Page) {
+  return page.evaluate(() => {
+    const read = (name: "virtual" | "reference") => {
+      const pane = document.querySelector<HTMLElement>(
+        `[data-extent-pane="${name}"]`,
+      );
+      if (pane === null) throw new Error(`${name} pane is missing`);
+      return {
+        width: pane.scrollWidth,
+        client: pane.clientWidth,
+        left: pane.scrollLeft,
+        max: pane.scrollWidth - pane.clientWidth,
+      };
+    };
+    return { virtual: read("virtual"), reference: read("reference") };
+  });
+}
 
 test("horizontal scroll survives font and width changes with real overflow", async ({
   page,
@@ -2239,16 +1362,16 @@ test("horizontal scroll survives font and width changes with real overflow", asy
     .toContain("Extent Wide Mono");
   await expect(referenceRows).toHaveCount(32);
   await waitForMatchingWidths(page);
-  const start = await virtual.evaluate((element) => {
-    element.scrollLeft = 10;
-    return {
-      left: element.scrollLeft,
-      width: element.scrollWidth,
-      client: element.clientWidth,
-    };
+  await page.evaluate(() => {
+    for (const element of document.querySelectorAll<HTMLElement>(
+      "[data-extent-pane]",
+    ))
+      element.scrollLeft = 10;
   });
-  expect(start.width).toBeGreaterThan(start.client);
-  expect(start.left).toBeGreaterThan(0);
+  const start = await horizontalGeometry(page);
+  expect(start.reference.width).toBeGreaterThan(start.reference.client);
+  expect(start.virtual.left).toBeGreaterThan(0);
+  expect(start.virtual.left).toBe(start.reference.left);
   const revision = await page.evaluate(() =>
     window.__taskPanelAgentsExtent?.fontChange("Extent Wide Mono", 19),
   );
@@ -2261,16 +1384,23 @@ test("horizontal scroll survives font and width changes with real overflow", asy
   await expect(referenceRows).toHaveCount(32);
   await waitForMatchingWidths(page);
   await assertNoWidthLoss(page, revision);
-  expect(await virtual.evaluate((element) => element.scrollLeft)).toBe(
-    start.left,
-  );
+  const beforeWiden = await horizontalGeometry(page);
+  expect(beforeWiden.virtual.left).toBe(start.virtual.left);
+  expect(beforeWiden.reference.left).toBe(start.reference.left);
   await page.evaluate(() => window.__taskPanelAgentsExtent?.setPanelWidth(220));
   await expect(virtual).toHaveCSS("width", "220px");
   await expect(referenceRows).toHaveCount(32);
   await waitForMatchingWidths(page);
-  expect(await virtual.evaluate((element) => element.scrollLeft)).toBe(
-    start.left,
-  );
+  const afterWiden = await horizontalGeometry(page);
+  const expected = Math.min(start.virtual.left, afterWiden.reference.max);
+  expect(afterWiden.virtual.width).toBe(afterWiden.reference.width);
+  expect(afterWiden.reference.left).toBe(expected);
+  expect(afterWiden.virtual.left).toBe(expected);
+  console.warn("Horizontal scroll geometry", {
+    start,
+    beforeWiden,
+    afterWiden,
+  });
 });
 
 test("a tall virtual Agents window survives a 300% font at both ends", async ({
@@ -2387,7 +1517,7 @@ test("the virtual Agents list has no ResizeObserver warnings at the desktop mini
 test("real label measurement timings at benchmark sizes", async ({
   page,
 }, testInfo) => {
-  await page.goto(fixture("task-panel-agents-extent"));
+  await page.goto(`${fixture("task-panel-agents-extent")}?widthOracle=1`);
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
   );
@@ -2530,6 +1660,7 @@ test("real label measurement timings at benchmark sizes", async ({
     };
     try {
       await waitForRevisionCoverage();
+      await requireOffscreenOracle(page);
       await page.waitForFunction(
         () => {
           const virtual = document.querySelector<HTMLElement>(
@@ -2700,156 +1831,75 @@ test("real label measurement timings at benchmark sizes", async ({
   });
 });
 
-test("diagnose bounded 2560-label measurement progress", async ({
+test("512 labels finish before paint and 513 yield between batches", async ({
   page,
-}, testInfo) => {
-  const browserErrors: Array<{
-    readonly type: string;
-    readonly message: string;
-  }> = [];
-  page.on("pageerror", (error) => {
-    browserErrors.push({ type: "pageerror", message: error.message });
-  });
-  page.on("console", (message) => {
-    if (message.type() === "error")
-      browserErrors.push({ type: "console", message: message.text() });
-  });
-  await page.addInitScript(() => {
-    const errors: Array<{ readonly at: number; readonly message: string }> = [];
-    window.__taskPanelDiagnosticWindowErrors = errors;
-    window.addEventListener("error", (event) => {
-      if (event instanceof ErrorEvent)
-        errors.push({ at: performance.now(), message: event.message });
-    });
-  });
-  await page.goto(fixture("task-panel-agents-extent"));
+}) => {
+  await page.goto(`${fixture("task-panel-agents-extent")}?widthOracle=1`);
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
   );
-  const diagnostic = await page.evaluate(async () => {
-    const probe = window.__taskPanelAgentsExtent;
-    if (probe === undefined)
-      throw new Error("Task panel extent probe is missing");
-    const panes = ["virtual", "reference"] as const;
-    const originalPanes = panes.map((pane) => {
-      const host = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${pane}"]`,
-      );
-      const region =
-        host?.querySelector<HTMLElement>('[data-testid="task-panel-agents"]') ??
-        null;
-      if (host === null || region === null)
-        throw new Error(`${pane} Agents pane is missing`);
-      return { pane, host, region };
-    });
-    const labelsBefore = probe.cloudTimeLabels();
-    const baselineBatches = probe.measurementBatches();
-    const revision = probe.useCloudLabels(2_560, 6_000);
-    const labelsAfter = probe.cloudTimeLabels();
-    const labelsNotInBaseline = labelsAfter.filter(
-      (label) => !labelsBefore.includes(label),
-    );
-    const deadline = performance.now() + 6_000;
-    const reachedExpectedCoverage = await new Promise<boolean>((resolve) => {
-      const sample = (): void => {
-        const batches = probe
-          .measurementBatches()
-          .filter((batch) => batch.revision === revision);
-        const covered = panes.every(
-          (pane) =>
-            batches
-              .filter((batch) => batch.pane === pane)
-              .reduce((sum, batch) => sum + batch.labels, 0) >=
-            labelsNotInBaseline.length,
+  await expect
+    .poll(
+      () =>
+        page
+          .locator(
+            '[data-extent-pane="reference"] [data-testid="task-panel-cloud-agent-row"]',
+          )
+          .count(),
+      { timeout: 30_000 },
+    )
+    .toBe(3_594);
+  for (const request of [
+    { labels: 512, firstDaysAgo: 30_000 },
+    { labels: 513, firstDaysAgo: 40_000 },
+  ]) {
+    const revision = await page.evaluate((value) => {
+      const probe = window.__taskPanelAgentsExtent;
+      if (probe === undefined)
+        throw new Error("Agents extent probe is missing");
+      return probe.useCloudLabels(value.labels, value.firstDaysAgo);
+    }, request);
+    await waitForRevisionMeasurements(page, revision, request.labels);
+    const oracleWidth = await requireOffscreenOracle(page);
+    await waitForMatchingWidths(page);
+    const measured = await page.evaluate((selected) => {
+      const probe = window.__taskPanelAgentsExtent;
+      if (probe === undefined)
+        throw new Error("Agents extent probe is missing");
+      const commit = probe.revisionCommit(selected);
+      const batches = probe
+        .measurementBatches()
+        .filter(
+          (batch) => batch.revision === selected && batch.pane === "virtual",
         );
-        if (covered) resolve(true);
-        else if (performance.now() >= deadline) resolve(false);
-        else requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    const batches = probe
-      .measurementBatches()
-      .filter((batch) => batch.revision === revision);
-    const paneState = originalPanes.map(({ pane, host, region }) => {
-      const currentHost = document.querySelector<HTMLElement>(
-        `[data-extent-pane="${pane}"]`,
+      const firstPaint = probe
+        .framesForRevision(selected)
+        .find((frame) => commit !== null && frame.at >= commit.at);
+      if (commit === null || firstPaint === undefined)
+        throw new Error("Revision commit or first frame is missing");
+      return { commit, batches, firstPaint };
+    }, revision);
+    expectBatchSchedule(measured.batches, request.labels);
+    if (request.labels === 512) {
+      expect(measured.batches[0]?.frame).toBe(measured.commit.frame);
+      expect(measured.batches[0]?.finishedAt).toBeLessThan(
+        measured.firstPaint.at,
       );
-      const currentRegion =
-        currentHost?.querySelector<HTMLElement>(
-          '[data-testid="task-panel-agents"]',
-        ) ?? null;
-      const floor = region.querySelector<HTMLDivElement>(
-        ':scope > div[aria-hidden="true"]',
+      expect(measured.firstPaint.virtualWidth).toBe(oracleWidth);
+    } else {
+      expect(measured.batches[0]?.frame).toBeGreaterThan(measured.commit.frame);
+      expect(measured.batches[1]?.frame).toBe(
+        (measured.batches[0]?.frame ?? -1) + 1,
       );
-      const floorRect = floor?.getBoundingClientRect();
-      const paneBatches = batches.filter((batch) => batch.pane === pane);
-      const measuredLabels = paneBatches.reduce(
-        (sum, batch) => sum + batch.labels,
-        0,
-      );
-      return {
-        pane,
-        hostConnected: host.isConnected,
-        hostIsOriginal: currentHost === host,
-        regionConnected: region.isConnected,
-        regionIsOriginal: currentRegion === region,
-        indexedShellCount: host.querySelectorAll("[data-index]").length,
-        agentRowCount: host.querySelectorAll(
-          '[data-testid="task-panel-agent-row"]',
-        ).length,
-        cloudRowCount: host.querySelectorAll(
-          '[data-testid="task-panel-cloud-agent-row"]',
-        ).length,
-        measuredLabels,
-        firstBatchObserved: paneBatches.length > 0,
-        firstBatchNeverAppeared: paneBatches.length === 0,
-        pendingFromUnmeasuredNewCloudLabels:
-          measuredLabels < labelsNotInBaseline.length,
-        batches: paneBatches,
-        floor:
-          floor === null
-            ? null
-            : {
-                inlineWidth: floor.style.width,
-                inlineHeight: floor.style.height,
-                width: floorRect?.width ?? null,
-                height: floorRect?.height ?? null,
-                armed:
-                  (floorRect?.width ?? 0) > 0 && (floorRect?.height ?? 0) > 0,
-              },
-      };
-    });
-    return {
-      revision,
-      timeoutMs: 6_000,
-      reachedExpectedCoverage,
-      distinctCloudLabels: {
-        before: labelsBefore.length,
-        after: labelsAfter.length,
-        newSinceBaseline: labelsNotInBaseline.length,
-      },
-      baselineBatches: baselineBatches.filter((batch) => batch.revision === 0),
-      revisionBatches: batches,
-      panes: paneState,
-      windowErrors: window.__taskPanelDiagnosticWindowErrors ?? [],
-    };
-  });
-  const report = { ...diagnostic, browserErrors };
-  await testInfo.attach("task-panel-2560-measurement-diagnostic.json", {
-    body: JSON.stringify(report, null, 2),
-    contentType: "application/json",
-  });
-  console.warn(
-    "Bounded 2560-label measurement diagnostic",
-    JSON.stringify(report, null, 2),
-  );
+    }
+    await assertNoWidthLoss(page, revision);
+  }
 });
 
 test("virtual-only 3594-label update preserves its separately measured full-list extent", async ({
   page,
 }, testInfo) => {
-  await page.goto(fixture("task-panel-agents-extent"));
+  await page.goto(`${fixture("task-panel-agents-extent")}?widthOracle=1`);
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
   );
@@ -2860,14 +1910,12 @@ test("virtual-only 3594-label update preserves its separately measured full-list
   });
   await waitForRevisionMeasurements(page, fullListRevision, 3_594);
   await waitForMatchingWidths(page);
-  const oracleWidth = await page
-    .locator('[data-extent-pane="reference"]')
-    .evaluate((element) => element.scrollWidth);
+  const oracleWidth = await requireOffscreenOracle(page);
   const fullListWidths = await extentSnapshot(page, fullListRevision);
   expect(fullListWidths.widths).toEqual([oracleWidth, oracleWidth]);
 
   await page.goto(
-    `${fixture("task-panel-agents-extent")}?mode=virtual-only&oracleWidth=${String(oracleWidth)}`,
+    `${fixture("task-panel-agents-extent")}?mode=virtual-only&widthOracle=1&oracleWidth=${String(oracleWidth)}`,
   );
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
@@ -2912,18 +1960,22 @@ test("virtual-only 3594-label update preserves its separately measured full-list
     window.__taskPanelLongTaskTrace = { available, observer, entries };
   });
 
-  const { revision, newDistinctLabels } = await page.evaluate(() => {
-    const probe = window.__taskPanelAgentsExtent;
-    if (probe === undefined) throw new Error("Agents extent probe is missing");
-    const previousLabels = new Set(probe.cloudTimeLabels());
-    const selectedRevision = probe.useCloudLabels(3_594, 16_000);
-    return {
-      revision: selectedRevision,
-      newDistinctLabels: probe
-        .cloudTimeLabels()
-        .filter((label) => !previousLabels.has(label)).length,
-    };
-  });
+  const { revision, newDistinctLabels, widthAtRevisionStart } =
+    await page.evaluate(() => {
+      const probe = window.__taskPanelAgentsExtent;
+      if (probe === undefined)
+        throw new Error("Agents extent probe is missing");
+      const previousLabels = new Set(probe.cloudTimeLabels());
+      const widthAtRevisionStart = probe.currentWidths()[0];
+      const selectedRevision = probe.useCloudLabels(3_594, 16_000);
+      return {
+        revision: selectedRevision,
+        widthAtRevisionStart,
+        newDistinctLabels: probe
+          .cloudTimeLabels()
+          .filter((label) => !previousLabels.has(label)).length,
+      };
+    });
   expect(newDistinctLabels).toBe(3_594);
   await page.waitForFunction(
     ({ selectedRevision, requiredLabels, expectedWidth }) => {
@@ -2959,7 +2011,7 @@ test("virtual-only 3594-label update preserves its separately measured full-list
   );
 
   const result = await page.evaluate(
-    ({ selectedRevision, expectedWidth }) => {
+    ({ selectedRevision, expectedWidth, startingWidth }) => {
       const probe = window.__taskPanelAgentsExtent;
       if (probe === undefined)
         throw new Error("Agents extent probe is missing");
@@ -3025,8 +2077,10 @@ test("virtual-only 3594-label update preserves its separately measured full-list
             ),
           })),
       }));
-      let previousWidth = -Infinity;
-      for (const frame of frames) {
+      let previousWidth = startingWidth;
+      for (const frame of frames.filter(
+        (entry) => entry.at < lastBatchFinishedAt,
+      )) {
         if (frame.virtualWidth < previousWidth)
           throw new Error(
             `Virtual scrollWidth shrank from ${String(previousWidth)} to ${String(frame.virtualWidth)}`,
@@ -3055,15 +2109,24 @@ test("virtual-only 3594-label update preserves its separately measured full-list
         monotonicScrollWidth: true,
       };
     },
-    { selectedRevision: revision, expectedWidth: oracleWidth },
+    {
+      selectedRevision: revision,
+      expectedWidth: oracleWidth,
+      startingWidth: widthAtRevisionStart,
+    },
   );
   expect(result.distinctLabels).toBe(3_594);
+  await requireVirtualWitness(page, oracleWidth);
   expect(result.finalWidth).toBe(oracleWidth);
   expect(result.batches.map((batch) => batch.labels)).toEqual([
     ...Array.from({ length: 7 }, () => 512),
     10,
   ]);
   expect(result.monotonicScrollWidth).toBe(true);
+  expect(result.longTaskObservationAvailable).toBe(true);
+  expect(
+    result.overlappingLongTasks.every((entry) => entry.duration < 250),
+  ).toBe(true);
   console.warn(
     "Virtual-only 3594-label extent benchmark",
     JSON.stringify(result, null, 2),
@@ -3081,7 +2144,7 @@ test("virtual-only 2048 and 2560 label generations report isolated measurement c
     { labels: 2_048, firstDaysAgo: 20_000 },
     { labels: 2_560, firstDaysAgo: 25_000 },
   ] as const;
-  await page.goto(fixture("task-panel-agents-extent"));
+  await page.goto(`${fixture("task-panel-agents-extent")}?widthOracle=1`);
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
   );
@@ -3097,15 +2160,13 @@ test("virtual-only 2048 and 2560 label generations report isolated measurement c
     }, request);
     await waitForRevisionMeasurements(page, fullListRevision, request.labels);
     await waitForMatchingWidths(page);
-    const oracleWidth = await page
-      .locator('[data-extent-pane="reference"]')
-      .evaluate((element) => element.scrollWidth);
+    const oracleWidth = await requireOffscreenOracle(page);
     datasetOracleWidths.set(request.labels, oracleWidth);
   }
   const virtualOnlyOracleWidth = Math.max(...datasetOracleWidths.values());
 
   await page.goto(
-    `${fixture("task-panel-agents-extent")}?mode=virtual-only&oracleWidth=${String(virtualOnlyOracleWidth)}`,
+    `${fixture("task-panel-agents-extent")}?mode=virtual-only&widthOracle=1&oracleWidth=${String(virtualOnlyOracleWidth)}`,
   );
   await page.waitForFunction(
     () => window.__taskPanelAgentsExtent?.ready === true,
@@ -3379,8 +2440,10 @@ test("virtual-only 2048 and 2560 label generations report isolated measurement c
       },
     );
     expectBatchSchedule(result.batches, request.labels);
+    expect(result.longTaskObservationAvailable).toBe(true);
     expect(result.longTasks.every((entry) => entry.duration < 250)).toBe(true);
     expect(result.pendingGenerationNoShrink).toBe(true);
+    await requireVirtualWitness(page, result.oracleWidth);
     expect(result.finalVirtualWidth).toBe(result.oracleWidth);
     expect(result.decreasesOnlyAfterFinalBatch).toBe(true);
   }
