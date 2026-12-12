@@ -64,6 +64,7 @@ export function CourierWorkingLine(props: {
       doing: botDoing,
       workers: count,
     }),
+    count,
   );
   // Escape from anywhere in the list, or on the chip, closes the list and
   // leaves focus on the chip.
@@ -102,9 +103,11 @@ export function CourierWorkingLine(props: {
       data-mobile-shell-touch-scope=""
     >
       {/* Takes the row's slack and no pointer, so the conversation behind it
-          still scrolls; a long wording truncates here and never pushes the
-          chips onto a line of their own. */}
-      <div className="pointer-events-none mr-1.5 flex min-w-0 flex-1 basis-0">
+          still scrolls; a long wording truncates here. It keeps room for its
+          first word, so where the chips and an open list's actions leave less
+          than that, the chips take a line of their own under it rather than
+          leaving a line with no words. */}
+      <div className="pointer-events-none mr-1.5 flex min-w-20 flex-1 basis-0">
         <span
           data-testid="courier-working-status"
           data-waiting={line.waiting ? "" : undefined}
@@ -194,17 +197,32 @@ interface HeldLine {
  * otherwise, landing on whatever is latest by then. "Working…", the line
  * between steps, has to last that long itself before it shows, so the gap
  * between two steps, or between the bot's last step and its wait on its
- * workers, never flashes it. Two exceptions, both about the wait: its count
- * follows the workers chip beside it at once, since the line is the same
- * line with a new number, and leaving it for the bot's own turn waits only
- * the rest, so the muted line does not outlast the wait.
+ * workers, never flashes it.
+ *
+ * The wait is the exception, because it describes the workers chip beside
+ * it: while it is drawn it reads the chip's live count, a new count being the
+ * same wording, and it goes the moment the last worker does, so it never
+ * stands without its chip. Leaving it for the bot's own turn waits only the
+ * rest of its time, so the muted line does not outlast the wait.
  */
-function useHeldLine(state: CourierWorkingLineState): HeldLine {
+function useHeldLine(
+  state: CourierWorkingLineState,
+  workers: number,
+): HeldLine {
   const text = courierWorkingLineText(state);
   const waiting = state.kind === "waiting";
   const between = state.kind === "bot" && state.doing === "working";
   const [shown, setShown] = useState<HeldLine>(() => ({ text, waiting }));
-  const sameWait = waiting && shown.waiting;
+  if (shown.waiting) {
+    const live: HeldLine =
+      workers === 0
+        ? { text, waiting }
+        : {
+            text: courierWorkingLineText({ kind: "waiting", workers }),
+            waiting: true,
+          };
+    if (live.text !== shown.text) setShown(live);
+  }
   // When the shown wording began: a new count on the wait is not a new one.
   const shownKey = shown.waiting ? WAITING_KEY : shown.text;
   const shownAtRef = useRef<number | null>(null);
@@ -213,7 +231,7 @@ function useHeldLine(state: CourierWorkingLineState): HeldLine {
   }, [shownKey]);
   const leavingWait = shown.waiting;
   useEffect(() => {
-    if (text === shown.text || sameWait) return undefined;
+    if (text === shown.text) return undefined;
     const shownAt = shownAtRef.current ?? Date.now();
     const rest = Math.max(
       0,
@@ -228,8 +246,8 @@ function useHeldLine(state: CourierWorkingLineState): HeldLine {
     return () => {
       clearTimeout(timer);
     };
-  }, [text, waiting, between, shown.text, sameWait, leavingWait]);
-  return sameWait ? { text, waiting } : shown;
+  }, [text, waiting, between, shown.text, leavingWait]);
+  return shown;
 }
 
 /** {@link useHeldLine}'s key for the wait, whatever its count. */
