@@ -7,6 +7,7 @@ import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import {
@@ -52,6 +53,11 @@ interface FoldProbe {
    * under the same tab, which reads it.
    */
   readonly reopen: (state: "unfolded" | "folded") => void;
+  /**
+   * Shows or hides the pane the chat lives in, as a kept-alive tab is: the
+   * pane context, the list's `visible` and `display: none` change together.
+   */
+  readonly setPaneVisible: (visible: boolean) => void;
 }
 
 declare global {
@@ -244,12 +250,14 @@ const messengerFactory = createFixtureMessengerFactory({
 function Transcript(): ReactNode {
   const [state, setState] = useState<"unfolded" | "folded">("unfolded");
   const [closed, setClosed] = useState(false);
+  const [paneVisible, setPaneVisible] = useState(true);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
     window.__foldProbe = {
       ready: true,
       setOldHistory: setState,
+      setPaneVisible,
       reopen: (next) => {
         flushSync(() => {
           setClosed(true);
@@ -269,39 +277,42 @@ function Transcript(): ReactNode {
       <CourierOldHistoryContext value={oldHistoryOf(state)}>
         <div
           className="flex min-h-0 flex-1 flex-col"
+          style={paneVisible ? undefined : { display: "none" }}
           data-chat-keyboard-scroll-scope=""
           data-active="true"
         >
-          {closed ? null : (
-            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-              <ChatMessages
-                taskTitle="An old bot"
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={MESSAGES}
-                transcriptWindow={null}
-                onVisibleOrdinalRangeChange={() => undefined}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </TileMinimapScope>
-          )}
+          <PaneVisibilityContext value={paneVisible}>
+            {closed ? null : (
+              <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+                <ChatMessages
+                  taskTitle="An old bot"
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={MESSAGES}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={() => undefined}
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={() => null}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible={paneVisible}
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </TileMinimapScope>
+            )}
+          </PaneVisibilityContext>
         </div>
       </CourierOldHistoryContext>
     </CourierSkinContext>
