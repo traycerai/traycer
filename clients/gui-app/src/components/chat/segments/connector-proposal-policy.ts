@@ -1,4 +1,7 @@
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  CONNECTOR_SERVICE_ONLY_CATALOGUE,
+  connectorCatalogueName as catalogueName,
+} from "@traycer/protocol/environment/connector-catalogue";
 
 /**
  * The chat an injected answer is about. `ownerUserId` stays null: this card
@@ -55,12 +58,12 @@ export type ProposalCardView =
     }
   | { readonly kind: "dismiss-only"; readonly name: string };
 
-/** The catalogue's display name. An id the catalogue does not list has none. */
+/** The display name for a connector that can be proposed for an environment. */
 export function connectorCatalogueName(catalogueId: string): string | null {
-  for (const entry of CONNECTOR_CATALOGUE) {
-    if (entry.id === catalogueId) return entry.name;
-  }
-  return null;
+  const service = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+    (entry) => entry.id === catalogueId,
+  );
+  return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
 }
 
 function offeredConnectorConnected(entry: ProposalListedConnector): boolean {

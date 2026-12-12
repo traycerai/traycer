@@ -263,6 +263,7 @@ interface LiveRender {
 function renderLive(props: {
   readonly blockId?: string;
   readonly peerBlockId?: string;
+  readonly peerCatalogueId?: string;
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
@@ -298,10 +299,14 @@ function renderLive(props: {
     primaryDismissed: false,
     readOnly: false,
   };
-  const proposal = (blockId: string, dismissed: boolean): ReactNode => (
+  const proposal = (
+    blockId: string,
+    catalogueId: string | undefined,
+    dismissed: boolean,
+  ): ReactNode => (
     <ConnectorProposalLive
       blockId={blockId}
-      catalogueId={props.catalogueId ?? CATALOGUE_ID}
+      catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
@@ -320,11 +325,19 @@ function renderLive(props: {
                 <UnifiedConnectorConnectMount />
               ) : null}
               {shown.primary
-                ? proposal(shown.primaryBlockId, shown.primaryDismissed)
+                ? proposal(
+                    shown.primaryBlockId,
+                    props.catalogueId,
+                    shown.primaryDismissed,
+                  )
                 : null}
               {props.peerBlockId === undefined
                 ? null
-                : proposal(props.peerBlockId, false)}
+                : proposal(
+                    props.peerBlockId,
+                    props.peerCatalogueId ?? props.catalogueId,
+                    false,
+                  )}
             </TranscriptHost>
           </ChatStatusReadOnlyContext>
         </ChatTileSessionContext>
@@ -743,6 +756,107 @@ describe("ConnectorProposalLive", () => {
     expect(screen.queryByText("Slack")).toBeNull();
     expectNoUrlOrReason();
   });
+
+  it.each([
+    ["discord", "Discord", "https://discord.com/oauth2/authorize"],
+    ["teams", "Teams", "https://login.microsoftonline.com/common/adminconsent"],
+  ])(
+    "connects the offered service-only %s proposal",
+    async (catalogueId, name, url) => {
+      const writes: OwnEnvironmentTransportRequest[] = [];
+      const actionSnapshot = { tools: null, install: null };
+      servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: [
+            {
+              catalogueId,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot,
+            },
+          ],
+        });
+      transport?.restore();
+      transport = installOwnEnvironmentTransport(
+        (request) => {
+          const services = servicesAnswer(request);
+          if (services !== undefined) return services;
+          if (request.method !== "POST") return undefined;
+          writes.push(request);
+          return jsonResponse(200, { url });
+        },
+        { environments: [] },
+      );
+      renderLive({
+        catalogueId,
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: undefined,
+        dismiss: vi.fn(),
+        mountRuntime: true,
+      });
+
+      const button = await screen.findByRole("button", { name: "Connect" });
+      expect(screen.getByText(name)).toBeTruthy();
+      openedLinks.open.mockClear();
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(openedLinks.open).toHaveBeenCalledWith(url, "auth", null),
+      );
+      expect(
+        writes.map((request) => [request.url.pathname, request.body]),
+      ).toEqual([
+        [
+          "/api/v3/environments/" +
+            ENVIRONMENT_ID +
+            "/connector-installs/" +
+            catalogueId +
+            "/start",
+          JSON.stringify({ actionSnapshot }),
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    ["telegram", "Telegram"],
+    ["webhook", "Webhook"],
+  ])(
+    "hides the bot-scoped %s proposal while pending and even when listed",
+    async (catalogueId, name) => {
+      const response = deferred<EnvironmentConnectorsResponse>();
+      servicesRoute = () => heldBody(response);
+      renderLive({
+        catalogueId,
+        peerBlockId: "slack-peer",
+        peerCatalogueId: "slack",
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn(),
+        dismiss: vi.fn(),
+      });
+
+      await waitFor(() => expect(servicesCalls).toEqual([ENVIRONMENT_ID]));
+      expect(screen.getByText("Slack")).toBeTruthy();
+      expect.soft(screen.queryByText(name)).toBeNull();
+
+      await act(async () => {
+        response.resolve({
+          connectors: [
+            ...listed("slack", "connected").connectors,
+            {
+              catalogueId,
+              tools: null,
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: { tools: null, install: null },
+            },
+          ],
+        });
+        await response.promise;
+      });
+      expect(await screen.findByText("Connected")).toBeTruthy();
+      expect(screen.queryAllByTestId("connector-proposal")).toHaveLength(1);
+      expect(screen.queryByText(name)).toBeNull();
+    },
+  );
 
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
