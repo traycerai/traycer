@@ -10,6 +10,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  searchBoxText,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -79,13 +80,7 @@ describe("one skill", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      (
-        screen.getByRole("searchbox", {
-          name: "Search skills",
-        })
-      ).value,
-    ).toBe("not");
+    expect(searchBoxText()).toBe("not");
   });
 
   it("closes on Escape", async () => {

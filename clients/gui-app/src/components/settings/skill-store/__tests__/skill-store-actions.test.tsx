@@ -14,6 +14,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  searchBoxText,
   unmountSkillsPage,
   noticeIsShown,
   waitingChange,
@@ -746,11 +747,7 @@ describe("the page keeps itself true", () => {
 
     expect(await findListRow("notes")).toBeTruthy();
     expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
-    expect(
-      screen.getByRole("searchbox", {
-        name: "Search skills",
-      }).value,
-    ).toBe("not");
+    expect(searchBoxText()).toBe("not");
   });
 
   it("says it could not read the skills, with Retry, when there is nothing to show, and Retry reads them again", async () => {
@@ -786,12 +783,7 @@ describe("the page keeps itself true", () => {
     await findNotice("Couldn't accept the change.");
     expect(screen.getByRole("dialog")).toBeTruthy();
     // The open review hides the page behind it from assistive tech, not from the person.
-    expect(
-      screen.getByRole("searchbox", {
-        name: "Search skills",
-        hidden: true,
-      }).value,
-    ).toBe("not");
+    expect(searchBoxText()).toBe("not");
     expect(
       screen
         .getByRole("button", { name: /^Team/, hidden: true })

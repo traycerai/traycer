@@ -187,8 +187,6 @@ export function historyVersion(
   fields: Partial<HistoryVersion> & { readonly version: string },
 ): HistoryVersion {
   return {
-    name: "skill",
-    gone: false,
     by: byPerson("Dana"),
     reason: "Saved",
     at: minutesAgo(120),
@@ -481,4 +479,14 @@ export function unmountSkillsPage(): void {
   cleanup();
   resetTeamPageHarness();
   useSettingsEnvironmentPickStore.setState({ pick: null });
+}
+
+/** What is typed in the search box. */
+export function searchBoxText(): string {
+  const box = screen.getByRole("searchbox", {
+    name: "Search skills",
+    hidden: true,
+  });
+  if (!(box instanceof HTMLInputElement)) throw new Error("not an input");
+  return box.value;
 }
