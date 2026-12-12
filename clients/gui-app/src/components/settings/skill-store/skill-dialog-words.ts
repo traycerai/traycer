@@ -42,13 +42,11 @@ export function removeTitle(name: string): string {
  * waits for the rest. The notice afterwards says what the store did.
  */
 export function removeDescription(skill: SkillWithCopy): string {
-  if (!skill.reviewer && skill.frozen)
-    return "Sends the removal to an admin for approval.";
-  if (
-    !skill.reviewer &&
-    skill.inUse.places.some((place) => place.kind === "all_users")
-  )
-    return "Stops on these computers. An admin decides for the rest.";
+  if (!skill.reviewer) {
+    if (skill.frozen) return "Sends the removal to an admin for approval.";
+    if (skill.inUse.places.some((place) => place.kind === "all_users"))
+      return "Stops on these computers. An admin decides for the rest.";
+  }
   return "Agents stop using it. Restore it from Deleted.";
 }
 

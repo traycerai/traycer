@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
@@ -8,7 +15,6 @@ import {
   configurationRoleOf,
   mayChangeConfiguration,
   personalReadOnlyOnTeamComputer,
-  useConfigurationSource,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
@@ -196,72 +202,74 @@ export function ConfigurationSourceBoundary(props: {
       </div>
     );
   }
+  const lines = authorityLinesOf(
+    source,
+    props.section,
+    listFailed,
+    descriptor.label,
+  );
   return (
     <ConfigurationSourceContext.Provider
       key={JSON.stringify([viewerId, descriptor.environmentId])}
       value={source}
     >
-      <ConfigurationAuthorityLine
-        source={source}
-        section={props.section}
-        label={descriptor.label}
-        readFailed={listFailed}
-        onRetry={() => void list.refetch()}
-      />
-      {props.children}
+      {lines.readFailed ? (
+        <div className="px-5 pt-5">
+          <TeamReadFailed
+            message="Couldn't read these settings."
+            onRetry={() => void list.refetch()}
+          />
+        </div>
+      ) : null}
+      {lines.above === null ? null : (
+        <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
+          {lines.above}
+        </p>
+      )}
+      <PlacedReadOnlyLineContext.Provider value={lines.placed}>
+        {props.children}
+      </PlacedReadOnlyLineContext.Provider>
     </ConfigurationSourceContext.Provider>
   );
 }
 
 /**
- * What a page says about a configuration the person may not change. A team
- * role that a failed re-read made unknown is the read failure with its Retry,
- * not a claim that the person can only see: writes stay fenced until the role
- * is read again.
+ * What the boundary says about a configuration the person may not change.
+ * `readFailed`: a failed re-read made a team role unknown, which is said with
+ * its Retry, not as a claim that the person can only see; writes stay fenced
+ * until the role is read again. Otherwise the read-only line, drawn `above`
+ * the page, or `placed` for a page that draws it itself: Skills, under
+ * Built-in alone ({@link BuiltInReadOnlyLine}).
  */
-function authorityLineOf(
+interface AuthorityLines {
+  readonly readFailed: boolean;
+  readonly above: string | null;
+  readonly placed: string | null;
+}
+
+function authorityLinesOf(
   source: ConfigurationSource,
   section: SettingsSectionId | null,
   /** The configuration list's last re-read failed. */
   readFailed: boolean,
-): "read_failed" | "read_only" | null {
-  if (source.kind !== "pool") return null;
+  label: string,
+): AuthorityLines {
+  const none = { readFailed: false, above: null, placed: null };
+  if (source.kind !== "pool") return none;
   if (section === "providers" && canManageTeamProviderAccounts(source))
-    return null;
+    return none;
   if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
-    return null;
-  return readFailed && source.configuration === "team"
-    ? "read_failed"
-    : "read_only";
+    return none;
+  if (readFailed && source.configuration === "team")
+    return { ...none, readFailed: true };
+  const line = seeButNotChangeLine(label);
+  return section === "skills"
+    ? { ...none, placed: line }
+    : { ...none, above: line };
 }
 
-/** The line above a page whose configuration the person may not change. */
-function ConfigurationAuthorityLine(props: {
-  readonly source: ConfigurationSource;
-  readonly section: SettingsSectionId | null;
-  readonly label: string;
-  readonly readFailed: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const line = authorityLineOf(props.source, props.section, props.readFailed);
-  if (line === "read_failed") {
-    return (
-      <div className="px-5 pt-5">
-        <TeamReadFailed
-          message="Couldn't read these settings."
-          onRetry={props.onRetry}
-        />
-      </div>
-    );
-  }
-  // Skills draws it under Built-in alone ({@link BuiltInReadOnlyLine}).
-  if (line === null || props.section === "skills") return null;
-  return (
-    <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
-      {seeButNotChangeLine(props.label)}
-    </p>
-  );
-}
+/** The boundary's read-only line for a page that places it, else null. */
+const PlacedReadOnlyLineContext = createContext<string | null>(null);
 
 /**
  * The Skills page's read-only line, in its Built-in tab. Only Built-in's
@@ -269,22 +277,9 @@ function ConfigurationAuthorityLine(props: {
  * skill store lets the person do, which a Viewer's role does not decide.
  */
 export function BuiltInReadOnlyLine(): ReactNode {
-  const source = useConfigurationSource();
-  const list = useEnvironmentListQuery(true);
-  if (
-    source.kind !== "pool" ||
-    authorityLineOf(source, "skills", list.isError) !== "read_only"
-  )
-    return null;
-  const descriptor = list.data?.environments.find(
-    (entry) => entry.environmentId === source.environmentId,
-  );
-  if (descriptor === undefined) return null;
-  return (
-    <p className="text-ui-sm text-muted-foreground">
-      {seeButNotChangeLine(descriptor.label)}
-    </p>
-  );
+  const line = useContext(PlacedReadOnlyLineContext);
+  if (line === null) return null;
+  return <p className="text-ui-sm text-muted-foreground">{line}</p>;
 }
 
 /** The invitation a picked team has, where it is a team and has one. */

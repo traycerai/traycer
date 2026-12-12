@@ -157,8 +157,7 @@ function SkillHeader(props: {
   readonly skill: SkillWithCopy;
   readonly onClose: () => void;
 }): ReactNode {
-  // Remove moves only the shared copy, so it waits until nothing is waiting;
-  // the menu holds nothing else, so it is not drawn meanwhile.
+  // The menu holds only Remove, so it is not drawn while Remove is not offered.
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">

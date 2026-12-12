@@ -18,6 +18,7 @@ import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
+  type SkillWithCopy,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -140,16 +141,6 @@ export function useSkillWriteOnItsWay(skillId: string | null): boolean {
   );
 }
 
-/** A plain write's notice, for the answer a plain write gives once it is made. */
-function madeNotice(notice: string): (answer: SkillWritten) => string | null {
-  return (answer) =>
-    answer.outcome === "live" ||
-    answer.outcome === "live_here" ||
-    answer.outcome === "waiting"
-      ? notice
-      : null;
-}
-
 /** Frozen on (`true`) or off. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillFreeze(
   environmentId: string,
@@ -196,25 +187,29 @@ function unfrozenNotice(answer: SkillWritten): string | null {
 /**
  * A skill anyone admitted may change by Remove or Restore this version, as
  * they could through an agent; the store decides whether the change waits.
- * Both start from the shared copy, so neither is offered while a change this
- * person can see waits: the reviewer settles it first with Review (design
- * ruling 9.1), and a member has View. That also keeps the shared copy a
- * member's base: a version their own computers hold always shows as waiting.
+ * Neither is offered while a change this person can see waits: the reviewer
+ * settles it first with Review (design ruling 9.1), and a member has View.
+ * `base` is the version the store starts the change from, as the list on
+ * screen names it, so whatever changed since is answered as stale.
  */
 export interface ChangeableSkill {
   readonly skillId: string;
   readonly name: string;
-  readonly shared: string;
+  readonly base: string;
 }
 
-/** The skill as Remove and Restore this version take it, or null where neither is offered. */
-export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
-  if (skill.shared === null || skill.waiting.length > 0) return null;
-  return {
-    skillId: skill.skillId,
-    name: skillName(skill),
-    shared: skill.shared,
-  };
+/**
+ * The skill as Remove and Restore this version take it, or null where neither
+ * is offered. The reviewer acts directly, on the shared version. Anyone else
+ * starts from the version their environment holds, which is the copy in use
+ * there. On a frozen skill that copy is the shared one, so an environment
+ * holding its own version with the same content is answered as stale, and
+ * nothing is written.
+ */
+export function changeableSkill(skill: SkillWithCopy): ChangeableSkill | null {
+  const base = skill.reviewer ? skill.shared : skill.inUse.version;
+  if (base === null || skill.waiting.length > 0) return null;
+  return { skillId: skill.skillId, name: skillName(skill), base };
 }
 
 /**
@@ -253,7 +248,7 @@ export function useSkillRemove(
       operation: {
         kind: "delete",
         skillId: skill.skillId,
-        base: skill.shared,
+        base: skill.base,
         reason: "Removed",
       },
       failure: `Couldn't remove ${skill.name}.`,
@@ -264,8 +259,8 @@ export function useSkillRemove(
 
 /**
  * A restore: `version`'s content becomes a new version on top of `base`.
- * History restores an old version on top of the shared copy; Deleted brings a
- * removed skill back on top of its removal.
+ * History restores an old version on top of the changeable skill's base;
+ * Deleted brings a removed skill back on top of its removal.
  */
 export interface SkillRestore {
   readonly base: string;
@@ -327,7 +322,11 @@ export function useSkillSettle(
         failure: accept
           ? "Couldn't accept the change."
           : "Couldn't decline the change.",
-        notice: madeNotice(accept ? "Accepted" : "Declined"),
+        // A settling takes effect everywhere at once: `live` is its one success.
+        notice: (answer) => {
+          if (answer.outcome !== "live") return null;
+          return accept ? "Accepted" : "Declined";
+        },
       };
     },
   );
