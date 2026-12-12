@@ -54,6 +54,21 @@ export function beginLocalFirstRevalidationEpisode(
   });
 }
 
+// A deleted task invalidates a pending answer without starting a fresh read.
+// Keep the episode claimed until the next first-page dispatch opens a new one.
+export function invalidateLocalFirstRevalidation(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+): void {
+  const identity = localFirstRevalidationIdentity(queryKey);
+  const episodes = episodesFor(queryClient);
+  const existing = episodes.get(identity);
+  episodes.set(identity, {
+    generation: (existing?.generation ?? 0) + 1,
+    claimed: true,
+  });
+}
+
 export function isCurrentLocalFirstRevalidation(
   queryClient: QueryClient,
   lease: LocalFirstRevalidationLease,

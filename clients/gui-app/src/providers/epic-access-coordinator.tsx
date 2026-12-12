@@ -3,6 +3,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   matchMutation,
   QueryClientContext,
+  type Query,
   type QueryClient,
 } from "@tanstack/react-query";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -11,6 +12,8 @@ import {
   recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { invalidateLocalFirstRevalidation } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
+import { isCloudEpicTasksLocalFirstRevalidationQueryKey } from "@/lib/query-keys/cloud-query-keys";
 import { epicAccessToast } from "@/lib/toast/channels";
 import {
   subscribeDeletedEpicNotifications,
@@ -236,12 +239,15 @@ export function EpicAccessCoordinator() {
         return;
       const wasActive = activeEpicIdRef.current === epicId;
       announceEpicLoss(epicId, reason);
-      // A title read before the loss must not keep the task reachable, whatever
-      // the reason: an unavailable room can be a revoke or a delete seen on
-      // open. No reason alone says the person lost it (a moved room or a
-      // failed sign-in raise one too), so the lookups that named it read again.
+      // An unavailable room can be a revoke or a transient failure, so its
+      // title lookups need a fresh answer. A deletion is settled in its own
+      // scope below instead.
       const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
-      if (queryClient !== undefined && viewerUserId !== null) {
+      if (
+        reason.kind !== "deleted" &&
+        queryClient !== undefined &&
+        viewerUserId !== null
+      ) {
         recheckTaskContextAnswers(
           queryClient,
           { hostId: null, userId: viewerUserId },
@@ -578,7 +584,7 @@ function removeDeletedSessionFromHistory(
   const state = handle?.store.getState();
   const durability =
     state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
-  const cloudHome = durability === "cloud";
+  const cloudHome = durability === "cloud" || durability === "offline";
   const localHome = durability === "local" || durability === "promoting";
   const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
   if (cloudHome || hostId !== null) {
@@ -587,16 +593,39 @@ function removeDeletedSessionFromHistory(
       { hostId: cloudHome ? null : hostId, userId },
       [epicId],
     );
+  } else {
+    recheckTaskContextAnswers(queryClient, { hostId: null, userId }, [epicId]);
   }
   if (!cloudHome && !localHome) {
-    void queryClient.invalidateQueries({
-      predicate: (query) =>
-        cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
-          hostId: null,
-          userId,
+    const matchesHistory = (query: Query): boolean =>
+      cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
+        hostId: null,
+        userId,
+      });
+    for (const query of queryClient.getQueryCache().findAll({
+      predicate: matchesHistory,
+    })) {
+      invalidateLocalFirstRevalidation(queryClient, query.queryKey);
+    }
+    void (async (): Promise<void> => {
+      await Promise.all([
+        queryClient.cancelQueries(
+          { predicate: matchesHistory },
+          { revert: false },
+        ),
+        queryClient.cancelQueries({
+          predicate: (query) =>
+            isCloudEpicTasksLocalFirstRevalidationQueryKey(
+              query.queryKey,
+              userId,
+            ),
         }),
-      refetchType: "none",
-    });
+      ]);
+      await queryClient.invalidateQueries({
+        predicate: matchesHistory,
+        refetchType: "none",
+      });
+    })();
   }
 }
 

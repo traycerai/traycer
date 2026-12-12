@@ -154,6 +154,16 @@ export function isCloudEpicTasksQueryKey(
   return queryKey.includes(CLOUD_EPIC_TASKS_DISCRIMINATOR);
 }
 
+export function isCloudEpicTasksLocalFirstRevalidationQueryKey(
+  queryKey: readonly unknown[],
+  userId: string,
+): boolean {
+  return (
+    queryKey[0] === CLOUD_EPIC_TASKS_LOCAL_FIRST_REVALIDATION_DISCRIMINATOR &&
+    queryKey[2] === userId
+  );
+}
+
 export function isCurrentTasksPinTailQueryKey(
   queryKey: readonly unknown[],
 ): boolean {

@@ -275,6 +275,9 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   });
   return Promise.allSettled([pool, contribution]).then(
     ([poolResult, contributionResult]) => {
+      // A cancelled first page must not write its pre-cancellation answer to
+      // the History replica even if a transport finishes after its abort.
+      options.abortSignal?.throwIfAborted();
       if (contributionResult.status === "rejected") {
         throw contributionResult.reason;
       }

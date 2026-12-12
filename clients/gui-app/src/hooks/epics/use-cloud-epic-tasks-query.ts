@@ -225,13 +225,13 @@ function localFirstRevalidationQueryOptions(
       variables.request,
       variables.lease.generation,
     ),
-    queryFn: ({ client }) =>
+    queryFn: ({ client, signal }) =>
       fetchCloudEpicTasksFirstPageByHostId(
         variables.scope.hostId,
         variables.scope.userId,
         {
           request: variables.request,
-          abortSignal: undefined,
+          abortSignal: signal,
           localFirstPhase: "revalidate",
           requestContextPolicy: "require-current",
           queryClient: client,

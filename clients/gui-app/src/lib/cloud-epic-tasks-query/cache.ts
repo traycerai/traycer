@@ -101,10 +101,13 @@ export function removeDeletedEpicsFromCloudTaskCaches(
   // answer, so neither one read before the delete nor one still in flight
   // keeps a deleted task resolvable.
   recordTaskLoss(scope, epicIds, "gone");
-  void queryClient.cancelQueries({
-    predicate: (query) =>
-      taskReferenceLookupReadsAny(query, scope, deletedEpicIds),
-  });
+  void queryClient.cancelQueries(
+    {
+      predicate: (query) =>
+        taskContextsQueryReadsAny(query, scope, deletedEpicIds),
+    },
+    { revert: false },
+  );
   patchMatchingQueries(
     queryClient,
     (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
@@ -203,6 +206,28 @@ function taskReferenceLookupReadsAny(
     taskId !== null &&
     taskIds.has(taskId) &&
     epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope)
+  );
+}
+
+/** An unscoped task-context read can also include a deleted task. */
+function taskContextsQueryReadsAny(
+  query: Query,
+  scope: CloudEpicTasksCacheScope,
+  taskIds: ReadonlySet<string>,
+): boolean {
+  if (!epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope))
+    return false;
+  const params: unknown = query.queryKey[3];
+  if (
+    params === null ||
+    typeof params !== "object" ||
+    !("taskIds" in params) ||
+    !Array.isArray(params.taskIds)
+  )
+    return true;
+  const requested: ReadonlyArray<unknown> = params.taskIds;
+  return requested.some(
+    (taskId) => typeof taskId === "string" && taskIds.has(taskId),
   );
 }
 

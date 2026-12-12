@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host";
 import {
   Outlet,
   RouterProvider,
@@ -16,13 +25,23 @@ import type {
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { taskReferenceLookupKey } from "@/lib/query-keys/__tests__/task-reference-lookup-key";
 import {
+  historyReplicaAddress,
+  historyReplicaService,
+  rememberHistoryFirstPage,
+} from "@/lib/view-replica/history-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import {
+  __resetCloudEpicTasksClientsForTests,
   LIST_CLOUD_TASKS_REQUEST,
+  cloudEpicTasksFirstPageQueryOptions,
   cloudEpicTasksQueryKey,
+  registerCloudEpicTasksClient,
 } from "@/lib/cloud-epic-tasks-query";
 import { DELETED_EPIC_NOTIFICATION_STORAGE_KEY } from "@/lib/epics/deleted-epic-events";
 import {
@@ -415,6 +434,18 @@ describe("EpicAccessCoordinator", () => {
       expectedSiblingPagesReset: true,
     },
     {
+      home: "offline cloud",
+      durabilityStatus: "offline" as const,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: [],
+      expectedAccountTombstone: true,
+      expectedLocalTombstone: true,
+      expectedStaleLists: false,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: true,
+    },
+    {
       home: "local",
       durabilityStatus: "local" as const,
       unstampedHost: false,
@@ -596,6 +627,279 @@ describe("EpicAccessCoordinator", () => {
       );
     },
   );
+
+  it("keeps an ambiguous-home sibling first-page response stale after a deletion", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: null });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const { queryClient, router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await act(async () => router.load());
+    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+
+    const siblingHostId = "host-history-delete-race";
+    const siblingHostEntry = { ...mockLocalHostEntry, hostId: siblingHostId };
+    const siblingKey = cloudEpicTasksQueryKey(
+      siblingHostId,
+      "user-1",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const localHistory: LocalHistoryReadResponse = {
+      complete: true,
+      willComplete: true,
+      localHomeRows: [],
+      preservedRows: [],
+      tombstonedEpicIds: [],
+      localRows: "none",
+    };
+    const firstPageResponse = Promise.withResolvers<ListTasksResponse>();
+    const firstPageStarted = Promise.withResolvers<void>();
+    const firstPageHandlerReturned = Promise.withResolvers<void>();
+    const stalePage: ListTasksResponse = {
+      tasks: [
+        taskLight("epic-1", "Epic One on sibling", "traycer/server"),
+        taskLight("epic-2", "Epic Two on sibling", "traycer/server"),
+      ],
+      hasMore: false,
+    };
+    const replicaPage: ListTasksResponse = {
+      tasks: [
+        taskLight("replica-kept", "Previously settled", "traycer/server"),
+      ],
+      hasMore: false,
+    };
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epic-access-deleted-history-race",
+      handlers: {
+        "epic.listTasks": async () => {
+          firstPageStarted.resolve();
+          const page = await firstPageResponse.promise;
+          firstPageHandlerReturned.resolve();
+          return page;
+        },
+        "epic.localHistory.read": () => localHistory,
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: {
+        invalidateHostScope: () => {},
+      },
+      findHostById: (hostId) =>
+        hostId === siblingHostId ? siblingHostEntry : null,
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        identity: {
+          userId: "user-1",
+          username: "user-1",
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+    registerCloudEpicTasksClient(
+      siblingHostId,
+      client.createRequester(siblingHostEntry),
+    );
+    await viewReplicaStore.warm("user-1");
+    const replicaAddress = historyReplicaAddress(
+      "user-1",
+      siblingHostId,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (replicaAddress === null) {
+      throw new Error(
+        "Expected the unfiltered History page to have a replica address",
+      );
+    }
+    rememberHistoryFirstPage({
+      accountId: "user-1",
+      hostId: siblingHostId,
+      request: LIST_CLOUD_TASKS_REQUEST,
+      page: replicaPage,
+      observedAt: Date.now(),
+    });
+    const options = cloudEpicTasksFirstPageQueryOptions(
+      siblingHostId,
+      "user-1",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const observer = new QueryObserver(queryClient, {
+      ...options,
+      staleTime: 0,
+    });
+    const stopObserving = observer.subscribe(() => {});
+    const firstPageRead = queryClient
+      .fetchQuery({ ...options, staleTime: 0 })
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+    try {
+      await firstPageStarted.promise;
+      const closed = observeCoordinatorClose(router);
+
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await closed.completed;
+      closed.dispose();
+      expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(true);
+
+      firstPageResponse.resolve(stalePage);
+      await firstPageHandlerReturned.promise;
+      await firstPageRead;
+
+      const state = queryClient.getQueryState<ListTasksResponse>(siblingKey);
+      expect(state?.isInvalidated).toBe(true);
+      expect(
+        (state?.data?.tasks ?? []).map((task) => task.epic?.light?.id),
+      ).not.toContain("epic-1");
+      expect(
+        viewReplicaStore.read(historyReplicaService, replicaAddress)?.page,
+      ).toEqual(replicaPage);
+    } finally {
+      firstPageResponse.resolve(stalePage);
+      await firstPageHandlerReturned.promise;
+      await firstPageRead;
+      stopObserving();
+      __resetCloudEpicTasksClientsForTests();
+    }
+  });
+
+  it("keeps a deleted task absent after a held task-context batch returns", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: null });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const { queryClient, router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await act(async () => router.load());
+
+    const localBatchKey = hostQueryKeys.epicTaskContexts(
+      "host-local",
+      "user-1",
+      ["epic-1", "epic-2"],
+    );
+    const siblingBatchKey = hostQueryKeys.epicTaskContexts(
+      "host-sibling",
+      "user-1",
+      ["epic-1"],
+    );
+    const initialLocalBatch: GetTaskContextsResponse = {
+      tasks: {
+        "epic-1": { status: "found", task: listTaskLight("epic-1") },
+        "epic-2": { status: "found", task: listTaskLight("epic-2") },
+      },
+    };
+    const siblingBatch: GetTaskContextsResponse = {
+      tasks: {
+        "epic-1": { status: "found", task: listTaskLight("epic-1") },
+      },
+    };
+    queryClient.setQueryData(localBatchKey, initialLocalBatch);
+    queryClient.setQueryData(siblingBatchKey, siblingBatch);
+
+    const heldResponse = Promise.withResolvers<GetTaskContextsResponse>();
+    const batchStarted = Promise.withResolvers<void>();
+    const batchReturned = Promise.withResolvers<void>();
+    const staleBatch: GetTaskContextsResponse = {
+      tasks: {
+        "epic-1": {
+          status: "found",
+          task: listTaskLight("epic-1"),
+        },
+        "epic-2": {
+          status: "found",
+          task: listTaskLight("epic-2"),
+        },
+      },
+    };
+    const batchRead = queryClient
+      .fetchQuery({
+        queryKey: localBatchKey,
+        queryFn: () => {
+          batchStarted.resolve();
+          return heldResponse.promise.then((response) => {
+            batchReturned.resolve();
+            return response;
+          });
+        },
+        retry: false,
+        staleTime: 0,
+      })
+      .then(
+        () => undefined,
+        () => undefined,
+      );
+    const deletionPatchedBatch = Promise.withResolvers<void>();
+    let stopWatchingBatch = (): void => {};
+    stopWatchingBatch = queryClient.getQueryCache().subscribe(() => {
+      if (
+        queryClient.getQueryData<GetTaskContextsResponse>(localBatchKey)?.tasks[
+          "epic-1"
+        ]?.status === "confirmed-absent"
+      ) {
+        stopWatchingBatch();
+        deletionPatchedBatch.resolve();
+      }
+    });
+
+    try {
+      await batchStarted.promise;
+      const closed = observeCoordinatorClose(router);
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await Promise.all([closed.completed, deletionPatchedBatch.promise]);
+      closed.dispose();
+
+      const patchedBatch =
+        queryClient.getQueryData<GetTaskContextsResponse>(localBatchKey);
+      expect(patchedBatch?.tasks["epic-1"]).toEqual({
+        status: "confirmed-absent",
+      });
+      expect(patchedBatch?.tasks["epic-2"]).toEqual(
+        initialLocalBatch.tasks["epic-2"],
+      );
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(siblingBatchKey),
+      ).toEqual(siblingBatch);
+
+      heldResponse.resolve(staleBatch);
+      await Promise.all([batchReturned.promise, batchRead]);
+
+      const settledBatch =
+        queryClient.getQueryData<GetTaskContextsResponse>(localBatchKey);
+      expect(settledBatch?.tasks["epic-1"]).toEqual({
+        status: "confirmed-absent",
+      });
+      expect(settledBatch?.tasks["epic-2"]).toEqual(
+        initialLocalBatch.tasks["epic-2"],
+      );
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(siblingBatchKey),
+      ).toEqual(siblingBatch);
+    } finally {
+      stopWatchingBatch();
+      heldResponse.resolve(staleBatch);
+      await Promise.all([batchReturned.promise, batchRead]);
+    }
+  });
 
   it.each([
     {
