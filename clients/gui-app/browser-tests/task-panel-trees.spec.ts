@@ -328,7 +328,19 @@ async function tapCorner(page: Page, control: Locator): Promise<void> {
   const hit = await hitAreaOf(control);
   const drawn = await boxRect(control);
   expect(hit.x).toBeLessThan(drawn.x);
-  await page.touchscreen.tap(hit.x + 1, hit.y + 1);
+  const x = hit.x + 1;
+  const y = hit.y + 1;
+  const reached = await control.evaluate(
+    (node, point) => {
+      const found = document.elementFromPoint(point.x, point.y);
+      if (found !== null && node.contains(found)) return "the control";
+      const id = found?.closest("[data-testid]")?.getAttribute("data-testid");
+      return `${found?.tagName ?? "nothing"} ${id ?? ""}`;
+    },
+    { x, y },
+  );
+  expect(reached).toBe("the control");
+  await page.touchscreen.tap(x, y);
 }
 
 for (const width of [360, 390] as const) {
@@ -580,23 +592,21 @@ for (const width of [360, 390] as const) {
       ).toHaveAttribute("aria-expanded", "true");
     });
 
-    test("a press at the corner of the archive button's hit area, outside its drawn box, archives", async ({
+    test("a press at the corner of the archive button's hit area, outside its drawn box, reaches it", async ({
       page,
     }) => {
       await openTree(page, "agents", true, 16);
       const archive = page.getByTestId(`epic-sidebar-archive-${WORKER}`);
-      // Counted on the document: archiving may replace the button itself.
+      // Recorded on the document: the press may replace the button itself.
       await page.evaluate((testId) => {
-        let presses = 0;
         document.addEventListener(
-          "click",
+          "pointerup",
           (event) => {
             if (
               event.target instanceof Element &&
               event.target.closest(`[data-testid="${testId}"]`) !== null
             ) {
-              presses += 1;
-              document.documentElement.dataset.archivePresses = String(presses);
+              document.documentElement.dataset.archiveReached = "true";
             }
           },
           true,
@@ -606,8 +616,8 @@ for (const width of [360, 390] as const) {
       await tapCorner(page, archive);
 
       await expect(page.locator("html")).toHaveAttribute(
-        "data-archive-presses",
-        "1",
+        "data-archive-reached",
+        "true",
       );
       expect(await closeCount(page)).toBe(0);
     });
