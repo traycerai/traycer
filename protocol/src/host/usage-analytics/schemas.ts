@@ -483,6 +483,7 @@ export const hostSandboxResourcesResponseSchema = lazySchema(() =>
       at: z.array(sandboxResourcesCountSchema),
       settledThroughMs: sandboxResourcesCountSchema,
       asleep: z.array(z.boolean()),
+      running: z.array(sandboxResourcesCountSchema.nullable()),
       cpuUsed: sandboxResourcesSeriesSchema,
       cpuGiven: sandboxResourcesSeriesSchema,
       memoryUsed: sandboxResourcesSeriesSchema,
@@ -504,6 +505,7 @@ export const hostSandboxResourcesResponseSchema = lazySchema(() =>
         const length = response.at.length;
         return (
           response.asleep.length === length &&
+          response.running.length === length &&
           [
             response.cpuUsed,
             response.cpuGiven,
@@ -522,7 +524,7 @@ export const hostSandboxResourcesResponseSchema = lazySchema(() =>
           )
         );
       },
-      { message: "series and asleep must match at length" },
+      { message: "series, asleep and running must match at length" },
     ),
 );
 export type HostSandboxResourcesRequest = z.infer<

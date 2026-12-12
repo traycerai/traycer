@@ -44,8 +44,22 @@ function date(at: number, grain: Response["grain"]): string {
   return grain === "day" ? day : `${day} ${timeFormatter.format(at)}`;
 }
 
-function totalSandboxCount(data: Response): number {
-  return data.sandboxes.length;
+function totalCoverage(
+  data: Response,
+  metric: Metric,
+  index: number,
+): string | null {
+  const running = data.running[index];
+  if (running === null || running < 1) return null;
+  const hasValue =
+    metric.write === null
+      ? metric.used.avg[index] !== null ||
+        metric.used.peak[index] !== null ||
+        (metric.given !== null && metric.given.avg[index] !== null)
+      : metric.used.avg[index] !== null || metric.write.avg[index] !== null;
+  if (!hasValue) return null;
+  const measured = metric.used.sandboxes[index] ?? 0;
+  return `${measured} of ${running} sandboxes`;
 }
 
 function option(
@@ -88,7 +102,7 @@ function option(
   });
   const series: LineSeriesOption[] = [
     {
-      ...line("Used", avg, usedColor),
+      ...line(metric.write === null ? "Used" : "Read", avg, usedColor),
       markArea: {
         silent: true,
         itemStyle: { color: "var(--accent)", opacity: 0.45 },
@@ -195,9 +209,8 @@ function option(
           if (metric.given !== null) add("Given", metric.given.avg[index]);
         }
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
-        const count = metric.used.sandboxes[index];
-        if (totals && count !== null)
-          parts.push(`${count} of ${totalSandboxCount(data)} sandboxes`);
+        const coverage = totals ? totalCoverage(data, metric, index) : null;
+        if (coverage !== null) parts.push(coverage);
         return parts.join(" · ");
       },
     },

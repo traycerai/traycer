@@ -81,6 +81,7 @@ const resourceAnswer: ResourceResponse = {
   at: [],
   settledThroughMs: 0,
   asleep: [],
+  running: [],
   cpuUsed: emptyResource,
   cpuGiven: emptyResource,
   memoryUsed: emptyResource,

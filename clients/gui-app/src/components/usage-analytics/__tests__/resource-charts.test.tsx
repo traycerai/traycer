@@ -65,6 +65,7 @@ const response: HostSandboxResourcesResponse = {
   at: [0, 3_600_000, 7_200_000],
   settledThroughMs: 9_000_000,
   asleep: [false, true, false],
+  running: [1, 0, 1],
   cpuUsed: series,
   cpuGiven: series,
   memoryUsed: empty,
@@ -78,7 +79,143 @@ const response: HostSandboxResourcesResponse = {
   sandboxes: [{ sandboxId: "one", label: "One" }],
 };
 
+function tooltipAt(option: UsageChartOption, index: number): string {
+  const tooltip = option.tooltip;
+  if (
+    tooltip === undefined ||
+    Array.isArray(tooltip) ||
+    typeof tooltip.formatter !== "function"
+  )
+    throw new Error("Expected tooltip formatter");
+  const point = {
+    componentType: "series",
+    componentSubType: "line",
+    componentIndex: 0,
+    name: "",
+    dataIndex: index,
+    data: 1,
+    value: 1,
+    $vars: [],
+  };
+  const text = tooltip.formatter([point], "", () => {});
+  if (typeof text !== "string") throw new Error("Expected text tooltip");
+  return text;
+}
+
 describe("resource charts", () => {
+  it("uses the running count rather than the capped picker roster for totals", () => {
+    const measured = { ...series, sandboxes: [201, null, 1] };
+    render(
+      <ResourceCharts
+        data={{ ...response, cpuUsed: measured, running: [250, 0, 1] }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    expect(tooltipAt(calls.options[0], 0)).toContain("201 of 250 sandboxes");
+  });
+  it("shows zero of running for Given-only points and no coverage for kept-only points", () => {
+    const view = render(
+      <ResourceCharts
+        data={{
+          ...response,
+          cpuUsed: empty,
+          cpuGiven: series,
+          running: [3, 0, 1],
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    expect(tooltipAt(calls.options[0], 0)).toContain(
+      "Given 1 vCPU · 0 of 3 sandboxes",
+    );
+    calls.options = [];
+    view.rerender(
+      <ResourceCharts
+        data={{
+          ...response,
+          asleep: [false, false, false],
+          cpuUsed: empty,
+          cpuGiven: empty,
+          diskUsed: empty,
+          diskGiven: empty,
+          keptAsleep: series,
+          running: [3, 0, 1],
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    const disk = calls.options.find(
+      (option) =>
+        Array.isArray(option.series) &&
+        option.series.some((entry) => entry.name === "Kept asleep"),
+    );
+    if (disk === undefined) throw new Error("Expected disk chart");
+    expect(tooltipAt(disk, 0)).not.toContain("sandboxes");
+  });
+  it("omits coverage for no running sandboxes and for a single sandbox", () => {
+    const view = render(
+      <ResourceCharts
+        data={{
+          ...response,
+          cpuUsed: empty,
+          cpuGiven: empty,
+          running: [null, 0, 0],
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
+    expect(tooltipAt(calls.options[0], 1)).not.toContain("sandboxes");
+    calls.options = [];
+    view.rerender(
+      <ResourceCharts
+        data={response}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
+  });
+  it("uses the read series count for a write-only activity point", () => {
+    const read = { ...empty, sandboxes: [1, null, 1] };
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          diskActivityMeasured: true,
+          diskRead: read,
+          diskWrite: series,
+          running: [2, 0, 1],
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    expect(tooltipAt(calls.options[3], 0)).toContain("1 of 2 sandboxes");
+  });
+
   it("breaks nulls, marks asleep, and leaves an empty frame beside the other charts", () => {
     render(
       <ResourceCharts
@@ -247,6 +384,39 @@ describe("resource charts", () => {
       0,
     );
     expect(last[2] - last[0]).toBeGreaterThan(0);
+    cleanup();
+    calls.options = [];
+    const isolated = {
+      avg: [null, 1, null],
+      peak: [null, 1, null],
+      sandboxes: [null, 1, null],
+    };
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          asleep: [false, false, false],
+          running: [0, 1, 0],
+          cpuUsed: isolated,
+          cpuGiven: empty,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    chart.setOption(calls.options[0], { notMerge: true });
+    const isolatedSvg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    expect(
+      isolatedSvg.querySelectorAll(
+        'path[ecmeta_series_index="0"][ecmeta_data_index="1"]',
+      ),
+    ).toHaveLength(1);
     chart.dispose();
   });
   it("draws Given, Kept asleep and asleep when Used is absent, and reserves the empty state for an empty frame", () => {
@@ -401,7 +571,7 @@ describe("resource charts", () => {
     );
     chart.dispose();
   });
-  it("draws only Read and Write for disk activity", () => {
+  it("draws only Read and Write for disk activity", async () => {
     const read = {
       avg: [2_000_000, 2_000_000, 2_000_000],
       peak: [100_000_000, 100_000_000, 100_000_000],
@@ -429,7 +599,7 @@ describe("resource charts", () => {
     );
     expect(calls.options[3].series).toMatchObject([
       {
-        name: "Used",
+        name: "Read",
         data: [
           [0.5, 2],
           [1.5, 2],
@@ -445,6 +615,40 @@ describe("resource charts", () => {
         ],
       },
     ]);
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      components.MarkAreaComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 132,
+    });
+    chart.setOption(calls.options[3]);
+    const svg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    const numericLabels = Array.from(
+      svg.querySelectorAll("text"),
+      (entry) => entry.textContent,
+    )
+      .filter((label) => /^\d+(?:\.\d+)?$/.test(label))
+      .map(Number);
+    expect(Math.max(...numericLabels)).toBeLessThan(10);
+    chart.dispose();
   });
   it("keeps an unavailable response's three-frame shape", () => {
     render(

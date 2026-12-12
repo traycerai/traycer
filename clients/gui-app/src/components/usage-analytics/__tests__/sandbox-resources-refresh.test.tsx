@@ -36,6 +36,7 @@ const answer: HostSandboxResourcesResponse = {
   at: [],
   settledThroughMs: 0,
   asleep: [],
+  running: [],
   cpuUsed: empty,
   cpuGiven: empty,
   memoryUsed: empty,
@@ -85,10 +86,21 @@ function fixture(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
+  const started = Array.from({ length: 8 }, () =>
+    Promise.withResolvers<void>(),
+  );
+  let dispatches = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "resource-query-test",
-    handlers: { "host.usage.sandboxResources": handler },
+    handlers: {
+      "host.usage.sandboxResources": (request) => {
+        const result = handler(request);
+        started[dispatches].resolve();
+        dispatches += 1;
+        return result;
+      },
+    },
   });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -107,19 +119,17 @@ function fixture(
       {props.children}
     </QueryClientProvider>
   );
-  return { requester, wrapper, queryClient };
+  const settle = async (count: number): Promise<void> => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      await started[count - 1].promise;
+    });
+  };
+  return { requester, wrapper, queryClient, settle };
 }
 async function advance(ms: number): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
-  });
-}
-async function settle(handler: Mock, count: number): Promise<void> {
-  await act(async () => {
-    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(count), {
-      interval: 10,
-      timeout: 1000,
-    });
   });
 }
 
@@ -133,7 +143,7 @@ describe("sandbox resource refresh", () => {
       >()
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValue(answer);
-    const { requester, wrapper } = fixture(handler);
+    const { requester, wrapper, settle } = fixture(handler);
     renderHook(
       () =>
         useSandboxResourcesQuery({
@@ -145,7 +155,7 @@ describe("sandbox resource refresh", () => {
         }),
       { wrapper },
     );
-    await settle(handler, 1);
+    await settle(1);
     await advance(60_000);
     act(() => {
       visible = "hidden";
@@ -160,7 +170,7 @@ describe("sandbox resource refresh", () => {
     await advance(239_000);
     expect(handler).toHaveBeenCalledTimes(1);
     await advance(1_000);
-    await settle(handler, 2);
+    await settle(2);
     act(() => {
       focused = false;
       window.dispatchEvent(new Event("blur"));
@@ -172,7 +182,7 @@ describe("sandbox resource refresh", () => {
       window.dispatchEvent(new Event("focus"));
     });
     await advance(0);
-    await settle(handler, 3);
+    await settle(3);
   });
   it("does not let cache invalidation bypass the cadence or foreground gate", async () => {
     const handler = vi
@@ -182,7 +192,7 @@ describe("sandbox resource refresh", () => {
         ) => Promise<HostSandboxResourcesResponse>
       >()
       .mockResolvedValue(answer);
-    const { requester, wrapper, queryClient } = fixture(handler);
+    const { requester, wrapper, queryClient, settle } = fixture(handler);
     renderHook(
       () =>
         useSandboxResourcesQuery({
@@ -194,7 +204,7 @@ describe("sandbox resource refresh", () => {
         }),
       { wrapper },
     );
-    await settle(handler, 1);
+    await settle(1);
     await act(async () => {
       await queryClient.invalidateQueries();
     });
@@ -213,7 +223,7 @@ describe("sandbox resource refresh", () => {
       window.dispatchEvent(new Event("focus"));
     });
     await advance(0);
-    await settle(handler, 2);
+    await settle(2);
   });
   it("does not refresh a hidden window even if it reports focus", async () => {
     const handler = vi
@@ -223,7 +233,7 @@ describe("sandbox resource refresh", () => {
         ) => Promise<HostSandboxResourcesResponse>
       >()
       .mockResolvedValue(answer);
-    const { requester, wrapper } = fixture(handler);
+    const { requester, wrapper, settle } = fixture(handler);
     renderHook(
       () =>
         useSandboxResourcesQuery({
@@ -235,7 +245,7 @@ describe("sandbox resource refresh", () => {
         }),
       { wrapper },
     );
-    await settle(handler, 1);
+    await settle(1);
     act(() => {
       visible = "hidden";
       document.dispatchEvent(new Event("visibilitychange"));
@@ -247,7 +257,7 @@ describe("sandbox resource refresh", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await advance(0);
-    await settle(handler, 2);
+    await settle(2);
   });
   it("resets the automatic deadline after a range change", async () => {
     const handler = vi
@@ -257,7 +267,7 @@ describe("sandbox resource refresh", () => {
         ) => Promise<HostSandboxResourcesResponse>
       >()
       .mockResolvedValue(answer);
-    const { requester, wrapper } = fixture(handler);
+    const { requester, wrapper, settle } = fixture(handler);
     const result = renderHook(
       ({ hours }) =>
         useSandboxResourcesQuery({
@@ -269,14 +279,14 @@ describe("sandbox resource refresh", () => {
         }),
       { wrapper, initialProps: { hours: 24 } },
     );
-    await settle(handler, 1);
+    await settle(1);
     await advance(299_000);
     result.rerender({ hours: 168 });
-    await settle(handler, 2);
+    await settle(2);
     await advance(1_000);
     expect(handler).toHaveBeenCalledTimes(2);
     await advance(299_000);
-    await settle(handler, 3);
+    await settle(3);
   });
   it("measures the next automatic refresh from a manual retry", async () => {
     const handler = vi
@@ -286,7 +296,7 @@ describe("sandbox resource refresh", () => {
         ) => Promise<HostSandboxResourcesResponse>
       >()
       .mockResolvedValue(answer);
-    const { requester, wrapper } = fixture(handler);
+    const { requester, wrapper, settle } = fixture(handler);
     const view = renderHook(
       () =>
         useSandboxResourcesQuery({
@@ -298,58 +308,64 @@ describe("sandbox resource refresh", () => {
         }),
       { wrapper },
     );
-    await settle(handler, 1);
+    await settle(1);
     await advance(299_000);
     await act(async () => {
       await view.result.current.refetch();
     });
-    await settle(handler, 2);
+    await settle(2);
     await advance(1_000);
     expect(handler).toHaveBeenCalledTimes(2);
     await advance(299_000);
-    await settle(handler, 3);
+    await settle(3);
   });
-  it("advances calendar bounds while retaining a known response during refresh", async () => {
-    let finish: ((response: HostSandboxResourcesResponse) => void) | undefined;
-    const handler = vi
-      .fn<
-        (
-          request: HostSandboxResourcesRequest,
-        ) => Promise<HostSandboxResourcesResponse>
-      >()
-      .mockResolvedValueOnce(answer)
-      .mockImplementationOnce(
+  it.each(["not-offered", "unavailable"] as const)(
+    "advances calendar bounds while retaining %s during refresh",
+    async (coverage) => {
+      const known = { ...answer, coverage };
+      let finish:
+        | ((response: HostSandboxResourcesResponse) => void)
+        | undefined;
+      const handler = vi
+        .fn<
+          (
+            request: HostSandboxResourcesRequest,
+          ) => Promise<HostSandboxResourcesResponse>
+        >()
+        .mockResolvedValueOnce(known)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+      const { requester, wrapper, settle } = fixture(handler);
+      const result = renderHook(
         () =>
-          new Promise((resolve) => {
-            finish = resolve;
+          useSandboxResourcesQuery({
+            client: requester,
+            scope: { kind: "owner", owner: { kind: "mine" } },
+            window: { kind: "calendar", days: 7 },
+            timezone: "UTC",
+            enabled: true,
           }),
+        { wrapper },
       );
-    const { requester, wrapper } = fixture(handler);
-    const result = renderHook(
-      () =>
-        useSandboxResourcesQuery({
-          client: requester,
-          scope: { kind: "owner", owner: { kind: "mine" } },
-          window: { kind: "calendar", days: 7 },
-          timezone: "UTC",
-          enabled: true,
-        }),
-      { wrapper },
-    );
-    await settle(handler, 1);
-    const first = handler.mock.calls[0][0];
-    expect(first.fromAtMs).toBe(Date.parse("2026-12-06T00:00:00Z"));
-    await advance(300_000);
-    await settle(handler, 2);
-    expect(
-      handler.mock.calls[1][0].toAtMs - first.toAtMs,
-    ).toBeGreaterThanOrEqual(300_000);
-    expect(handler.mock.calls[1][0].fromAtMs).toBe(first.fromAtMs);
-    expect(result.result.current.data?.coverage).toBe("not-offered");
-    const resolve = finish;
-    if (resolve === undefined) throw new Error("Expected in-flight request");
-    act(() => {
-      resolve(answer);
-    });
-  });
+      await settle(1);
+      const first = handler.mock.calls[0][0];
+      expect(first.fromAtMs).toBe(Date.parse("2026-12-06T00:00:00Z"));
+      await advance(300_000);
+      await settle(2);
+      expect(
+        handler.mock.calls[1][0].toAtMs - first.toAtMs,
+      ).toBeGreaterThanOrEqual(300_000);
+      expect(handler.mock.calls[1][0].fromAtMs).toBe(first.fromAtMs);
+      expect(result.result.current.data?.coverage).toBe(coverage);
+      const resolve = finish;
+      if (resolve === undefined) throw new Error("Expected in-flight request");
+      act(() => {
+        resolve(known);
+      });
+    },
+  );
 });
