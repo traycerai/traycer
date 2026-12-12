@@ -1,0 +1,190 @@
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+
+export const BROWSER_FIELD_READER_BINDING = "traycerFieldReaderSample";
+export const BROWSER_FIELD_READER_WORLD = "traycerFieldReader";
+export const BROWSER_FIELD_READER_START =
+  "globalThis.traycerFieldReader?.start()";
+export const BROWSER_FIELD_READER_STOP =
+  "globalThis.traycerFieldReader?.stop()";
+export const BROWSER_FIELD_READER_READ =
+  "globalThis.traycerFieldReader?.read()";
+
+export const browserFieldReaderSampleSchema = lazySchema(() =>
+  z
+    .object({
+      documentToken: z.string().min(1).max(256),
+      targetToken: z.string().min(1).max(256).nullable(),
+      mode: z.enum(["mirrored", "keys"]),
+      inputType: z.string(),
+      inputMode: z.string().nullable(),
+      enterKeyHint: z.string().nullable(),
+      autocapitalize: z.string().nullable(),
+      autocorrect: z.boolean().nullable(),
+      spellcheck: z.boolean().nullable(),
+      multiline: z.boolean(),
+      text: z.string().max(2000),
+      windowStart: z.number().int().nonnegative(),
+      selectionStart: z.number().int().nonnegative(),
+      selectionEnd: z.number().int().nonnegative(),
+      composingStart: z.number().int().nonnegative().nullable(),
+      composingEnd: z.number().int().nonnegative().nullable(),
+      rect: z
+        .object({
+          x: z.number(),
+          y: z.number(),
+          width: z.number(),
+          height: z.number(),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+
+export type BrowserFieldReaderSample = z.infer<
+  typeof browserFieldReaderSampleSchema
+>;
+
+/** Installed in an isolated world. The carrier starts it only while control is held. */
+export const BROWSER_FIELD_READER_SOURCE = `(() => {
+  if (globalThis.traycerFieldReader) return;
+  const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const documentToken = token();
+  let target = null, targetToken = null, mode = "keys", previous = "", running = false, animation = 0;
+  let composingStart = null, composingEnd = null;
+  const attribute = (element, name) => element.getAttribute(name);
+  const booleanAttribute = (element, name) => {
+    const value = attribute(element, name);
+    return value === null ? null : value.toLowerCase() !== "false" && value.toLowerCase() !== "off";
+  };
+  const classify = (element) => {
+    const tag = element.localName;
+    const type = tag === "input" ? element.type.toLowerCase() : tag;
+    const autocomplete = (attribute(element, "autocomplete") || "").toLowerCase().split(/\\s+/);
+    if (autocomplete.some((value) => value.startsWith("cc-") || ["one-time-code", "current-password", "new-password"].includes(value))) return "keys";
+    if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "keys";
+    return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
+  };
+  const active = () => {
+    let root = document, element = root.activeElement, x = 0, y = 0;
+    while (element) {
+      if (element.shadowRoot && element.shadowRoot.activeElement) {
+        root = element.shadowRoot;
+        element = root.activeElement;
+        continue;
+      }
+      if (element.localName === "iframe" || element.localName === "frame") {
+        try {
+          const child = element.contentDocument;
+          if (!child || !child.activeElement) break;
+          const bounds = element.getBoundingClientRect();
+          x += bounds.left + element.clientLeft;
+          y += bounds.top + element.clientTop;
+          root = child;
+          element = child.activeElement;
+          continue;
+        } catch { break; }
+      }
+      break;
+    }
+    return { element, x, y };
+  };
+  const editable = (element) => element && !element.disabled && !element.readOnly && (element.localName === "input" || element.localName === "textarea" || element.isContentEditable);
+  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-"));
+  const watched = new WeakSet();
+  const watch = (doc) => {
+    if (watched.has(doc)) return;
+    watched.add(doc);
+    doc.addEventListener("compositionstart", () => { const sample = read(); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
+    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
+    doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
+  };
+  const read = () => {
+    const focus = active();
+    const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
+    if (element) watch(element.ownerDocument);
+    if (element !== target) {
+      target = element;
+      targetToken = element ? token() : null;
+      mode = element ? classify(element) : "keys";
+      composingStart = composingEnd = null;
+    }
+    if (element && (!editable(element) || classify(element) === "keys")) mode = "keys";
+    let text = "", start = 0, end = 0, windowStart = 0;
+    if (element && mode === "mirrored") {
+      if (element.isContentEditable) {
+        text = element.textContent || "";
+        const selection = element.ownerDocument.getSelection();
+        if (selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode)) {
+          const range = selection.getRangeAt(0), before = range.cloneRange();
+          before.selectNodeContents(element); before.setEnd(range.startContainer, range.startOffset);
+          start = before.toString().length; end = start + range.toString().length;
+        }
+      } else {
+        text = element.value;
+        start = element.selectionStart ?? 0; end = element.selectionEnd ?? start;
+      }
+      windowStart = Math.max(0, Math.min(start - 1000, text.length - 2000));
+      text = text.slice(windowStart, windowStart + 2000);
+    }
+    const bounds = element?.getBoundingClientRect();
+    return {
+      documentToken, targetToken, mode,
+      inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
+      inputMode: element ? attribute(element, "inputmode") : null,
+      enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
+      autocapitalize: element ? attribute(element, "autocapitalize") : null,
+      autocorrect: element ? booleanAttribute(element, "autocorrect") : null,
+      spellcheck: element ? booleanAttribute(element, "spellcheck") : null,
+      multiline: !!element && (element.localName === "textarea" || element.isContentEditable),
+      text, windowStart, selectionStart: start, selectionEnd: end,
+      composingStart: mode === "mirrored" ? composingStart : null,
+      composingEnd: mode === "mirrored" ? composingEnd : null,
+      rect: bounds ? { x: bounds.x + focus.x, y: bounds.y + focus.y, width: bounds.width, height: bounds.height } : null,
+    };
+  };
+  const tick = () => {
+    if (!running) return;
+    const sample = JSON.stringify(read());
+    if (sample !== previous) { previous = sample; globalThis.${BROWSER_FIELD_READER_BINDING}(sample); }
+    animation = requestAnimationFrame(tick);
+  };
+  const prepareEdit = (edit) => {
+    const sample = read();
+    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
+    if (edit.replaceComposing && composingStart !== null) return { deleteSelection: false };
+    const element = target;
+    const length = element.isContentEditable ? (element.textContent || "").length : element.value.length;
+    const end = Math.min(length, sample.selectionEnd);
+    const from = Math.max(0, end - edit.deleteBefore);
+    const to = Math.min(length, end + edit.deleteAfter);
+    if (element.isContentEditable) {
+      const doc = element.ownerDocument;
+      const locate = (offset) => {
+        const walker = doc.createTreeWalker(element, 4);
+        let node;
+        while ((node = walker.nextNode())) {
+          if (offset <= node.data.length) return [node, offset];
+          offset -= node.data.length;
+        }
+        return [element, element.childNodes.length];
+      };
+      const [startNode, startOffset] = locate(from), [endNode, endOffset] = locate(to);
+      const range = doc.createRange();
+      range.setStart(startNode, startOffset); range.setEnd(endNode, endOffset);
+      const selection = doc.getSelection();
+      if (!selection) return null;
+      selection.removeAllRanges(); selection.addRange(range);
+    } else {
+      element.setSelectionRange(from, to);
+    }
+    return { deleteSelection: from !== to };
+  };
+  watch(document);
+  globalThis.traycerFieldReader = {
+    read, prepareEdit,
+    start() { if (!running) { running = true; previous = ""; tick(); } },
+    stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
+  };
+})();`;
