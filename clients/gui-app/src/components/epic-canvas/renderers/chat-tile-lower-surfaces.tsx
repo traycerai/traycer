@@ -408,8 +408,10 @@ export interface ChatLowerComposerState {
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
-  /** `/btw` / `/side`: fork this chat and ask there (`startSideChat`). */
-  readonly onSideChat: (input: ChatComposerSideChatInput) => boolean;
+  /** `/btw` / `/side`: ask aside (`startSideChat`); see the composer's `onSideChat`. */
+  readonly onSideChat: (
+    input: ChatComposerSideChatInput,
+  ) => boolean | Promise<boolean>;
   readonly onClone: () => void;
   readonly onSettingsChange:
     | ((

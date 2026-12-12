@@ -249,13 +249,13 @@ describe("sideChatSlashCommands", () => {
 });
 
 describe("sideChatSlashCommands names the chat by its kind", () => {
-  it("says 'this bot' and 'this thread' in the description and the usage line", () => {
+  it("says a new conversation in 'this bot' and 'this thread' in the description and the usage line", () => {
     const [btw, side] = sideChatSlashCommands("claude", "bot");
     expect(btw.description).toBe(
-      "Ask a side question in a forked copy of this bot, without interrupting it",
+      "Ask a side question in a new conversation, without interrupting this bot",
     );
     expect(side.description).toBe(
-      "Same as /btw - ask a side question in a forked copy of this bot, without interrupting it",
+      "Same as /btw - ask a side question in a new conversation, without interrupting this bot",
     );
     expect(btw.preview).toEqual({
       kind: "text",
@@ -264,12 +264,16 @@ describe("sideChatSlashCommands names the chat by its kind", () => {
       mono: false,
     });
     const [threadBtw] = sideChatSlashCommands("claude", "thread");
-    expect(threadBtw.description).toContain("copy of this thread,");
+    expect(threadBtw.description).toBe(
+      "Ask a side question in a new conversation, without interrupting this thread",
+    );
   });
 
   it("reads an unsettled chat as an agent", () => {
     const [btw] = sideChatSlashCommands("claude", "chat");
-    expect(btw.description).toContain("copy of this agent,");
+    expect(btw.description).toBe(
+      "Ask a side question in a forked copy of this agent, without interrupting it",
+    );
   });
 });
 

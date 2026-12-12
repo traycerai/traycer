@@ -402,16 +402,17 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     ),
     hostId: input.tileHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   };
-  // Latch every placement kind once per handoffChatId. The ref guards
-  // re-fires within a session; `tabContainsTile` also guards a reload, where
-  // the canvas layout persists the tile but the ref does not (without it
-  // each reload would stack a duplicate).
-  if (
-    input.openedChatIdRef.current !== input.handoffChatId &&
-    !tabContainsTile(input.tabId, input.handoffChatId)
-  ) {
+  // One open per handoffChatId, latched the first time the handoff sees its
+  // chat: by opening it, or by finding it already open, either because its
+  // creator opened it where it belongs (a `/btw` thread in the threads pane)
+  // or because the canvas layout kept it over a reload. A tab the person then
+  // closes stays closed; reopening it on a later pass would put it back
+  // somewhere else, as a new tab.
+  if (input.openedChatIdRef.current !== input.handoffChatId) {
     input.openedChatIdRef.current = input.handoffChatId;
-    openHandoffTile(input, node);
+    if (!tabContainsTile(input.tabId, input.handoffChatId)) {
+      openHandoffTile(input, node);
+    }
   }
   if (input.projectedChatId === null) {
     input.markArtifactPendingCreate(input.handoffChatId);
