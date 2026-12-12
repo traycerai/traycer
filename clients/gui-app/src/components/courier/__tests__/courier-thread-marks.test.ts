@@ -98,6 +98,8 @@ const CONTEXT: CourierMarksContext = {
   unseen: null,
   endCards: new Set(),
   greetedAt: START,
+  group: false,
+  viewerUserId: null,
 };
 
 function row(model: ChatMessage): TranscriptListRow {

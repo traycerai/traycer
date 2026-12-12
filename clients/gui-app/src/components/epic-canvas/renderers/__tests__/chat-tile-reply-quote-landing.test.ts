@@ -281,3 +281,36 @@ describe("an older reply's text match", () => {
     ).toBeNull();
   });
 });
+
+describe("buildReplyQuoteIndex: who wrote each person's message", () => {
+  it("names another person's message by its sender and the viewer's own as null, and skips an agent's", () => {
+    const index = buildReplyQuoteIndex(
+      [
+        { ...model("mine"), role: "user" },
+        {
+          ...model("theirs"),
+          role: "user",
+          senderUserId: "member-2",
+          senderLabel: "Dana Okafor",
+        },
+        {
+          ...model("agent"),
+          role: "user",
+          agentSenderInfo: {
+            agentId: "agent-1",
+            senderTitle: "Helper",
+            expectReply: false,
+            responseId: null,
+          },
+        },
+        model("bot"),
+      ],
+      null,
+    );
+
+    expect([...index.personAuthors]).toEqual([
+      ["mine", null],
+      ["theirs", "Dana Okafor"],
+    ]);
+  });
+});

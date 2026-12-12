@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
+  courierReplyQuoteAuthor,
   courierReplyQuoteNode,
   courierReplyQuoteOf,
+  type CourierReplyQuote,
   replyQuoteTargetOf,
 } from "@/components/courier/courier-reply-quote";
 import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
@@ -457,5 +459,55 @@ describe("replyQuoteTargetOf", () => {
     if (quote === null) throw new Error("not read as a reply");
 
     expect(replyQuoteTargetOf({ ...quote, author: "You" }, 5_000)).toBeNull();
+  });
+});
+
+describe("courierReplyQuoteAuthor", () => {
+  const MESSAGE: CourierQuotedMessage = {
+    kind: "message",
+    messageId: "message-1",
+  };
+
+  function quoteBy(
+    author: string,
+    quoted: CourierQuotedMessage,
+  ): CourierReplyQuote {
+    return { author, lines: ["Done."], quoted, rest: { type: "doc" } };
+  }
+
+  it("says You for a loaded message of the reader's own, whoever it was stored as", () => {
+    expect(courierReplyQuoteAuthor(quoteBy("Dana", MESSAGE), null, false)).toBe(
+      "You",
+    );
+  });
+
+  it("names the writer of a loaded message of another person", () => {
+    expect(
+      courierReplyQuoteAuthor(quoteBy("You", MESSAGE), "Dana", false),
+    ).toBe("Dana");
+  });
+
+  it("keeps the stored name while the message is not loaded", () => {
+    expect(
+      courierReplyQuoteAuthor(quoteBy("Dana", MESSAGE), undefined, false),
+    ).toBe("Dana");
+  });
+
+  it("keeps You that the reader's own reply stored", () => {
+    expect(
+      courierReplyQuoteAuthor(quoteBy("You", MESSAGE), undefined, true),
+    ).toBe("You");
+  });
+
+  it("says Teammate for You that another person's reply stored", () => {
+    expect(
+      courierReplyQuoteAuthor(quoteBy("You", MESSAGE), undefined, false),
+    ).toBe("Teammate");
+  });
+
+  it("leaves a quote of the bot's block as stored", () => {
+    expect(courierReplyQuoteAuthor(quoteBy(BOT, SEND), "Dana", false)).toBe(
+      BOT,
+    );
   });
 });
