@@ -3706,6 +3706,48 @@ export const createChatRequestSchemaV16 = lazySchema(() =>
   }),
 );
 export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
+
+/**
+ * A new bot that greets the person with a turn of its own instead of the
+ * app's fixed greeting. The app sends it only for a top-level bot the person
+ * just added, with the run settings the turn takes; `firstName` is how the
+ * greeting addresses them (`null` when the app does not know it), and
+ * `accountContext` the account the turn is billed to, as on a send. The host
+ * writes the instruction itself, as a Traycer message the person never sees as
+ * theirs, and starts the turn.
+ */
+export const createChatGreetingSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("live"),
+    firstName: z.string().max(64).nullable(),
+    accountContext: accountContextSchema,
+  }),
+);
+export type CreateChatGreeting = z.infer<typeof createChatGreetingSchema>;
+
+/**
+ * `@1.7` request: `greeting` asks the host to start the new bot's greeting
+ * turn. A host below `@1.7` strips the key and starts nothing.
+ */
+export const createChatRequestSchemaV17 = lazySchema(() =>
+  createChatRequestSchemaV16.extend({
+    greeting: createChatGreetingSchema.optional(),
+  }),
+);
+export type CreateChatRequestV17 = z.infer<typeof createChatRequestSchemaV17>;
+
+/**
+ * `@1.7` response: `greetingStarted` is true only when the host started the
+ * greeting turn `greeting` asked for. Absent or false means no turn runs, and
+ * the app shows its fixed greeting; a host whose code predates the key never
+ * sends it.
+ */
+export const createChatResponseSchemaV17 = lazySchema(() =>
+  createChatResponseSchemaV12.extend({
+    greetingStarted: z.boolean().optional(),
+  }),
+);
+export type CreateChatResponseV17 = z.infer<typeof createChatResponseSchemaV17>;
 export const createEpicChatSeedSchemaV15 = lazySchema(() =>
   createEpicChatSeedSchemaV14.extend({
     initialMessage: createChatInitialMessageSchemaV15.nullable(),
