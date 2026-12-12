@@ -172,6 +172,7 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
         kind: z.literal("textField"),
         hasBinaryPayload: z.literal(false),
         captureGeneration: captureGenerationSchema,
+        observationGeneration: z.number().int().positive(),
         ...browserFieldReaderSampleSchema.shape,
       })
       .strict(),
@@ -207,6 +208,7 @@ export const nativeCaptureServerFrameSchema = lazySchema(() =>
         kind: z.literal("setTextFieldObservation"),
         hasBinaryPayload: z.literal(false),
         enabled: z.boolean(),
+        observationGeneration: z.number().int().positive(),
       })
       .strict(),
   ]),

@@ -4,6 +4,8 @@ import {
   nativeCaptureOpenV11,
   nativeCaptureOpenV12,
 } from "@traycer/protocol/host/browser/native-capture";
+import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
+import { browserFieldReaderSampleSchema } from "@traycer/protocol/host/browser/field-reader";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 const fieldSample = {
@@ -37,7 +39,7 @@ describe("nativeCapture.open@1.2 field mirror contract", () => {
     expect(nativeCaptureOpenV12.schemaVersion).toEqual({ major: 1, minor: 2 });
   });
 
-  it("admits ready and field samples only at 1.2, with the shared sample shape", () => {
+  it("requires a positive observation generation for native field samples", () => {
     const ready = {
       kind: "textFieldReady",
       hasBinaryPayload: false,
@@ -48,7 +50,18 @@ describe("nativeCapture.open@1.2 field mirror contract", () => {
       kind: "textField",
       hasBinaryPayload: false,
       captureGeneration: 4,
+      observationGeneration: 1,
       ...fieldSample,
+    } as const;
+
+    const noTargetSample = {
+      ...sample,
+      observationGeneration: 2,
+      targetToken: null,
+      text: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      rect: null,
     } as const;
 
     for (const frame of [ready, sample]) {
@@ -58,38 +71,100 @@ describe("nativeCapture.open@1.2 field mirror contract", () => {
       expect(
         nativeCaptureOpenV11.clientFrameSchema.safeParse(frame).success,
       ).toBe(false);
+    }
+    for (const frame of [ready, sample, noTargetSample]) {
       expect(nativeCaptureOpenV12.clientFrameSchema.parse(frame)).toEqual(
         frame,
       );
     }
+
+    const { observationGeneration: _observationGeneration, ...unversioned } =
+      sample;
+    void _observationGeneration;
+    for (const invalid of [
+      unversioned,
+      { ...sample, observationGeneration: 0 },
+      { ...sample, observationGeneration: -1 },
+      { ...sample, observationGeneration: 1.5 },
+      { ...sample, unexpected: true },
+    ]) {
+      expect(
+        nativeCaptureOpenV12.clientFrameSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+
     expect(
       nativeCaptureOpenV12.clientFrameSchema.safeParse({
         ...sample,
         text: "x".repeat(2001),
       }).success,
     ).toBe(false);
-    expect(
-      nativeCaptureOpenV12.clientFrameSchema.safeParse({
-        ...sample,
-        privateValue: "secret",
-      }).success,
-    ).toBe(false);
   });
 
-  it("gates remote text-field observation on the host-to-desktop 1.2 line", () => {
-    const observation = {
+  it("requires a positive observation generation for observation changes", () => {
+    const observationBase = {
       kind: "setTextFieldObservation",
       hasBinaryPayload: false,
-      enabled: true,
     } as const;
-    expect(
-      nativeCaptureOpenV10.serverFrameSchema.safeParse(observation).success,
-    ).toBe(false);
-    expect(
-      nativeCaptureOpenV11.serverFrameSchema.safeParse(observation).success,
-    ).toBe(false);
-    expect(nativeCaptureOpenV12.serverFrameSchema.parse(observation)).toEqual(
-      observation,
+    const observations = [
+      { ...observationBase, enabled: true, observationGeneration: 3 },
+      { ...observationBase, enabled: false, observationGeneration: 4 },
+    ] as const;
+
+    for (const observation of observations) {
+      expect(
+        nativeCaptureOpenV10.serverFrameSchema.safeParse(observation).success,
+      ).toBe(false);
+      expect(
+        nativeCaptureOpenV11.serverFrameSchema.safeParse(observation).success,
+      ).toBe(false);
+      expect(nativeCaptureOpenV12.serverFrameSchema.parse(observation)).toEqual(
+        observation,
+      );
+    }
+
+    const enabled = observations[0];
+    const { observationGeneration: _observationGeneration, ...unversioned } =
+      enabled;
+    void _observationGeneration;
+    for (const invalid of [
+      unversioned,
+      { ...enabled, observationGeneration: 0 },
+      { ...enabled, observationGeneration: -1 },
+      { ...enabled, observationGeneration: 2.5 },
+      { ...enabled, unexpected: true },
+    ]) {
+      expect(
+        nativeCaptureOpenV12.serverFrameSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps observation generations at the native carrier boundary", () => {
+    expect(browserFieldReaderSampleSchema.parse(fieldSample)).toEqual(
+      fieldSample,
     );
+    expect(
+      browserFieldReaderSampleSchema.safeParse({
+        ...fieldSample,
+        observationGeneration: 1,
+      }).success,
+    ).toBe(false);
+
+    const viewerFrame = {
+      kind: "textField",
+      hasBinaryPayload: false,
+      ...fieldSample,
+      appliedSeq: 0,
+    } as const;
+    expect(browserScreencastServerFrameSchema.parse(viewerFrame)).toEqual(
+      viewerFrame,
+    );
+    expect(
+      browserScreencastServerFrameSchema.safeParse({
+        ...viewerFrame,
+        observationGeneration: 1,
+      }).success,
+    ).toBe(false);
   });
 });
