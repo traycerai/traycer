@@ -48,6 +48,7 @@ interface CdpEvent {
 export interface BrowserFieldEditResult {
   readonly outcome: "applied" | "target-changed";
   readonly sample: BrowserFieldReaderSample | null;
+  readonly compositionNotSent?: true;
 }
 
 /** One consumer's claim on the guest's attached debugger. */
@@ -357,6 +358,13 @@ export class BrowserDebugSession {
           ok: true as const,
           outcome: outcome.outcome,
           sample,
+          ...(outcome.outcome === "target-changed" &&
+          outcome.compositionNotSent === true &&
+          command.operation.kind === "edit" &&
+          command.operation.composing &&
+          command.operation.text !== ""
+            ? { compositionNotSent: true as const }
+            : {}),
         };
         return result;
       }

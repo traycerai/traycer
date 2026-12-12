@@ -53,6 +53,22 @@ const sample: BrowserFieldReaderSample = {
   rect: null,
 };
 
+function composingEdit(
+  targetToken: string,
+  text: string,
+): BrowserCdpTextEditOperation {
+  return {
+    kind: "edit",
+    documentToken: "document-1",
+    targetToken,
+    deleteBefore: 0,
+    deleteAfter: 0,
+    replaceComposing: true,
+    text,
+    composing: true,
+  };
+}
+
 interface SubscribedReader {
   readonly ready: Promise<boolean>;
   readonly samples: BrowserFieldReaderSample[];
@@ -1708,4 +1724,354 @@ describe("BrowserFieldObserver", () => {
       h.session.dispose();
     }
   });
+
+  it.each([
+    ["prepareEdit refusal", "prepare"],
+    ["stale target", "matches"],
+  ] as const)(
+    "reports a composing edit was not sent after a valid pre-input %s refusal",
+    async (_label, refusal) => {
+      const h = setup(63);
+      const reader = subscribe(h.observer);
+      try {
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        h.session.setFieldEditHandler((operation) =>
+          h.observer.apply(operation),
+        );
+        h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+          result: { value: refusal === "prepare" ? false : true },
+        });
+        if (refusal === "matches") {
+          h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+            result: { value: false },
+          });
+        }
+        const postRefusalSample = { ...sample, sampleSeq: 1 };
+        h.webContents.debugger.responses.set(
+          `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+          { result: { value: postRefusalSample } },
+        );
+        const commandStart = h.webContents.debugger.commands.length;
+
+        await expect(
+          h.session.dispatch(ROOT_TARGET, {
+            kind: "cdpApplyTextEdit",
+            operation: composingEdit(
+              refusal === "matches" ? "stale-target" : "target-1",
+              "private composing text",
+            ),
+          }),
+        ).resolves.toEqual({
+          kind: "cdpApplyTextEdit",
+          ok: true,
+          outcome: "target-changed",
+          sample: postRefusalSample,
+          compositionNotSent: true,
+        });
+        expect(
+          h.webContents.debugger.commands
+            .slice(commandStart)
+            .some((command) =>
+              ["Input.imeSetComposition", "Input.insertText"].includes(
+                command.method,
+              ),
+            ),
+        ).toBe(false);
+      } finally {
+        reader.subscription.release();
+        h.session.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ["malformed prepareEdit result", "malformed-prepare"],
+    ["failed prepareEdit RPC", "failed-prepare"],
+    ["malformed matches result", "malformed-matches"],
+    ["failed matches RPC", "failed-matches"],
+    ["missing refusal snapshot", "missing-snapshot"],
+    ["composition cancellation", "cancellation"],
+  ] as const)(
+    "does not claim composition was unsent after a %s",
+    async (_label, scenario) => {
+      const h = setup(64);
+      const reader = subscribe(h.observer);
+      try {
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        h.session.setFieldEditHandler((operation) =>
+          h.observer.apply(operation),
+        );
+        if (scenario === "malformed-prepare") {
+          h.webContents.debugger.responses.set(
+            "Runtime.evaluate:prepareEdit(",
+            { result: { value: null } },
+          );
+        } else if (scenario === "failed-prepare") {
+          h.webContents.debugger.failures.set(
+            "Runtime.evaluate",
+            new Error("private reader failure"),
+          );
+        } else {
+          h.webContents.debugger.responses.set(
+            "Runtime.evaluate:prepareEdit(",
+            { result: { value: true } },
+          );
+        }
+        if (scenario === "malformed-matches") {
+          h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+            result: { value: "false" },
+          });
+        } else if (scenario === "failed-matches") {
+          h.webContents.debugger.onSendCommand = (command) => {
+            if (
+              command.method === "Runtime.evaluate" &&
+              String(command.params.expression).includes("matches(")
+            )
+              h.webContents.debugger.failures.set(
+                "Runtime.evaluate",
+                new Error("private reader failure"),
+              );
+          };
+        } else {
+          h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+            result: { value: false },
+          });
+        }
+        if (scenario === "missing-snapshot") {
+          h.webContents.debugger.responses.set(
+            `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+            { result: { value: null } },
+          );
+        } else {
+          h.webContents.debugger.responses.set(
+            `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+            { result: { value: sample } },
+          );
+        }
+        const operation =
+          scenario === "cancellation"
+            ? composingEdit("target-1", "")
+            : composingEdit("target-1", "private composing text");
+        const result = await h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation,
+        });
+        if (
+          scenario === "missing-snapshot" ||
+          scenario === "failed-prepare" ||
+          scenario === "failed-matches"
+        ) {
+          expect(result).toMatchObject({
+            kind: "cdpApplyTextEdit",
+            ok: false,
+            error: {
+              kind: "cdp_error",
+              message: "The field edit could not be applied.",
+            },
+          });
+        } else {
+          expect(result).toMatchObject({
+            kind: "cdpApplyTextEdit",
+            ok: true,
+            outcome: "target-changed",
+          });
+        }
+        expect(result).not.toHaveProperty("compositionNotSent");
+        expect(
+          h.webContents.debugger.commands.some((command) =>
+            ["Input.imeSetComposition", "Input.insertText"].includes(
+              command.method,
+            ),
+          ),
+        ).toBe(false);
+      } finally {
+        reader.subscription.release();
+        h.session.dispose();
+      }
+    },
+  );
+
+  it("does not report an unsent composition when the target changes after imeSetComposition is issued", async () => {
+    const h = setup(65);
+    const reader = subscribe(h.observer);
+    let inputPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler((operation) => h.observer.apply(operation));
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.deferResponse(
+        "Input.imeSetComposition",
+        undefined,
+      );
+      inputPending = true;
+      const commandStart = h.webContents.debugger.commands.length;
+      const pending = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: composingEdit("target-1", "private composing text"),
+      });
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some((command) => command.method === "Input.imeSetComposition"),
+      );
+
+      h.observer.navigationStarted();
+      h.webContents.debugger.resolveResponse(
+        "Input.imeSetComposition",
+        undefined,
+        {},
+      );
+      inputPending = false;
+      await expect(pending).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .map((command) => command.method),
+      ).toContain("Input.imeSetComposition");
+    } finally {
+      if (inputPending) {
+        h.webContents.debugger.resolveResponse(
+          "Input.imeSetComposition",
+          undefined,
+          {},
+        );
+      }
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it.each([
+    [
+      "focus moved to another target",
+      { ...sample, sampleSeq: 1, targetToken: "target-2" },
+    ],
+    ["post-input sample was lost", null],
+  ] as const)(
+    "does not report composition unsent when the %s",
+    async (_label, postInputSample) => {
+      const h = setup(67);
+      const reader = subscribe(h.observer);
+      try {
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        h.session.setFieldEditHandler((operation) =>
+          h.observer.apply(operation),
+        );
+        h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+          result: { value: true },
+        });
+        h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+          result: { value: true },
+        });
+        h.webContents.debugger.responses.set(
+          `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+          { result: { value: postInputSample } },
+        );
+
+        const result = await h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation: composingEdit("target-1", "private composing text"),
+        });
+        if (postInputSample === null) {
+          expect(result).toMatchObject({
+            kind: "cdpApplyTextEdit",
+            ok: false,
+            error: {
+              kind: "cdp_error",
+              message: "The field edit could not be applied.",
+            },
+          });
+        } else {
+          expect(result).toEqual({
+            kind: "cdpApplyTextEdit",
+            ok: true,
+            outcome: "applied",
+            sample: postInputSample,
+          });
+        }
+        expect(result).not.toHaveProperty("compositionNotSent");
+        expect(
+          h.webContents.debugger.commands.some(
+            (command) => command.method === "Input.imeSetComposition",
+          ),
+        ).toBe(true);
+      } finally {
+        reader.subscription.release();
+        h.session.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ["Input.imeSetComposition", true],
+    ["Input.insertText", false],
+  ] as const)(
+    "does not report composition as unsent after a failed %s command",
+    async (method, composing) => {
+      const h = setup(66);
+      const reader = subscribe(h.observer);
+      try {
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        h.session.setFieldEditHandler((operation) =>
+          h.observer.apply(operation),
+        );
+        h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+          result: { value: true },
+        });
+        h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+          result: { value: true },
+        });
+        h.webContents.debugger.failures.set(method, new Error("private text"));
+        const operation = composing
+          ? composingEdit("target-1", "private composing text")
+          : {
+              ...composingEdit("target-1", "private composing text"),
+              composing: false,
+              replaceComposing: false,
+            };
+
+        const result = await h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation,
+        });
+        expect(result).toMatchObject({
+          kind: "cdpApplyTextEdit",
+          ok: false,
+          error: {
+            kind: "cdp_error",
+            message: "The field edit could not be applied.",
+          },
+        });
+        expect(result).not.toHaveProperty("compositionNotSent");
+        expect(
+          h.webContents.debugger.commands.some(
+            (command) => command.method === method,
+          ),
+        ).toBe(true);
+      } finally {
+        reader.subscription.release();
+        h.session.dispose();
+      }
+    },
+  );
 });

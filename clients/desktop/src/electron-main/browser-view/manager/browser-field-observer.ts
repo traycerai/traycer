@@ -413,6 +413,7 @@ export class BrowserFieldObserver {
   async apply(
     operation: BrowserCdpTextEditOperation,
   ): Promise<BrowserFieldEditResult> {
+    let nativeInputMayHaveBeenSent = false;
     const beforeGeneration = this.generation;
     const beforeControl = this.controlGeneration;
     let release!: () => void;
@@ -458,7 +459,7 @@ export class BrowserFieldObserver {
       documentToken: operation.documentToken,
       targetToken: operation.targetToken,
     };
-    const matches = async (): Promise<boolean> => {
+    const matches = async (): Promise<boolean | null> => {
       const match = await this.session.sendCommand(
         "Runtime.evaluate",
         {
@@ -468,12 +469,15 @@ export class BrowserFieldObserver {
         },
         undefined,
       );
-      return (
-        current() &&
-        isRecord(match) &&
-        isRecord(match.result) &&
-        match.result.value === true
-      );
+      if (
+        !current() ||
+        !isRecord(match) ||
+        match.exceptionDetails !== undefined ||
+        !isRecord(match.result) ||
+        typeof match.result.value !== "boolean"
+      )
+        return null;
+      return match.result.value;
     };
     const result = async (
       outcome: "applied" | "target-changed",
@@ -493,6 +497,7 @@ export class BrowserFieldObserver {
         !current() ||
         !this.hasEnabledSubscriber() ||
         !isRecord(response) ||
+        response.exceptionDetails !== undefined ||
         !isRecord(response.result)
       )
         return { outcome: "target-changed", sample: null };
@@ -502,6 +507,19 @@ export class BrowserFieldObserver {
       if (!sample.success)
         throw new Error("The field reader returned an invalid sample");
       return { outcome, sample: sample.data };
+    };
+    const refusedBeforeInput = async (): Promise<BrowserFieldEditResult> => {
+      const refused = await result("target-changed");
+      if (
+        !nativeInputMayHaveBeenSent &&
+        refused.sample !== null &&
+        current() &&
+        operation.kind === "edit" &&
+        operation.composing &&
+        operation.text !== ""
+      )
+        return { ...refused, compositionNotSent: true };
+      return refused;
     };
     if (operation.kind === "read") {
       const snapshot = await result(
@@ -518,6 +536,7 @@ export class BrowserFieldObserver {
     }
     if (cancelling) {
       if (!(await matches())) return result("target-changed");
+      nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.imeSetComposition",
         {
@@ -567,12 +586,17 @@ export class BrowserFieldObserver {
     if (
       !current() ||
       !isRecord(prepared) ||
+      prepared.exceptionDetails !== undefined ||
       !isRecord(prepared.result) ||
-      prepared.result.value !== true
+      typeof prepared.result.value !== "boolean"
     )
       return result("target-changed");
-    if (!(await matches())) return result("target-changed");
+    if (!prepared.result.value) return refusedBeforeInput();
+    const matched = await matches();
+    if (matched === false) return refusedBeforeInput();
+    if (matched === null) return result("target-changed");
     if (operation.composing) {
+      nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.imeSetComposition",
         {
@@ -588,6 +612,7 @@ export class BrowserFieldObserver {
       operation.deleteAfter !== 0 ||
       operation.replaceComposing
     ) {
+      nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.insertText",
         { text: operation.text },
