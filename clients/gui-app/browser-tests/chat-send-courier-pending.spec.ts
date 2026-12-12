@@ -234,7 +234,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       const scroller = page.getByTestId("chat-messages-scroll");
       await scroller.hover();
       await wheelsDelivered(page, [{ deltaX: 0, deltaY: -250 }], 0);
-      await nextFrames(page, 10);
+      await scrollSettled(page);
 
       const firstVisible = (): Promise<{ id: string; top: number }> =>
         page.evaluate(() => {
@@ -257,7 +257,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
-      await nextFrames(page, 10);
+      await scrollSettled(page);
       const after = await firstVisible();
       expect(after.id).toBe(before.id);
       expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -307,6 +307,27 @@ for (const { name, shot, use } of VIEWPORTS) {
       );
       expect(geometry.rowTop).toBeGreaterThanOrEqual(geometry.scrollerTop - 1);
     });
+  });
+}
+
+/** Waits until the list's scroll position has not changed for 10 frames. */
+function scrollSettled(page: Page): Promise<void> {
+  return page.evaluate(async () => {
+    const node = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (node === null) throw new Error("no scroller");
+    let last = node.scrollTop;
+    for (let still = 0, frames = 0; still < 10; frames += 1) {
+      if (frames > 600) throw new Error("the scroll never settled");
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+      still = node.scrollTop === last ? still + 1 : 0;
+      last = node.scrollTop;
+    }
   });
 }
 
