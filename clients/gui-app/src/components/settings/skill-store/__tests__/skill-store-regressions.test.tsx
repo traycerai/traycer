@@ -289,9 +289,9 @@ describe("an offline restore of a loaded version", () => {
 });
 
 describe("a History read that already has versions", () => {
-  it("clears them when the server refuses, and Retry reads them again", async () => {
+  it("clears them when the server refuses, keeps that refusal through an offline Retry, and shows them again only after a read succeeds", async () => {
     const shell = notesHistory();
-    mountSkillsPage(shell, "team", "admin");
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openHistory(user);
     expect(
@@ -311,8 +311,35 @@ describe("a History read that already has versions", () => {
     expect(
       within(dialog).queryByRole("button", { name: /First draft/ }),
     ).toBeNull();
-    shell.failing.delete("history");
 
+    await user.click(within(dialog).getByRole("tab", { name: "Skill" }));
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+
+    expect(
+      await within(dialog).findByText("Couldn't read this skill."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: /First draft/ }),
+    ).toBeNull();
+
+    shell.failing.set("history", { kind: "no_response" });
+    const release = shell.hold("history");
+    const seen = shell.callsTo("history").length;
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(shell.callsTo("history").length).toBeGreaterThan(seen);
+    });
+    release();
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(within(dialog).getByText("Couldn't read this skill.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: /First draft/ }),
+    ).toBeNull();
+
+    shell.failing.delete("history");
     await user.click(within(dialog).getByRole("button", { name: "Retry" }));
 
     expect(
