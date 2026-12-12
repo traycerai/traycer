@@ -1,3 +1,7 @@
+import {
+  WindowRegistry,
+  type RegistryManagedWindow,
+} from "../../windows/window-registry";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +125,11 @@ interface Scenario {
   readonly gate: "proceed" | "stay-open";
   /** A window registered after the review, before the quit commits. */
   readonly windowJoined: boolean;
+  /**
+   * What the gate's verdict and `setExitAuthorized` drive in the real app:
+   * window admission. `null` for tests that do not look at it.
+   */
+  readonly admission: ((refused: boolean) => void) | null;
   readonly stops: readonly StopScript[];
   readonly prompts: readonly PromptScript[];
   readonly deadlineMs: number;
@@ -170,6 +179,7 @@ const DEFAULT_SCENARIO: Scenario = {
   installing: false,
   gate: "proceed",
   windowJoined: false,
+  admission: null,
   stops: [],
   prompts: [],
   deadlineMs: 5_000,
@@ -549,6 +559,8 @@ function buildRigWithForegroundReader(
         check: () => {
           counts.gate += 1;
           events.push("gate");
+          // The real gate closes admission in the step that records its verdict.
+          if (scenario.gate === "proceed") scenario.admission?.(true);
           return Promise.resolve(scenario.gate === "proceed");
         },
         seal: async () => () => undefined,
@@ -556,6 +568,7 @@ function buildRigWithForegroundReader(
         windowJoined: () => scenario.windowJoined,
         setExitAuthorized: (authorized) => {
           exitAuthorized.push(authorized);
+          scenario.admission?.(authorized);
         },
       }),
       runUpdateInstallSequence: (received) => {
@@ -1362,6 +1375,69 @@ describe("user quit: unsynced-edits gate", () => {
     const rig = buildRig(scenario({ mode: "linked", windowJoined: true }));
     await quit(rig);
     expect(rig.exitAuthorized).toEqual([true, false]);
+  });
+});
+
+describe("user quit: window admission through the real registry", () => {
+  class StubWindow implements RegistryManagedWindow {
+    readonly webContents = { id: 1 };
+    close(): void {}
+    destroy(): void {}
+    focus(): void {}
+    getTitle(): string {
+      return "";
+    }
+    isMaximized(): boolean {
+      return false;
+    }
+    minimize(): void {}
+    maximize(): void {}
+    unmaximize(): void {}
+    isDestroyed(): boolean {
+      return false;
+    }
+    isFocused(): boolean {
+      return false;
+    }
+    isVisible(): boolean {
+      return false;
+    }
+    show(): void {}
+    on(): void {}
+    off(): void {}
+  }
+
+  it("refuses New Window while the host Keep/Stop modal is pending after the verdict, and admits it again when the quit stays open", async () => {
+    vi.useFakeTimers();
+    const registry = new WindowRegistry<StubWindow>({
+      createWindow: () => new StubWindow(),
+      loadWindow: async () => undefined,
+    });
+    const rig = buildRig(
+      scenario({
+        mode: "ask",
+        admission: (refused) => registry.refuseNewWindows(refused),
+        prompts: [
+          {
+            via: "renderer-after",
+            delayMs: 1_000,
+            decision: { kind: "cancel" },
+          },
+        ],
+      }),
+    );
+    rig.txs.onBeforeQuit();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(rig.prompts).toHaveLength(1);
+    await expect(
+      registry.create({ initialRoute: null, beforeLoad: null }),
+    ).rejects.toThrow("no new window while the app is quitting");
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rig.counts.stayOpen).toBe(1);
+    await expect(
+      registry.create({ initialRoute: null, beforeLoad: null }),
+    ).resolves.toEqual(expect.any(String));
   });
 });
 

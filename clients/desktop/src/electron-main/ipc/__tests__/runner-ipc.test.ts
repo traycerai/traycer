@@ -6635,6 +6635,28 @@ exit 1
       },
       {
         label:
+          "with a stale window and a responsive one, Quit anyway closes admission before the quit proceeds",
+        run: async () => {
+          const rig = await openRig(["window-a", "window-b"]);
+          vi.mocked(dialog.showMessageBox).mockResolvedValue({
+            response: 0,
+            checkboxChecked: false,
+          });
+          rig.get("window-a").responsive = false;
+          const closed: boolean[] = [];
+          rig.bridge.closeExitAdmission = (value) => closed.push(value);
+          const quit = rig.bridge.unsyncedExitGate.run(
+            { kind: "quit", timeoutMs: 250 },
+            () => [...closed],
+          );
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toEqual([true]);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
           "a window that joins during the review abandons the quit and is never asked",
         run: async () => {
           const rig = await openRig(["window-a"]);

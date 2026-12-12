@@ -198,6 +198,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
+import { handleAppActivate } from "./app-activate";
 import { refuseWindowReloads } from "../menu/window-reload-controller";
 import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
@@ -1958,10 +1959,14 @@ function wireAppLifecycle(
   });
 
   app.on("activate", () => {
-    if (services.windowRegistry.focusMru()) {
-      return;
-    }
-    openWindowWithoutLiveWindow(services);
+    handleAppActivate({
+      focusMru: () => services.windowRegistry.focusMru(),
+      isRefusingNewWindows: () =>
+        services.windowRegistry.isRefusingNewWindows(),
+      openWindowWithoutLiveWindow: () => {
+        openWindowWithoutLiveWindow(services);
+      },
+    });
   });
 
   // Once the gate has let the quit through, later `before-quit` passes
@@ -2219,8 +2224,6 @@ async function runUnsyncedEditsGate(
  * a blank window when nothing restorable survives.
  */
 function openWindowWithoutLiveWindow(services: LifecycleServices): void {
-  // An authorized exit admits no window: the click is simply ignored.
-  if (services.windowRegistry.isRefusingNewWindows()) return;
   const plan = planActivateWithoutLiveWindow(
     services.desktopStateStore.getRestorableWindowEntries(),
   );
