@@ -71,6 +71,7 @@ export function openNativeCaptureStream(
       handlers.onAck(frame.sequence);
       return;
     }
+    if (frame.kind !== "configure") return;
     handlers.onConfigure({
       quality: frame.quality,
       maxFramesPerSecond: frame.maxFramesPerSecond,

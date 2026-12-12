@@ -35,6 +35,7 @@
  */
 import { z } from "zod";
 import { browserDocumentTextFocusSchema } from "./document-observer";
+import { browserFieldReaderSampleSchema } from "./field-reader";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -146,7 +147,7 @@ const nativeCaptureTextFocusFrameSchema = lazySchema(() =>
     .strict(),
 );
 
-export const nativeCaptureClientFrameSchema = lazySchema(() =>
+export const nativeCaptureClientFrameV11Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     nativeCaptureFrameSchema,
     nativeCaptureDrawStateFrameSchema,
@@ -155,11 +156,32 @@ export const nativeCaptureClientFrameSchema = lazySchema(() =>
   ]),
 );
 
+export const nativeCaptureClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureClientFrameV11Schema.options,
+    z
+      .object({
+        kind: z.literal("textFieldReady"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        supported: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("textField"),
+        hasBinaryPayload: z.literal(false),
+        captureGeneration: captureGenerationSchema,
+        ...browserFieldReaderSampleSchema.shape,
+      })
+      .strict(),
+  ]),
+);
 export type NativeCaptureClientFrame = z.infer<
   typeof nativeCaptureClientFrameSchema
 >;
 
-export const nativeCaptureServerFrameSchema = lazySchema(() =>
+export const nativeCaptureServerFrameV11Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
       .object({
@@ -177,6 +199,18 @@ export const nativeCaptureServerFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
+export const nativeCaptureServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...nativeCaptureServerFrameV11Schema.options,
+    z
+      .object({
+        kind: z.literal("setTextFieldObservation"),
+        hasBinaryPayload: z.literal(false),
+        enabled: z.boolean(),
+      })
+      .strict(),
+  ]),
+);
 export type NativeCaptureServerFrame = z.infer<
   typeof nativeCaptureServerFrameSchema
 >;
@@ -185,7 +219,7 @@ export const nativeCaptureOpenV10 = defineStreamRpcContract({
   method: NATIVE_CAPTURE_OPEN_METHOD,
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: nativeCaptureOpenRequestSchema,
-  serverFrameSchema: nativeCaptureServerFrameSchema,
+  serverFrameSchema: nativeCaptureServerFrameV11Schema,
   clientFrameSchema: nativeCaptureClientFrameV10Schema,
 });
 
@@ -193,10 +227,22 @@ export const nativeCaptureOpenV11 = defineStreamRpcContract({
   method: NATIVE_CAPTURE_OPEN_METHOD,
   schemaVersion: { major: 1, minor: 1 } as const,
   openRequestSchema: nativeCaptureOpenRequestSchema,
-  serverFrameSchema: nativeCaptureServerFrameSchema,
-  clientFrameSchema: nativeCaptureClientFrameSchema,
+  serverFrameSchema: nativeCaptureServerFrameV11Schema,
+  clientFrameSchema: nativeCaptureClientFrameV11Schema,
 });
 
 export type NativeCaptureFocusObservation = NonNullable<
   Extract<NativeCaptureClientFrame, { kind: "textFocus" }>["observation"]
 >;
+
+export const NATIVE_CAPTURE_FIELD_MIRROR_MINOR = 2;
+export const nativeCaptureOpenV12 = defineStreamRpcContract({
+  method: NATIVE_CAPTURE_OPEN_METHOD,
+  schemaVersion: {
+    major: 1,
+    minor: NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
+  } as const,
+  openRequestSchema: nativeCaptureOpenRequestSchema,
+  serverFrameSchema: nativeCaptureServerFrameSchema,
+  clientFrameSchema: nativeCaptureClientFrameSchema,
+});

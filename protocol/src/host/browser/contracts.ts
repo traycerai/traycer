@@ -2710,7 +2710,8 @@ export function projectBrowserSessionsServerFrameToV28(
       return rest;
     }
     case "cdpRequest":
-      return frame.command.kind === "cdpDispatchTouchEvent"
+      return frame.command.kind === "cdpDispatchTouchEvent" ||
+        frame.command.kind === "cdpApplyTextEdit"
         ? null
         : { ...frame, command: frame.command };
     default:
@@ -2737,7 +2738,8 @@ export function projectBrowserSessionsClientFrameToV28(
       return rest;
     }
     case "cdpResult":
-      return frame.result.kind === "cdpDispatchTouchEvent"
+      return frame.result.kind === "cdpDispatchTouchEvent" ||
+        frame.result.kind === "cdpApplyTextEdit"
         ? null
         : { ...frame, result: browserCdpResultV23Schema.parse(frame.result) };
     default:
@@ -4323,6 +4325,18 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         replaceComposing: z.boolean(),
         text: z.string().max(4096),
         composing: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("textSelect"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        editSeq: z.number().int().positive(),
+        documentToken: z.string(),
+        targetToken: z.string(),
+        selectionStart: z.number().int().nonnegative(),
+        selectionEnd: z.number().int().nonnegative(),
       })
       .strict(),
   ]),

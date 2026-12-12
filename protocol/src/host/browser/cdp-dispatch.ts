@@ -211,6 +211,8 @@ export async function dispatchCuratedCdp(
         }),
       };
     }
+    case "cdpApplyTextEdit":
+      throw new Error("Field edits require the native field reader handler");
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
     case "cdpDispatchPointerEvent":
@@ -247,7 +249,7 @@ export async function dispatchCuratedCdp(
 
 function sendCommand(
   send: CuratedCdpSend,
-  command: BrowserCdpCommand,
+  command: Exclude<BrowserCdpCommand, { kind: "cdpApplyTextEdit" }>,
 ): Promise<unknown> {
   return send(
     CURATED_CDP_METHOD_BY_KIND[command.kind],

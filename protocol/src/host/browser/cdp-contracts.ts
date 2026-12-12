@@ -3,9 +3,9 @@
  *
  * Address-free on purpose: a command names what to do, never which native
  * session does it. `contracts.ts` wraps these in the `browser.sessions` frames
- * that carry the addressing, and `cdp-dispatch.ts` turns one command into one
- * raw CDP call. Re-exported from `contracts.ts`, so consumers keep importing
- * the whole browser vocabulary from one path.
+ * that carry the addressing. Direct commands use `cdp-dispatch.ts`; field
+ * edits are handled by the native reader. Re-exported from `contracts.ts`,
+ * so consumers keep importing the whole browser vocabulary from one path.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -218,6 +218,43 @@ const cdpDispatchTouchEventCommandSchema = lazySchema(() =>
     .strict(),
 );
 
+export const browserCdpTextEditOperationSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("edit"),
+        documentToken: z.string(),
+        targetToken: z.string(),
+        deleteBefore: z.number().int().nonnegative(),
+        deleteAfter: z.number().int().nonnegative(),
+        replaceComposing: z.boolean(),
+        text: z.string().max(4096),
+        composing: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("select"),
+        documentToken: z.string(),
+        targetToken: z.string(),
+        selectionStart: z.number().int().nonnegative(),
+        selectionEnd: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ]),
+);
+export type BrowserCdpTextEditOperation = z.infer<
+  typeof browserCdpTextEditOperationSchema
+>;
+const cdpApplyTextEditCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpApplyTextEdit"),
+      operation: browserCdpTextEditOperationSchema,
+    })
+    .strict(),
+);
+
 /**
  * The `cdp_error` message of a native pointer, key or text input the desktop
  * refused because the tab's document is no longer the one its frame showed.
@@ -381,6 +418,7 @@ export const browserCdpCommandSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserCdpCommandV23Schema.options,
     cdpDispatchTouchEventCommandSchema,
+    cdpApplyTextEditCommandSchema,
   ]),
 );
 export type BrowserCdpCommand = z.infer<typeof browserCdpCommandSchema>;
@@ -396,10 +434,8 @@ export const BROWSER_CDP_V23_COMMAND_KINDS = [
 ] as const satisfies readonly BrowserCdpCommand["kind"][];
 
 /**
- * The curated vocabulary's only per-command datum beyond its params schema.
- * Keyed by `BrowserCdpCommand["kind"]`, so a new command variant is a compile
- * error until its method lands here, and `dispatchCuratedCdp` reads the method
- * it sends from nowhere else.
+ * Raw CDP methods for commands dispatched directly. Field edits require the
+ * native reader's target check and are intercepted before this table.
  */
 export const CURATED_CDP_METHOD_BY_KIND = {
   cdpNavigate: "Page.navigate",
@@ -421,7 +457,10 @@ export const CURATED_CDP_METHOD_BY_KIND = {
   cdpGetNavigationHistory: "Page.getNavigationHistory",
   cdpNavigateToHistoryEntry: "Page.navigateToHistoryEntry",
   cdpReload: "Page.reload",
-} as const satisfies Record<BrowserCdpCommand["kind"], string>;
+} as const satisfies Record<
+  Exclude<BrowserCdpCommand["kind"], "cdpApplyTextEdit">,
+  string
+>;
 
 export type CuratedCdpMethod =
   (typeof CURATED_CDP_METHOD_BY_KIND)[keyof typeof CURATED_CDP_METHOD_BY_KIND];
@@ -627,6 +666,13 @@ export const browserCdpResultSchema = lazySchema(() =>
       ...browserCdpSuccessResultV23Schema.options,
       z
         .object({
+          kind: z.literal("cdpApplyTextEdit"),
+          ok: z.literal(true),
+          outcome: z.enum(["applied", "target-changed"]),
+        })
+        .strict(),
+      z
+        .object({
           kind: z.literal("cdpDispatchTouchEvent"),
           ok: z.literal(true),
         })
@@ -655,6 +701,7 @@ export function projectBrowserCdpCommandToV20(
   command: BrowserCdpCommand,
 ): BrowserCdpCommandV20 | null {
   switch (command.kind) {
+    case "cdpApplyTextEdit":
     case "cdpDispatchTouchEvent":
     case "cdpDispatchPointerEvent":
     case "cdpDispatchNativeKeyEvent":
@@ -676,6 +723,7 @@ export function projectBrowserCdpResultToV20(
   result: BrowserCdpResult,
 ): BrowserCdpResultV20 | null {
   if (
+    result.kind === "cdpApplyTextEdit" ||
     result.kind === "cdpDispatchTouchEvent" ||
     V23_COMMAND_KINDS.has(result.kind)
   ) {

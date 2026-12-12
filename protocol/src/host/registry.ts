@@ -1150,6 +1150,7 @@ import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
+  nativeCaptureOpenV12,
 } from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
@@ -16869,7 +16870,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
@@ -16877,6 +16878,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         1: {
           contract: nativeCaptureOpenV11,
         },
+        2: { contract: nativeCaptureOpenV12 },
       },
     },
   },

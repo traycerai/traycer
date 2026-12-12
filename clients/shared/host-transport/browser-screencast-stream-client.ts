@@ -75,7 +75,7 @@ export class BrowserScreencastStreamClient {
     const version = this.session.getNegotiatedSchemaVersion();
     if (frame.kind === "composition" && !this.servesComposition()) return;
     if (!this.supportsNativeTouch()) {
-      if (frame.kind === "textEdit") return;
+      if (frame.kind === "textEdit" || frame.kind === "textSelect") return;
       if (
         frame.kind === "pointer" &&
         (frame.type === "touchStart" ||
