@@ -334,7 +334,7 @@ function ExternalMessageDisplayView(props: {
           {externalSenderName(external.sender)}
         </span>
         <ChatMessageTimestamp
-          timestamp={external.occurredAt ?? message.createdAt}
+          timestamp={userMessageShownSentAt(message)}
           separated={false}
           instanceId={message.id}
         />
@@ -752,6 +752,16 @@ function useCourierReplyQuote(
   );
 }
 
+/**
+ * The send time the row shows. An external message shows the vendor's
+ * `occurredAt`; `at` stays the admission-ordered anchor.
+ */
+function userMessageShownSentAt(message: ChatMessageModel): number {
+  return (
+    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
+  );
+}
+
 function userMessageReplyAuthor(message: ChatMessageModel): string {
   return message.externalMessage === undefined
     ? COURIER_PERSON_REPLY_AUTHOR
@@ -897,6 +907,7 @@ function UserMessageDisplayView({
         structuredContent={message.structuredContent}
         onEdit={courierEditAction(actions)}
         author={userMessageReplyAuthor(message)}
+        shownSentAt={userMessageShownSentAt(message)}
       />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
@@ -992,6 +1003,8 @@ interface UserMessageCourierInput {
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
   readonly author: string;
+  /** The send time Message details names; differs from `at` only for an external message. */
+  readonly shownSentAt: number;
 }
 
 /**
@@ -1070,7 +1083,7 @@ function userMessageCourierLineActions(
       details={
         <CourierMessageDetailsButton
           details={{
-            sentAt: props.at,
+            sentAt: props.shownSentAt,
             steered: props.steered,
             sentByStartedAgent: false,
             turn: null,

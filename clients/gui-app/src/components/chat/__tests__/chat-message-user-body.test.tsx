@@ -3618,6 +3618,25 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       ).toBeNull();
     });
 
+    it("says an external message was sent at the vendor's time, not its admission time", async () => {
+      const occurredAt = new Date(2026, 2, 2, 18, 5, 10).getTime();
+      const card = await openDetails(
+        detailsMessage({
+          externalMessage: {
+            sender: { displayName: "Ada Lovelace", provider: "slack" },
+            replyable: true,
+            late: true,
+            occurredAt,
+          },
+        }),
+      );
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(occurredAt),
+      );
+      expect(card.textContent).not.toContain(formatFullTimestamp(CREATED_AT));
+    });
+
     it("says when it was sent by its creation time when no send time is recorded", async () => {
       const card = await openDetails(detailsMessage({}));
 
