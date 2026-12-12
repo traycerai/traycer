@@ -212,8 +212,14 @@ describe("<TabSwitcherSheet />", () => {
     // ui/tabs' `after:bg-foreground` active indicator and paints a full-cover,
     // near-white box over the label on touch (coarse-pointer) devices.
     expect(touchTargetsCss).toMatch(
-      /tabs-trigger"\][^)]*\)::after\s*\{[^}]*background:\s*transparent/,
+      /tabs-trigger"\][^)]*\)(?::not\([^)]*\)\))?::after\s*\{[^}]*background:\s*transparent/,
     );
+  });
+
+  it("takes no hit-slop from a control that marks its own hit area", () => {
+    // A tree row's controls size their own hit areas, as the rows are 28px
+    // apart and the 44px slop would reach into the ones above and below.
+    expect(touchTargetsCss).toContain(":not([data-own-hit-area])::after");
   });
 
   it("gives every slop slot a positioned box of its own", () => {
