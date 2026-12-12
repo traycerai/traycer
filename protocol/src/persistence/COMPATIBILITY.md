@@ -821,6 +821,13 @@ agree on every block. A resume against a skeleton built without the flag (an
 older-pinned producer) disagrees on blocks holding a reaction row and fails
 safe by re-streaming from the first such block.
 
+`chat.subscribe` 1.56 changes no schema: it is 1.55's, and it says the host
+handles reactions. Hosts were released serving 1.53 to 1.55 without the host
+half, and such a host runs a person's reaction as a typed message whose text
+is the emoji. A client therefore offers a person's reaction only on 1.56 and
+later (`chatSubscribeHostHandlesPersonReaction`), and still reads reactions
+from any line that carries them. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+
 ### Agent requests (chat-sync 1.21)
 
 A `tool_call`, an `approval` and a `file_change` block may carry `request`: the id of the
