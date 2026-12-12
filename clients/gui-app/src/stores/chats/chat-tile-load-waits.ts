@@ -27,6 +27,7 @@ const episodes = new Map<
   {
     readonly identity: ChatTileWaitIdentity;
     readonly episode: ChatTileLoadEpisode;
+    readonly elapsedStart: number;
   }
 >();
 
@@ -34,18 +35,32 @@ export function readChatTileLoadEpisode(
   identity: ChatTileWaitIdentity,
 ): ChatTileLoadEpisode | null {
   const saved = episodes.get(identity.instanceId);
-  return saved?.identity.epicId === identity.epicId &&
-    saved.identity.chatId === identity.chatId &&
-    saved.identity.hostId === identity.hostId
-    ? saved.episode
-    : null;
+  if (
+    saved?.identity.epicId !== identity.epicId ||
+    saved.identity.chatId !== identity.chatId ||
+    saved.identity.hostId !== identity.hostId
+  )
+    return null;
+  // A remount cancels the old timer. Reconstruct the remaining interval
+  // from elapsed time too, without changing the original reporting timestamp.
+  const { episode, elapsedStart } = saved;
+  const deadlineAnchor =
+    Date.now() - Math.floor(performance.now() - elapsedStart);
+  return { ...episode, wait: { ...episode.wait, deadlineAnchor } };
 }
 
 export function recordChatTileLoadEpisode(
   identity: ChatTileWaitIdentity,
   episode: ChatTileLoadEpisode,
 ): void {
-  episodes.set(identity.instanceId, { identity, episode });
+  const previous = episodes.get(identity.instanceId);
+  const start =
+    performance.now() - Math.max(0, Date.now() - episode.wait.startedAt);
+  const elapsedStart =
+    previous?.episode.wait.startedAt === episode.wait.startedAt
+      ? Math.min(previous.elapsedStart, start)
+      : start;
+  episodes.set(identity.instanceId, { identity, episode, elapsedStart });
 }
 
 export function evictChatTileLoadEpisodes(
@@ -54,6 +69,7 @@ export function evictChatTileLoadEpisodes(
   for (const instanceId of instanceIds) {
     episodes.delete(instanceId);
     refusedReaders.delete(instanceId);
+    poolReaders.delete(instanceId);
     evictChatOwnerRetry(instanceId);
   }
 }
@@ -79,6 +95,36 @@ export function recordRefusedReader(
 
 export interface ChatOwnerRetryScope extends ChatTileWaitIdentity {
   readonly ownerUserId: string;
+}
+
+// The cooldown expires independently of the routing decision. A remounted
+// reader still needs proof from the original computer before replacing a copy.
+const poolReaders = new Map<
+  string,
+  ChatOwnerRetryScope & { readonly viewer: string }
+>();
+
+export function holdsPoolReader(
+  scope: ChatOwnerRetryScope,
+  viewer: string | null,
+): boolean {
+  const selected = poolReaders.get(scope.instanceId);
+  return (
+    selected?.viewer === viewer &&
+    selected.epicId === scope.epicId &&
+    selected.hostId === scope.hostId &&
+    selected.chatId === scope.chatId &&
+    selected.ownerUserId === scope.ownerUserId
+  );
+}
+
+export function recordPoolReader(
+  scope: ChatOwnerRetryScope,
+  viewer: string,
+  selected: boolean,
+): void {
+  if (selected) poolReaders.set(scope.instanceId, { ...scope, viewer });
+  else if (holdsPoolReader(scope, viewer)) poolReaders.delete(scope.instanceId);
 }
 
 export interface ChatOwnerRetryAttempt {

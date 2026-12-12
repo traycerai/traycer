@@ -4649,6 +4649,10 @@ describe("<ChatTile />", () => {
   });
 
   it("retains the wait on remount of a canvas occurrence and gives another occurrence a fresh wait", async () => {
+    const elapsed = vi.spyOn(performance, "now").mockReturnValue(0);
+    onTestFinished(() => {
+      elapsed.mockRestore();
+    });
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -4700,8 +4704,10 @@ describe("<ChatTile />", () => {
         .getAttribute("data-wait-began-at"),
     );
     await advanceLegendListTime(50_000);
+    elapsed.mockReturnValue(50_000);
     rendered.rerender(tree(false, node));
     expect(screen.queryByTestId("chat-tile-pre-content-chat-1")).toBeNull();
+    vi.setSystemTime(Date.now() - 120_000);
     rendered.rerender(tree(true, node));
     await advanceLegendListTime(0);
     expect(
@@ -4711,7 +4717,9 @@ describe("<ChatTile />", () => {
           .getAttribute("data-wait-began-at"),
       ),
     ).toBe(began);
-    await advanceLegendListTime(10_000);
+    await advanceLegendListTime(9_999);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await advanceLegendListTime(1);
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
 
     rendered.rerender(tree(false, node));
@@ -4757,7 +4765,7 @@ describe("<ChatTile />", () => {
           .getByTestId("chat-tile-pre-content-chat-1")
           .getAttribute("data-wait-began-at"),
       ),
-    ).toBe(began + 60_000);
+    ).toBe(began + 60_000 - 120_000);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
@@ -5449,6 +5457,20 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
 
     act(() => {
+      ownerHandle.store.getState().sendMessage({
+        content: PENDING_DRAFT_CONTENT,
+        sender: { type: "user", userId: "owner-1" },
+        settings: SESSION_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+      });
+    });
+    const sent = chatHarness.sent.at(-1);
+    if (sent?.kind !== "send")
+      throw new Error("expected one unconfirmed message");
+
+    act(() => {
       ownerCallbacks.onConnectionStatus("reconnecting", null, null, null);
       authority.goCold(HOST_ID);
     });
@@ -5539,6 +5561,38 @@ describe("<ChatTile />", () => {
     act(() => {
       authority.connectComputer(HOST_ID);
       ownerCallbacks.onConnectionStatus("open", null, null, null);
+    });
+    await advanceLegendListTime(60_001);
+    expect(retryAfterCorrection).toHaveProperty("disabled", false);
+    expect(ownerHandle.store.getState().transcriptBaselineEpoch).not.toBe(
+      ownerHandle.store.getState().connectionEpoch,
+    );
+    rendered.rerender(tree(false));
+    expect(registry.listHandles()).not.toContain(remountedPoolHandle);
+    rendered.rerender(tree(true));
+    await advanceLegendListTime(0);
+    const afterExpiry = registry
+      .listHandles()
+      .find((handle) => handle.servingHostId === POOL_HOST_ID);
+    if (afterExpiry === undefined)
+      throw new Error("expected the pool reader until proof");
+    expectMountedChatTileHandle(node.instanceId, afterExpiry);
+    const copy = chatHarness.callbacks();
+    act(() => {
+      copy.onConnectionStatus("open", null, null, null);
+      copy.onWindowedSnapshot(
+        poolWindowedSnapshot({
+          messageId: "copy-after-cooldown",
+          messageText: "Copy after retry cooldown",
+        }),
+      );
+    });
+    await settleLegendList();
+    expect(screen.getByText("Copy after retry cooldown")).toBeTruthy();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(1);
+    act(() => {
       ownerCallbacks.onWindowedSnapshot(
         poolWindowedSnapshot({
           ownerUserId: "owner-1",
@@ -5547,11 +5601,16 @@ describe("<ChatTile />", () => {
           messageId: "remount-owner-return-proof",
           messageText: "Host chat content",
           canAct: true,
+          additionalMessages: [sentOpenMessage(sent)],
         }),
       );
     });
     await waitForChatTileLoaded();
     expectMountedChatTileHandle(node.instanceId, ownerHandle);
+    expect(ownerHandle.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Retry original computer" }),
     ).toBeNull();

@@ -33,7 +33,10 @@ import {
   useBoundedHostLoad,
 } from "@/hooks/host/use-bounded-host-load";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
+import {
+  CHAT_LOAD_DEADLINE_MS,
+  chatLoadDeadlineAnchor,
+} from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
   useChatTileLoadWait,
@@ -623,7 +626,7 @@ function usePublishedCopyLoad(
   // extend the original tab's wait by even that shorter interval.
   const overdue = useDeadlineReached(
     copyPending && occurrence !== null && wait !== null
-      ? wait.startedAt + CHAT_LOAD_DEADLINE_MS
+      ? chatLoadDeadlineAnchor(wait, wait.startedAt) + CHAT_LOAD_DEADLINE_MS
       : null,
   );
   const boundedLoad = useBoundedHostLoad({

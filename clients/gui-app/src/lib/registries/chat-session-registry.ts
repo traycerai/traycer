@@ -14,7 +14,9 @@ import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuse
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   clearChatOwnerRetry,
+  holdsPoolReader,
   readChatOwnerRetry,
+  recordPoolReader,
 } from "@/stores/chats/chat-tile-load-waits";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
@@ -645,7 +647,7 @@ function useChatSessionHandleInContainer(
   const runtime = useChatSessionRuntime();
   const [phase, setPhase] = useState<ChatRoutePhase>(() => {
     if (owner === "legacy" || input.instanceId === undefined) return "initial";
-    if (pendingChatOwnerRetry(input, runtime.userId)) return "pool";
+    if (retainedPoolSelection(input, runtime.userId)) return "pool";
     const prior = registry.peek(
       input.epicId,
       {
@@ -676,7 +678,7 @@ function useChatSessionHandleInContainer(
     heldOnPool,
     holdOwnerReturn: input.holdOwnerReturn === true,
   });
-  useClearChatOwnerRetryOnReturn(input, runtime.userId, ownerVerdict, usePool);
+  useRememberChatReader(input, runtime.userId, ownerVerdict, usePool);
   useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -712,20 +714,19 @@ function useChatSessionHandleInContainer(
   };
 }
 
-function pendingChatOwnerRetry(
+function retainedPoolSelection(
   input: ChatSessionBindingInput,
   viewer: string | null,
 ): boolean {
   const { epicId, chatId, hostId, instanceId, ownerUserId } = input;
   if (instanceId === undefined || ownerUserId === undefined) return false;
-  const attempt = readChatOwnerRetry(
+  return holdsPoolReader(
     { epicId, chatId, hostId, instanceId, ownerUserId },
     viewer,
   );
-  return attempt !== null && attempt.deadline > Date.now();
 }
 
-function useClearChatOwnerRetryOnReturn(
+function useRememberChatReader(
   input: ChatSessionBindingInput,
   viewer: string | null,
   verdict: OwnerStreamVerdict,
@@ -733,9 +734,23 @@ function useClearChatOwnerRetryOnReturn(
 ): void {
   const { epicId, chatId, hostId, instanceId, ownerUserId, enabled } = input;
   useLayoutEffect(() => {
-    if (!enabled || usePool || verdict !== "snapshot") return;
+    if (!enabled || viewer === null) return;
     if (instanceId === undefined || ownerUserId === undefined) return;
     const scope = { epicId, chatId, hostId, instanceId, ownerUserId };
+    if (usePool) {
+      // A standalone renderer has no canvas eviction to end the hold.
+      const canvases = useEpicCanvasStore.getState().canvasByTabId;
+      if (
+        Object.values(canvases).some(
+          (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+        )
+      ) {
+        recordPoolReader(scope, viewer, true);
+      }
+      return;
+    }
+    if (verdict !== "snapshot") return;
+    recordPoolReader(scope, viewer, false);
     const attempt = readChatOwnerRetry(scope, viewer);
     if (attempt !== null) clearChatOwnerRetry(scope, attempt);
   }, [

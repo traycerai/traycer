@@ -28,6 +28,7 @@ import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store
 import {
   CHAT_LOAD_DEADLINE_MS,
   chatLoadAttemptsThisWait,
+  chatLoadDeadlineAnchor,
   chatLoadWaitBeganAt,
   chatPreContentElapsed,
   chatPreContentReport,
@@ -190,14 +191,18 @@ function useChatPreContentInput(
   const retries = session?.retries ?? null;
   const waitBeganAt =
     frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries, null);
+  const anchor =
+    frame.wait === null || waitBeganAt === null
+      ? null
+      : chatLoadDeadlineAnchor(frame.wait, waitBeganAt);
   // Both deadlines hang off the one anchor. They are evaluated here rather
   // than in the session store, which records instants and never reads a clock
   // to compare against them.
   const slow = useDeadlineReached(
-    waitBeganAt === null ? null : waitBeganAt + STALLED_CHAT_LOAD_ELAPSED_MS,
+    anchor === null ? null : anchor + STALLED_CHAT_LOAD_ELAPSED_MS,
   );
   const overdue = useDeadlineReached(
-    waitBeganAt === null ? null : waitBeganAt + CHAT_LOAD_DEADLINE_MS,
+    anchor === null ? null : anchor + CHAT_LOAD_DEADLINE_MS,
   );
   const input: ChatPreContentInput = {
     chatKind,

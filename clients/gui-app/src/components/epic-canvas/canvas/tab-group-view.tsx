@@ -1539,6 +1539,7 @@ function useOwnerStoreRefusal(input: {
     viewer,
     expectedOwner ?? undefined,
   );
+  const ownerReady = ownerState === "ready";
   // A published fallback can replace the live reader after a refusal. The
   // tab still observes the admitted owner through an in-place upgrade.
   const retryUpgradedOwner = useOwnerProbeStoreRefusal({
@@ -1547,41 +1548,48 @@ function useOwnerStoreRefusal(input: {
     hostVersion: ownerHostEntry?.version ?? null,
     handle: probe,
     verdict,
-    observing: ownerState === "ready",
+    observing: ownerReady,
     clearOnSnapshot: false,
   });
-  const holdingRefusedOwner = useHoldRefusedOwnerCopy(
-    activeTab.instanceId,
+  const ownerRefusesStore = useHoldRefusedOwnerCopy({
+    instanceId: activeTab.instanceId,
     probe,
-    typeof verdict === "object",
-    verdict === "snapshot",
-  );
-  const refusedOwnerStore =
-    holdingRefusedOwner || fatalCode === "HOST_OLDER_THAN_DATA";
+    ownerState,
+    refused:
+      recordedRefusal ||
+      fatalCode === "HOST_OLDER_THAN_DATA" ||
+      typeof verdict === "object",
+    proven: verdict === "snapshot",
+  });
   return {
-    ownerRefusesStore:
-      ownerState === "ready" && (recordedRefusal || refusedOwnerStore),
+    ownerRefusesStore,
     retryUpgradedOwner: recordedRefusal ? null : retryUpgradedOwner,
   };
 }
 
-function useHoldRefusedOwnerCopy(
-  instanceId: string,
-  probe: ChatSessionStoreHandle | null,
-  refused: boolean,
-  proven: boolean,
-): boolean {
+function useHoldRefusedOwnerCopy(input: {
+  readonly instanceId: string;
+  readonly probe: ChatSessionStoreHandle | null;
+  readonly ownerState: ChatOwnerPoolState;
+  readonly refused: boolean;
+  readonly proven: boolean;
+}): boolean {
+  const { instanceId, probe, ownerState, refused, proven } = input;
+  const ready = ownerState === "ready";
+  const readyRefusal = ready && refused;
   const generation = probe?.sessionGeneration ?? null;
-  // Reopening the refused stream clears its close before the owner can prove
-  // a new baseline. Keep the copy through that interval on the same store.
+  // Keep the copy while an upgrade probe is pending, even if the directory
+  // temporarily lifts the ready lease. Returning needs both readiness and
+  // proof from the same store.
   const holding =
     generation !== null &&
-    (refused || (!proven && holdsRefusedReader(instanceId, generation)));
+    (readyRefusal ||
+      (!(ready && proven) && holdsRefusedReader(instanceId, generation)));
   useLayoutEffect(() => {
     if (generation !== null)
       recordRefusedReader(instanceId, holding ? generation : null);
   }, [instanceId, generation, holding]);
-  return holding;
+  return readyRefusal || (holding && (ready || ownerState === "holding"));
 }
 
 function useCurrentOwnerProof(args: {

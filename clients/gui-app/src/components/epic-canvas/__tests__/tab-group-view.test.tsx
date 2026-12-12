@@ -49,6 +49,7 @@ import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-fo
 
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { retryClosedChatSessions } from "@/lib/chats/chat-session-wake-retry";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import {
   hostRefusesEpicStore,
@@ -893,6 +894,36 @@ function clickedOwnerPoolSnapshot(): WindowedChatSnapshot {
         interviewAnswerability: [],
         latestAssistantAuthFailureTurnKey: null,
         setupCardWindows: [],
+      },
+    },
+  };
+}
+
+function ownerRetrySnapshot(
+  sentFrame: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
+): WindowedChatSnapshot {
+  const sentMessage: OpenMessage = {
+    role: "user",
+    messageId: sentFrame.messageId,
+    sender: sentFrame.sender,
+    message: {
+      kind: "user",
+      content: sentFrame.content,
+      browserAnnotations: sentFrame.browserAnnotations,
+    },
+    timestamp: 2,
+    sessionAnchor: null,
+  };
+  const initial = clickedOwnerPoolSnapshot();
+  return {
+    ...initial,
+    snapshot: {
+      ...initial.snapshot,
+      transcriptEpoch: 2,
+      rowCount: 2,
+      tail: {
+        ...initial.snapshot.tail,
+        messages: [...initial.snapshot.tail.messages, sentMessage],
       },
     },
   };
@@ -3914,24 +3945,26 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     "automatic recovery",
     "a failed factory",
     "a failed probe",
+    "a wake retry on an unknown build",
   ] as const)(
-    "retains the offscreen owner's refusal through upgrade and remount with %s",
+    "retains the offscreen owner's refusal until fresh proof with %s",
     async (recovery) => {
       const taggedChat: EpicCanvasTileRef = {
         ...CHAT,
         ownerUserId: "clicked-owner",
       };
       const copyId = "published-chat:epic-1:clicked-owner:chat-1";
-      const versionTwoEntry = {
+      const unknownBuild = recovery === "a wake retry on an unknown build";
+      const initialEntry = {
         ...remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
-        version: "2.0.0",
+        version: unknownBuild ? null : "2.0.0",
       };
       testState.poolConfigured = true;
       testState.projectedOwnerUserId = "clicked-owner";
       testState.ownerPoolState = "ready";
       testState.useActualChatSessionRegistry = true;
       testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
-      testState.directoryEntries.set(CHAT.hostId, versionTwoEntry);
+      testState.directoryEntries.set(CHAT.hostId, initialEntry);
       witness.set({
         ownerHostId: CHAT.hostId,
         state: "live",
@@ -4038,32 +4071,81 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
           null,
         );
       });
-      await waitFor(() => {
-        expect(
-          hostRefusesEpicStore({
-            hostId: CHAT.hostId,
-            epicId: "epic-1",
-            hostVersion: "2.0.0",
-          }),
-        ).toBe(true);
-      });
+      const refusesInitialBuild = () =>
+        hostRefusesEpicStore({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: initialEntry.version,
+        });
+      expect(refusesInitialBuild()).toBe(true);
+      expect(owner.handle.store.getState().snapshotLoaded).toBe(true);
       expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(1);
       expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
         1,
       );
       const retainedClose = owner.handle.store.getState().fatalClose;
       expect(retainedClose?.code).toBe(HOST_OLDER_THAN_DATA_FATAL_CODE);
+      const currentSnapshot = ownerRetrySnapshot(sentFrame);
 
-      const upgradedEntry = { ...versionTwoEntry, version: "2.1.0" };
-      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      if (unknownBuild) {
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const blocked = render(taggedView());
+        expect(blocked.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(refusesInitialBuild()).toBe(true);
+        blocked.unmount();
+
+        act(() => {
+          retryClosedChatSessions([owner.handle], "wake-resume");
+        });
+        expect(owner.streamCreations()).toBe(2);
+        act(() => {
+          owner.callbacksAt(1).onConnectionStatus("open", null, null, null);
+          owner.callbacks.onWindowedSnapshot(currentSnapshot);
+        });
+        expect(refusesInitialBuild()).toBe(true);
+        expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(
+          1,
+        );
+
+        act(() => {
+          owner.callbacksAt(1).onWindowedSnapshot(currentSnapshot);
+        });
+        expect(refusesInitialBuild()).toBe(false);
+        expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(
+          0,
+        );
+
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const live = render(taggedView());
+        expect(live.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+        expect(live.queryByTestId(`tile-${copyId}`)).toBeNull();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          owner.sent.filter((frame) => frame.kind === "send"),
+        ).toHaveLength(1);
+        return;
+      }
+
+      const upgradedEntry = { ...initialEntry, version: "2.1.0" };
       seedCanvas([taggedChat], taggedChat.instanceId);
+      const remount = render(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      testState.ownerPoolState = "holding";
+      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      remount.rerender(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      expect(beforeCreateStream).toHaveBeenCalledTimes(1);
+      expect(
+        remount.queryByRole("button", { name: "Retry loading chat" }),
+      ).toBeNull();
       if (recovery === "a failed factory") {
         beforeCreateStream.mockImplementationOnce(() => {
           throw new Error("owner stream failed to open");
         });
       }
-      const remount = render(taggedView());
-      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
       if (recovery === "a failed factory") {
         await waitFor(() =>
           expect(beforeCreateStream).toHaveBeenCalledTimes(2),
@@ -4136,6 +4218,12 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
           remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
         ).not.toBeNull();
       }
+      testState.ownerPoolState = "holding";
+      remount.rerender(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
       remount.unmount();
       seedCanvas([taggedChat], taggedChat.instanceId);
       const proofRemount = render(taggedView());
@@ -4156,31 +4244,6 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       );
 
       if (recovery === "a failed probe") return;
-      const sentMessage: OpenMessage = {
-        role: "user",
-        messageId: sentFrame.messageId,
-        sender: sentFrame.sender,
-        message: {
-          kind: "user",
-          content: sentFrame.content,
-          browserAnnotations: sentFrame.browserAnnotations,
-        },
-        timestamp: 2,
-        sessionAnchor: null,
-      };
-      const retrySnapshot = clickedOwnerPoolSnapshot();
-      const currentSnapshot: WindowedChatSnapshot = {
-        ...retrySnapshot,
-        snapshot: {
-          ...retrySnapshot.snapshot,
-          transcriptEpoch: 2,
-          rowCount: 2,
-          tail: {
-            ...retrySnapshot.snapshot.tail,
-            messages: [...retrySnapshot.snapshot.tail.messages, sentMessage],
-          },
-        },
-      };
       act(() => {
         owner.callbacksAt(1).onConnectionStatus("open", null, null, null);
         owner.callbacksAt(1).onWindowedSnapshot(currentSnapshot);

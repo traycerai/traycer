@@ -350,7 +350,11 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { stampHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
+import {
+  clearHostOlderThanDataRefusal,
+  readHostOlderThanDataRefusalClose,
+  stampHostOlderThanDataRefusal,
+} from "@/lib/chats/host-older-than-data-refusals";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -4016,9 +4020,19 @@ export function createChatSessionStoreWithNotificationDependencies(
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
   const servingHostId = options.servingHostId ?? options.hostId;
+  const namedOwner =
+    servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
+  const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
   const readServingHostVersion =
     options.readServingHostVersion ??
     (() => readHostDirectoryEntry(servingHostId)?.version ?? null);
+  // A read can disprove only the refusal already recorded when it began.
+  let ownerRefusalAtRead: FatalErrorDetails | undefined;
+  const captureOwnerRefusalAtRead = (): void => {
+    if (namedOwner) {
+      ownerRefusalAtRead = readHostOlderThanDataRefusalClose(refusalAddress);
+    }
+  };
   let ownerCloses: WeakMap<FatalErrorDetails, FatalErrorDetails> | null = null;
   const recordFatalClose = ({
     status,
@@ -4026,11 +4040,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   }: ChatStreamStatus): FatalErrorDetails | null => {
     if (status !== "closed" || reason?.kind !== "fatalError") return null;
     const { details } = reason;
-    if (
-      details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE ||
-      servingHostId !== options.hostId ||
-      servingHostId === POOL_HOST_ID
-    ) {
+    if (details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE || !namedOwner) {
       return details;
     }
     const previous = ownerCloses?.get(details);
@@ -4038,9 +4048,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     const fatalClose = { ...details };
     (ownerCloses ??= new WeakMap()).set(details, fatalClose);
     stampHostOlderThanDataRefusal({
+      ...refusalAddress,
       fatalClose,
-      hostId: servingHostId,
-      epicId: options.epicId,
       hostVersion: readServingHostVersion(),
       now: Date.now(),
     });
@@ -4290,6 +4299,7 @@ export function createChatSessionStoreWithNotificationDependencies(
    */
   const bumpConnectionEpoch = (): void => {
     connectionEpoch += 1;
+    captureOwnerRefusalAtRead();
     if (!storeReady) return;
     store.setState({ connectionEpoch, poolSnapshotSubscriptionId: null });
   };
@@ -5663,6 +5673,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       frame: ChatSnapshotFrame,
       extra: Partial<ChatSessionState> | null,
       authFailureTurnKey: string | null,
+      snapshotConnectionEpoch: number | null,
     ): void => {
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
@@ -6145,7 +6156,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Stamped with the CONNECTION, not a per-snapshot counter: a
           // reconnect's backfill re-baselines transcript consumers, while a
           // steady-state refresh on this same connection does not.
-          transcriptBaselineEpoch: connectionEpoch,
+          transcriptBaselineEpoch:
+            snapshotConnectionEpoch ?? state.transcriptBaselineEpoch,
           worktreeBinding: frame.snapshot.worktreeBinding,
           missingWorktreePaths: frame.snapshot.missingWorktreePaths,
           liveAssistantMessage: liveAssistantForTurnStateFrame({
@@ -6172,6 +6184,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ...extra,
         };
       });
+      acceptOwnerStoreProof(frame.snapshot, snapshotConnectionEpoch);
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
@@ -6259,6 +6272,42 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
     };
 
+    let provenOwnerUserId: string | null = null;
+    function acceptOwnerStoreProof(
+      snapshot: ChatSnapshotFrame["snapshot"],
+      snapshotConnectionEpoch: number | null,
+    ): void {
+      if (
+        !namedOwner ||
+        snapshotConnectionEpoch !== connectionEpoch ||
+        get().connectionStatus !== "open"
+      ) {
+        return;
+      }
+      const { chat, access } = snapshot;
+      if (
+        chat.id !== options.chatId ||
+        chat.hostId !== servingHostId ||
+        chat.userId !== access.ownerUserId
+      ) {
+        return;
+      }
+      const expectedOwnerUserId =
+        provenOwnerUserId ?? (access.role === "owner" ? options.userId : null);
+      if (
+        expectedOwnerUserId !== null &&
+        access.ownerUserId !== expectedOwnerUserId
+      ) {
+        return;
+      }
+      provenOwnerUserId = access.ownerUserId;
+      const fatalClose = ownerRefusalAtRead;
+      ownerRefusalAtRead = undefined;
+      if (fatalClose !== undefined) {
+        clearHostOlderThanDataRefusal({ ...refusalAddress, fatalClose });
+      }
+    }
+
     // ─── The windowed line (`chat.subscribe@1.8`) ───────────────────────────
 
     /**
@@ -6280,6 +6329,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * not rare enough to get wrong.
      */
     let deferredWindowedSnapshot: ChatWindowedSnapshotFrame | null = null;
+    let deferredWindowedSnapshotConnectionEpoch: number | null = null;
 
     /**
      * The held snapshot's AUX state, advanced by every frame that arrives while
@@ -6322,6 +6372,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const forgetDeferredWindowedSnapshot = (): void => {
       deferredWindowedSnapshot = null;
+      deferredWindowedSnapshotConnectionEpoch = null;
       deferredWindowedSnapshotAux = null;
     };
 
@@ -7929,6 +7980,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const applyOrDeferWindowedSnapshot = (
       frame: ChatWindowedSnapshotFrame,
       window: TranscriptWindow,
+      snapshotConnectionEpoch: number | null,
       aux: Partial<ChatSessionState>,
     ): void => {
       if (!isTailHydrated(window)) {
@@ -7980,6 +8032,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // own aux is the newer authority for everything it carries.
         if (frame !== deferredWindowedSnapshot) {
           deferredWindowedSnapshot = frame;
+          deferredWindowedSnapshotConnectionEpoch = snapshotConnectionEpoch;
           deferredWindowedSnapshotAux = deferredWindowedSnapshotAuxOf(
             frame.snapshot,
           );
@@ -8007,8 +8060,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the hydrated subset, and a failure several user rows back is exactly
         // the shape that falls outside the inline tail.
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
+        snapshotConnectionEpoch,
       );
     };
+
+    function noteAcceptedWindowedSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      accepted: boolean,
+    ): number | null {
+      if (!accepted) return null;
+      // Queue evidence is complete on admission, even while the tail hydrates.
+      noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
+      return connectionEpoch;
+    }
 
     const applyLegacyTranscriptEvent = (
       event: LegacyChatTranscriptSnapshotEvent,
@@ -8032,6 +8096,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The host's answer to a person's write lands with the transcript.
           { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
+          connectionEpoch,
         );
         commitLegacyTranscriptBudget();
         return;
@@ -8099,6 +8164,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
+        connectionEpoch,
       );
       commitLegacyTranscriptBudget();
     };
@@ -9606,13 +9672,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
-        // Queue evidence is complete on admission, even while the tail waits
-        // for hydration. A later snapshot can replace the deferred aux.
-        if (snapshotAccepted)
-          noteQueueEditContent(
-            frame.snapshot.tail.messages,
-            frame.snapshot.queue,
-          );
+        const snapshotConnectionEpoch = noteAcceptedWindowedSnapshot(
+          frame.snapshot,
+          snapshotAccepted,
+        );
         const window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
@@ -9719,7 +9782,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // deferral's single `set`) rather than being published here first - a
         // beat of "new spans, old rendered models" reads to the row merge as
         // renderer suppression of a real row.
-        applyOrDeferWindowedSnapshot(frame, window, {
+        applyOrDeferWindowedSnapshot(frame, window, snapshotConnectionEpoch, {
           transcriptWindow: window,
           // The chat's own host's answer to a person's write lands with the
           // transcript it was stated beside, in the same notification.
@@ -9999,10 +10062,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The tail this response was asked for may have arrived. The fold
           // publishes `messages`/`events` itself - with the window riding the
           // same `set` - so it replaces the steady-state publish above.
-          applyOrDeferWindowedSnapshot(deferred, window, {
-            transcriptWindow: window,
-            ...hydrated,
-          });
+          applyOrDeferWindowedSnapshot(
+            deferred,
+            window,
+            deferredWindowedSnapshotConnectionEpoch,
+            { transcriptWindow: window, ...hydrated },
+          );
           // Whatever arrived while the snapshot was held. Only once it is
           // actually seated - `applyOrDeferWindowedSnapshot` can defer AGAIN if
           // this response was not the tail it was waiting for, and flushing
@@ -11917,6 +11982,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       background: boolean,
     ): ChatStreamClientHandle => {
       const streamGeneration = streamGuard.next();
+      captureOwnerRefusalAtRead();
       // A background probe only earns the ordinary policy once a live view
       // owns this open attempt. Future attempts make their own decision.
       const attempt: StreamNotificationAttempt = {

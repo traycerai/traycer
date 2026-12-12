@@ -37,7 +37,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   evictChatTileLoadEpisodes,
   recordChatTileLoadEpisode,
@@ -116,46 +116,54 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 installPublishedChatTileHooks();
 
 describe("PublishedChatTile - doc-replica fallback", () => {
-  it("shows recovery on the first copy frame if the live tab has already waited a minute", () => {
-    const instanceId = "live-before-copy";
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
-    recordChatTileLoadEpisode(
-      {
-        instanceId,
-        epicId: NODE.taskId,
-        chatId: NODE.chatId,
-        hostId: NODE.ownerHostId,
-      },
-      {
-        wait: {
-          startedAt: Date.now() - CHAT_LOAD_DEADLINE_MS,
-          attemptsBefore: 0,
-          inheritsStreak: true,
+  it.each([false, true])(
+    "shows recovery on the first copy frame after a minute even with a clock rollback (%s)",
+    (rollback) => {
+      const instanceId = "live-before-copy";
+      const elapsed = vi.spyOn(performance, "now").mockReturnValue(0);
+      mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+      mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+      recordChatTileLoadEpisode(
+        {
+          instanceId,
+          epicId: NODE.taskId,
+          chatId: NODE.chatId,
+          hostId: NODE.ownerHostId,
         },
-        loadedReader: null,
-        awaitingReader: null,
-        refusalBaseline: null,
-      },
-    );
-    try {
-      render(
-        <SubstitutedChatOccurrenceContext value={instanceId}>
-          <PublishedChatTile
-            node={NODE}
-            viewTabId="tab-1"
-            tileId="pane-1"
-            isActive
-            epicId={NODE.taskId}
-          />
-        </SubstitutedChatOccurrenceContext>,
+        {
+          wait: {
+            startedAt:
+              Date.now() +
+              (rollback ? CHAT_LOAD_DEADLINE_MS : -CHAT_LOAD_DEADLINE_MS),
+            attemptsBefore: 0,
+            inheritsStreak: true,
+          },
+          loadedReader: null,
+          awaitingReader: null,
+          refusalBaseline: null,
+        },
       );
-      const load = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
-      expect(load.getAttribute("data-load-kind")).toBe("timed-out");
-    } finally {
-      evictChatTileLoadEpisodes([instanceId]);
-    }
-  });
+      try {
+        if (rollback) elapsed.mockReturnValue(CHAT_LOAD_DEADLINE_MS + 1);
+        render(
+          <SubstitutedChatOccurrenceContext value={instanceId}>
+            <PublishedChatTile
+              node={NODE}
+              viewTabId="tab-1"
+              tileId="pane-1"
+              isActive
+              epicId={NODE.taskId}
+            />
+          </SubstitutedChatOccurrenceContext>,
+        );
+        const load = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
+        expect(load.getAttribute("data-load-kind")).toBe("timed-out");
+      } finally {
+        elapsed.mockRestore();
+        evictChatTileLoadEpisodes([instanceId]);
+      }
+    },
+  );
 
   it("renders the transcript with the replica lock reason when the cloud read is unpublished and the replica has content", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
