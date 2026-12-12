@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { cn } from "@/lib/utils";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
@@ -958,7 +958,18 @@ export function CanvasPanes(): ReactNode {
   );
 }
 
+// Bumped by `reset`: the canvas and its chats mount afresh, so Build runner's
+// box registers before Release helper's whatever the test before did.
+let remount: () => void = () => undefined;
+
 export function Column(): ReactNode {
+  const [generation, setGeneration] = useState(0);
+  useLayoutEffect(() => {
+    remount = () => setGeneration((value) => value + 1);
+    return () => {
+      remount = () => undefined;
+    };
+  }, []);
   useEffect(() => {
     for (const session of Object.values(SESSIONS)) session.open();
     window.__taskDragProbe = {
@@ -977,6 +988,7 @@ export function Column(): ReactNode {
             .clearDraft({ epicId: EPIC_ID, chatId });
         }
         seedCanvas();
+        remount();
       },
     };
     return () => {
@@ -992,7 +1004,7 @@ export function Column(): ReactNode {
           className="flex min-w-0 flex-1 flex-col"
         >
           <CourierSkinMirror />
-          <CanvasPanes />
+          <CanvasPanes key={generation} />
         </main>
       </RootDndProvider>
     </div>
