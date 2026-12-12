@@ -423,6 +423,101 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
+  it("keeps an already-focused field in a same-origin frame keys-only when observation starts", () => {
+    const window = page("<iframe></iframe>");
+    const frame = window.document.querySelector<HTMLIFrameElement>("iframe");
+    if (frame === null || frame.contentDocument === null) {
+      throw new Error("missing same-origin frame document");
+    }
+    const field = frame.contentDocument.createElement("input");
+    field.value = "preexisting frame secret";
+    frame.contentDocument.body.appendChild(field);
+    field.focus();
+
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+    tick();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("preexisting frame secret");
+    reader.stop();
+    window.close();
+  });
+
+  it("latches password focus in an already-watched child before it changes to text", () => {
+    const window = page("<iframe></iframe>");
+    const frame = window.document.querySelector<HTMLIFrameElement>("iframe");
+    if (frame === null || frame.contentDocument === null) {
+      throw new Error("missing same-origin frame document");
+    }
+    const field = frame.contentDocument.createElement("input");
+    field.type = "password";
+    field.value = "focused child secret";
+    frame.contentDocument.body.appendChild(field);
+
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+    field.focus();
+    field.type = "text";
+    tick();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("focused child secret");
+    reader.stop();
+    window.close();
+  });
+
+  it("keeps a dynamically discovered child private until a later observed focus boundary", () => {
+    const window = page("");
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+
+    const frame = window.document.createElement("iframe");
+    window.document.body.appendChild(frame);
+    const child = frame.contentDocument;
+    if (child === null || frame.contentWindow === null) {
+      throw new Error("missing dynamically created child document");
+    }
+    useBrowserTextSecurityDefault(frame.contentWindow);
+    const field = child.createElement("input");
+    field.type = "password";
+    field.value = "dynamic frame secret";
+    child.body.appendChild(field);
+    field.focus();
+    field.type = "text";
+    frame.dispatchEvent(new window.Event("load"));
+
+    tick();
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("dynamic frame secret");
+
+    field.blur();
+    field.focus();
+    tick();
+    expect(reports.at(-1)).toMatchObject({
+      mode: "mirrored",
+      inputType: "text",
+      text: "dynamic frame secret",
+    });
+    reader.stop();
+    window.close();
+  });
+
   it("changes target tokens on focus changes and reads focus through open shadow roots and same-origin frames", () => {
     const window = page(
       '<input id="first"><div id="host"></div><iframe></iframe>',

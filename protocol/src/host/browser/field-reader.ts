@@ -73,12 +73,14 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     let root = document, element = root.activeElement, x = 0, y = 0, scaleX = 1, scaleY = 1;
     while (element) {
       if (element.shadowRoot && element.shadowRoot.activeElement) {
+        if (running) scan(element.shadowRoot);
         root = element.shadowRoot;
         element = root.activeElement;
         continue;
       }
       if (element.localName === "iframe" || element.localName === "frame") {
         try {
+          if (running) connectFrame(element);
           const child = element.contentDocument;
           if (!child || !child.activeElement) break;
           const bounds = element.getBoundingClientRect();
@@ -203,14 +205,45 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const selection = element.ownerDocument.getSelection();
     return selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode) ? selection : null;
   };
-  const watched = new WeakSet();
-  const watch = (doc) => {
+  const watched = new WeakSet(), uncertainDocs = new WeakSet(), watchedRoots = new WeakSet();
+  let scanned = new WeakSet();
+  function connectFrame(frame) {
+    try {
+      const child = frame.contentDocument;
+      if (!child || scanned.has(child)) return;
+      watch(child);
+      const activeElement = child.activeElement;
+      if (activeElement && activeElement !== child.body && activeElement !== child.documentElement) uncertainDocs.add(child);
+      scan(child);
+    } catch { /* Cross-origin frames remain keys-only. */ }
+  }
+  function frameLoaded(event) {
+    if (!running) return;
+    const frame = event.target;
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) connectFrame(frame);
+  }
+  function scan(root) {
+    if (!running || scanned.has(root)) return;
+    scanned.add(root);
+    if (root.nodeType !== 9 && !watchedRoots.has(root)) {
+      watchedRoots.add(root);
+      root.addEventListener("load", frameLoaded, true);
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) scan(element.shadowRoot);
+      if (element.localName === "iframe" || element.localName === "frame") connectFrame(element);
+    }
+  }
+  function watch(doc) {
     if (watched.has(doc)) return;
     watched.add(doc);
+    doc.addEventListener("load", frameLoaded, true);
     doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
-    doc.addEventListener("focusin", () => {
+    doc.addEventListener("focusin", (event) => {
       if (!running) return;
-      const element = active().element;
+      const element = event.composedPath()[0];
+      if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
+      uncertainDocs.delete(doc);
       if (!element || !editable(element) || classify(element) !== "keys") return;
       if (target !== element) { target = element; targetToken = token(); composingStart = composingEnd = null; }
       mode = "keys"; privateFocus = true;
@@ -219,7 +252,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
-  };
+  }
   const read = (emitted = true) => {
     const focus = active();
     const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
@@ -233,7 +266,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     }
     if (element) {
       const classification = editable(element) ? classify(element) : "keys";
-      if (classification === "keys") privateFocus = true;
+      if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
       mode = privateFocus ? "keys" : classification;
     }
     let text = "", start = 0, end = 0, windowStart = 0;
@@ -325,7 +358,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   watch(document);
   globalThis.traycerFieldReader = {
     read, prepareEdit, setSelection, matches,
-    start() { if (!running) { running = true; previous = ""; tick(); } },
+    start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
     stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
   };
 })();`;
