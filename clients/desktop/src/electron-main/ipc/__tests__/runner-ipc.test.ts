@@ -305,6 +305,8 @@ interface SentMessage {
 
 interface CapturingWindow extends IpcManagedWindow {
   readonly sentMessages: SentMessage[];
+  readonly webContents: IpcManagedWindow["webContents"] &
+    Pick<EventEmitter, "emit" | "on" | "off">;
   setDestroyed(value: boolean): void;
   setFocused(value: boolean): void;
 }
@@ -511,6 +513,7 @@ function buildWindowWithDestroyed(initialDestroyed: boolean): CapturingWindow {
   let destroyed = initialDestroyed;
   let focused = false;
   const messages: SentMessage[] = [];
+  const webContentsEvents = new EventEmitter();
   return {
     sentMessages: messages,
     setDestroyed: (value) => {
@@ -527,6 +530,9 @@ function buildWindowWithDestroyed(initialDestroyed: boolean): CapturingWindow {
       focused = true;
     },
     webContents: {
+      emit: webContentsEvents.emit.bind(webContentsEvents),
+      on: webContentsEvents.on.bind(webContentsEvents),
+      off: webContentsEvents.off.bind(webContentsEvents),
       send: (channel: string, payload: unknown): void => {
         const message = { channel, payload };
         messages.push(message);
@@ -6213,6 +6219,208 @@ exit 1
       dialogResult.resolve({ response: 1, checkboxChecked: false });
       await expect(quit).resolves.toBeUndefined();
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks cached dirty work after the renderer answers its recovered quit dialog", async () => {
+    vi.useFakeTimers();
+    vi.mocked(dialog.showMessageBox).mockResolvedValue({
+      response: 0,
+      checkboxChecked: false,
+    });
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    const originalSend = window.webContents.send;
+    const quitQuestion = Promise.withResolvers<unknown>();
+    let freshRequestCount = 0;
+    let proceeded = false;
+    const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+    window.webContents.send = (channel, payload) => {
+      originalSend(channel, payload);
+      if (payload === null || typeof payload !== "object") return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+        freshRequestCount += 1;
+        if (freshRequestCount === 1) return;
+        if (typeof requestId !== "string")
+          throw new Error("fresh snapshot request id missing");
+        const fenceId: unknown = Reflect.get(payload, "fenceId");
+        const freshResponseHandler = ipcMainState.handlers.get(
+          RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+        );
+        if (freshResponseHandler === undefined)
+          throw new Error("fresh snapshot IPC handler missing");
+        void freshResponseHandler(bareEvent(), {
+          requestId,
+          snapshot: [],
+          supportsExitFence: true,
+          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+        });
+        return;
+      }
+      if (channel !== RunnerHostEvent.quitRequested) return;
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+      quitQuestion.resolve(payload);
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      if (acknowledgeHandler === undefined)
+        throw new Error("quit acknowledgement IPC handler missing");
+      void acknowledgeHandler(bareEvent(), requestId);
+    };
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("primary");
+    const setSnapshotHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.setUnsyncedEditsSnapshot,
+    );
+    const respondHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.respondToQuitRequest,
+    );
+    if (setSnapshotHandler === undefined || respondHandler === undefined)
+      throw new Error("appLifecycle handlers missing");
+
+    try {
+      await setSnapshotHandler(bareEvent(), [
+        {
+          epicId: "cached-dirty-task",
+          title: "Cached work",
+          queueSize: 1,
+          isDirty: true,
+          unsyncable: false,
+        },
+      ]);
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => {
+          proceeded = true;
+          return "quit";
+        },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      const question = await quitQuestion.promise;
+      if (question === null || typeof question !== "object")
+        throw new Error("quit request was malformed");
+      expect(question).toMatchObject({
+        kind: "quit",
+        snapshot: [
+          expect.objectContaining({
+            epicId: "cached-dirty-task",
+            isDirty: true,
+          }),
+        ],
+      });
+      expect(freshRequestCount).toBe(1);
+      expect(proceeded).toBe(false);
+      const requestId: unknown = Reflect.get(question, "requestId");
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+      await respondHandler(bareEvent(), { requestId, decision: "proceed" });
+
+      await expect(quit).resolves.toBe("quit");
+      expect(proceeded).toBe(true);
+      expect(freshRequestCount).toBeGreaterThan(1);
+      expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("abandons an acknowledged quit dialog when Electron reports the renderer unresponsive", async () => {
+    vi.useFakeTimers();
+    const nativeDialogResult = Promise.withResolvers<{
+      readonly response: number;
+      readonly checkboxChecked: boolean;
+    }>();
+    const nativeDialogShown = Promise.withResolvers<void>();
+    vi.mocked(dialog.showMessageBox).mockImplementation(() => {
+      nativeDialogShown.resolve();
+      return nativeDialogResult.promise;
+    });
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    const originalSend = window.webContents.send;
+    const quitQuestion = Promise.withResolvers<unknown>();
+    const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+    window.webContents.send = (channel, payload) => {
+      originalSend(channel, payload);
+      if (payload === null || typeof payload !== "object") return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+        if (typeof requestId !== "string")
+          throw new Error("fresh snapshot request id missing");
+        const fenceId: unknown = Reflect.get(payload, "fenceId");
+        const freshResponseHandler = ipcMainState.handlers.get(
+          RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+        );
+        if (freshResponseHandler === undefined)
+          throw new Error("fresh snapshot IPC handler missing");
+        void freshResponseHandler(bareEvent(), {
+          requestId,
+          snapshot: [
+            {
+              epicId: "unresponsive-task",
+              title: "Unresponsive work",
+              queueSize: 1,
+              isDirty: true,
+              unsyncable: false,
+            },
+          ],
+          supportsExitFence: true,
+          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+        });
+        return;
+      }
+      if (channel !== RunnerHostEvent.quitRequested) return;
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+      quitQuestion.resolve(payload);
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      if (acknowledgeHandler === undefined)
+        throw new Error("quit acknowledgement IPC handler missing");
+      void acknowledgeHandler(bareEvent(), requestId);
+    };
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("primary");
+    const respondHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.respondToQuitRequest,
+    );
+    if (respondHandler === undefined)
+      throw new Error("quit decision IPC handler missing");
+
+    try {
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => "quit",
+      );
+      const question = await quitQuestion.promise;
+      if (question === null || typeof question !== "object")
+        throw new Error("quit request was malformed");
+      const requestId: unknown = Reflect.get(question, "requestId");
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(dialog.showMessageBox).not.toHaveBeenCalled();
+      expect(bridge.quitDecisions.waiters).toHaveLength(1);
+
+      window.webContents.emit("unresponsive");
+      expect(bridge.quitDecisions.waiters).toHaveLength(0);
+      await nativeDialogShown.promise;
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+
+      await respondHandler(bareEvent(), {
+        requestId,
+        decision: "proceed",
+      });
+      nativeDialogResult.resolve({ response: 1, checkboxChecked: false });
+      await expect(quit).resolves.toBeUndefined();
     } finally {
       bridge.dispose();
       vi.useRealTimers();

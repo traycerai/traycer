@@ -204,6 +204,14 @@ export class RendererDecisionRequests<TDecision> {
     this.rejectWhere((waiter) => waiter.windowId === windowId, error);
   }
 
+  rejectRequest(windowId: string, requestId: string, error: Error): void {
+    this.rejectWhere(
+      (waiter) =>
+        waiter.windowId === windowId && waiter.requestId === requestId,
+      error,
+    );
+  }
+
   retryTimedDecision(windowId: string): void {
     this.rejectWhere(
       (waiter) =>

@@ -137,13 +137,26 @@ export class UnsyncedExitGate {
         this.runWithDecision(
           windowId,
           async () => {
-            const snapshots = await read(undefined);
-            approved = await this.ask(
-              scope,
-              readWork(snapshots),
-              confirmQuitAnyway,
-            );
-            return approved !== null && (await acceptStale(snapshots));
+            let snapshots = await read(undefined);
+            for (;;) {
+              const work = readWork(snapshots);
+              approved = await this.ask(scope, work, confirmQuitAnyway);
+              if (approved === null) return false;
+              if (
+                scope.kind !== "quit" ||
+                work.length === 0 ||
+                snapshots.every(({ fresh }) => fresh) ||
+                approved.some(({ decision }) => decision === "native-quit")
+              ) {
+                return acceptStale(snapshots);
+              }
+              // A window can recover while the renderer prompt is open.
+              // Decide whether a fallback is still needed from a new sample.
+              snapshots = await read(undefined);
+              if (coversWork(approved, readWork(snapshots))) {
+                return acceptStale(snapshots);
+              }
+            }
           },
           proceed,
         ),

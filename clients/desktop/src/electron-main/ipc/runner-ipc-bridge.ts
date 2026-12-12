@@ -229,6 +229,8 @@ export interface IpcManagedWindow {
   focus(): void;
   readonly webContents: {
     send(channel: string, payload: unknown): void;
+    on?(event: "unresponsive", listener: () => void): void;
+    removeListener?(event: "unresponsive", listener: () => void): void;
   };
 }
 
@@ -1542,18 +1544,40 @@ export class RunnerIpcBridge {
     kind: QuitRequest["kind"],
     snapshot: UnsyncedEditsSnapshot,
   ): Promise<QuitDecision> {
-    return this.quitDecisions.request(
-      target,
-      (windowId, requestId) =>
-        this.safeSendToWindow(windowId, RunnerHostEvent.quitRequested, {
+    let requestId: string | undefined;
+    const contents = kind === "quit" ? target?.window.webContents : undefined;
+    const onUnresponsive = () => {
+      if (target !== null && requestId !== undefined) {
+        this.quitDecisions.rejectRequest(
+          target.windowId,
           requestId,
-          kind,
-          snapshot,
-        } satisfies QuitRequest),
-      kind === "close-window"
-        ? { requireReady: true, answerTimeoutMs: 30_000 }
-        : { requireReady: true },
-    );
+          new Error("Window became unresponsive during quit"),
+        );
+      }
+    };
+    contents?.on?.("unresponsive", onUnresponsive);
+    return this.quitDecisions
+      .request(
+        target,
+        (windowId, id) => {
+          requestId = id;
+          return this.safeSendToWindow(
+            windowId,
+            RunnerHostEvent.quitRequested,
+            {
+              requestId: id,
+              kind,
+              snapshot,
+            } satisfies QuitRequest,
+          );
+        },
+        kind === "close-window"
+          ? { requireReady: true, answerTimeoutMs: 30_000 }
+          : { requireReady: true },
+      )
+      .finally(() =>
+        contents?.removeListener?.("unresponsive", onUnresponsive),
+      );
   }
 
   /**
