@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { use, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -13,6 +13,7 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -73,6 +74,11 @@ function PresentedTaskPanelDrawer(
   useCloseOnFrontTileChange(props.frontInstanceId, close);
   useApplyPendingView(epicId, tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  // A task being repointed keeps its handle but takes no input; the drawer
+  // portals out of the canvas's inert box, so it goes inert itself.
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const contentRef = useRef<HTMLDivElement | null>(null);
   return (
     <Sheet
@@ -86,6 +92,7 @@ function PresentedTaskPanelDrawer(
         showCloseButton={false}
         className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
         data-testid="mobile-task-panel-drawer"
+        inert={readOnly}
         data-mobile-shell-touch-scope=""
         ref={contentRef}
         // Escape in a text field with text in it is the field's: it clears
