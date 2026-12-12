@@ -324,32 +324,73 @@ describe("mentionNamesInText: long lines and caps", () => {
 });
 
 describe("mentionNamesInText: the tasks a line is read from", () => {
-  it.each([
+  const INPUTS = [
     "_@epic:t__",
     "_@epic:t_.",
     "@git:branch:main,@chat:t/b",
     `${"_".repeat(32)}@epic:t${"_".repeat(32)}`,
-  ])("are all in mentionedEpicIds for %s", (input) => {
+    "_@epic:t_ and @epic:x_",
+  ];
+
+  /** A lookup that records each task id it is asked, answering by `title`. */
+  function recordingLookup(
+    title: (epicId: string, askedBefore: number) => string | null,
+  ): { readonly lookup: MentionNameLookup; readonly asked: string[] } {
     const asked: string[] = [];
-    const recording: MentionNameLookup = {
-      chatTitle: (epicId) => {
-        asked.push(epicId);
-        return null;
-      },
-      artifactTitle: (epicId) => {
-        asked.push(epicId);
-        return null;
-      },
-      taskTitle: (epicId) => {
-        asked.push(epicId);
-        return null;
-      },
+    const ask = (epicId: string): string | null => {
+      const answer = title(epicId, asked.length);
+      asked.push(epicId);
+      return answer;
     };
+    return {
+      asked,
+      lookup: { chatTitle: ask, artifactTitle: ask, taskTitle: ask },
+    };
+  }
 
-    mentionNamesInText(input, recording, "kept");
-    mentionNamesInText(input, recording, "dropped");
+  const LOOKUPS: ReadonlyArray<
+    readonly [string, (epicId: string, askedBefore: number) => string | null]
+  > = [
+    ["finds nothing", () => null],
+    [
+      "finds only the first task asked",
+      (_epicId, askedBefore) => (askedBefore === 0 ? "First" : null),
+    ],
+    [
+      "finds t_ and x",
+      (epicId) => (epicId === "t_" ? "Under" : epicId === "x" ? "Ex" : null),
+    ],
+  ];
 
-    expect(asked.length).toBeGreaterThan(0);
+  it.each(
+    INPUTS.flatMap((input) =>
+      LOOKUPS.map(([what, title]) => [input, what, title] as const),
+    ),
+  )(
+    "%s: every task asked for is in mentionedEpicIds when a lookup %s",
+    (input, _what, title) => {
+      const { lookup, asked } = recordingLookup(title);
+
+      mentionNamesInText(input, lookup, "kept");
+      mentionNamesInText(input, lookup, "dropped");
+
+      expect(asked.length).toBeGreaterThan(0);
+      const subscribed = mentionedEpicIds(input);
+      for (const epicId of asked) {
+        expect(subscribed).toContain(epicId);
+      }
+    },
+  );
+
+  it("reads the second task after one that resolves with a closing underscore", () => {
+    const input = "_@epic:t_ and @epic:x_";
+    const { lookup, asked } = recordingLookup((epicId) =>
+      epicId === "t_" ? "Under" : epicId === "x" ? "Ex" : null,
+    );
+
+    expect(mentionNamesInText(input, lookup, "kept")).toBe("_@Under and @Ex_");
+    expect(mentionNamesInText(input, lookup, "dropped")).toBe("@Under and @Ex");
+    expect(mentionedEpicIds(input)).toContain("x");
     for (const epicId of asked) {
       expect(mentionedEpicIds(input)).toContain(epicId);
     }
