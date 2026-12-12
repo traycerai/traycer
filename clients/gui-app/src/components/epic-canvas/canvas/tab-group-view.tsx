@@ -72,7 +72,7 @@ import {
 } from "@/lib/chats/chat-serving-witness";
 import {
   chatTileSessionStillServes,
-  retryUnresolvedChatOwnerProbe,
+  useChatTileSessionBinding,
   useExistingChatSessionClosure,
   type ChatSessionClosure,
   useExistingChatSessionHandle,
@@ -1665,13 +1665,7 @@ function CopyOwnerRecovery({
   readonly retry: (() => void) | null;
 }): ReactNode {
   if (probe) {
-    return (
-      <PoolCopyOwnerProbe
-        node={node}
-        occurrenceId={occurrenceId}
-        retryRefusedOwner={retry}
-      />
-    );
+    return <PoolCopyOwnerProbe node={node} occurrenceId={occurrenceId} />;
   }
   if (retry === null) return null;
   return <RetryUpgradedOwner node={node} retry={retry} />;
@@ -1707,20 +1701,21 @@ function RetryUpgradedOwner({
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
-  readonly retryRefusedOwner: (() => void) | null;
 }): ReactNode {
-  const { node, retryRefusedOwner } = props;
+  const { node } = props;
   const directory = useHostBinding()?.directory ?? null;
   const ownerLease = useHostLease(node.ownerHostId);
-  const [ownerProbeRequest, setOwnerProbeRequest] = useState(0);
   const available = useCopyOwnerAvailable(node);
-  const handle = useChatSessionHandle(node.chatId, node.ownerHostId, {
-    enabled: ownerLease?.status === "ready" && available,
-    instanceId: node.instanceId,
-    ownerUserId: node.ownerUserId,
-    ownerProbe: true,
-    ownerProbeRequest,
-  });
+  const { retryOwnerProbe } = useChatTileSessionBinding(
+    node.chatId,
+    node.ownerHostId,
+    {
+      enabled: ownerLease?.status === "ready" && available,
+      instanceId: node.instanceId,
+      ownerUserId: node.ownerUserId,
+      ownerProbe: true,
+    },
+  );
   const retry = useChatOriginalComputerRetryAction(
     {
       hostId: node.ownerHostId,
@@ -1729,19 +1724,11 @@ function PoolCopyOwnerProbe(props: {
       chatId: node.chatId,
     },
     node.ownerUserId,
-    available
+    available && retryOwnerProbe !== null
       ? () => {
-          if (retryRefusedOwner !== null) {
-            if (
-              readChatOwnerPoolState(node.ownerHostId, directory) === "ready"
-            ) {
-              retryRefusedOwner();
-            }
-            return;
+          if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
+            retryOwnerProbe();
           }
-          retryUnresolvedChatOwnerProbe(handle, node.ownerUserId, () => {
-            setOwnerProbeRequest((prior) => prior + 1);
-          });
         }
       : null,
   );

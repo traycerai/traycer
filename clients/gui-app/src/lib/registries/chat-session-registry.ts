@@ -479,7 +479,6 @@ export function useChatTileSessionBinding(
     poolRecoveryHandshake: tile.poolRecoveryHandshake,
     backgroundRecovery,
     ownerProbe: tile.ownerProbe,
-    ownerProbeRequest: tile.ownerProbeRequest,
     ownerProbeReady: tile.ownerProbeReady,
     holdOwnerReturn: tile.holdOwnerReturn,
   });
@@ -636,7 +635,6 @@ interface ChatTileSessionAcquisition {
   readonly ownerUserId: string | undefined;
   readonly ownerPoolState?: ChatOwnerPoolState;
   readonly ownerProbe?: boolean;
-  readonly ownerProbeRequest?: number;
   /** The actual ready lease while composition keeps the visible route held. */
   readonly ownerProbeReady?: boolean;
   readonly holdOwnerReturn?: boolean;
@@ -696,6 +694,7 @@ function useChatSessionHandleInContainer(
     runtime,
   );
   if (nextPhase !== phase) setPhase(nextPhase);
+  const selected = usePool ? poolBinding : ownerBinding;
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -705,7 +704,7 @@ function useChatSessionHandleInContainer(
     observing: usePool || input.ownerProbe === true,
     clearOnSnapshot: true,
     refusedCopyInstanceId: input.instanceId,
-    livePoolReader: poolBinding.binding,
+    recoveryReader: selected.binding,
   });
   const reacquireOwner = ownerBinding.reacquire;
   const expectedOwner = input.ownerUserId;
@@ -720,9 +719,10 @@ function useChatSessionHandleInContainer(
     retryUnresolvedChatOwnerProbe(ownerHandle, expectedOwner, reacquireOwner);
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
-    ...(usePool ? poolBinding : ownerBinding),
+    ...selected,
     retryOwnerProbe:
-      usePool && enabled && expectedOwner !== undefined
+      expectedOwner !== undefined &&
+      (input.ownerProbe === true || (usePool && enabled))
         ? retryOwnerProbe
         : null,
   };
@@ -781,7 +781,7 @@ function useRememberChatReader(
 }
 
 /** Start a missing or stalled owner read while preserving writes on the live connection. */
-export function retryUnresolvedChatOwnerProbe(
+function retryUnresolvedChatOwnerProbe(
   handle: ChatSessionStoreHandle | null,
   expectedOwnerUserId: string | undefined,
   reacquire: () => void,
@@ -868,27 +868,34 @@ interface OwnerProbeStoreRefusal {
   readonly observing: boolean;
   readonly clearOnSnapshot: boolean;
   readonly refusedCopyInstanceId?: string | undefined;
-  readonly livePoolReader?: AcquiredChatSessionBinding | null;
+  /** The mounted pool reader, or the named owner probe mounted by a published copy. */
+  readonly recoveryReader?: AcquiredChatSessionBinding | null;
 }
 
 function hasOwnerRetryReader(
   input: OwnerProbeStoreRefusal,
   handle: ChatSessionStoreHandle,
 ): boolean {
-  const { refusedCopyInstanceId, livePoolReader, hostId, epicId } = input;
+  const { refusedCopyInstanceId, recoveryReader, hostId, epicId } = input;
   if (refusedCopyInstanceId === undefined) return false;
-  if (livePoolReader === undefined) {
+  if (recoveryReader === undefined) {
     return holdsRefusedReader(refusedCopyInstanceId, handle.sessionGeneration);
   }
-  if (livePoolReader === null) return false;
-  const { address, handle: pool } = livePoolReader;
+  if (recoveryReader === null) return false;
+  const { address, handle: reader } = recoveryReader;
+  if (typeof address === "string") {
+    return (
+      reader === handle &&
+      address === handle.chatId &&
+      reader.servingHostId === hostId
+    );
+  }
   return (
-    typeof address !== "string" &&
     address.tileInstanceId === refusedCopyInstanceId &&
     address.chatId === handle.chatId &&
-    pool.userId === handle.userId &&
-    pool.servingHostId === POOL_HOST_ID &&
-    registry.peek(epicId, address, hostId) === pool
+    reader.userId === handle.userId &&
+    reader.servingHostId === POOL_HOST_ID &&
+    registry.peek(epicId, address, hostId) === reader
   );
 }
 
@@ -1120,7 +1127,6 @@ interface ChatSessionBindingInput {
   readonly ownerUserId?: string | undefined;
   readonly ownerPoolState?: ChatOwnerPoolState | undefined;
   readonly ownerProbe?: boolean | undefined;
-  readonly ownerProbeRequest?: number | undefined;
   readonly ownerProbeReady?: boolean | undefined;
   readonly holdOwnerReturn?: boolean | undefined;
 }
@@ -1285,14 +1291,7 @@ function useChatSessionBinding(
   },
   runtime: ChatSessionRuntime,
 ): ChatSessionPeerBinding {
-  const {
-    epicId,
-    chatId,
-    hostId,
-    enabled,
-    fatalCloseNotification,
-    ownerProbeRequest,
-  } = input;
+  const { epicId, chatId, hostId, enabled, fatalCloseNotification } = input;
   const backgroundRecovery = input.backgroundRecovery === true;
   const { servingHostId, hostEntry, settled, expectedRestart } = peer;
   const {
@@ -1708,7 +1707,6 @@ function useChatSessionBinding(
     tileInstanceId,
     expectationToken,
     acquisitionAttempt,
-    ownerProbeRequest,
   ]);
 
   // The desired peer moves before the acquisition effect replaces the handle.

@@ -927,9 +927,54 @@ describe("TabGroupView with the live and published chat renderers", () => {
         throw new Error("expected the owner probe stream callback");
       }
 
+      act(() => {
+        ownerCallbacks.onConnectionStatus("open", null, null, null);
+      });
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      act(() => {
+        ownerCallbacks.onConnectionStatus(
+          "closed",
+          FATAL_INDEX_UNAVAILABLE,
+          null,
+          null,
+        );
+      });
+      expect(ownerHandle.store.getState().fatalClose?.code).toBe(
+        "CHAT_INDEX_UNAVAILABLE",
+      );
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      const callbacksBeforeManualRetry = canvas.canvasStreamCallbacks.length;
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "Retry original computer",
+        }),
+      );
+      await waitFor(() => {
+        expect(canvas.canvasStreamCallbacks).toHaveLength(
+          callbacksBeforeManualRetry + 1,
+        );
+      });
+      const manualRetryCallbacks = canvas.canvasStreamCallbacks.at(-1);
+      if (manualRetryCallbacks === undefined) {
+        throw new Error("expected the manually retried owner stream callback");
+      }
+      act(() => {
+        manualRetryCallbacks.onConnectionStatus("open", null, null, null);
+      });
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      const { poolWindowSnapshot, poolWindowSkeleton } =
+        await import("./published-chat-tile-test-support");
       const ownerSnapshotText =
         "The current owner snapshot proves this chat is live";
-      deliverWindow(ownerCallbacks, ownerSnapshotText);
+      const ownerSnapshot = poolWindowSnapshot(
+        "u-1",
+        ownerSnapshotText,
+        node.hostId,
+      );
+      act(() => {
+        manualRetryCallbacks.onWindowedSnapshot(ownerSnapshot);
+        manualRetryCallbacks.onSkeletonChunk(poolWindowSkeleton(ownerSnapshot));
+      });
       await waitFor(() => {
         const state = ownerHandle.store.getState();
         expect(state.snapshotLoaded).toBe(true);
@@ -938,7 +983,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       expect(await screen.findByText(ownerSnapshotText)).not.toBeNull();
       expect(screen.queryByTestId("published-chat-notice-state")).toBeNull();
       expect(canvas.canvasStreamCallbacks).toHaveLength(
-        callbacksBeforeOwnerReturns + 1,
+        callbacksBeforeOwnerReturns + 2,
       );
 
       const liveRoot = rendered.container.querySelector(
