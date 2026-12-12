@@ -41,6 +41,10 @@ export interface CanvasFrameEvents {
   readonly onPan?: (gesture: CanvasPanGesture) => void;
   readonly commentsEnabled?: boolean;
   readonly onCanvasView?: (view: CanvasCommentView | null) => void;
+  /** Asked before comment mode ends. It settles an unsent comment the way
+   * Escape does and drops what was picked while commenting; false keeps the
+   * mode on, holding the comment the person chose to keep. */
+  readonly onLeaveCommentMode?: () => boolean;
   /** A comment-mode click on blank canvas: its screen spot for the composer,
    * and the canvas-space point on the page the pin is stored at. */
   readonly onPaneComment?: (point: {
