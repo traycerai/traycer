@@ -2486,24 +2486,31 @@ recheckReaderAnchor(ctx);`,
     );
 
     it.each([
-      { lastWidth: 899.625, adjustment: -100 },
-      { lastWidth: 899, adjustment: -240 },
+      { beforeLayout: true, lastWidth: 899.625, adjustment: -100 },
+      { beforeLayout: false, lastWidth: 899.625, adjustment: -100 },
+      { beforeLayout: true, lastWidth: 1000, adjustment: -240 },
+      { beforeLayout: false, lastWidth: 1000, adjustment: -240 },
     ])(
-      `${file} restores a suspended pair against the saved width at $lastWidth`,
-      ({ lastWidth, adjustment }) => {
-        const { apply, update, prepare, adjustments, lock, ctx } =
+      `${file} preserves the verified width across suspension before layout $beforeLayout and final width $lastWidth`,
+      ({ beforeLayout, lastWidth, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
           widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
         apply(ctx, "r7", 240, 900);
+        if (beforeLayout) apply(ctx, "r7", 240, undefined);
         update(ctx, { startIndex: 7, scrollVelocity: 0 });
-        apply(ctx, "r7", 240, undefined);
-        apply(ctx, "r7", 240, 900.375);
-        apply(ctx, "r7", 240, undefined);
+        if (!beforeLayout) apply(ctx, "r7", 240, undefined);
+        if (lastWidth === 899.625) {
+          apply(ctx, "r7", 240, 900.375);
+          apply(ctx, "r7", 240, undefined);
+        }
         apply(ctx, "r7", 240, lastWidth);
+        const savedAfterVerification = lock.pendingWidthReflow;
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
         pass?.();
         expect(adjustments).toEqual([adjustment]);
-        if (lastWidth === 899) expect(lock.pendingWidthReflow).toBeUndefined();
+        if (lastWidth === 1000) expect(savedAfterVerification).toBeUndefined();
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
         const nextPass = prepare(ctx);
         expect(nextPass).toBeDefined();
         nextPass?.();
