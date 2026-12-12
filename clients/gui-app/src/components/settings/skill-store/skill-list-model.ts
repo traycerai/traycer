@@ -65,6 +65,15 @@ export interface SkillRow {
 }
 
 /**
+ * A skill has a row once it has a copy in use here, unless it is a
+ * built-in's copy: the Built-in tab lists those. The rows, their search and
+ * the tab's count all follow this.
+ */
+export function hasSkillRow(skill: ListedSkill): skill is SkillWithCopy {
+  return skill.inUse !== null && skill.builtIn === null;
+}
+
+/**
  * Every skill with a row, in the canvas's order: the environment's level
  * first, then bots' skills, then tasks'; by name within each, and under bots
  * and tasks by the bot's or task's name first.
@@ -74,7 +83,7 @@ export function skillRows(
   personal: boolean,
 ): readonly SkillRow[] {
   const rows = skills.flatMap((skill): SkillRow[] =>
-    skill.inUse === null ? [] : [skillRow(skill, personal)],
+    hasSkillRow(skill) ? [skillRow(skill, personal)] : [],
   );
   return rows.sort(
     (a, b) =>

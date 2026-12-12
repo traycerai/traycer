@@ -11,6 +11,8 @@ import { z } from "zod";
 const authorSchema = z.object({
   person: z.string().nullable(),
   bot: z.object({ name: z.string().nullable() }).nullable(),
+  /** Traycer's own text; `person` and `bot` are then null. A server that predates built-ins leaves it out. */
+  traycer: z.boolean().default(false),
 });
 export type Author = z.infer<typeof authorSchema>;
 
@@ -66,6 +68,18 @@ const inUseSchema = z.object({
 });
 export type SkillInUse = z.infer<typeof inUseSchema>;
 
+/**
+ * Set on this environment's copy of a skill Traycer ships. The Built-in tab
+ * lists these, so the Skills tab leaves them out. A server that predates
+ * built-ins leaves it out, which reads as null.
+ */
+const builtInSchema = z.object({
+  /** The shipped name the copy stands for. */
+  name: z.string(),
+  /** Traycer's version this copy last settled against: what Reset restores. */
+  settled: z.string(),
+});
+
 const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
@@ -79,18 +93,28 @@ const listedSkillFields = {
 /**
  * A skill with a copy in use here has a row; one without is a new skill that
  * only waits, listed for the change waiting on it, so it always has one.
+ * A built-in's copy that follows the app has nothing in use either, and is
+ * listed for its Frozen switch even with nothing waiting.
  * Waiting changes are oldest first.
  */
 const listedSkillSchema = z.union([
   z.object({
     ...listedSkillFields,
+    builtIn: builtInSchema.nullable().default(null),
     inUse: inUseSchema,
     waiting: z.array(waitingChangeSchema),
   }),
   z.object({
     ...listedSkillFields,
+    builtIn: z.null().default(null),
     inUse: z.null(),
     waiting: z.tuple([waitingChangeSchema], waitingChangeSchema),
+  }),
+  z.object({
+    ...listedSkillFields,
+    builtIn: builtInSchema,
+    inUse: z.null(),
+    waiting: z.array(waitingChangeSchema),
   }),
 ]);
 export type ListedSkill = z.infer<typeof listedSkillSchema>;
@@ -103,6 +127,12 @@ export type SkillWithCopy = Extract<
 
 /** `list`: the page's one read. The order is not the store's to give; the page sorts. */
 export const skillListSchema = z.object({
+  /**
+   * This person reviews what this environment's owner owns: what decides the
+   * controls on a built-in with no copy yet. A server that predates built-ins
+   * leaves it out.
+   */
+  reviewer: z.boolean().default(false),
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;
@@ -114,6 +144,8 @@ const deletedSkillSchema = z.object({
   deleted: z.object({ version: z.string(), by: authorSchema, at: z.number() }),
   /** The version Restore brings back; null when this person cannot. The one thing that decides whether Restore is drawn. */
   restore: z.string().nullable(),
+  /** This environment's copy of a skill Traycer ships. A server that predates built-ins leaves it out. */
+  builtIn: z.boolean().default(false),
 });
 export type DeletedSkill = z.infer<typeof deletedSkillSchema>;
 
@@ -190,7 +222,12 @@ export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 /** The answer to a write that came too late (409): nothing was written. */
 export const skillStaleSchema = z.object({ outcome: z.literal("stale") });
 
-/** The name a skill goes by: its copy in use, or for a new skill the change that waits. */
+/**
+ * The name a skill goes by: its copy in use, a built-in's copy the name it
+ * stands for, or for a new skill the change that waits.
+ */
 export function skillName(skill: ListedSkill): string {
-  return skill.inUse === null ? skill.waiting[0].name : skill.inUse.name;
+  if (skill.inUse !== null) return skill.inUse.name;
+  if (skill.builtIn !== null) return skill.builtIn.name;
+  return skill.waiting[0].name;
 }

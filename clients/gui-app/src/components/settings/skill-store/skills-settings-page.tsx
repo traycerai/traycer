@@ -9,7 +9,7 @@ import {
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
-import type { LevelFilter } from "./skill-list-model";
+import { hasSkillRow, type LevelFilter } from "./skill-list-model";
 
 /**
  * The Skills page where settings are open for an environment: the team's
@@ -27,9 +27,7 @@ export function SkillsSettingsPage(props: {
   // configuration drops these. A trip through Built-in or Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
-  const rowCount = list.data?.skills.filter(
-    (skill) => skill.inUse !== null,
-  ).length;
+  const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
       title="Skills"
