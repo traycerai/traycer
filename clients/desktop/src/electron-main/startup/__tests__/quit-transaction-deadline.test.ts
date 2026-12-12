@@ -305,6 +305,7 @@ function newQuitter(
       check: async () => true,
       seal: async () => () => undefined,
       restorePresentation: () => undefined,
+      windowJoined: () => false,
     }),
     runUpdateInstallSequence: async () => {
       updateSeqCalls += 1;

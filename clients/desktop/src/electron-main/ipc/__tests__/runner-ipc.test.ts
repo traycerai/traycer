@@ -6324,7 +6324,82 @@ exit 1
     }
   });
 
-  it("reviews a dirty window that joins while the final native quit confirmation is open", async () => {
+  it.each([
+    { label: "Quit anyway", response: 0, expected: "quit" },
+    { label: "Cancel", response: 1, expected: undefined },
+  ])(
+    "a proceed report against still-dirty work asks natively once ($label)",
+    async ({ response, expected }) => {
+      vi.useFakeTimers();
+      vi.mocked(dialog.showMessageBox).mockResolvedValue({
+        response,
+        checkboxChecked: false,
+      });
+      const mod = await import("../register-runner-ipc");
+      const registry = new FakeWindowRegistry();
+      const window = buildWindow();
+      registry.add("window-a", 101, window);
+      const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+      bridge.install();
+      bridge.appLifecycleReadyWindowIds.add("window-a");
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      const respondHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.respondToQuitRequest,
+      );
+      if (
+        freshResponseHandler === undefined ||
+        acknowledgeHandler === undefined ||
+        respondHandler === undefined
+      )
+        throw new Error("appLifecycle handlers missing");
+      let questionCount = 0;
+      window.webContents.send = (channel, payload) => {
+        if (payload === null || typeof payload !== "object") return;
+        const requestId: unknown = Reflect.get(payload, "requestId");
+        if (typeof requestId !== "string") return;
+        if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+          void freshResponseHandler(sender(101), {
+            requestId,
+            snapshot: [
+              {
+                epicId: "still-dirty-task",
+                title: "Still dirty",
+                queueSize: 1,
+                isDirty: true,
+                unsyncable: false,
+              },
+            ],
+          });
+          return;
+        }
+        if (channel !== RunnerHostEvent.quitRequested) return;
+        questionCount += 1;
+        void acknowledgeHandler(sender(101), requestId);
+        void respondHandler(sender(101), { requestId, decision: "proceed" });
+      };
+
+      try {
+        const quit = bridge.unsyncedExitGate.run(
+          { kind: "quit", timeoutMs: 250 },
+          () => "quit",
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(quit).resolves.toBe(expected);
+        expect(questionCount).toBe(1);
+        expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+      } finally {
+        bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("abandons the quit when a window joins while the final native quit confirmation is open", async () => {
     vi.useFakeTimers();
     const nativeDialogResult = Promise.withResolvers<{
       readonly response: number;
@@ -6345,18 +6420,8 @@ exit 1
     const freshResponseHandler = ipcMainState.handlers.get(
       RunnerHostInvoke.freshUnsyncedSnapshotResponse,
     );
-    const acknowledgeHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.acknowledgeQuitRequest,
-    );
-    const respondHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.respondToQuitRequest,
-    );
-    if (
-      freshResponseHandler === undefined ||
-      acknowledgeHandler === undefined ||
-      respondHandler === undefined
-    )
-      throw new Error("appLifecycle handlers missing");
+    if (freshResponseHandler === undefined)
+      throw new Error("fresh snapshot handler missing");
 
     existingWindow.webContents.send = (channel, payload) => {
       const message = { channel, payload };
@@ -6378,43 +6443,7 @@ exit 1
       });
     };
 
-    const joiningQuestion = Promise.withResolvers<unknown>();
-    let joiningWindowApproved = false;
     const joiningWindow = buildWindow();
-    joiningWindow.webContents.send = (channel, payload) => {
-      const message = { channel, payload };
-      joiningWindow.sentMessages.push(message);
-      sentMessages.push(message);
-      if (payload === null || typeof payload !== "object") return;
-      const requestId: unknown = Reflect.get(payload, "requestId");
-      if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
-        if (typeof requestId !== "string")
-          throw new Error("fresh snapshot request id missing");
-        const fenceId: unknown = Reflect.get(payload, "fenceId");
-        void freshResponseHandler(sender(202), {
-          requestId,
-          snapshot: joiningWindowApproved
-            ? []
-            : [
-                {
-                  epicId: "joining-task",
-                  title: "Joined dirty work",
-                  queueSize: 1,
-                  isDirty: true,
-                  unsyncable: false,
-                },
-              ],
-          supportsExitFence: true,
-          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
-        });
-        return;
-      }
-      if (channel !== RunnerHostEvent.quitRequested) return;
-      if (typeof requestId !== "string")
-        throw new Error("quit request id missing");
-      joiningQuestion.resolve(payload);
-      void acknowledgeHandler(sender(202), requestId);
-    };
 
     try {
       const quit = bridge.unsyncedExitGate.run(
@@ -6427,26 +6456,12 @@ exit 1
       bridge.appLifecycleReadyWindowIds.add("joining-window");
       nativeDialogResult.resolve({ response: 0, checkboxChecked: false });
 
-      const next = await Promise.race([
-        joiningQuestion.promise.then(() => ({
-          kind: "joining-window" as const,
-        })),
-        quit.then((result) => ({ kind: "finished" as const, result })),
-      ]);
-      expect(next.kind).toBe("joining-window");
-      const question = await joiningQuestion.promise;
-      if (question === null || typeof question !== "object")
-        throw new Error("joining window quit request was malformed");
-      const requestId: unknown = Reflect.get(question, "requestId");
-      if (typeof requestId !== "string")
-        throw new Error("joining window quit request id missing");
-      joiningWindowApproved = true;
-      await respondHandler(sender(202), {
-        requestId,
-        decision: "proceed",
-      });
-
-      await expect(quit).resolves.toBe("quit");
+      await expect(quit).resolves.toBeUndefined();
+      expect(
+        joiningWindow.sentMessages.filter(
+          ({ channel }) => channel === RunnerHostEvent.quitRequested,
+        ),
+      ).toEqual([]);
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
     } finally {
       nativeDialogResult.resolve({ response: 1, checkboxChecked: false });

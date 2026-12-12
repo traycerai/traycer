@@ -40,11 +40,6 @@ interface WindowWork {
   }[];
 }
 
-interface AnsweredWork {
-  readonly owner: WindowWork;
-  readonly decision: QuitDecision | "native-close" | "native-quit";
-}
-
 interface DecisionWork {
   readonly owner: WindowWork;
   readonly decision: QuitDecision | "native-close" | "unanswered";
@@ -57,6 +52,8 @@ interface SealedExit {
 interface UnsyncedExitAttempt {
   run<T>(proceed: () => T | Promise<T>): Promise<T | undefined>;
   seal(): Promise<SealedExit | undefined>;
+  /** Whether a window registered after this attempt began. */
+  windowJoined(): boolean;
   restorePresentation(): void;
 }
 
@@ -87,26 +84,25 @@ export class UnsyncedExitGate {
 
   createAttempt(scope: OwnerExit): UnsyncedExitAttempt {
     const windowId = scope.kind === "quit" ? null : scope.windowId;
-    let approved: readonly AnsweredWork[] | null = null;
-    let nativeQuitDecision: Promise<boolean> | null = null;
-    const confirmQuitAnyway = (): Promise<boolean> => {
-      nativeQuitDecision ??= dialog
-        .showMessageBox({
-          type: "warning",
-          message: "Traycer could not check for unsaved changes.",
-          buttons: ["Quit anyway", "Cancel"],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        })
-        .then(({ response }) => response === 0)
-        .catch((error: unknown) => {
-          log.warn("[desktop] unsynced quit message failed", { error });
-          return false;
-        });
-      return nativeQuitDecision;
-    };
+    const confirmNatively = (): Promise<boolean> =>
+      scope.kind === "close-window"
+        ? scope.askNatively()
+        : dialog
+            .showMessageBox({
+              type: "warning",
+              message: "Traycer could not check for unsaved changes.",
+              buttons: ["Quit anyway", "Cancel"],
+              defaultId: 1,
+              cancelId: 1,
+              noLink: true,
+            })
+            .then(({ response }) => response === 0)
+            .catch((error: unknown) => {
+              log.warn("[desktop] unsynced quit message failed", { error });
+              return false;
+            });
     const windows = this.bridge.windowRegistry.records();
+    const members = new Set(windows.map(({ window }) => window));
     const hidden = windows.filter(({ window }) => !window.isVisible());
     const focused = windows.find(({ window }) => window.isFocused());
     const isStillRegistered = (
@@ -115,7 +111,62 @@ export class UnsyncedExitGate {
     ): boolean =>
       this.bridge.windowRegistry.getRecordById(windowId)?.window === window &&
       !window.isDestroyed();
-    const readWork = (
+    // A window registered after this attempt began was never reviewed, and
+    // reviewing it now would chase every later joiner: the attempt is
+    // abandoned instead and the person quits again.
+    const windowJoined = (): boolean =>
+      this.bridge.windowRegistry
+        .records()
+        .some(
+          ({ windowId: id, window }) =>
+            (windowId === null || windowId === id) &&
+            (scope.kind === "quit" ||
+              this.bridge.appLifecycleReadyWindowIds.has(id)) &&
+            !members.has(window),
+        );
+    // Only an explicit discard or a native confirmation covers a dirty row,
+    // and only at the revision it was given for. `proceed` is a clean report.
+    const covered = new Map<IpcManagedWindow, Map<string, string | number>>();
+    const cover = ({ record, rows }: WindowWork): void => {
+      const revisions = covered.get(record.window) ?? new Map();
+      for (const { row, revision } of rows) revisions.set(row.epicId, revision);
+      covered.set(record.window, revisions);
+    };
+    // Windows whose staleness (and the rows they held) a native confirmation
+    // accepted.
+    const nativelyAccepted = new Set<IpcManagedWindow>();
+    // Last answer that covered nothing, per window, with the work it was for.
+    // An unanswered question is asked once more; a recovery asks again.
+    const lastAnswer = new Map<
+      IpcManagedWindow,
+      {
+        readonly work: string;
+        readonly answer: "proceed" | "unanswered";
+        readonly retried: boolean;
+        staleSeen: boolean;
+      }
+    >();
+    const workKey = ({ rows }: WindowWork): string =>
+      rows
+        .map(({ row, revision }) => `${row.epicId}@${String(revision)}`)
+        .sort()
+        .join();
+    const canAsk = (work: WindowWork): boolean => {
+      const last = lastAnswer.get(work.record.window);
+      return (
+        last === undefined ||
+        last.work !== workKey(work) ||
+        (work.fresh &&
+          (last.staleSeen || (last.answer === "unanswered" && !last.retried)))
+      );
+    };
+    const read = (fenceId: string | undefined) =>
+      this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
+        reviewOnly: true,
+        ...(scope.kind === "quit" ? { requireHostAck: true } : {}),
+        ...(fenceId === undefined ? {} : { fenceId }),
+      });
+    const uncovered = (
       snapshots: readonly WindowUnsyncedSnapshot[],
     ): readonly WindowWork[] =>
       snapshots.flatMap(({ record, snapshot, fresh }) => {
@@ -124,103 +175,89 @@ export class UnsyncedExitGate {
           .map((row) => ({
             row,
             revision: this.bridge.workRevision(record.windowId, row),
-          }));
+          }))
+          .filter(
+            ({ row, revision }) =>
+              covered.get(record.window)?.get(row.epicId) !== revision,
+          );
         return rows.length === 0 ? [] : [{ record, rows, fresh }];
       });
-    const read = (fenceId: string | undefined) =>
-      this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
-        reviewOnly: true,
-        ...(scope.kind === "quit" ? { requireHostAck: true } : {}),
-        ...(fenceId === undefined ? {} : { fenceId }),
-      });
-    const askReviewed = async (
-      work: readonly WindowWork[],
-    ): Promise<readonly AnsweredWork[] | null> => {
-      const answers = await this.ask(scope, work);
-      if (answers === null) return null;
-      const completed: AnsweredWork[] = [];
-      let unanswered: WindowWork[] = [];
-      const collect = (results: readonly DecisionWork[]) => {
-        for (const { owner, decision } of results) {
-          if (decision === "unanswered") unanswered.push(owner);
-          else completed.push({ owner, decision });
+    // Samples every member afresh, asks what can still be asked, and falls
+    // back to a native confirmation for what cannot. Returns the sample that
+    // left nothing unresolved, or `null` when the exit is cancelled or
+    // abandoned. A fence is released before anything is shown.
+    const settle = async (
+      fence: { readonly id: string; readonly release: () => void } | undefined,
+    ): Promise<readonly WindowUnsyncedSnapshot[] | null> => {
+      for (;;) {
+        if (windowJoined()) {
+          fence?.release();
+          return null;
         }
-      };
-      collect(answers);
-      const retried = new Set<IpcManagedWindow>();
-      while (unanswered.length > 0) {
-        const snapshots = await read(undefined);
-        const current = readWork(snapshots);
-        unanswered = unanswered.filter(({ record }) => {
-          const sample = snapshots.find(
-            (entry) => entry.record.window === record.window,
-          );
-          return (
-            sample !== undefined &&
-            (!sample.fresh ||
-              current.some((entry) => entry.record.window === record.window))
-          );
-        });
-        const retry = current.filter(
-          ({ record, fresh }) =>
-            fresh &&
-            !retried.has(record.window) &&
-            unanswered.some((entry) => entry.record.window === record.window),
-        );
-        if (retry.length === 0) {
-          if (unanswered.length === 0) break;
-          if (!(await confirmQuitAnyway())) return null;
-          completed.push(
-            ...unanswered.map((owner): AnsweredWork => ({
-              owner,
-              decision: "native-quit",
-            })),
-          );
-          break;
+        const snapshots = await read(fence?.id);
+        if (windowJoined()) {
+          fence?.release();
+          return null;
         }
-        for (const { record } of retry) retried.add(record.window);
-        unanswered = unanswered.filter(
-          ({ record }) =>
-            !retry.some((entry) => entry.record.window === record.window),
-        );
-        const retriedAnswers = await this.ask(scope, retry);
-        if (retriedAnswers === null) return null;
-        collect(retriedAnswers);
+        for (const { record, fresh } of snapshots) {
+          const last = lastAnswer.get(record.window);
+          if (last !== undefined && !fresh) last.staleSeen = true;
+        }
+        const gaps = uncovered(snapshots);
+        const askable = gaps.filter(canAsk);
+        if (askable.length > 0) {
+          fence?.release();
+          const answers = await this.ask(scope, askable);
+          if (answers === null) return null;
+          for (const { owner, decision } of answers) {
+            if (decision === "userConfirmedDiscard") cover(owner);
+            else if (decision === "native-close") {
+              nativelyAccepted.add(owner.record.window);
+              cover(owner);
+            } else {
+              const previous = lastAnswer.get(owner.record.window);
+              const work = workKey(owner);
+              lastAnswer.set(owner.record.window, {
+                work,
+                answer: decision === "unanswered" ? "unanswered" : "proceed",
+                retried:
+                  previous?.work === work && previous.answer === "unanswered",
+                staleSeen: !owner.fresh,
+              });
+            }
+          }
+          continue;
+        }
+        const unknown =
+          scope.kind === "quit" &&
+          snapshots.some(
+            ({ record, fresh }) =>
+              !fresh && !nativelyAccepted.has(record.window),
+          );
+        if (gaps.length === 0 && !unknown) return snapshots;
+        fence?.release();
+        if (!(await confirmNatively())) return null;
+        for (const work of gaps) {
+          nativelyAccepted.add(work.record.window);
+          cover(work);
+        }
+        for (const { record, fresh } of snapshots) {
+          if (!fresh) nativelyAccepted.add(record.window);
+        }
       }
-      return completed;
     };
-    const acceptStale = (snapshots: readonly WindowUnsyncedSnapshot[]) =>
-      scope.kind !== "quit" || snapshots.every(({ fresh }) => fresh)
-        ? Promise.resolve(true)
-        : confirmQuitAnyway();
+    let reviewed = false;
     return {
       run: (proceed) =>
         this.runWithDecision(
           windowId,
           async () => {
-            let snapshots = await read(undefined);
-            for (;;) {
-              const work = readWork(snapshots);
-              approved = await askReviewed(work);
-              if (approved === null) return false;
-              if (
-                scope.kind !== "quit" ||
-                work.length === 0 ||
-                snapshots.every(({ fresh }) => fresh) ||
-                approved.some(({ decision }) => decision === "native-quit")
-              ) {
-                return acceptStale(snapshots);
-              }
-              // A window can recover while the renderer prompt is open.
-              // Decide whether a fallback is still needed from a new sample.
-              snapshots = await read(undefined);
-              if (coversWork(approved, readWork(snapshots))) {
-                return acceptStale(snapshots);
-              }
-            }
+            reviewed = (await settle(undefined)) !== null;
+            return reviewed;
           },
           proceed,
         ),
+      windowJoined,
       seal: async () => {
         const fenceId = randomUUID();
         const release = () =>
@@ -229,84 +266,31 @@ export class UnsyncedExitGate {
         const held = await this.runWithDecision(
           windowId,
           async () => {
-            while (approved !== null) {
-              // Review without holding input first. The final fenced read
-              // also catches edits admitted while this read was in flight.
-              const reviewed = await read(undefined);
-              const review = readWork(reviewed);
-              if (!coversWork(approved, review)) {
-                approved = await askReviewed(review);
-                continue;
-              }
-              if (!(await acceptStale(reviewed))) return false;
-              const snapshots = await read(fenceId);
-              const sampled = new Set(
-                snapshots.map(({ record }) => record.window),
-              );
-              const joined = () =>
-                this.bridge.windowRegistry
-                  .records()
-                  .some(
-                    ({ windowId: id, window }) =>
-                      (windowId === null || windowId === id) &&
-                      (scope.kind === "quit" ||
-                        this.bridge.appLifecycleReadyWindowIds.has(id)) &&
-                      !sampled.has(window),
-                  );
-              if (joined()) {
-                release();
-                continue;
-              }
-              const work = readWork(snapshots);
-              if (!coversWork(approved, work)) {
-                release();
-                approved = await askReviewed(work);
-                continue;
-              }
-              if (!(await acceptStale(snapshots))) return false;
-              if (scope.kind === "quit" && joined()) {
-                release();
-                continue;
-              }
-
+            while (reviewed) {
+              const snapshots = await settle({ id: fenceId, release });
+              if (snapshots === null) return false;
               const unsealed = snapshots.find(
                 ({ record, heldFenceId }) =>
                   this.bridge.exitFenceCapableWindowIds.has(record.windowId) &&
                   heldFenceId !== fenceId,
               );
-              const nativeApproval = approved.find(
-                ({ decision }) => decision === "native-close",
-              );
               if (
+                unsealed !== undefined &&
+                !nativelyAccepted.has(unsealed.record.window)
+              ) {
+                release();
+                if (!(await confirmNatively())) return false;
+                nativelyAccepted.add(unsealed.record.window);
+                continue;
+              }
+              nativeClose =
                 scope.kind === "close-window" &&
-                nativeApproval !== undefined &&
                 snapshots.some(
                   (sample) =>
-                    sample.record.window ===
-                      nativeApproval.owner.record.window &&
+                    nativelyAccepted.has(sample.record.window) &&
                     (!sample.fresh || sample === unsealed),
-                )
-              ) {
-                nativeClose = true;
-                return true;
-              }
-              if (unsealed === undefined) return true;
-              if (scope.kind === "quit") {
-                if (!(await confirmQuitAnyway())) return false;
-                if (joined()) {
-                  release();
-                  continue;
-                }
-                return true;
-              }
-              release();
-              if (!(await scope.askNatively())) return false;
-              const owner = work[0] ?? {
-                record: unsealed.record,
-                fresh: unsealed.fresh,
-                rows: [],
-              };
-              approved = [{ owner, decision: "native-close" }];
+                );
+              return true;
             }
             return false;
           },
@@ -405,24 +389,4 @@ export class UnsyncedExitGate {
       throw error;
     }
   }
-}
-
-function coversWork(
-  approved: readonly AnsweredWork[],
-  current: readonly WindowWork[],
-): boolean {
-  return current.every(({ record, rows, fresh }) => {
-    const covered = approved.find(
-      ({ owner, decision }) =>
-        owner.record.window === record.window &&
-        (!fresh || decision !== "proceed"),
-    );
-    return rows.every(
-      ({ row, revision }) =>
-        covered?.owner.rows.some(
-          (entry) =>
-            entry.row.epicId === row.epicId && entry.revision === revision,
-        ) === true,
-    );
-  });
 }

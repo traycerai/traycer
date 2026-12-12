@@ -119,6 +119,8 @@ interface Scenario {
   readonly mode: HostLifecycleMode;
   readonly installing: boolean;
   readonly gate: "proceed" | "stay-open";
+  /** A window registered after the review, before the quit commits. */
+  readonly windowJoined: boolean;
   readonly stops: readonly StopScript[];
   readonly prompts: readonly PromptScript[];
   readonly deadlineMs: number;
@@ -167,6 +169,7 @@ const DEFAULT_SCENARIO: Scenario = {
   mode: "background",
   installing: false,
   gate: "proceed",
+  windowJoined: false,
   stops: [],
   prompts: [],
   deadlineMs: 5_000,
@@ -546,6 +549,7 @@ function buildRigWithForegroundReader(
         },
         seal: async () => () => undefined,
         restorePresentation: () => undefined,
+        windowJoined: () => scenario.windowJoined,
       }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
@@ -1337,6 +1341,13 @@ describe("user quit: unsynced-edits gate", () => {
       expect(rig.setModeRequests).toEqual([]);
       expect(rig.prompts).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
+    });
+
+    it(`${mode}: a window that registered after the review stops the commit`, async () => {
+      const rig = buildRig(scenario({ mode, windowJoined: true }));
+      await quit(rig);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
     });
   }
 });
