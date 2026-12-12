@@ -193,11 +193,10 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
 }
 
 /**
- * The bot's Channels section: its Slack handle, the channels it listens in
- * and what starts it there, and who may message it. Reads are the server's
- * answers for the bot's full key; edits wait for the settings Save, except
- * Connect and Disconnect, which act at once. Edits belong to the bot and
- * the viewer they were made for: another bot or account starts clean.
+ * The bot's Channels section: available providers, Slack settings and who
+ * may message the bot. Server reads use the bot's full key. Edits wait for
+ * Save; Connect and Disconnect act at once. Drafts belong to the bot and
+ * viewer they were made for: another bot or account starts clean.
  */
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
