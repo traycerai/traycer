@@ -171,6 +171,7 @@ import {
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
   isActiveTurnStreamingEcho,
+  isStaleSnapshotEpoch,
   isTailHydrated,
   mapWindowMessages,
   planTranscriptHydration,
@@ -9516,6 +9517,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        if (
+          isStaleSnapshotEpoch(
+            get().transcriptWindow.epoch,
+            frame.snapshot.transcriptEpoch,
+            frame.snapshot.indexRevision,
+          )
+        ) {
+          return;
+        }
         if (!acceptPoolSnapshot(frame.snapshot)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
@@ -11587,6 +11597,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             connectionStatus: status,
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
+            retirementHold: status === "closed" ? null : state.retirementHold,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
               ...turn,
               turnInProgress: state.turnInProgress,
@@ -11619,6 +11630,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             preSnapshotRetries: resolvePreSnapshotRetries(),
           };
         });
+        if (status === "closed") {
+          advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
+        }
         noteAttentionConnection(status, get);
         if (
           isUnauthorizedClose(status, reason) &&

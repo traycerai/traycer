@@ -194,6 +194,69 @@ function stateOf(harness: WindowedHarness) {
 }
 
 describe("chat-session-store sendWouldQueue through the windowed snapshot adapter", () => {
+  it("keeps the retirement hold when a concrete revision arrives from an older epoch", () => {
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      const frame = windowedSnapshot(
+        { sendWouldQueue: true, turnInProgress: true },
+        true,
+      );
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          transcriptEpoch: 5,
+          indexRevision: 1,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      expect(stateOf(harness).transcriptWindow.epoch).toBe(5);
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          transcriptEpoch: 4,
+          indexRevision: 1,
+          retirementHold: null,
+        },
+      });
+
+      expect(stateOf(harness).transcriptWindow.epoch).toBe(5);
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("clears the retirement hold when the stream closes", () => {
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      const frame = windowedSnapshot(
+        { sendWouldQueue: true, turnInProgress: true },
+        true,
+      );
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+
+      callbacks.onConnectionStatus("closed", null, null, null);
+
+      expect(stateOf(harness).connectionStatus).toBe("closed");
+      expect(stateOf(harness).retirementHold).toBeNull();
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("does not restore a cleared retirement hold when a deferred snapshot hydrates", () => {
     const harness = createWindowedHarness();
     try {
