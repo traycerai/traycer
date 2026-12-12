@@ -1,12 +1,10 @@
-import {
-  COURIER_PERSON_RECIPIENT,
-  isBotGreetingMessageId,
-} from "@traycer/protocol/host/courier/constants";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
+import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -52,9 +50,9 @@ export interface CourierTranscriptInput {
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
  *
- * A new bot's greeting turn that sent the person nothing keeps none of its
- * rows, its error included: the fixed greeting is drawn in its place, and the
- * error stays in the Detailed view.
+ * A new bot's greeting turn that sent the person nothing keeps no error or
+ * notice of its own: the fixed greeting is drawn in its place, and the error
+ * stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
  * Dropped: everything else, including every plain text the agent wrote,
  * reasoning, subagent cards, every other tool call, a question or an approval
@@ -79,7 +77,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
-    if (row.role === "user") inGreetingTurn = isBotGreetingMessageId(row.id);
+    if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
     const decisionKey = rowDecisionKey(row, judging);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
@@ -87,20 +85,30 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
       projectedRows.set(row, entry);
     }
     if (entry.row === null) continue;
-    if (inGreetingTurn && !reachesPerson(entry.row)) continue;
-    projected.push(entry.row);
+    const shown = inGreetingTurn ? greetingTurnRow(entry.row) : entry.row;
+    if (shown !== null) projected.push(shown);
   }
   return projected;
 };
 
 /**
- * Whether a kept row of a greeting turn carries something for the person:
- * anything but the error or notice the turn ended on.
+ * A kept row of a greeting turn as the bots view draws it: whole when it
+ * carries something for the person; otherwise without the error or notice
+ * the failed greeting ended on, keeping only a warning that a command ran
+ * unchecked, and `null` when nothing is left.
  */
-function reachesPerson(row: ChatMessage): boolean {
-  return row.segments.some(
+function greetingTurnRow(row: ChatMessage): ChatMessage | null {
+  const reachesPerson = row.segments.some(
     (segment) => segment.kind !== "error" && segment.kind !== "provider_notice",
   );
+  if (reachesPerson) return row;
+  const kept = row.segments.filter(
+    (segment) =>
+      segment.kind === "provider_notice" &&
+      isUncheckedCommandNotice(segment.id),
+  );
+  if (kept.length === 0) return null;
+  return kept.length === row.segments.length ? row : { ...row, segments: kept };
 }
 
 /** What a row's projection reads beyond the row itself. */

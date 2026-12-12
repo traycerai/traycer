@@ -1,7 +1,7 @@
 import type { CreateChatGreeting } from "@traycer/protocol/host/epic/unary-schemas";
-import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { readFirstName } from "@/components/home/read-first-name";
+import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -77,10 +77,26 @@ export function liveGreetingAsk(
     settings,
     greeting: {
       kind: "live",
-      firstName: profile === null ? null : readFirstName(profile.userName),
+      firstName: profile === null ? null : greetingFirstName(profile.userName),
       accountContext: useAccountContextStore.getState().accountContext,
     },
   };
+}
+
+const MAX_GREETING_FIRST_NAME_CHARS = 32;
+
+/**
+ * The person's first name as a greeting may carry it: letters, marks, `'`
+ * and `-`, at most {@link MAX_GREETING_FIRST_NAME_CHARS}. `null` when nothing
+ * is left, so an odd name never refuses the bot's create.
+ */
+function greetingFirstName(userName: string): string | null {
+  const first = readFirstName(userName);
+  if (first === null) return null;
+  const kept = first
+    .replace(/[^\p{L}\p{M}'-]/gu, "")
+    .slice(0, MAX_GREETING_FIRST_NAME_CHARS);
+  return kept.length === 0 ? null : kept;
 }
 
 /**
@@ -97,15 +113,13 @@ export type LiveGreetingState = "absent" | "working" | "ended" | "answered";
 
 export function liveGreetingState(input: {
   readonly messages: ReadonlyArray<
-    Pick<ChatMessage, "id" | "role" | "runState">
+    Pick<ChatMessage, "id" | "role" | "runState" | "agentSenderInfo">
   >;
   /** A turn of the chat is queued or running. */
   readonly working: boolean;
 }): LiveGreetingState {
   const { messages } = input;
-  const at = messages.findIndex(
-    (message) => message.role === "user" && isBotGreetingMessageId(message.id),
-  );
+  const at = messages.findIndex(isBotGreetingRow);
   if (at === -1) return "absent";
   const after = messages.slice(at + 1);
   if (after.some((message) => message.role === "user")) return "answered";

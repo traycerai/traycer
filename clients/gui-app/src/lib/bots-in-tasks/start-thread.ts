@@ -41,7 +41,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetChatGreeting,
-  markChatGreetingFixed,
+  recordChatGreetingStarted,
   markChatGreetingOpened,
   readChatGreeting,
   recordChatGreeting,
@@ -516,7 +516,7 @@ export function createTaskBot(taskId: string): boolean {
       forgetChatGreeting(chatId);
     },
     created: (ownerUserId, greetingStarted) => {
-      if (!greetingStarted) markChatGreetingFixed(chatId);
+      recordChatGreetingStarted(chatId, greetingStarted);
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
       openInBotsPaneOnLeft(
@@ -678,13 +678,26 @@ function sendTaskChatCreate(input: {
     })
     .catch((error: unknown) => {
       release();
-      input.failed();
       clearPendingChatCreation(taskId, chatId);
       if (error instanceof OlderComputerError) {
+        input.failed();
         toast.error(error.message);
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
+      // A create the greeting's settings were refused for (an account signed
+      // out since it was last used, say) wrote nothing: the bot is added the
+      // way it was before live greetings, with no settings and the fixed
+      // greeting. The same chat id keeps the retry idempotent.
+      if (
+        input.liveGreeting !== null &&
+        hostError.code !== "TASK_UPDATING" &&
+        hostError.code !== "CHAT_STORE_FEATURE_UNAVAILABLE"
+      ) {
+        sendTaskChatCreate({ ...input, liveGreeting: null });
+        return;
+      }
+      input.failed();
       // The refusals only a thread meets: an older computer, a store with no
       // column for a thread's origin, a task still being updated. Expected,
       // and nothing was written, so nothing to report.

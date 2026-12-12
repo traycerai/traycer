@@ -58,14 +58,12 @@ export function useNewBotGreeting(): NewBotGreeting | null {
     (state: OpenEpicState) => botCreatedAt(state, chatId),
     null,
   );
-  const recorded = useChatGreeting(chatId ?? "");
   if (!skin || chatId === null || createdAt === null) return null;
-  // With a greeting row in the chat its transcript alone decides; without
-  // one, a running turn (a brief another bot sent) or a greeting this device
-  // was told started.
+  // Once loaded, the transcript alone decides: a greeting row waits on its
+  // turn; without one, only a running turn (a brief another bot sent) is
+  // waited on, and an idle chat shows the fixed greeting.
   const waiting =
-    live.state === "working" ||
-    (live.state === "absent" && (live.working || recorded?.mode === "live"));
+    live.state === "working" || (live.state === "absent" && live.working);
   return {
     kind: waiting ? "waiting" : "intro",
     composerKey: chatId,

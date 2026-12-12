@@ -11,9 +11,10 @@ import {
 export type ChatGreetingScript = "task" | "factory" | "bot";
 
 /**
- * How the bot greets: with a turn of its own (`live`), or with the fixed
- * greeting drawn by the app (`fixed`). A live greeting that fails becomes
- * fixed, and a fixed one never becomes live.
+ * How this device asked the bot to greet: with a turn of its own (`live`),
+ * or with the fixed greeting drawn by the app (`fixed`). What the chat then
+ * shows is read from its transcript once it has loaded; this only says what
+ * to draw before that.
  */
 export type ChatGreetingMode = "live" | "fixed";
 
@@ -26,6 +27,11 @@ export interface ChatGreeting {
   readonly taskId: string;
   readonly script: ChatGreetingScript;
   readonly mode: ChatGreetingMode;
+  /**
+   * The host's answer to a live greeting asked for: `true` started, `false`
+   * not started, `null` not known (not asked, or the answer was lost).
+   */
+  readonly greetingStarted: boolean | null;
   /** When the bot greeted. */
   readonly at: number;
   /** When this device recorded it. */
@@ -80,6 +86,7 @@ export function recordChatGreeting(input: {
     taskId: input.taskId,
     script: input.script,
     mode: input.mode,
+    greetingStarted: null,
     at: input.at,
     recordedAt: Date.now(),
     opensInTabId: input.opensInTabId,
@@ -101,17 +108,17 @@ export function markChatGreetingOpened(chatId: string): void {
   }));
 }
 
-/**
- * Chat `chatId` greets with the fixed greeting: its live greeting was not
- * started, or ended with nothing for the person. Never undone.
- */
-export function markChatGreetingFixed(chatId: string): void {
+/** The host's answer to chat `chatId`'s live greeting. */
+export function recordChatGreetingStarted(
+  chatId: string,
+  started: boolean,
+): void {
   const greeting = readChatGreeting(chatId);
-  if (greeting === null || greeting.mode === "fixed") return;
+  if (greeting === null || greeting.greetingStarted === started) return;
   useChatGreetingStore.setState((state) => ({
     byChatId: {
       ...state.byChatId,
-      [chatId]: { ...greeting, mode: "fixed" },
+      [chatId]: { ...greeting, greetingStarted: started },
     },
   }));
 }
@@ -207,6 +214,7 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
   const recordedAt: unknown = Reflect.get(value, "recordedAt");
   const opensInTabId: unknown = Reflect.get(value, "opensInTabId");
   const mode: unknown = Reflect.get(value, "mode");
+  const greetingStarted: unknown = Reflect.get(value, "greetingStarted");
   if (
     typeof taskId !== "string" ||
     (script !== "task" && script !== "factory" && script !== "bot") ||
@@ -220,6 +228,8 @@ function persistedGreeting(value: unknown): ChatGreeting | null {
     script,
     // An entry from before live greetings greeted with the fixed one.
     mode: mode === "live" ? "live" : "fixed",
+    greetingStarted:
+      typeof greetingStarted === "boolean" ? greetingStarted : null,
     at,
     recordedAt,
     // An entry that names no tab waits to open in none.

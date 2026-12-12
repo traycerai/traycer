@@ -163,10 +163,15 @@ export function ChatGreetingHeader(props: {
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
   const recorded = useChatGreeting(props.chatId);
-  // A live greeting is the bot's own first message; only the fixed one is
-  // drawn above the conversation, and only in a chat with no greeting row
-  // (`hasMessages` says so for the caller).
-  const greeting = recorded?.mode === "fixed" ? recorded : null;
+  // Only the fixed greeting is drawn above the conversation: one this device
+  // greeted with, or a live one its host said it did not start. The caller
+  // passes `hasMessages` only for a chat with no greeting row, whose
+  // transcript otherwise says how it greeted.
+  const greeting =
+    recorded !== null &&
+    (recorded.mode === "fixed" || recorded.greetingStarted === false)
+      ? recorded
+      : null;
   const script = greeting === null ? null : greeting.script;
   const at = greeting === null ? null : greeting.at;
   const header = useMemo(
