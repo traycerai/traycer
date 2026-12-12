@@ -205,6 +205,16 @@ test("Build runner's tab onto the visible box lands in Release helper's editor o
       await picture(page, testInfo, "restored-pending-tab-over-box");
     },
   });
+  await nextFrames(page, 4);
+  await testInfo.attach("after-drop-state", {
+    body: JSON.stringify({
+      releaseDraft: await draftOf(page, BOT_ID),
+      runnerDraft: await draftOf(page, OTHER_BOT_ID),
+      releaseText: await editorText(page, RELEASE_TILE_ID),
+      runnerText: await editorText(page, RUNNER_TILE_ID),
+    }),
+    contentType: "application/json",
+  });
   await expect
     .poll(() => editorText(page, RELEASE_TILE_ID))
     .toBe(OTHER_BOT_NAME);
