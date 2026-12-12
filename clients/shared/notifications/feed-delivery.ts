@@ -55,6 +55,9 @@ export class NotificationDeliveryReceipts {
   }
 }
 
+/** The replace key every toast that batches several notifications shares. */
+export const NOTIFICATION_BATCH_REPLACE_KEY = "notification-batch";
+
 /** Rebuild content after deduplication, including a partially delivered batch. */
 export function projectNotificationFeedDisplay(
   occurrences: ReadonlyArray<NotificationFeedOccurrence>,
@@ -66,7 +69,7 @@ export function projectNotificationFeedDisplay(
     title: batched ? "Traycer" : first.title,
     body: batched ? `${occurrences.length} new notifications` : first.body,
     payload: first.payload,
-    replaceKey: batched ? "notification-batch" : first.replaceKey,
+    replaceKey: batched ? NOTIFICATION_BATCH_REPLACE_KEY : first.replaceKey,
     deliveryKey: JSON.stringify(occurrences.map((entry) => entry.key).sort()),
     feedSource: first.feedSource,
     feedOccurrences: occurrences,
