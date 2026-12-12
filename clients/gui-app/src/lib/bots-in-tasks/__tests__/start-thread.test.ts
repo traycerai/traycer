@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CreateChatRequestV16,
@@ -136,6 +137,11 @@ interface App {
   readonly taskHostId: string;
   /** `hostId` shakes hands with `epic.createChat` at `1.minor`. */
   readonly negotiateCreateChat: (hostId: string, minor: number) => void;
+  /**
+   * The connection `epic.createChat` rides shakes hands at `1.minor`, whatever
+   * the cached manifest says: a computer that rolled back since it was read.
+   */
+  readonly connectionNegotiatesCreateChat: (minor: number) => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
   /** What a thread with `title`, branched from `anchorText`, is called. */
@@ -216,7 +222,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   vi.resetModules();
   const [
     { HostClient: HostClientClass },
-    { MockHostMessenger },
+    { FloorEnforcingMessenger },
     { mockLocalHostEntry },
     { createRequestContextFixture },
     { hostRpcRegistry },
@@ -239,7 +245,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     { HostRpcError: HostRpcErrorClass },
   ] = await Promise.all([
     import("@traycer-clients/shared/host-client/host-client"),
-    import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+    import("@/hooks/config/__tests__/floor-enforcing-messenger"),
     import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
     import("@traycer-clients/shared/test-fixtures/request-context"),
     import("@traycer/protocol/host/index"),
@@ -268,48 +274,54 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   const createChatRequests: CreateChatRequestV16[] = [];
   const archiveRequests: SetChatArchivedRequest[] = [];
   const heldCreates: Array<() => void> = [];
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => `start-thread-${String(createChatRequests.length)}`,
-    handlers: {
-      "worktree.listBindingsForEpic": () => ({
-        rows: [],
-        folderlessCwd: null,
-      }),
-      "epic.createChat": (request: CreateChatRequestV16) => {
-        createChatRequests.push(request);
-        if (createChat === "never") return new Promise(() => undefined);
-        if (
-          createChat === "store-not-ready" ||
-          createChat === "task-updating"
-        ) {
-          throw new HostRpcErrorClass({
-            code: REFUSAL_CODES[createChat],
-            message: "The host refused this create. Nothing was changed.",
-            requestId: createChat,
-            method: "epic.createChat",
-            fatalDetails: null,
-          });
-        }
-        if (createChat === "held") {
-          return new Promise<{ chatId: string }>((resolve) => {
-            heldCreates.push(() => resolve({ chatId: request.chatId }));
-          });
-        }
-        return { chatId: request.chatId };
+  const handshake = new Map<string, SchemaVersion>([
+    ["epic.createChat", { major: 1, minor: 6 }],
+  ]);
+  const messenger = new FloorEnforcingMessenger<HostRpcRegistry>(
+    {
+      registry: hostRpcRegistry,
+      requestId: () => `start-thread-${String(createChatRequests.length)}`,
+      handlers: {
+        "worktree.listBindingsForEpic": () => ({
+          rows: [],
+          folderlessCwd: null,
+        }),
+        "epic.createChat": (request: CreateChatRequestV16) => {
+          createChatRequests.push(request);
+          if (createChat === "never") return new Promise(() => undefined);
+          if (
+            createChat === "store-not-ready" ||
+            createChat === "task-updating"
+          ) {
+            throw new HostRpcErrorClass({
+              code: REFUSAL_CODES[createChat],
+              message: "The host refused this create. Nothing was changed.",
+              requestId: createChat,
+              method: "epic.createChat",
+              fatalDetails: null,
+            });
+          }
+          if (createChat === "held") {
+            return new Promise<{ chatId: string }>((resolve) => {
+              heldCreates.push(() => resolve({ chatId: request.chatId }));
+            });
+          }
+          return { chatId: request.chatId };
+        },
+        "epic.setChatArchived": (request: SetChatArchivedRequest) => {
+          archiveRequests.push(request);
+          return { updated: true, outcome: "applied" as const };
+        },
+        "epic.listChatRecords": () => ({
+          kind: "snapshot" as const,
+          publicationRedirectRevision: null,
+          listStamp: null,
+          chats: [],
+        }),
       },
-      "epic.setChatArchived": (request: SetChatArchivedRequest) => {
-        archiveRequests.push(request);
-        return { updated: true, outcome: "applied" as const };
-      },
-      "epic.listChatRecords": () => ({
-        kind: "snapshot" as const,
-        publicationRedirectRevision: null,
-        listStamp: null,
-        chats: [],
-      }),
     },
-  });
+    handshake,
+  );
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -403,6 +415,9 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     sideConversationOf: (chatId, chatHostId) =>
       startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
     taskHostId: hostId,
+    connectionNegotiatesCreateChat: (minor) => {
+      handshake.set("epic.createChat", { major: 1, minor });
+    },
     negotiateCreateChat: (negotiatedHostId, minor) => {
       manifests.recordNegotiatedHostManifest(
         negotiatedHostId,
@@ -1295,5 +1310,51 @@ describe("reportThreadCreateRefusal", () => {
 
   it("leaves any other code to the caller", async () => {
     expect(await refusal("RPC_ERROR")).toEqual({ handled: false, toasts: [] });
+  });
+});
+
+describe("a thread sent to a computer that has rolled back since it was read", () => {
+  async function errorToasts(): Promise<string[]> {
+    const { toast } = await import("sonner");
+    return vi
+      .mocked(toast.error)
+      .mock.calls.map(([text]) =>
+        typeof text === "string" ? text : "not text",
+      );
+  }
+
+  it.each([
+    ["the bot's +", (app: App) => app.startFreshThread()],
+    [
+      "a thread branched from a bubble",
+      (app: App) => app.startThreadFrom("m-1", "a sentence"),
+    ],
+  ] as const)(
+    "%s sends nothing and says the computer is older, though its cached handshake read 1.6",
+    async (_how, start) => {
+      const app = await boot("answer");
+      app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+      app.connectionNegotiatesCreateChat(5);
+      const { toast } = await import("sonner");
+      vi.mocked(toast.error).mockClear();
+
+      start(app);
+      await settle();
+
+      expect(app.createChatRequests).toEqual([]);
+      expect(await errorToasts()).toEqual([
+        "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.",
+      ]);
+    },
+  );
+
+  it("still adds a bot there: only a thread needs 1.6", async () => {
+    const app = await boot("answer");
+    app.connectionNegotiatesCreateChat(5);
+
+    app.createTaskBot();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
   });
 });

@@ -89,6 +89,7 @@ describe.each(SKINS)("/btw in the %s skin", (_skin, classic) => {
       const canvas = Object.values(
         useEpicCanvasStore.getState().canvasByTabId,
       )[0];
+      if (canvas === undefined) throw new Error("expected the task's canvas");
       const threadsPane = findPaneByRole(canvas.root, "threads");
       const tabs = threadsPane?.tabInstanceIds.map(
         (instanceId) => canvas.tilesByInstanceId[instanceId]?.id,

@@ -350,7 +350,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         settings: QUEUED_SETTINGS,
       });
-      expect(accepted).toBe(true);
+      // Accepted: a promise of the create, which the composer waits on.
+      expect(accepted).not.toBe(false);
     });
 
     // Cleared synchronously on accept - before the create has resolved at all.
@@ -400,7 +401,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         settings: QUEUED_SETTINGS,
       });
-      expect(accepted).toBe(true);
+      // Accepted: a promise of the create, which the composer waits on.
+      expect(accepted).not.toBe(false);
     });
 
     expect(createChatCapture.calls).toHaveLength(1);
@@ -449,7 +451,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         settings: QUEUED_SETTINGS,
       });
-      expect(accepted).toBe(true);
+      // Accepted: a promise of the create, which the composer waits on.
+      expect(accepted).not.toBe(false);
     });
 
     // The pill still clears on accept, regardless of the eventual outcome -
@@ -505,7 +508,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         settings: QUEUED_SETTINGS,
       });
-      expect(accepted).toBe(true);
+      // Accepted: a promise of the create, which the composer waits on.
+      expect(accepted).not.toBe(false);
     });
 
     expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();

@@ -222,7 +222,7 @@ function registerPendingHandoffCreatedAt(createdAt: number): void {
   });
 }
 
-function seedDocWithChat(doc: Y.Doc, chatId: string = CHAT_ID): void {
+function seedDocWithChat(doc: Y.Doc, chatId: string): void {
   const epic = doc.getMap("epic");
   const chat = new Y.Map<unknown>();
   chat.set("id", chatId);
@@ -399,7 +399,7 @@ describe("initial chat handoff route coordinator", () => {
     const epicCallbacks = callbacks;
 
     const donor = new Y.Doc();
-    seedDocWithChat(donor);
+    seedDocWithChat(donor, CHAT_ID);
     act(() => {
       epicCallbacks.onConnectionStatus("open", null, true, null);
       epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
@@ -444,7 +444,7 @@ describe("initial chat handoff route coordinator", () => {
     const epicCallbacks = callbacks;
 
     const donor = new Y.Doc();
-    seedDocWithChat(donor);
+    seedDocWithChat(donor, CHAT_ID);
     act(() => {
       epicCallbacks.onConnectionStatus("open", null, true, null);
       // A role nothing recognises decodes to no role, which is not
@@ -473,7 +473,7 @@ describe("initial chat handoff route coordinator", () => {
     const epicCallbacks = callbacks;
 
     const donor = new Y.Doc();
-    seedDocWithChat(donor);
+    seedDocWithChat(donor, CHAT_ID);
     act(() => {
       epicCallbacks.onConnectionStatus("open", null, true, null);
       epicCallbacks.onSnapshot(
@@ -526,7 +526,7 @@ describe("initial chat handoff route coordinator", () => {
     // status advance. Neither may re-open / re-navigate the already-open
     // tile.
     const donor = new Y.Doc();
-    seedDocWithChat(donor);
+    seedDocWithChat(donor, CHAT_ID);
     act(() => {
       epicCallbacks.onConnectionStatus("open", null, true, null);
       epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
@@ -853,6 +853,7 @@ describe("initial chat handoff route coordinator", () => {
       ).toBe(true);
     });
     const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_ID];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
     const instanceId = Object.entries(canvas.tilesByInstanceId).find(
       ([, ref]) => ref?.id === threadId,
     )?.[0];

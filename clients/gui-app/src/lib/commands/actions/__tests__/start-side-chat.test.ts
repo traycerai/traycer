@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  createChatRequestSchemaV15,
+  createChatRequestSchemaV16,
+  type CreateChatResponseV12,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 
 import {
@@ -463,6 +467,24 @@ describe("startSideChat", () => {
       );
       expect(handoff?.worktreeIntent).toBeNull();
       expect(handoff?.placement).toBeNull();
+    });
+
+    it("builds a request only a host that reads threads keeps: its thread is stripped at 1.5", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+        }),
+      );
+      const { request } = recorder.calls[0];
+
+      expect(createChatRequestSchemaV16.parse(request).thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect("thread" in createChatRequestSchemaV15.parse(request)).toBe(false);
     });
 
     it("opens the thread's tab before the create answers", () => {
