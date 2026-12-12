@@ -27,10 +27,10 @@ Use this guide when an agent has finished work and you want to check it before y
     Start a new agent on the same folder or worktree (**Existing worktree**) and run:
 
     ```text
-    $traycer-review Review the changes on this branch.
+    $traycer-review Review the changes on this branch and write up the findings.
     ```
 
-    It writes a **review** artifact with prioritized findings. For a large change, `$traycer-changeset-walkthrough` writes a guide to what changed, why, and the order to review it in.
+    It writes the prioritized findings up as an artifact. For a large change, `$traycer-changeset-walkthrough` writes a guide to reviewing it.
   </Step>
   <Step title="Send fixes back">
     In the review artifact, select a finding, click **Send to agent**, and pick the agent that made the change. The quote is added to that agent's draft. Add your instructions and send. Or comment on the findings and ask the agent to address the open threads. See [Send to Agent](/panels/artifacts/editing#send-to-agent).
