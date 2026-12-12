@@ -23,6 +23,19 @@ import {
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
+/**
+ * A guarded service write the server refused because the snapshot it carried
+ * is no longer the current one. Its kind and message are the generic refusal
+ * every caller already shows; only a caller that must refresh the read it
+ * fenced against tells this apart.
+ */
+export class ConnectorRevisionConflictError extends EnvironmentCloudError {
+  constructor(message: string) {
+    super("invalid", message);
+    this.name = "ConnectorRevisionConflictError";
+  }
+}
+
 /** The unified connector status is scoped to the viewer's environment. */
 export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
@@ -86,7 +99,7 @@ export async function startConfigurationConnectorInstall(
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+    throw new ConnectorRevisionConflictError(CONNECT_FAILED);
   }
   return parseSettings(answer, slackConnectorInstallStartResponseReaderSchema);
 }
@@ -123,7 +136,7 @@ export async function disconnectConfigurationConnectorService(
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+    throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
   }
   parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
 }

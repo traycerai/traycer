@@ -809,11 +809,17 @@ export async function deleteConfigurationMcpServer(
   return outcome;
 }
 
+/**
+ * A server's Enabled switch. Switching a catalogue row off carries the fence
+ * its combined row rendered: the server PATCH answers first, so a refused
+ * fence returns before the item is touched.
+ */
 export async function setConfigurationMcpServerEnabled(
   cloud: EnvironmentCloud,
   request: z.infer<
     typeof environmentConfigurationMcpServerSetEnabledRequestSchema
   >,
+  fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
   const items = await readMcpServerItems(cloud, request.environmentId);
@@ -826,7 +832,7 @@ export async function setConfigurationMcpServerEnabled(
         cloud,
         "PATCH",
         `${path}/mcp-servers/${encodeURIComponent(request.serverId)}`,
-        { toolToggles: held.toolToggles },
+        withRenderedFence({ toolToggles: held.toolToggles }, fence),
       ),
     );
     if (kept.outcome !== "saved") return kept;

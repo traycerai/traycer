@@ -27,6 +27,11 @@ import {
   type UnifiedConnectorConnect,
   type UnifiedConnectorConnectInput,
 } from "@/components/chat/segments/connector-proposal-connect";
+import {
+  bindUnifiedConnectorConnectRuntime,
+  connectUnifiedConnectorService,
+  type UnifiedConnectorConnectRuntime,
+} from "@/components/settings/environment/unified-connector-connect";
 import type {
   ProposalEnvironmentAnswer,
   ProposalEnvironmentResolver,
@@ -738,6 +743,105 @@ describe("ConnectorProposalLive", () => {
     });
     expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
     expectNoUrlOrReason();
+  });
+
+  it("presses a real connect through its write, its own refresh, and the return hand-off", async () => {
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const slackStartPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
+    const openLink = vi.fn<UnifiedConnectorConnectRuntime["openLink"]>(() =>
+      Promise.resolve(),
+    );
+    const invalidateBotConnectorSettings =
+      vi.fn<UnifiedConnectorConnectRuntime["invalidateBotConnectorSettings"]>();
+    let connected = false;
+    let focusListener: (() => void) | null = null;
+    const watchReturn: UnifiedConnectorConnectRuntime["watchReturn"] = () => {
+      focusListener = () => {
+        if (!connected) return;
+        focusListener = null;
+        invalidateBotConnectorSettings();
+      };
+    };
+    transport?.restore();
+    transport = installOwnEnvironmentTransport(
+      (request) => {
+        const services = servicesAnswer(request);
+        if (services !== undefined) return services;
+        if (
+          request.method === "POST" &&
+          request.url.pathname === slackStartPath
+        ) {
+          return jsonResponse(200, {
+            url: "https://slack.com/oauth/v2/authorize?client_id=1",
+          });
+        }
+        return undefined;
+      },
+      { environments: [] },
+    );
+    const unbindRuntime = bindUnifiedConnectorConnectRuntime(() => ({
+      cloud: () => runtime?.auth.environmentCloud() ?? null,
+      openLink,
+      signInUrl: null,
+      teamHandle: () => null,
+      stillCurrent: () => true,
+      invalidate: () => undefined,
+      invalidateBotConnectorSettings,
+      watchReturn,
+    }));
+    // Slack's own events, so the press is the one start this service takes.
+    servicesRoute = () =>
+      jsonResponse(200, {
+        connectors: [
+          {
+            catalogueId: CATALOGUE_ID,
+            tools: null,
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: { tools: null, install: null },
+          },
+        ],
+      });
+
+    try {
+      renderLive({
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: (input) => connectUnifiedConnectorService(input),
+        dismiss: vi.fn(),
+      });
+
+      const button = await screen.findByRole("button", { name: "Connect" });
+      fireEvent.click(button);
+
+      await waitFor(() => expect(openLink).toHaveBeenCalledTimes(1));
+      expect(openLink).toHaveBeenCalledWith(
+        "https://slack.com/oauth/v2/authorize?client_id=1",
+        "auth",
+      );
+      // The press's own refresh must not surface as a refusal.
+      expectNoUrlOrReason();
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      });
+
+      // An early focus still reads it disconnected: the wait holds, and the
+      // bot settings refresh does not run yet.
+      act(() => {
+        focusListener?.();
+      });
+      expect(invalidateBotConnectorSettings).not.toHaveBeenCalled();
+
+      // The completing focus, once it reads connected, ends the wait.
+      connected = true;
+      act(() => {
+        focusListener?.();
+      });
+      expect(invalidateBotConnectorSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      unbindRuntime();
+    }
   });
 
   it("does not connect when the rendered list no longer has the catalogue row", async () => {

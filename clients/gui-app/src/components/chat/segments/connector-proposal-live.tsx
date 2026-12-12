@@ -27,6 +27,7 @@ import {
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import {
+  captureConnectorServicesContinuation,
   captureRenderedConnectorServices,
   connectorServicesScopeKey,
   retireConnectorServicesRead,
@@ -244,6 +245,11 @@ interface CapturedConnectPress {
   readonly catalogueId: string;
   readonly connect: UnifiedConnectorConnect;
   readonly current: () => boolean;
+  /**
+   * The press's sign-in, view and committed proposal, without its rendered
+   * answer: what the press refreshed is not a reason to call it refused.
+   */
+  readonly lifetime: () => boolean;
   readonly cloud: EnvironmentCloud;
   readonly auth: ConnectorServicesAuth;
 }
@@ -282,11 +288,12 @@ async function runConnectPress(
         environmentId: captured.continuation.environmentId,
         catalogueId: captured.catalogueId,
         current: captured.current,
+        lifetime: captured.lifetime,
         captured: rendered,
         actionSnapshot,
       }),
     );
-    if (!captured.current()) {
+    if (!captured.lifetime()) {
       throw new Error("Could not connect.");
     }
     await client.invalidateQueries({
@@ -443,6 +450,16 @@ export function ConnectorProposalLive(props: {
       client: queryClient,
     });
     const committed = committedRef.current;
+    const handoff =
+      continuation === null
+        ? null
+        : captureConnectorServicesContinuation({
+            environmentId: continuation.environmentId,
+            viewerId: continuation.viewerId,
+            auth,
+            cloud,
+            authorized,
+          });
     if (
       committed === null ||
       !committed.eligible ||
@@ -451,12 +468,15 @@ export function ConnectorProposalLive(props: {
       connectDisabled ||
       connect === null ||
       continuation === null ||
+      handoff === null ||
       connectingRef.current
     ) {
       throw new Error("Could not connect.");
     }
     const current = (): boolean =>
       continuation.current() && committedRef.current === committed;
+    const lifetime = (): boolean =>
+      handoff.current() && committedRef.current === committed;
     connectingRef.current = true;
     setConnecting(true);
     return {
@@ -464,6 +484,7 @@ export function ConnectorProposalLive(props: {
       catalogueId: committed.catalogueId,
       connect,
       current,
+      lifetime,
       cloud,
       auth,
     };

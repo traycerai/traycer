@@ -478,11 +478,15 @@ export function useConfigurationMcpServerSave(
               return { ...saved, enableOutcome: null };
             }
             try {
-              const enabled = await setConfigurationMcpServerEnabled(cloud, {
-                environmentId: request.environmentId,
-                serverId: request.serverId,
-                enabled: true,
-              });
+              const enabled = await setConfigurationMcpServerEnabled(
+                cloud,
+                {
+                  environmentId: request.environmentId,
+                  serverId: request.serverId,
+                  enabled: true,
+                },
+                fence,
+              );
               await handOver(request.environmentId);
               return {
                 ...saved,
@@ -550,6 +554,62 @@ export function useConfigurationMcpServerMutations() {
     onSuccess: (_result, request) => reread(request.environmentId),
   });
   return { remove, putItem, setEnabled };
+}
+
+const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
+
+/**
+ * The selected tools row's Enabled switch. The fence travels with the server
+ * write the switch sends first, so a refused fence answers before the row's
+ * item is written or removed.
+ */
+export function useFencedMcpServerSetEnabled() {
+  const queries = useQueryClient();
+  const viewerId = useServicesViewerId();
+  const press = useCloudSavePress();
+  return usePressCapturedMutation<
+    EnvironmentConfigurationWriteResponse,
+    HostRpcError,
+    {
+      readonly environmentId: string;
+      readonly serverId: string;
+      readonly enabled: boolean;
+      readonly fence: RenderedMcpServerFence;
+    },
+    PressedCloudSave
+  >(() => press(null), {
+    mutationKey: environmentMutationKeys.configurationMcpServersSetEnabled(),
+    mutationFn: ({ environmentId, serverId, enabled, fence }, pressed) =>
+      onPressedSignIn(pressed, SET_ENABLED_METHOD, SAVE_FAILED, (cloud) =>
+        withHostQueryErrorBoundary(SET_ENABLED_METHOD, async () => {
+          cloudVerdictPreflight(SET_ENABLED_METHOD)();
+          if (cloud === null)
+            throw hostClientUnavailableError(SET_ENABLED_METHOD);
+          try {
+            return await setConfigurationMcpServerEnabled(
+              cloud,
+              { environmentId, serverId, enabled },
+              fence,
+            );
+          } catch (error) {
+            throw environmentCloudHostError(SET_ENABLED_METHOD, error);
+          }
+        }),
+      ),
+    onSettled: async (_result, _error, request) => {
+      invalidateConfigurationReads(
+        queries,
+        request.environmentId,
+        MCP_SERVER_READS,
+      );
+      await refreshGuardedServices(
+        queries,
+        request.environmentId,
+        viewerId.current,
+        request.fence,
+      );
+    },
+  });
 }
 
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */

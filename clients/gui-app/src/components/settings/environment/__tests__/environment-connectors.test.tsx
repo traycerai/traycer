@@ -2025,11 +2025,13 @@ interface ToolsSnapshot {
   readonly install: null;
 }
 
+/** A row's snapshot names the tools server that row selects, as the reader requires. */
+function toolsSnapshotFor(serverId: string, updatedAt: string): ToolsSnapshot {
+  return { tools: { serverId, updatedAt }, install: null };
+}
+
 function toolsSnapshotAt(updatedAt: string): ToolsSnapshot {
-  return {
-    tools: { serverId: SELECTED_TOOLS_SERVER_ID, updatedAt },
-    install: null,
-  };
+  return toolsSnapshotFor(SELECTED_TOOLS_SERVER_ID, updatedAt);
 }
 
 const botConnectorReadCount = { value: 0 };
@@ -2062,6 +2064,8 @@ describe("Guarded catalogue writes from the combined list", () => {
   const base = "/api/v3/environments/env-a";
   const FIRST = toolsSnapshotAt("2026-12-12T09:00:00.000Z");
   const FRESH = toolsSnapshotAt("2026-12-12T09:05:00.000Z");
+  const squareSnapshot = (serverId: string): ToolsSnapshot =>
+    toolsSnapshotFor(serverId, "2026-12-12T09:00:00.000Z");
   const connectPath = `${base}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/connect`;
   const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999999";
   const SLACK_START_PATH = `${base}/connector-installs/slack/start`;
@@ -2507,6 +2511,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     await waitFor(() =>
       expect(addListener).toHaveBeenCalledWith("focus", expect.any(Function)),
     );
+    expect(
+      addListener.mock.calls.filter(([type]) => type === "focus"),
+    ).toHaveLength(1);
     expect(openConnectorAuthorization).toHaveBeenCalledWith(
       "https://slack.com/oauth/v2/authorize?client_id=1",
       "auth",
@@ -2521,10 +2528,15 @@ describe("Guarded catalogue writes from the combined list", () => {
         readsBeforeFocus + 2,
       ),
     );
+    expect(bot.reads()).toBe(1);
+
+    // The early focus read it disconnected: the wait never dropped, so the
+    // watch from the first press is still in place and a second press
+    // registers no new one.
     addListener.mockClear();
     await pressSlackConnect(harness);
-    await waitFor(() =>
-      expect(addListener).toHaveBeenCalledWith("focus", expect.any(Function)),
+    expect(addListener.mock.calls.some(([type]) => type === "focus")).toBe(
+      false,
     );
     expect(bot.reads()).toBe(1);
 
@@ -2555,6 +2567,43 @@ describe("Guarded catalogue writes from the combined list", () => {
     focusWindow();
 
     await waitFor(() => expect(bot.reads()).toBe(2));
+  });
+
+  it("refreshes bot connector settings exactly once, on the focus that reads Slack connected", async () => {
+    const { harness, bot, connect } = mountSlack();
+    render(
+      <>
+        <EnvironmentMcpServersPage />
+        <bot.Probe />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => expect(bot.reads()).toBe(1));
+    await pressSlackConnect(harness);
+
+    // An early focus, still disconnected, refreshes the combined read and
+    // leaves the wait in place without touching the bot refresh.
+    const readsBeforeFocus = combinedReads(harness);
+    focusWindow();
+    await waitFor(() =>
+      expect(combinedReads(harness)).toBeGreaterThanOrEqual(
+        readsBeforeFocus + 1,
+      ),
+    );
+    expect(bot.reads()).toBe(1);
+
+    // The completing focus, once the combined read says connected, is the
+    // one that refreshes the bot's connector settings -- exactly once.
+    connect();
+    focusWindow();
+    await waitFor(() => expect(bot.reads()).toBe(2));
+
+    // The watch retired on the connected read: a further focus refreshes
+    // nothing more.
+    const readsAfterConnect = combinedReads(harness);
+    focusWindow();
+    expect(combinedReads(harness)).toBe(readsAfterConnect);
+    expect(bot.reads()).toBe(2);
   });
 
   it("holds Connect while the combined row still renders no tools server for a listed catalogue address", async () => {
@@ -2603,6 +2652,110 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
+  });
+
+  it("holds Connect, Enabled and Remove on a server at an address the combined row names a different server for", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = catalogueEntry("linear");
+    const other = oauthDeclaration(
+      "22222222-2222-4222-8222-222222222222",
+      "linear-dup",
+      entry.url,
+    );
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [other], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [oauthAuthnServer(other, "DISCONNECTED", false)],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: entry.id,
+            tools: {
+              status: "disconnected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: null,
+            actionSnapshot: FIRST,
+          },
+        ],
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await waitFor(() => serverRow("linear-dup"));
+
+    expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(
+      within(row).queryByRole("button", { name: "Remove linear-dup" }),
+    ).toBeNull();
+    expect(
+      harness.cloudRequests.filter((request) => request.method === "POST"),
+    ).toEqual([]);
+  });
+
+  it("keeps a real duplicate at the combined row's address actionable", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = catalogueEntry("linear");
+    const selected = linearDeclaration();
+    const other = oauthDeclaration(
+      "22222222-2222-4222-8222-222222222222",
+      "linear-dup",
+      entry.url,
+    );
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [selected, other], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [
+          oauthAuthnServer(selected, "DISCONNECTED", false),
+          oauthAuthnServer(other, "DISCONNECTED", false),
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: entry.id,
+            tools: {
+              status: "disconnected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: null,
+            actionSnapshot: FIRST,
+          },
+        ],
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await waitFor(() => serverRow("linear-dup"));
+
+    expect(within(row).getByRole("switch")).toBeTruthy();
+    expect(
+      within(row).getByRole("button", { name: "Remove linear-dup" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        within(row).getByRole("button", { name: "Connect" }),
+      ).toHaveProperty("disabled", false),
+    );
   });
 
   it("creates the Square fallback server with the combined row's absence snapshot", async () => {
@@ -2657,5 +2810,136 @@ describe("Guarded catalogue writes from the combined list", () => {
       catalogueId: "square",
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     });
+  });
+
+  it("opens the token editor, carrying the combined row's fence, for a listed Square server", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = catalogueEntry("square");
+    const squareId = "33333333-3333-4333-8333-333333333333";
+    const square = oauthDeclaration(squareId, entry.id, entry.url);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [square], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [oauthAuthnServer(square, "DISCONNECTED", false)],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: entry.id,
+            tools: { status: "disconnected", serverId: squareId },
+            events: null,
+            actionSnapshot: squareSnapshot(squareId),
+          },
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`PATCH ${base}/mcp-servers/${squareId}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        server: oauthAuthnServer(square, "DISCONNECTED", false),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await waitFor(() => serverRow(entry.name));
+    fireEvent.click(within(row).getByRole("button", { name: "Add token" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(
+      harness.cloudRequests.filter((request) => request.method === "POST"),
+    ).toEqual([]);
+
+    await userEvent.type(
+      within(dialog).getByLabelText("Secret value"),
+      "square-token",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        harness.cloudRequests.some(
+          (request) =>
+            request.method === "PATCH" &&
+            new URL(request.url).pathname === `${base}/mcp-servers/${squareId}`,
+        ),
+      ).toBe(true),
+    );
+    const patch = harness.cloudRequests.find(
+      (request) =>
+        request.method === "PATCH" &&
+        new URL(request.url).pathname === `${base}/mcp-servers/${squareId}`,
+    );
+    expect(patch?.body).toMatchObject({
+      catalogueId: entry.id,
+      actionSnapshot: squareSnapshot(squareId),
+    });
+  });
+
+  it("holds Save on a listed Square server while the combined read disagrees with the server list", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = catalogueEntry("square");
+    const squareId = "33333333-3333-4333-8333-333333333333";
+    const square = oauthDeclaration(squareId, entry.id, entry.url);
+    let agree = true;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [square], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [oauthAuthnServer(square, "DISCONNECTED", false)],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      const named = agree ? squareId : "44444444-4444-4444-8444-444444444444";
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: entry.id,
+              tools: { status: "disconnected", serverId: named },
+              events: null,
+              actionSnapshot: squareSnapshot(named),
+            },
+          ],
+        }),
+      };
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await waitFor(() => serverRow(entry.name));
+    fireEvent.click(within(row).getByRole("button", { name: "Add token" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(
+      within(dialog).getByLabelText("Secret value"),
+      "square-token",
+    );
+    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    agree = false;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: ["environment", "connector-services"],
+      });
+    });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Save",
+        }),
+      ).toHaveProperty("disabled", true),
+    );
   });
 });

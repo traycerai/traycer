@@ -361,6 +361,19 @@ function renderedAnswerRetained(
   return data !== undefined && data.sequence === answer.sequence;
 }
 
+/**
+ * True while the captured answer is still the row's current success: a
+ * refresh that failed to replace it leaves its snapshot stale but readable,
+ * so a caller that fenced against it must retire it rather than send again.
+ */
+export function connectorServicesAnswerRetained(input: {
+  readonly client: QueryClient;
+  readonly answer: ConnectorServicesAnswerScope;
+  readonly query: Query;
+}): boolean {
+  return renderedAnswerRetained(input.client, input.answer, input.query);
+}
+
 function publishConnectorServicesRefusal(query: Query): void {
   const refused = new EnvironmentCloudError(
     "not_readable",
