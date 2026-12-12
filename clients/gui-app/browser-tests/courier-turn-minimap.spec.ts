@@ -25,7 +25,9 @@ const PICKED_TEXT = `Question ${String(PICKED)}:`;
 async function openFixture(page: Page): Promise<void> {
   await page.goto(fixture("courier-turn-minimap"));
   await expect(page.locator(SCROLLER)).toBeVisible();
-  await expect(page.getByText(`Question ${String(EXCHANGES - 1)}:`)).toBeVisible();
+  await expect(
+    page.getByText(`Question ${String(EXCHANGES - 1)}:`),
+  ).toBeVisible();
   await nextFrames(page, 4);
 }
 
@@ -75,16 +77,23 @@ test.describe("desktop 1280", () => {
   }) => {
     await openFixture(page);
     await expect
-      .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"][data-row-key]`))
+      .poll(() =>
+        inView(page, `[data-message-id="${PICKED_ROW}"][data-row-key]`),
+      )
       .toBe(false);
 
     await page.locator(CONTROLS).hover();
-    await page.locator(`${CARD} ${ROW}`).filter({ hasText: PICKED_TEXT }).click();
+    await page
+      .locator(`${CARD} ${ROW}`)
+      .filter({ hasText: PICKED_TEXT })
+      .click();
 
     await expectLanded(page);
   });
 
-  test("scrolling the transcript moves the current marker", async ({ page }) => {
+  test("scrolling the transcript moves the current marker", async ({
+    page,
+  }) => {
     await openFixture(page);
     const current = page.locator(
       '[data-testid="chat-turn-minimap-tick"][data-active="true"]',
