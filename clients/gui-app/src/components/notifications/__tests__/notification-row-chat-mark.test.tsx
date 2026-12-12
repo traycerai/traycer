@@ -5,6 +5,12 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  mountEpicSession,
+  openLoadedEpicSession,
+  replaceMountedEpicSession,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
@@ -279,5 +285,57 @@ describe("<NotificationRow /> chat mark", () => {
     });
 
     expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
+  describe("when the task's session is replaced", () => {
+    const handles: OpenedStoreForTest[] = [];
+
+    afterEach(() => {
+      handles.length = 0;
+    });
+
+    function sessionWithBot(color: string): OpenedStoreForTest {
+      const handle = openLoadedEpicSession(EPIC_ID);
+      handles.push(handle);
+      setBotColor(handle, color);
+      return handle;
+    }
+
+    function setBotColor(handle: OpenedStoreForTest, color: string): void {
+      const bot = chatProjection("bot", {
+        chatKind: "bot",
+        appearance: { mark: null, color },
+      });
+      act(() => {
+        handle.store.setState({
+          chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
+        });
+      });
+    }
+
+    function mascotMarkup(entry: HTMLElement): string {
+      return within(entry).getByTestId("bot-mascot-bot").outerHTML;
+    }
+
+    it("redraws the mascot in the new session's look, and in its later changes", () => {
+      const outgoing = sessionWithBot("#2563eb");
+      act(() => {
+        mountEpicSession(outgoing);
+      });
+      const entry = renderRow(buildRow({}));
+      const blue = mascotMarkup(entry);
+
+      const successor = sessionWithBot("#f59e0b");
+      act(() => {
+        replaceMountedEpicSession(outgoing, successor);
+      });
+      const amber = mascotMarkup(entry);
+      expect(amber).not.toBe(blue);
+
+      setBotColor(successor, "#ec4899");
+      const pink = mascotMarkup(entry);
+      expect(pink).not.toBe(amber);
+      expect(pink).not.toBe(blue);
+    });
   });
 });

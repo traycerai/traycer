@@ -8,6 +8,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { Toaster } from "@/components/ui/sonner";
+import { NOTIFICATION_BATCH_REPLACE_KEY } from "@traycer-clients/shared/notifications/feed-delivery";
 import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
 import {
   displayForwardedForegroundNotification,
@@ -84,6 +85,13 @@ function openTask(): void {
   ]);
 }
 
+/** The toast's icon, which must exist. */
+async function requiredToastIcon(title: string): Promise<Element> {
+  const icon = await toastIcon(title);
+  if (icon === null) throw new Error(`toast "${title}" has no icon`);
+  return icon;
+}
+
 async function toastIcon(title: string): Promise<Element | null> {
   const surface = (await screen.findByText(title)).closest(
     "[data-sonner-toast]",
@@ -118,12 +126,12 @@ describe("toast chat mark", () => {
         );
       });
 
-      const icon = await toastIcon("Bot done");
+      const icon = await requiredToastIcon("Bot done");
       expect(
-        icon?.querySelector('[data-testid="bot-mascot-bot"]'),
+        icon.querySelector('[data-testid="bot-mascot-bot"]'),
       ).not.toBeNull();
       expect(
-        icon?.querySelector('[data-testid="notification-mark-badge"]'),
+        icon.querySelector('[data-testid="notification-mark-badge"]'),
       ).toBeNull();
     });
 
@@ -137,8 +145,8 @@ describe("toast chat mark", () => {
         );
       });
 
-      const icon = await toastIcon("Worker done");
-      expect(icon?.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
+      const icon = await requiredToastIcon("Worker done");
+      expect(icon.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
     });
 
     it("has no icon when the chat's task is not open", async () => {
@@ -177,10 +185,22 @@ describe("toast chat mark", () => {
         displayForwardedForegroundNotification(forwarded("bot"), relayTarget);
       });
 
-      const icon = await toastIcon("Relayed bot");
+      const icon = await requiredToastIcon("Relayed bot");
       expect(
-        icon?.querySelector('[data-testid="bot-mascot-bot"]'),
+        icon.querySelector('[data-testid="bot-mascot-bot"]'),
       ).not.toBeNull();
+    });
+
+    it("has no icon for a relay that names no occurrences and carries the batch key", async () => {
+      openTask();
+      act(() => {
+        displayForwardedForegroundNotification(
+          { ...forwarded("bot"), replaceKey: NOTIFICATION_BATCH_REPLACE_KEY },
+          relayTarget,
+        );
+      });
+
+      expect(await toastIcon("Relayed bot")).toBeNull();
     });
 
     it("has no icon when the chat's task is not open", async () => {
