@@ -64,7 +64,6 @@ export const CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR = `[${CHAT_TURN_MINIMAP_K
 
 export const CHAT_TURN_MINIMAP_PANE_MAX_HEIGHT_CSS =
   "max(1px, calc(100% - 1rem))";
-export const CHAT_TURN_MINIMAP_CONTENT_MAX_WIDTH_REM = 48;
 const CHAT_TURN_MINIMAP_CONTENT_INLINE_PADDING_REM = 1.5;
 export const CHAT_TURN_MINIMAP_EDGE_INSET_REM = 0.75;
 export const CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH = 40;
@@ -91,10 +90,17 @@ export function resolveChatTurnMinimapTopStyle(
   );
 }
 
-/** Use the transcript's existing inline padding when a tile has no outer gutter. */
+/**
+ * The rail's hit strip: the gutter beside the reading column, which is the
+ * transcript's own inline padding when the column fills the tile. Measured
+ * against the column's real width (`contentMaxWidth`, the reading width the
+ * person picked), so in a wide column the strip stays out of the messages and
+ * the actions on their edge.
+ */
 export function resolveChatTurnMinimapHitStripWidth(input: {
   readonly rootFontSize: number;
   readonly viewportWidth: number;
+  readonly contentMaxWidth: number;
 }): number {
   if (
     !Number.isFinite(input.viewportWidth) ||
@@ -105,13 +111,18 @@ export function resolveChatTurnMinimapHitStripWidth(input: {
     return 0;
   }
 
-  const contentWidth = Math.min(
-    input.viewportWidth,
-    CHAT_TURN_MINIMAP_CONTENT_MAX_WIDTH_REM * input.rootFontSize,
-  );
-  const sideGutter =
-    Math.max(0, (input.viewportWidth - contentWidth) / 2) +
+  // The column is capped by the tile's own padding as well as by its width:
+  // a wide column fills the tile, and then only the padding is left beside it.
+  const padding =
     CHAT_TURN_MINIMAP_CONTENT_INLINE_PADDING_REM * input.rootFontSize;
+  const contentWidth = Math.min(
+    input.viewportWidth - 2 * padding,
+    input.contentMaxWidth,
+  );
+  const sideGutter = Math.max(
+    padding,
+    (input.viewportWidth - contentWidth) / 2,
+  );
   const availableWidth = Math.floor(
     sideGutter - CHAT_TURN_MINIMAP_EDGE_INSET_REM * input.rootFontSize,
   );
@@ -440,9 +451,16 @@ function sendersMoved(
  *
  * Both halves are bounded: the length is a number, and the unplaced keys are
  * the trailing run only.
+ *
+ * The fold's state is the third part: an old chat's "Earlier conversation"
+ * fold leads the rows, and opening or closing it lists or drops the old rows
+ * under the same window. Read from the first row, so it is O(1).
  */
 function deriveCacheKey(rows: ReadonlyArray<TranscriptListRow>): string {
-  return `${rows.length}:${unplacedRowKeys(rows)}`;
+  const first = rows.at(0);
+  let fold = "none";
+  if (first?.kind === "fold") fold = first.open ? "open" : "closed";
+  return `${fold}:${rows.length}:${unplacedRowKeys(rows)}`;
 }
 
 /**
@@ -473,9 +491,8 @@ function unplacedRowKeys(rows: ReadonlyArray<TranscriptListRow>): string {
  * only when an unplaced row is added or removed, which is not a churn pattern
  * worth retaining alternatives for.
  *
- * One pair per label mode: a bot's channel and its session view can read the
- * same transcript with different labels, and a shared slot would make each
- * evict the other on every token.
+ * One pair per label mode: the same rail can be asked for either label, and a
+ * shared slot would make each evict the other on every token.
  */
 interface ChatTurnMinimapDeriveCaches {
   readonly byWindow: WeakMap<
@@ -485,14 +502,23 @@ interface ChatTurnMinimapDeriveCaches {
   readonly byRows: WeakMap<object, ReadonlyArray<ChatTurnMinimapItem>>;
 }
 
-const previewDeriveCaches: ChatTurnMinimapDeriveCaches = {
-  byWindow: new WeakMap(),
-  byRows: new WeakMap(),
-};
-const senderFirstDeriveCaches: ChatTurnMinimapDeriveCaches = {
-  byWindow: new WeakMap(),
-  byRows: new WeakMap(),
-};
+/**
+ * One rail's derive memory. Owned by each mounted rail, never shared: the bots
+ * view and the Detailed view read the same window through different
+ * projections, so their rows differ under one window, and a cache shared
+ * across them hands one view the other's turns and list indexes.
+ */
+export interface ChatTurnMinimapItemsCache {
+  readonly preview: ChatTurnMinimapDeriveCaches;
+  readonly senderFirst: ChatTurnMinimapDeriveCaches;
+}
+
+export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
+  return {
+    preview: { byWindow: new WeakMap(), byRows: new WeakMap() },
+    senderFirst: { byWindow: new WeakMap(), byRows: new WeakMap() },
+  };
+}
 
 /**
  * The rail's turn list, derived at most once per structural change.
@@ -528,7 +554,9 @@ const senderFirstDeriveCaches: ChatTurnMinimapDeriveCaches = {
  * Two inputs escape the window, not one, and the second is easy to miss
  * because it moves a row the window DOES version: a placed row can be dropped
  * from `rows` outright by the pinned-todo pass, which reads the live turn and
- * therefore moves per token. `deriveCacheKey` carries both.
+ * therefore moves per token. `deriveCacheKey` carries both, and the fold's
+ * state. Which view projected the rows is not in the key: `cache` belongs to
+ * one mounted rail, and a view switch mounts a new one.
  *
  * A third escapes it in a bot's channel and threads only: the sender a label
  * leads with is resolved from the bot's member directory as `messages` render,
@@ -546,9 +574,10 @@ export function chatTurnMinimapItems(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly window: TranscriptWindow | null;
   readonly senderFirst: boolean;
+  readonly cache: ChatTurnMinimapItemsCache;
 }): ReadonlyArray<ChatTurnMinimapItem> {
-  const { rows, window, senderFirst } = input;
-  const caches = senderFirst ? senderFirstDeriveCaches : previewDeriveCaches;
+  const { rows, window, senderFirst, cache } = input;
+  const caches = senderFirst ? cache.senderFirst : cache.preview;
   if (window === null) {
     const cached = caches.byRows.get(rows);
     if (cached !== undefined) return cached;
