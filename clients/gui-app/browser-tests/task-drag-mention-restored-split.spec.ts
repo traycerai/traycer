@@ -61,7 +61,17 @@ async function open(page: Page): Promise<void> {
   await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
   await expect(box(page, RUNNER_TILE_ID)).toBeVisible();
   await expect(box(page, RELEASE_TILE_ID)).toBeVisible();
+  // Each hosted chat has exactly one message box, as the app draws it.
+  await expectOneMessageBoxEach(page);
   await nextFrames(page, 2);
+}
+
+async function expectOneMessageBoxEach(page: Page): Promise<void> {
+  for (const tileId of [RELEASE_TILE_ID, RUNNER_TILE_ID]) {
+    await expect(record(page, tileId).locator('[role="textbox"]')).toHaveCount(
+      1,
+    );
+  }
 }
 
 /** Puts the focus in Release helper's editor, as the person working there has. */
@@ -144,6 +154,17 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
   expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
   expect(await draftOf(page, BOT_ID)).toEqual([]);
   await screenshot(page, testInfo, "restored-split-tab-after-remount");
+
+  // The whole page loads again, Build runner restored and pending as before:
+  // its saved draft shows the one chip, in the one message box.
+  await page.reload();
+  await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
+  await expect(box(page, RUNNER_TILE_ID)).toBeVisible();
+  await expectOneMessageBoxEach(page);
+  await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
+  expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
+  expect(await draftOf(page, BOT_ID)).toEqual([]);
+  await screenshot(page, testInfo, "restored-split-tab-after-reload");
 });
 
 const PNG_1X1 = Buffer.from(

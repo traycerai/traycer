@@ -97,6 +97,14 @@ test.beforeEach(async () => {
   expect(await page.evaluate(() => window.__taskDragProbe?.courierSkin())).toBe(
     true,
   );
+  // Each chat's conversation has exactly one message box.
+  for (const chatId of [BOT_ID, OTHER_BOT_ID]) {
+    await expect(
+      page.locator(
+        `[data-testid="chat-layer"][data-chat-id="${chatId}"] [role="textbox"]`,
+      ),
+    ).toHaveCount(1);
+  }
   await nextFrames(page, 2);
 });
 

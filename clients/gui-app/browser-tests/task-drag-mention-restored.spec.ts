@@ -132,6 +132,12 @@ test.beforeEach(async () => {
     "aria-hidden",
     "true",
   );
+  // Each hosted chat has exactly one message box, as the app draws it.
+  for (const tileId of [RELEASE_TILE_ID, RUNNER_TILE_ID]) {
+    await expect(record(page, tileId).locator('[role="textbox"]')).toHaveCount(
+      1,
+    );
+  }
   await nextFrames(page, 2);
 });
 

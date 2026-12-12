@@ -12,7 +12,11 @@ import { cn } from "@/lib/utils";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import { ChatComposerInSlot } from "@/components/chat/composer/restored-chat-composer";
+import {
+  ChatComposerInSlot,
+  ChatLowerDock,
+} from "@/components/chat/composer/restored-chat-composer";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import {
   PaneFocusProbeContext,
   PanePortalContainerContext,
@@ -993,106 +997,119 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
       contentBlocksPreview: () => "",
     },
   );
+  // As the chat tile names its tile to the restored owner: without it a
+  // restored chat's composer would mount a second time inside the body.
+  const startupTile: StartupChatTile = {
+    epicId: EPIC_ID,
+    chatId,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId:
+      CHAT_LAYERS.find((layer) => layer.chatId === chatId)?.tileId ?? chatId,
+  };
   return (
-    <ComposerDropPane
-      data-chat-pane=""
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]"
-    >
-      <>
-        <ChatSessionMessagesSurface
-          oldHistory={null}
-          snapshotLoaded={state.snapshotLoaded}
-          messageInput
-          layoutHandleRef={null}
-          thinkingTokensSource={handle.store}
-          connectionStatus="open"
-          fatalClose={null}
-          preSnapshotRetries={null}
-          preSnapshotReloadStartedAt={null}
-          onRetry={sampleNoop}
-          preContent={null}
-          restoreContext={RESTORE}
-          node={{
-            id: chatId,
-            instanceId: `task-drag-instance-${chatId}`,
-            name: "Chat",
-          }}
-          taskTitle="Task"
-          epicId={EPIC_ID}
-          viewTabId={VIEW_TAB_ID}
-          tabHostId={HOST_ID}
-          workspaceRoots={[]}
-          messages={rendered}
-          activeTurnId={state.activeTurn?.turnId ?? null}
-          transcriptWindow={null}
-          onVisibleOrdinalRangeChange={sampleNoop}
-          onFindReadOrdinalChange={sampleNoop}
-          baselineEpoch={state.transcriptBaselineEpoch}
-          hydrationSequence={state.transcriptHydrationSequence}
-          coldRewrittenMessageIds={EMPTY_SET}
-          backgroundItems={state.backgroundItems}
-          scrollRequest={null}
-          onScrollRequestSettled={sampleNoop}
-          surfaceVisible
-          systemOverlayActive={false}
-          getMessageActions={() => null}
-          nextStepActions={{ canSend: false, onSend: () => false }}
-          planActions={{
-            epicId: EPIC_ID,
-            chatId,
-            canSend: false,
-            pending: false,
-            onImplement: () => false,
-          }}
-          composerOverlayHeight={lowerSurfacesHeight}
-          subagentDrillIn={drillIn}
-        />
-        {state.snapshotLoaded ? (
-          <div
-            ref={setLowerSurfacesElement}
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-            data-chat-lower-surfaces-overlay=""
-          >
-            <div className="pointer-events-none">
-              <Composer
-                taskId={chatId}
-                isActive
-                sendDisabled={false}
-                sendDisabledHint={null}
-                mentionRoots={[]}
-                runWorkingDirectory={null}
-                fallbackToGlobalMentionRoots={false}
-                currentEpicId={EPIC_ID}
-                viewTabId={VIEW_TAB_ID}
-                settingsSeed={SETTINGS}
-                fallbackSettingsSeed={SETTINGS}
-                providerFallback={NO_PROVIDER_FALLBACK}
-                onSubmitMessage={() => false}
-                onSideChat={null}
-                onSettingsChange={null}
-                activeTurnStatus={composerStatus}
-                steerCapable={false}
-                steerProtocolSupported={false}
-                autoPermissionModeProtocolSupported={null}
-                ultracodeProtocolSupported={false}
-                getDraftBlobBridgeSupported={() => false}
-                getActiveTurnForSteer={() => null}
-                editingQueueItemId={null}
-                onCancelQueueEdit={null}
-                hasPendingApprovals={false}
-                stopDisabled={false}
-                onStopTurn={sampleNoop}
-                workspaceControls={null}
-                workspaceAvailability={{ status: "ready", disabledHint: null }}
-                topSpacing="normal"
-                topSlot={null}
-                restingSandbox={null}
-              />
-            </div>
-          </div>
-        ) : null}
-      </>
-    </ComposerDropPane>
+    <ComposerStartupTileContext value={STABLE_HOST ? startupTile : null}>
+      <ComposerDropPane
+        data-chat-pane=""
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]"
+      >
+        <>
+          <ChatSessionMessagesSurface
+            oldHistory={null}
+            snapshotLoaded={state.snapshotLoaded}
+            messageInput
+            layoutHandleRef={null}
+            thinkingTokensSource={handle.store}
+            connectionStatus="open"
+            fatalClose={null}
+            preSnapshotRetries={null}
+            preSnapshotReloadStartedAt={null}
+            onRetry={sampleNoop}
+            preContent={null}
+            restoreContext={RESTORE}
+            node={{
+              id: chatId,
+              instanceId: `task-drag-instance-${chatId}`,
+              name: "Chat",
+            }}
+            taskTitle="Task"
+            epicId={EPIC_ID}
+            viewTabId={VIEW_TAB_ID}
+            tabHostId={HOST_ID}
+            workspaceRoots={[]}
+            messages={rendered}
+            activeTurnId={state.activeTurn?.turnId ?? null}
+            transcriptWindow={null}
+            onVisibleOrdinalRangeChange={sampleNoop}
+            onFindReadOrdinalChange={sampleNoop}
+            baselineEpoch={state.transcriptBaselineEpoch}
+            hydrationSequence={state.transcriptHydrationSequence}
+            coldRewrittenMessageIds={EMPTY_SET}
+            backgroundItems={state.backgroundItems}
+            scrollRequest={null}
+            onScrollRequestSettled={sampleNoop}
+            surfaceVisible
+            systemOverlayActive={false}
+            getMessageActions={() => null}
+            nextStepActions={{ canSend: false, onSend: () => false }}
+            planActions={{
+              epicId: EPIC_ID,
+              chatId,
+              canSend: false,
+              pending: false,
+              onImplement: () => false,
+            }}
+            composerOverlayHeight={lowerSurfacesHeight}
+            subagentDrillIn={drillIn}
+          />
+          {state.snapshotLoaded ? (
+            <ChatLowerDock
+              tile={startupTile}
+              onElement={setLowerSurfacesElement}
+            >
+              <div className="pointer-events-none">
+                <Composer
+                  taskId={chatId}
+                  isActive
+                  sendDisabled={false}
+                  sendDisabledHint={null}
+                  mentionRoots={[]}
+                  runWorkingDirectory={null}
+                  fallbackToGlobalMentionRoots={false}
+                  currentEpicId={EPIC_ID}
+                  viewTabId={VIEW_TAB_ID}
+                  settingsSeed={SETTINGS}
+                  fallbackSettingsSeed={SETTINGS}
+                  providerFallback={NO_PROVIDER_FALLBACK}
+                  onSubmitMessage={() => false}
+                  onSideChat={null}
+                  onSettingsChange={null}
+                  activeTurnStatus={composerStatus}
+                  steerCapable={false}
+                  steerProtocolSupported={false}
+                  autoPermissionModeProtocolSupported={null}
+                  ultracodeProtocolSupported={false}
+                  getDraftBlobBridgeSupported={() => false}
+                  getActiveTurnForSteer={() => null}
+                  editingQueueItemId={null}
+                  onCancelQueueEdit={null}
+                  hasPendingApprovals={false}
+                  stopDisabled={false}
+                  onStopTurn={sampleNoop}
+                  workspaceControls={null}
+                  workspaceAvailability={{
+                    status: "ready",
+                    disabledHint: null,
+                  }}
+                  topSpacing="normal"
+                  topSlot={null}
+                  restingSandbox={null}
+                />
+              </div>
+            </ChatLowerDock>
+          ) : null}
+        </>
+      </ComposerDropPane>
+    </ComposerStartupTileContext>
   );
 }
 

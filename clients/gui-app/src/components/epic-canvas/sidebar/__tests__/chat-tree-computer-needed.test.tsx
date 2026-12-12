@@ -16,6 +16,7 @@ import { renderHook } from "@testing-library/react";
 import {
   openChatSession,
   renderChatTree,
+  renderChatTreeObservingDrags,
   rootChats,
 } from "./chat-tree-test-support";
 
@@ -414,29 +415,41 @@ describe("a task served by a computer, the chat's computer offline", () => {
   });
 });
 
-describe("a task served by a computer, dragging a chat to a new parent", () => {
+describe("a task served by a computer, dragging a chat", () => {
   it.each([
-    ["is disabled while the chat's computer is off", "offline", false],
     [
-      "stays enabled while the chat's computer is not yet dialed",
-      "connecting",
+      "drags only as a mention while the chat's computer is off",
+      "offline",
       true,
     ],
-  ] as const)("%s", (_name, ownerState, canDrag) => {
+    [
+      "drags as a move while the chat's computer is not yet dialed",
+      "connecting",
+      false,
+    ],
+  ] as const)("%s", (_name, ownerState, mentionOnly) => {
     mountWriteGateFleet({
       servedBy: { computer: STAND_IN },
       computers: { [OWNER]: ownerState, [STAND_IN]: "ready" },
     });
-    openTask(STAND_IN);
+    session = openChatSession(rootChats(2));
+    handleHostIds.set(session, STAND_IN);
+    const starts: unknown[] = [];
+    renderChatTreeObservingDrags(session, (event) => {
+      starts.push(event.active.data.current?.mentionOnly);
+    });
 
-    // A row that can be dragged is picked up by the keyboard, which dnd-kit
-    // announces; one whose drag is off has no listeners and says nothing.
+    // The row is picked up by the keyboard, which dnd-kit announces. With the
+    // chat's computer off its move cannot be sent, so what it can be dropped
+    // on is a message box only; while the computer is not yet dialed the move
+    // is still on.
     fireEvent.keyDown(screen.getByTestId(`epic-sidebar-item-${CHAT}`), {
       code: "Space",
       key: " ",
     });
 
-    expect(document.body.textContent.includes("Picked up")).toBe(canDrag);
+    expect(document.body.textContent.includes("Picked up")).toBe(true);
+    expect(starts).toEqual([mentionOnly]);
   });
 });
 
