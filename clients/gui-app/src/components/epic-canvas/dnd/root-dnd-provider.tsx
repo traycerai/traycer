@@ -1501,6 +1501,8 @@ function armTileHandoffForDrop(
 interface AcceptedComposerDrop {
   readonly source: EpicCanvasDragSourceData;
   readonly target: ComposerAttachmentDropTargetData;
+  /** `false` for a drop the box swallows: it ends the gesture, no more. */
+  readonly attaches: boolean;
 }
 
 function acceptedComposerDrop(
@@ -1509,7 +1511,10 @@ function acceptedComposerDrop(
 ): AcceptedComposerDrop | null {
   if (source === null) return null;
   const target = readComposerAttachmentDropTargetData(event.over?.data.current);
-  return target?.accepts(source) === true ? { source, target } : null;
+  if (target === null) return null;
+  if (target.accepts(source)) return { source, target, attaches: true };
+  if (target.swallows(source)) return { source, target, attaches: false };
+  return null;
 }
 
 function commitOrdinaryDrop(input: {
@@ -1909,10 +1914,12 @@ export function RootDndProvider(props: RootDndProviderProps) {
         return;
       }
       if (composerDrop !== null) {
-        // A tab mentioned in a message box stays where it was, a preview
-        // tab included.
+        // A tab mentioned in (or swallowed by) a message box stays where it
+        // was, a preview tab included.
         restorePromotedPreview();
-        composerDrop.target.attach(composerDrop.source);
+        if (composerDrop.attaches) {
+          composerDrop.target.attach(composerDrop.source);
+        }
         endGesture();
         return;
       }

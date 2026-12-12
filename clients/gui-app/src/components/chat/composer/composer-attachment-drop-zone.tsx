@@ -2,12 +2,16 @@ import { useDroppable } from "@dnd-kit/core";
 import { Paperclip } from "lucide-react";
 import { useId, useMemo, type ReactNode, type RefObject } from "react";
 
-import { mentionAttachmentFromDragSource } from "@/components/chat/composer/composer-drag-attachment";
+import {
+  isOwnChatTab,
+  mentionAttachmentFromDragSource,
+} from "@/components/chat/composer/composer-drag-attachment";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   type ComposerAttachmentDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import { ComposerDropOverlay } from "@/components/home/composer/composer-shell";
 
 export function ComposerAttachmentDropZone(props: {
@@ -29,6 +33,8 @@ export function ComposerAttachmentDropZone(props: {
         source.viewTabId === viewTabId &&
         props.editorRef.current?.isReady() === true &&
         mentionAttachmentFromDragSource(source, box) !== null,
+      swallows: (source) =>
+        source.viewTabId === viewTabId && isOwnChatTab(source, box),
       attach: (source) => {
         if (source.viewTabId !== viewTabId) return;
         const mention = mentionAttachmentFromDragSource(source, box);
@@ -38,16 +44,23 @@ export function ComposerAttachmentDropZone(props: {
     };
   }, [props.chatId, props.editorRef, props.hostId, props.viewTabId]);
   const occurrenceId = useId();
-  const { setNodeRef, isOver } = useDroppable({
+  const { setNodeRef, isOver, active } = useDroppable({
     id: `composer-attachment:${occurrenceId}`,
     data: target ?? undefined,
     disabled: target === null,
   });
+  // Over a drop it swallows, the box shows nothing: it does not take it.
+  const activeSource = active === null ? null : readActiveDragSource(active);
+  const accepting =
+    isOver &&
+    target !== null &&
+    activeSource !== null &&
+    target.accepts(activeSource);
 
   return (
     <div ref={setNodeRef} className="relative">
       {props.children}
-      {isOver ? (
+      {accepting ? (
         <ComposerDropOverlay
           Icon={Paperclip}
           title="Drop to attach"

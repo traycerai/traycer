@@ -283,6 +283,11 @@ export interface ComposerAttachmentDropTargetData {
   readonly kind: typeof COMPOSER_ATTACHMENT_DROP_TARGET_TYPE;
   readonly viewTabId: string;
   readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
+  /**
+   * A drop the box takes without acting on it and without showing that it
+   * accepts: it lands nowhere else, so nothing moves.
+   */
+  readonly swallows: (source: EpicCanvasDragSourceData) => boolean;
   readonly attach: (source: EpicCanvasDragSourceData) => void;
 }
 
@@ -895,6 +900,7 @@ function isComposerAttachmentDropTargetData(
     value.kind === COMPOSER_ATTACHMENT_DROP_TARGET_TYPE &&
     isNonEmptyString(value.viewTabId) &&
     typeof value.accepts === "function" &&
+    typeof value.swallows === "function" &&
     typeof value.attach === "function"
   );
 }

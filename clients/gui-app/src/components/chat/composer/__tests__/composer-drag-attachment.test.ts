@@ -24,7 +24,7 @@ import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/cha
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import {
   mentionAttachmentFromDragSource,
-  type ComposerDropTarget,
+  type ComposerMentionDropBox,
 } from "@/components/chat/composer/composer-drag-attachment";
 
 const { peekOpenEpicMock, epicTreeRecordMock, sessionHostIdMock, canvasMock } =
@@ -73,8 +73,8 @@ const NO_CHATS = { allIds: [], byId: {} };
 
 const SCOPE = { epicId: "epic-1", viewTabId: "view-1" } as const;
 const TARGET_HOST_ID = "host-1";
-const TARGET: ComposerDropTarget = { hostId: TARGET_HOST_ID, chatId: null };
-const OTHER_HOST_TARGET: ComposerDropTarget = {
+const TARGET: ComposerMentionDropBox = { hostId: TARGET_HOST_ID, chatId: null };
+const OTHER_HOST_TARGET: ComposerMentionDropBox = {
   hostId: "host-2",
   chatId: null,
 };
@@ -738,7 +738,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     };
   }
 
-  function boxOf(chatId: string | null): ComposerDropTarget {
+  function boxOf(chatId: string | null): ComposerMentionDropBox {
     return { hostId: TARGET_HOST_ID, chatId };
   }
 

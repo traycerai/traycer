@@ -256,7 +256,7 @@ export const epicRootCollisionDetection: CollisionDetection = (args) => {
       if (
         activeSource === null ||
         target === null ||
-        !target.accepts(activeSource)
+        !(target.accepts(activeSource) || target.swallows(activeSource))
       ) {
         return [];
       }

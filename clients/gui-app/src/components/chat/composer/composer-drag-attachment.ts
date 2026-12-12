@@ -37,12 +37,16 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { getBasename } from "@/lib/path/cross-platform-path";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  WORKSPACE_FILE_TAB_KIND,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 
 /**
  * The message box a drop lands on: the host its chat runs on, and the chat
  * itself (`null` for a box with no chat yet).
  */
-export interface ComposerDropTarget {
+export interface ComposerMentionDropBox {
   readonly hostId: string;
   readonly chatId: string | null;
 }
@@ -101,7 +105,7 @@ function artifactMention(
 function chatMention(
   epicId: string,
   chatId: string,
-  target: ComposerDropTarget,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return null;
@@ -121,7 +125,7 @@ function sidebarNodeMention(
     EpicCanvasDragSourceData,
     { readonly kind: typeof SIDEBAR_NODE_DND_TYPE }
   >,
-  target: ComposerDropTarget,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
   if (source.hostId !== target.hostId) return null;
   const handle = getOpenEpicRegistry().peek(source.epicId);
@@ -187,7 +191,7 @@ function activeAgentMention(
     EpicCanvasDragSourceData,
     { readonly kind: typeof ACTIVE_AGENT_DND_TYPE }
   >,
-  target: ComposerDropTarget,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
   if (source.agent.hostId !== target.hostId) return null;
   return chatMention(source.epicId, source.agent.id, target);
@@ -209,22 +213,52 @@ function chatArtifactMention(
   });
 }
 
+type CanvasTabDragData = Extract<
+  EpicCanvasDragSourceData,
+  { readonly kind: typeof ARTIFACT_TAB_DND_TYPE }
+>;
+
+function canvasTabTile(source: CanvasTabDragData): EpicCanvasTileRef | null {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[source.viewTabId];
+  return canvas?.tilesByInstanceId[source.tabId] ?? null;
+}
+
 /**
- * A tab of the canvas: the chat or artifact it shows, on the box's host. A
- * tab of anything else (a terminal, a browser, a diff) is not message
- * context.
+ * Whether `source` is the tab of the box's own chat. A box takes that drop
+ * and does nothing with it: the tab is neither mentioned nor moved, since a
+ * person aiming at their own box means neither.
+ */
+export function isOwnChatTab(
+  source: EpicCanvasDragSourceData,
+  box: ComposerMentionDropBox,
+): boolean {
+  if (source.kind !== ARTIFACT_TAB_DND_TYPE || box.chatId === null) {
+    return false;
+  }
+  const ref = canvasTabTile(source);
+  return ref !== null && ref.type === "chat" && ref.id === box.chatId;
+}
+
+/**
+ * A tab of the canvas: the chat, artifact or workspace file it shows, on the
+ * box's host. A tab of anything else (a terminal, a browser, a diff, a pull
+ * request) is not message context.
  */
 function canvasTabMention(
-  source: Extract<
-    EpicCanvasDragSourceData,
-    { readonly kind: typeof ARTIFACT_TAB_DND_TYPE }
-  >,
-  target: ComposerDropTarget,
+  source: CanvasTabDragData,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[source.viewTabId];
-  const ref = canvas?.tilesByInstanceId[source.tabId];
-  if (ref === undefined) return null;
+  const ref = canvasTabTile(source);
+  if (ref === null) return null;
   switch (ref.type) {
+    case WORKSPACE_FILE_TAB_KIND:
+      if (ref.hostId !== target.hostId) return null;
+      return pathMentionAttachment({
+        pathKind: "file",
+        workspacePath: ref.workspacePath,
+        relPath: ref.filePath,
+        label: ref.name,
+      });
     case "chat":
       if (ref.hostId !== target.hostId) return null;
       return chatMention(source.epicId, ref.id, target);
@@ -259,7 +293,7 @@ function canvasTabMention(
  */
 function taskPanelChatMention(
   source: EpicCanvasTaskPanelChatDragData,
-  target: ComposerDropTarget,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
@@ -292,7 +326,7 @@ function unreachableDragSource(source: never): null {
  */
 export function mentionAttachmentFromDragSource(
   source: EpicCanvasDragSourceData,
-  target: ComposerDropTarget,
+  target: ComposerMentionDropBox,
 ): MentionAttachment | null {
   const targetHostId = target.hostId;
   switch (source.kind) {
