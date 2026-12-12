@@ -413,6 +413,18 @@ function mainCollapsedOf(
   return mainCollapsedByTabId[tabId] ?? defaultMainCollapsed();
 }
 
+/** `byTabId` with `targetTabId`'s record set to `record`, or removed for `null`. */
+function copiedActivePanel(
+  byTabId: Readonly<Record<string, LeftPanelId>>,
+  targetTabId: string,
+  record: LeftPanelId | null,
+): Readonly<Record<string, LeftPanelId>> {
+  if (record !== null) return { ...byTabId, [targetTabId]: record };
+  const next = { ...byTabId };
+  delete next[targetTabId];
+  return next;
+}
+
 /** The target holding exactly the source's record: its value, or no entry. */
 function copiedMainCollapsed(
   mainCollapsedByTabId: Readonly<Record<string, boolean>>,
@@ -584,10 +596,21 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       copyTabState: (sourceTabId, targetTabId) => {
         if (sourceTabId === targetTabId) return;
         set((state) => {
-          const sourceActivePanelId =
-            state.activePanelIdByTabId[sourceTabId] ?? DEFAULT_LEFT_PANEL_ID;
-          const targetActivePanelId =
-            state.activePanelIdByTabId[targetTabId] ?? DEFAULT_LEFT_PANEL_ID;
+          // The active panel's RECORD is copied too: the phone's drawer opens
+          // a view with none on the rail's first panel, so a chosen Workers
+          // and no choice at all differ.
+          const sourceActivePanelId = Object.hasOwn(
+            state.activePanelIdByTabId,
+            sourceTabId,
+          )
+            ? state.activePanelIdByTabId[sourceTabId]
+            : null;
+          const targetActivePanelId = Object.hasOwn(
+            state.activePanelIdByTabId,
+            targetTabId,
+          )
+            ? state.activePanelIdByTabId[targetTabId]
+            : null;
           // The RECORD is copied, not the resolved boolean: a source whose
           // explicit choice happens to equal today's "Collapsed in new tasks"
           // fallback must still hand the duplicate that choice, or flipping
@@ -624,10 +647,11 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           }
           return {
             activePanelIdByTabId: activePanelChanged
-              ? {
-                  ...state.activePanelIdByTabId,
-                  [targetTabId]: sourceActivePanelId,
-                }
+              ? copiedActivePanel(
+                  state.activePanelIdByTabId,
+                  targetTabId,
+                  sourceActivePanelId,
+                )
               : state.activePanelIdByTabId,
             mainCollapsedByTabId: mainCollapseChanged
               ? copiedMainCollapsed(
