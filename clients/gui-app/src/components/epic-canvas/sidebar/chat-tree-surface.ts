@@ -57,6 +57,8 @@ export interface ChatTreeSurface {
    */
   readonly startNewChat: (parentId: string | null) => void;
   readonly newChatUnavailable: boolean;
+  /** A `startNewChat` create is in flight; the panel header's "+" waits. */
+  readonly newChatPending: boolean;
 }
 
 export const ChatTreeSurfaceContext = createContext<ChatTreeSurface | null>(

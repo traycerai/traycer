@@ -96,6 +96,10 @@ import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import {
+  useChatTreeSurface,
+  type ChatTreeSurface,
+} from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -925,6 +929,30 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     >
       <LeftPanelBody epicId={epicId} tabId={tabId} panels={displayed.panels} />
     </Sidebar>
+  );
+}
+
+/**
+ * One rail panel on its own, its header over its body, exactly as the desktop
+ * column draws a panel the rail does not stack. The phone's task drawer shows
+ * Agents and Artifacts through it, so they read as they do on desktop.
+ */
+export function EpicLeftPanelLoneSection(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: LeftPanelId;
+}): ReactNode {
+  return (
+    <LeftPanelSection
+      epicId={props.epicId}
+      tabId={props.tabId}
+      panel={getLeftPanelDefinition(
+        EPIC_LEFT_PANEL_DEFINITIONS_BY_ID,
+        props.panelId,
+      )}
+      collapsible={false}
+      collapsed={false}
+    />
   );
 }
 
@@ -2513,10 +2541,11 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const canArchive = useChatArchiveSupported();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "chats");
+  const surface = useChatTreeSurface();
   if (selection.selectionMode) return <SidebarBulkSelectionActions />;
   return (
     <div className="flex items-center gap-0.5">
-      {props.mode === "search" ? null : (
+      {props.mode === "search" || surface !== null ? null : (
         <TreePanelActions
           epicId={props.epicId}
           tabId={props.tabId}
@@ -2527,6 +2556,9 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
           itemTestId={(type) => `epic-sidebar-add-chat-root-${type}`}
           excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
         />
+      )}
+      {props.mode === "search" || surface === null ? null : (
+        <SurfaceAddAgentButton surface={surface} />
       )}
       <ChatHeaderMoreMenu
         epicId={props.epicId}
@@ -2540,6 +2572,43 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
         canArchive={canArchive}
       />
     </div>
+  );
+}
+
+/**
+ * "Add agent" on a surface that mounts the panel (the phone's task drawer):
+ * the surface's own create, an empty agent that opens at once, in place of
+ * the New Conversation modal the desktop opens.
+ */
+function SurfaceAddAgentButton(props: { readonly surface: ChatTreeSurface }) {
+  const { surface } = props;
+  const canEdit = isEditableRole(useEpicPermissionRole());
+  const connected = useEpicConnectionStatus() !== "closed";
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label="Add agent"
+      data-testid="epic-sidebar-add-chat-root"
+      disabled={
+        !canEdit ||
+        !connected ||
+        surface.newChatUnavailable ||
+        surface.newChatPending
+      }
+      onClick={() => surface.startNewChat(null)}
+    >
+      {surface.newChatPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : (
+        <Plus className="size-4" />
+      )}
+    </Button>
   );
 }
 

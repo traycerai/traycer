@@ -18,6 +18,8 @@ export function SidebarRowMoreMenu(props: {
   readonly nodeId: string;
   readonly label: string;
   readonly className: string;
+  /** `rowControlSize`'s answer for the row: 44px on touch, 24px for a cursor. */
+  readonly size: "icon-sm-touch" | "icon-xs";
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const {
@@ -36,7 +38,7 @@ export function SidebarRowMoreMenu(props: {
     <Button
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size={props.size}
       ref={triggerRef}
       {...triggerIdProps}
       aria-label={props.label}

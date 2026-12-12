@@ -66,6 +66,7 @@ export function SwitcherAgentsList(props: SwitcherListProps) {
   const newChat = useSwitcherNewChat(epicId, tabId, onClose);
   const startNewChat = newChat.start;
   const newChatUnavailable = newChat.unavailable;
+  const newChatPending = newChat.isPending;
   const surface = useMemo<ChatTreeSurface>(
     () => ({
       onRowActivated: onClose,
@@ -73,8 +74,16 @@ export function SwitcherAgentsList(props: SwitcherListProps) {
       searchQuery,
       startNewChat,
       newChatUnavailable,
+      newChatPending,
     }),
-    [onClose, coarsePointer, searchQuery, startNewChat, newChatUnavailable],
+    [
+      onClose,
+      coarsePointer,
+      searchQuery,
+      startNewChat,
+      newChatUnavailable,
+      newChatPending,
+    ],
   );
   return (
     <ChatTreeSurfaceContext.Provider value={surface}>
@@ -96,7 +105,7 @@ export function SwitcherAgentsList(props: SwitcherListProps) {
             canMutate ? (
               <SwitcherNewChatAction
                 onSelect={() => startNewChat(null)}
-                isPending={newChat.isPending}
+                isPending={newChatPending}
                 disabled={newChatUnavailable}
               />
             ) : null

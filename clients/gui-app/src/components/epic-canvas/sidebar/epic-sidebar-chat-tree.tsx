@@ -274,6 +274,8 @@ import {
   INDENT_PX,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
   chatRowClassName,
+  rowControlSize,
+  rowSecondControlClass,
   useNodeIconDisplay,
   useTreeRowMotion,
 } from "./epic-sidebar-tree-shared";
@@ -3988,13 +3990,14 @@ function ChatRowArchiveButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size={rowControlSize(revealed)}
         aria-label={label}
         disabled={props.pending}
         aria-busy={props.pending}
         data-testid={`epic-sidebar-archive-${props.nodeId}`}
         className={cn(
-          "absolute right-7 top-1/2 -translate-y-1/2 transition-opacity",
+          "absolute top-1/2 -translate-y-1/2 transition-opacity",
+          rowSecondControlClass(revealed),
           revealed || props.pending
             ? "opacity-100"
             : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100",
@@ -4029,6 +4032,7 @@ function ChatMoreMenu(props: {
     <SidebarRowMoreMenu
       nodeId={nodeId}
       label={`Agent actions for ${nodeName}`}
+      size={rowControlSize(revealed)}
       entries={entries}
       className={cn(
         "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",

@@ -2,6 +2,7 @@ import type { MouseEvent, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import { TreeChevron, TreeChevronSpacer } from "@/components/ui/tree-chevron";
+import { FingerChevron } from "./tree-node-chevron";
 import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +14,8 @@ export interface ArtifactRowViewProps {
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
+  /** A finger's 44px-tall chevron target, on a touch surface's 44px rows. */
+  readonly fingerChevron: boolean;
   /** The selection checkbox in bulk-selection mode, between chevron and body. */
   readonly selection: ReactNode;
   readonly Icon: LucideIcon;
@@ -35,11 +38,12 @@ export interface ArtifactRowViewProps {
 export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
   return (
     <>
-      {props.hasChildren ? (
-        <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />
-      ) : (
-        <TreeChevronSpacer />
-      )}
+      <ArtifactRowChevron
+        hasChildren={props.hasChildren}
+        expanded={props.expanded}
+        onToggle={props.onToggle}
+        finger={props.fingerChevron}
+      />
       {props.selection}
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         <ArtifactUnreadMarker
@@ -60,6 +64,21 @@ export function ArtifactRowView(props: ArtifactRowViewProps): ReactNode {
       </span>
     </>
   );
+}
+
+function ArtifactRowChevron(props: {
+  readonly hasChildren: boolean;
+  readonly expanded: boolean;
+  readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
+  readonly finger: boolean;
+}): ReactNode {
+  if (!props.hasChildren) return <TreeChevronSpacer />;
+  if (props.finger) {
+    return (
+      <FingerChevron expanded={props.expanded} onToggle={props.onToggle} tall />
+    );
+  }
+  return <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />;
 }
 
 export function ArtifactNodeIcon(props: {
