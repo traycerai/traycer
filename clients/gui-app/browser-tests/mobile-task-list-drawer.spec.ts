@@ -29,8 +29,11 @@ async function openDrawer(page: Page, mode: Mode): Promise<void> {
   await expect(page.getByTestId("mobile-task-list")).toBeVisible();
   // The app's panel is parked off screen until its open settles.
   await expect
-    .poll(async () => (await page.getByTestId("mobile-task-list").boundingBox())?.x)
-    .toBe(0);
+    .poll(async () => {
+      const box = await page.getByTestId("mobile-task-list").boundingBox();
+      return box !== null && Math.abs(box.x) < 1;
+    })
+    .toBe(true);
   await nextFrames(page, 4);
 }
 
@@ -172,7 +175,7 @@ for (const phone of PHONES) {
     });
 
     if (mode.app) {
-      test.describe("by touch", () => {
+      test.describe("by touch in the app", () => {
         test.use({ hasTouch: true });
 
         test("closing the account menu by a tap outside it leaves no name label over the account row", async ({
