@@ -1,3 +1,4 @@
+import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import type {
   ListedSkill,
   SkillPlace,
@@ -57,7 +58,9 @@ export interface SkillRow {
   /** The bots and the tasks it is given to, each once. */
   readonly bots: readonly SkillGroup[];
   readonly tasks: readonly SkillGroup[];
-  /** What search matches, lowercased: the name, the description and every place's words. */
+  /** The description as one line: what the row draws and what search matches. */
+  readonly descriptionLine: string;
+  /** What search matches, lowercased: the name, that line and every place's words. */
   readonly searchText: string;
 }
 
@@ -102,6 +105,10 @@ function skillRow(skill: SkillWithCopy, personal: boolean): SkillRow {
     else everyAgent = true;
   }
   const widest = widestPlace(inUse.places);
+  // One collapse for the row and for search. A phrase copied off the line,
+  // across a break the store stored, still finds the skill.
+  const descriptionLine =
+    inUse.description === null ? "" : collapseToSingleLine(inUse.description);
   return {
     skill,
     level: levelOf(widest),
@@ -109,9 +116,10 @@ function skillRow(skill: SkillWithCopy, personal: boolean): SkillRow {
     everyAgent,
     bots: [...bots.values()],
     tasks: [...tasks.values()],
+    descriptionLine,
     searchText: [
       inUse.name,
-      inUse.description ?? "",
+      descriptionLine,
       ...inUse.places.map((place) => placeWords(place, owner, personal).text),
     ]
       .join("\n")

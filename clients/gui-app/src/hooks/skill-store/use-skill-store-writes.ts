@@ -13,6 +13,7 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
@@ -20,10 +21,7 @@ import {
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  SkillStoreUnreachableError,
-  writeSkillStore,
-} from "@/lib/skill-store/skill-store-call";
+import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 
@@ -45,21 +43,22 @@ interface SkillWrite {
 }
 
 /**
- * Every action on the page goes through here, so each says that it worked or
- * why it failed in the same notices, and none of the components that offer
- * one raises a notice of its own. A write that got an answer stays pending
- * until the list, Deleted and History are read again, so whatever the person
- * sees next is the server's. One that never reached Traycer leaves those
- * reads as they were. A control that closes something when its write ends
- * passes that to `mutate` itself: a call's own callbacks reach only a control
- * still drawn.
- */
-
-/**
  * Sent only by Remove and Restore. The store checks the reviewer inside the
  * write, and refuses before it changes anything when this person no longer is.
  */
 const REQUIRE_REVIEWER = { requireReviewer: true } as const;
+
+/**
+ * Every action on the page goes through here, so each says that it worked or
+ * why it failed in the same notices, and none of the components that offer
+ * one raises a notice of its own. A write stays pending until the list,
+ * Deleted and History are read again, so whatever the person sees next is
+ * the server's. One that got no answer may still have been delivered, so it
+ * is read again too and is not sent a second time. A transport failure of
+ * that read leaves what was already shown. A control that closes something
+ * when its write ends passes that to `mutate` itself: a call's own callbacks
+ * reach only a control still drawn.
+ */
 
 function useSkillStoreWrite<TVariables>(
   environmentId: string,
@@ -84,9 +83,10 @@ function useSkillStoreWrite<TVariables>(
         "skills.write",
         null,
         async (): Promise<SkillWriteResult> => {
-          if (auth === null) throw new Error("Sign in again.");
+          if (auth === null || userId === null)
+            throw new Error("Sign in again.");
           const result = await writeSkillStore(
-            { auth, environmentId },
+            { auth, environmentId, userId },
             described.operation,
           );
           if (result.kind === "stale") return result;
@@ -101,16 +101,18 @@ function useSkillStoreWrite<TVariables>(
       else toast.success(result.notice);
     },
     onError: (error, variables) => {
+      // The account changed before an answer. Nothing here is this write's
+      // failure, and the write is not sent again.
+      if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: (_result, error) => {
-      // Nothing came back, so there is nothing new to read. A failed read
-      // would replace the comparison already on screen.
-      if (error instanceof SkillStoreUnreachableError) return;
-      return queryClient.invalidateQueries({
+    onSettled: () =>
+      // The write may have landed even when nothing came back. Read again;
+      // do not send it a second time. A transport failure of this read
+      // leaves what was already shown.
+      queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.changing(userId, environmentId),
-      });
-    },
+      }),
   });
   // The control's disabled state arrives on the next paint. A second press
   // in that gap, or from another control on the same skill, reads the write

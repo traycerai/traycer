@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import { SkillPlaceChip } from "@/components/settings/skill-store/skill-place-chip";
+import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -46,6 +47,21 @@ import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistoryTab } from "./skill-history-tab";
 
 /**
+ * The place chip is the first tab stop, so the dialog can be opened from the
+ * keyboard onto its tooltip. That open tooltip would take the Escape that
+ * closes the dialog. Focus stays on the panel; Tab still reaches the chip.
+ * A touch search, were it ever first, keeps the shared decline.
+ */
+function focusPanelRatherThanPlaceChip(event: Event): void {
+  declineListSearchAutoFocus(event);
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  if (event.currentTarget instanceof HTMLElement) {
+    event.currentTarget.focus();
+  }
+}
+
+/**
  * One skill over the list: its files and its History, and for its reviewer
  * the Frozen switch and Remove. Every control follows the skill's `reviewer`
  * flag alone.
@@ -70,6 +86,7 @@ export function SkillDialog(props: {
         showCloseButton={false}
         aria-describedby={undefined}
         className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
+        onOpenAutoFocus={focusPanelRatherThanPlaceChip}
       >
         <SkillHeader
           environmentId={props.environmentId}
@@ -156,6 +173,7 @@ function SkillHeader(props: {
           <SkillPlaceChip
             places={props.skill.inUse.places}
             owner={props.skill.owner}
+            keyboard
           />
         </div>
       </div>

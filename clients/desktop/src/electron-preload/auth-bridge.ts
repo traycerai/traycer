@@ -17,10 +17,6 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
-import type {
-  SkillsRequestResult,
-  SkillsRoute,
-} from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
@@ -81,6 +77,8 @@ import type {
   TokenRotateResult,
   TokenStoreChange,
   SignInSaveResult,
+  SkillsRequestResult,
+  SkillsRoute,
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,

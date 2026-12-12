@@ -39,8 +39,8 @@ export type SkillsRequestResult =
   | { readonly kind: "no_response" };
 
 /**
- * `proxyToken`: the IAP id-token a staging desktop's main mints, sent as
- * `Proxy-Authorization`; every other caller passes `null`.
+ * `proxyToken`: the IAP id-token a staging shell mints, sent as
+ * `Proxy-Authorization`. A caller with no IAP proxy passes `null`.
  */
 export async function skillsRequestViaHttp(
   serverBaseUrl: string,

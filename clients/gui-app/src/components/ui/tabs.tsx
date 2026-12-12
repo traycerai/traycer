@@ -50,9 +50,10 @@ const tabsListVariants = cva(
         // row stays on one line, its tiles giving up width before it wraps.
         // Its triggers take the `icon` variant.
         icon: "w-full flex-nowrap justify-start px-2",
-        // Labels that do not fit one line of a narrow pane. The strip grows
-        // with the wrapped rows, so a count is not clipped under the rule.
-        wrap: "h-auto w-full min-w-0 flex-wrap justify-start",
+        // As wide as its labels, and no wider than the pane. A roomy page
+        // stays compact; labels that do not fit one line wrap, and the strip
+        // grows with those rows so a count is not clipped under the rule.
+        wrap: "h-auto max-w-full min-w-0 flex-wrap justify-start",
       },
     },
     defaultVariants: {
@@ -132,6 +133,10 @@ function TabsTrigger({
               // size and half the other. Five triggers across three surfaces wrote
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
+              // A wrapping strip sizes to its labels. flex-1 would shrink
+              // them onto one line instead of wrapping, and the full-height
+              // trigger would stretch each wrapped row to the whole strip.
+              "group-data-[size=wrap]/tabs-list:h-auto group-data-[size=wrap]/tabs-list:flex-none",
             )
           : null,
         className,

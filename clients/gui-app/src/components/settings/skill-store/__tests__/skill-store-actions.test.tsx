@@ -35,6 +35,16 @@ afterEach(unmountSkillsPage);
 
 const TEN_MINUTES_AGO = minutesAgo(10);
 
+/** The attribution line: the author's slot and the age beside it, as one phrase. */
+function shownAttribution(list: HTMLElement, author: string): string {
+  return (
+    within(list)
+      .getByText(author)
+      .parentElement?.textContent.replace(/\s+/g, " ")
+      .trim() ?? ""
+  );
+}
+
 function notes(fields: Partial<ListedSkill>): ListedSkill {
   return listedSkill({
     skillId: "notes",
@@ -327,8 +337,10 @@ describe("removing and restoring", () => {
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
     const list = await screen.findByLabelText("Deleted skills");
 
-    expect(within(list).getByText("Dana · 1h")).toBeTruthy();
-    expect(within(list).getByText("Eli · 3h")).toBeTruthy();
+    // The author and the age are separate slots, so a long name truncates
+    // before the age. The phrase is still the one line the row reads as.
+    expect(shownAttribution(list, "Dana")).toBe("Dana · 1h");
+    expect(shownAttribution(list, "Eli")).toBe("Eli · 3h");
     expect(
       within(list).getAllByRole("button", { name: "Restore" }),
     ).toHaveLength(1);

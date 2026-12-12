@@ -438,12 +438,14 @@ function SkillListEntry(props: {
         </div>
       )}
       {/* Wide, the name's column is as wide on every row, so the descriptions
-          start together. Under 28rem of this list the name, place and age
-          share two lines, so a narrow Settings pane keeps each of them. */}
+          start together. Under 28rem the name keeps the row's width beside
+          the age, and the description and the place each take a line of
+          their own. A place column beside the name was wide enough to leave
+          the name nothing in a 146px pane. */}
       <button
         type="button"
         onClick={props.onOpen}
-        className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,9rem)] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none first:border-t-0 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,35%)_minmax(0,1fr)_minmax(4.5rem,30%)_auto] @min-[28rem]/skills:py-0"
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none first:border-t-0 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,35%)_minmax(0,1fr)_minmax(4.5rem,30%)_auto] @min-[28rem]/skills:py-0"
       >
         <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
           {skill.waiting.length === 0 ? null : (
@@ -486,10 +488,10 @@ function SkillListEntry(props: {
             </TooltipWrapper>
           ) : null}
         </span>
-        <span className="col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
-          {oneLine(skill.inUse.description)}
+        <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
+          {props.row.descriptionLine}
         </span>
-        <span className="col-start-2 row-start-2 flex min-w-0 items-center justify-end gap-2 overflow-hidden @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1">
+        <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center justify-end gap-2 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1">
           {notInUse === null ? null : (
             <TooltipWrapper
               label={notInUse}
@@ -503,7 +505,11 @@ function SkillListEntry(props: {
               </span>
             </TooltipWrapper>
           )}
-          <SkillPlaceChip places={skill.inUse.places} owner={skill.owner} />
+          <SkillPlaceChip
+            places={skill.inUse.places}
+            owner={skill.owner}
+            keyboard={false}
+          />
         </span>
         <SkillAge changedAt={skill.inUse.changedAt} />
       </button>
@@ -519,11 +525,6 @@ function SkillAge(props: { readonly changedAt: number }): ReactNode {
       {age}
     </span>
   );
-}
-
-/** The row draws one line. Line breaks in the stored text join that line. */
-function oneLine(description: string | null): string {
-  return description === null ? "" : description.replace(/\s+/g, " ").trim();
 }
 
 /** What the "Not in use" mark says is used instead. */

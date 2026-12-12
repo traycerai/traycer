@@ -3874,13 +3874,29 @@ export class AuthService
     return this.runnerHost.attachTaskEnvironment(bearer, request);
   }
 
+  /**
+   * One skills call for the person its query or action named. The bearer
+   * stays here. A refreshed token for that same person still sends; another
+   * account does not, and an answer that arrives after the switch is dropped
+   * rather than stored for the person who asked.
+   */
   async skillsRequest(
     route: SkillsRoute,
     body: object,
+    expectedUserId: string,
   ): Promise<SkillsRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.skillsRequest(bearer, route, body);
+    const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  /** Identity only. A same-person credential refresh is still this account. */
+  private refuseAnotherAccount(expectedUserId: string): void {
+    if (this.currentAuthEra().identity !== expectedUserId)
+      throw new SupersededAuthEraError();
   }
 
   async listTeamComputers(environmentId: string): Promise<TeamComputersResult> {

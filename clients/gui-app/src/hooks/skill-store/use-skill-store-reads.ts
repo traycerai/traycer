@@ -61,20 +61,22 @@ type SkillStoreFreshness = "changing" | "opened" | "fixed";
 /** One read of the store as the person signed in; `read` is null while there is nothing to read. */
 function useSkillStoreRead<T>(
   keyFor: (userId: string | null) => QueryKey,
-  read: ((auth: SkillStoreAuth) => Promise<T>) | null,
+  read: ((auth: SkillStoreAuth, userId: string) => Promise<T>) | null,
   freshness: SkillStoreFreshness,
 ): UseQueryResult<T> {
   const { auth, userId } = useSkillStoreViewer();
   return useQuery(
     // `auth` only sends as the person the key already names, and `read` reads
-    // what the rest of the key names.
+    // what the rest of the key names. The user id goes with the call so a
+    // retry of this query cannot leave as whoever is signed in now.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions({
       queryKey: keyFor(userId),
       meta: signInReadMeta(userId, null),
       queryFn: () => {
-        if (auth === null || read === null) throw new Error();
-        return read(auth);
+        if (auth === null || userId === null || read === null)
+          throw new Error();
+        return read(auth, userId);
       },
       enabled: auth !== null && userId !== null && read !== null,
       staleTime: freshness === "changing" ? 0 : Number.POSITIVE_INFINITY,
@@ -120,8 +122,13 @@ export function useSkillListQuery(
     (userId) => skillStoreQueryKeys.list(userId, environmentId),
     environmentId === null
       ? null
-      : (auth) =>
-          readSkillStore({ auth, environmentId }, "list", {}, skillListSchema),
+      : (auth, userId) =>
+          readSkillStore(
+            { auth, environmentId, userId },
+            "list",
+            {},
+            skillListSchema,
+          ),
     "changing",
   );
 }
@@ -132,9 +139,9 @@ export function useDeletedSkillsQuery(
 ): UseQueryResult<readonly DeletedSkill[]> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.deleted(userId, environmentId),
-    async (auth) => {
+    async (auth, userId) => {
       const answer = await readSkillStore(
-        { auth, environmentId },
+        { auth, environmentId, userId },
         "deleted",
         {},
         deletedSkillsSchema,
@@ -152,9 +159,9 @@ export function useSkillHistoryQuery(
 ): UseQueryResult<SkillHistory> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.history(userId, environmentId, skillId),
-    (auth) =>
+    (auth, userId) =>
       readSkillStore(
-        { auth, environmentId },
+        { auth, environmentId, userId },
         "history",
         { skillId },
         skillHistorySchema,
@@ -174,9 +181,9 @@ export function useSkillVersionQuery(
       skillStoreQueryKeys.version(userId, environmentId, skillId, version),
     version === null
       ? null
-      : (auth) =>
+      : (auth, userId) =>
           readSkillStore(
-            { auth, environmentId },
+            { auth, environmentId, userId },
             "version",
             { skillId, version },
             skillVersionSchema,
@@ -244,9 +251,9 @@ export function useSkillFileTextQuery(
     (userId) => skillStoreQueryKeys.fileText(userId, file?.sha256 ?? null),
     file === null
       ? null
-      : async (auth) => {
+      : async (auth, userId) => {
           const answer = await readSkillStore(
-            { auth, environmentId },
+            { auth, environmentId, userId },
             "files",
             { skillId, version: file.version, sha256: [file.sha256] },
             skillFilesSchema,

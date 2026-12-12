@@ -57,6 +57,16 @@ export function SkillChangeReviewDialog(props: {
     props.change.version,
   );
   const [drawn, setDrawn] = useState(false);
+  const failedRead = versions.kind === "failed";
+  const [failedReadSeen, setFailedReadSeen] = useState(false);
+  if (failedRead !== failedReadSeen) {
+    setFailedReadSeen(failedRead);
+    // Retry replaces the failed versions before the new comparison is drawn.
+    // Readiness from the draw before that failure would enable Accept and
+    // Decline on the spinner. A later file, after a completed draw, never
+    // leaves a failed read, so that decision stays.
+    if (failedReadSeen) setDrawn(false);
+  }
   // A re-read that fails replaces the comparison drawn before it.
   const shown = drawn && versions.kind === "read";
   return (

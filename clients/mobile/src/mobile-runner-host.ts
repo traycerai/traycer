@@ -1449,7 +1449,7 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
-  skillsRequest(
+  async skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
     body: object,
@@ -1457,7 +1457,7 @@ export class MobileRunnerHost implements IRunnerHost {
     return skillsRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
       route,
       body,

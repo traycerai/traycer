@@ -250,6 +250,11 @@ export class SkillStoreShell {
   versions = new Map<string, VersionAnswer>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /**
+   * The environment a mount opened. A call for another fails the case.
+   * Null when one shell serves more than one environment.
+   */
+  environmentId: string | null = null;
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "live", skillId: "any", version: "any" });
 
@@ -270,6 +275,15 @@ export class SkillStoreShell {
     body: object,
   ): Promise<SkillsRequestResult> => {
     const fields = recordOf(body);
+    const caller = recordOf(fields.caller);
+    if (
+      this.environmentId !== null &&
+      caller.environmentId !== this.environmentId
+    ) {
+      throw new Error(
+        `Skills call was for ${String(caller.environmentId)}, not ${this.environmentId}.`,
+      );
+    }
     this.calls.push({ route, body: fields });
     await this.held.get(route);
     const failing = this.failing.get(route);
@@ -363,6 +377,7 @@ function signInAsPerson(
 export function mountSidebarCount(shell: SkillStoreShell): void {
   const harness = mountTeamPage(poolSource("admin"), {});
   signInAsPerson(harness, shell);
+  shell.environmentId = ENVIRONMENT_ID;
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: ENVIRONMENT_ID },
   });
@@ -389,15 +404,21 @@ export function mountSkillsPage(
   role: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
   // The membership list is what names the team on a page that cannot read.
-  const harness = mountTeamPage(
-    environment === "team" ? poolSource(role) : personalPoolSource(),
-    { "environment.list": () => teamEnvironments },
-  );
+  // Personal uses the environment that source selected. Acme stays env-a.
+  const source =
+    environment === "team" ? poolSource(role) : personalPoolSource();
+  if (source.kind !== "pool") {
+    throw new Error("The skills page mount is a pool environment.");
+  }
+  const harness = mountTeamPage(source, {
+    "environment.list": () => teamEnvironments,
+  });
+  shell.environmentId = source.environmentId;
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
       <SkillsSettingsPage
-        environmentId={ENVIRONMENT_ID}
+        environmentId={source.environmentId}
         builtIn={<p>Built-in list</p>}
       />
       <Toaster />

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { SkillStoreUnreachableError } from "@/lib/skill-store/skill-store-call";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,10 +30,15 @@ export function SkillHistoryTab(props: {
     props.skill.skillId,
   );
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
-  // A failed read keeps the history already shown. The failure is said only
-  // when there is nothing to show, the same as the list and Deleted. A write
-  // that never reached Traycer leaves this comparison where it was.
-  if (history.data === undefined) {
+  // A transport failure has no new answer, and neither does a read overtaken
+  // by another account, so the history already shown stays. A refusal the
+  // server actually gave is an answer: the cached names and reasons go. A
+  // cold read, with nothing loaded, still offers Retry.
+  const definitiveRefusal =
+    history.isError &&
+    !(history.error instanceof SkillStoreUnreachableError) &&
+    !(history.error instanceof SupersededAuthEraError);
+  if (history.data === undefined || definitiveRefusal) {
     if (history.isError)
       return (
         <div className="px-5 py-4">

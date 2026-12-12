@@ -4,7 +4,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
-import type { AuthService } from "@/lib/auth/auth-service";
+import {
+  SupersededAuthEraError,
+  type AuthService,
+} from "@/lib/auth/auth-service";
 import {
   skillStaleSchema,
   skillWrittenSchema,
@@ -13,15 +16,17 @@ import {
 
 export type SkillStoreAuth = Pick<AuthService, "skillsRequest">;
 
-/** Who calls the store and where: the person signed in, in the environment whose settings are open. */
+/** Who calls the store and where: the person the query or action is for, in the environment whose settings are open. */
 export interface SkillStoreCaller {
   readonly auth: SkillStoreAuth;
   readonly environmentId: string;
+  readonly userId: string;
 }
 
 /**
- * The call never reached Traycer. A write that throws this leaves the page as
- * it was: there is no new answer to read the screen again for.
+ * The call never reached Traycer. A write may still have been delivered, so
+ * the page reads again; a transport failure of that read leaves what was
+ * already shown.
  */
 export class SkillStoreUnreachableError extends Error {
   constructor() {
@@ -76,11 +81,18 @@ async function sentThroughShell(
   fields: object,
 ): Promise<SkillsRequestResult> {
   try {
-    return await caller.auth.skillsRequest(route, {
-      caller: { as: "person", environmentId: caller.environmentId },
-      ...fields,
-    });
-  } catch {
+    return await caller.auth.skillsRequest(
+      route,
+      {
+        caller: { as: "person", environmentId: caller.environmentId },
+        ...fields,
+      },
+      caller.userId,
+    );
+  } catch (error) {
+    // Another account is not a missed delivery. The caller keeps the error
+    // so the answer is not stored, or toasted, as this person's.
+    if (error instanceof SupersededAuthEraError) throw error;
     return { kind: "no_response" };
   }
 }

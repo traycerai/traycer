@@ -67,14 +67,16 @@ function DeletedSkillRow(props: {
   const { skill } = props;
   const age = useCompactRelativeTime(skill.deleted.at);
   return (
-    // Wide, the name column matches the Skills tab. Under 28rem of this list
-    // the attribution sits under the name, so it is not the column that goes.
+    // Wide, the name column matches the Skills tab. The author truncates in
+    // its own slot; the age does not. Under 28rem that pair sits under the
+    // name, still short of Restore.
     <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0 @min-[28rem]/deleted:grid-cols-[min(12rem,35%)_minmax(0,1fr)_auto]">
       <span className="col-start-1 row-start-1 min-w-0 truncate font-medium">
         {skill.name}
       </span>
-      <span className="col-start-1 row-start-2 min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1 @min-[28rem]/deleted:truncate">
-        {authorName(skill.deleted.by)} · {age}
+      <span className="col-start-1 row-start-2 flex min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
+        <span className="min-w-0 truncate">{authorName(skill.deleted.by)}</span>
+        <span className="shrink-0 whitespace-nowrap"> · {age}</span>
       </span>
       {skill.restore === null ? null : (
         <span className="col-start-2 row-start-1 row-span-2 justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
