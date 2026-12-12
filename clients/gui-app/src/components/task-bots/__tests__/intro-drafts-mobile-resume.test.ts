@@ -13,7 +13,12 @@ import {
   type IntroDraftKind,
 } from "../intro-drafts";
 
-const world = vi.hoisted(() => ({ mobileApp: true }));
+const world = vi.hoisted(() => ({
+  mobileApp: true,
+  /** Hold the new-draft navigation until the test runs it. */
+  queued: false,
+  pending: null as (() => void) | null,
+}));
 
 vi.mock("@/lib/mobile-app", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -32,12 +37,16 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
     intent: { readonly kind: string },
   ) => {
     if (intent.kind !== "new-draft") return;
-    const state = useLandingDraftStore.getState();
-    const resumable = world.mobileApp
-      ? state.drafts.find(isOpenLandingDraft)
-      : undefined;
-    if (resumable === undefined) state.createDraft(null);
-    else useLandingDraftStore.setState({ activeDraftId: resumable.id });
+    const run = (): void => {
+      const state = useLandingDraftStore.getState();
+      const resumable = world.mobileApp
+        ? state.drafts.find(isOpenLandingDraft)
+        : undefined;
+      if (resumable === undefined) state.createDraft(null);
+      else useLandingDraftStore.setState({ activeDraftId: resumable.id });
+    };
+    if (world.queued) world.pending = run;
+    else run();
   },
 }));
 
@@ -87,6 +96,13 @@ function pressNew(kind: IntroDraftKind, environment: IntroDraftEnvironment) {
   );
 }
 
+/** Lets the held new-draft navigation through, as its commit does. */
+function runQueuedNavigation(): void {
+  const run = world.pending;
+  world.pending = null;
+  if (run !== null) run();
+}
+
 function row(draftId: string) {
   return useLandingDraftStore
     .getState()
@@ -96,6 +112,8 @@ function row(draftId: string) {
 beforeEach(() => {
   vi.useFakeTimers();
   world.mobileApp = true;
+  world.queued = false;
+  world.pending = null;
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   useAuthStore
     .getState()
@@ -179,5 +197,78 @@ describe("on the installed phone, a + for the other kind resumes the one draft",
 
     expect(row(later)?.intro).toBeUndefined();
     expect(row(draftId)?.intro).toMatchObject({ kind: "task" });
+  });
+});
+
+describe("on the installed phone, the draft a + resumes is restored while its navigation waits", () => {
+  /**
+   * A Personal draft of `kind` that the + does not see: it is not in the
+   * drafts when the + runs, and comes back during the queued navigation, as a
+   * restore of the one draft does. `held` makes it an empty document with an
+   * upload on its way; otherwise it holds text.
+   */
+  function pressWhileAbsent(
+    kind: IntroDraftKind,
+    work: "text" | "upload",
+  ): { readonly draftId: string; readonly restore: () => void } {
+    const draftId = openDraft(kind);
+    if (work === "text") {
+      useLandingDraftStore.getState().setDraftContent(draftId, HELLO, null);
+    } else {
+      draftRuntimeRegistry.attach(draftId)?.beginWork();
+    }
+    const restored = row(draftId);
+    if (restored === undefined) throw new Error("expected the draft");
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    world.queued = true;
+    pressNew(OTHER_KIND[kind], TEAM);
+    return {
+      draftId,
+      restore: () => {
+        useLandingDraftStore.setState({
+          drafts: [restored],
+          activeDraftId: draftId,
+        });
+        runQueuedNavigation();
+      },
+    };
+  }
+
+  it.each([
+    { kind: "task", work: "text" },
+    { kind: "task", work: "upload" },
+    { kind: "factory", work: "text" },
+    { kind: "factory", work: "upload" },
+  ] as const)(
+    "keeps a $kind draft's kind and Personal when it comes back with $work in it",
+    ({ kind, work }) => {
+      const { draftId, restore } = pressWhileAbsent(kind, work);
+
+      restore();
+      vi.advanceTimersByTime(1_000);
+
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+      expect(row(draftId)?.intro).toMatchObject({
+        kind,
+        environment: { id: PERSONAL.id },
+      });
+      if (work === "text") {
+        expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
+      }
+      draftRuntimeRegistry.detach(draftId);
+    },
+  );
+
+  it("still marks a draft the navigation minted new and empty", () => {
+    world.queued = true;
+    pressNew("factory", TEAM);
+
+    runQueuedNavigation();
+
+    const [minted] = useLandingDraftStore.getState().drafts;
+    expect(minted?.intro).toMatchObject({
+      kind: "factory",
+      environment: { id: TEAM.id },
+    });
   });
 });
