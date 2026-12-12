@@ -133,7 +133,7 @@ function ChannelEntry(props: {
     );
   }
   return entry.provider === "slack" ? (
-    <SlackChannel form={form} slack={entry} locked={locked} />
+    <SlackChannel form={form} slack={form.slack ?? entry} locked={locked} />
   ) : (
     <InstallChannel form={form} channel={entry} locked={locked} />
   );
@@ -737,6 +737,9 @@ function AddChannel(props: {
 }): ReactNode {
   const { form } = props;
   const [open, setOpen] = useState(false);
+  const focusInput = useCallback((input: HTMLInputElement | null) => {
+    input?.focus();
+  }, []);
   const bound = new Set(form.rows.map((row) => row.scopeKey));
   const choices = (form.options.data ?? []).filter(
     (option) => !bound.has(option.key),
@@ -763,7 +766,12 @@ function AddChannel(props: {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start">
-        <Command variant="embedded" selection="flat">
+        <Command
+          variant="embedded"
+          selection="flat"
+          label={BOT_CHANNELS_COPY.addChannel}
+        >
+          <CommandInput ref={focusInput} />
           <CommandList>
             <CommandGroup>
               {choices.map((option) => (

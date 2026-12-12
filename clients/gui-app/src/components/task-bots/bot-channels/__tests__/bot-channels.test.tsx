@@ -972,14 +972,24 @@ describe("a connected bot's channels", () => {
   });
 
   it("adds a channel from the install's list, leaving out the ones already bound, and creates it on Save with the thread reply always included", async () => {
-    const server = createServer(enabled);
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ ...enabled, optionsGate: gate.promise });
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
+    const add = await screen.findByRole("button", { name: "Add channel" });
+    expect(add.hasAttribute("disabled")).toBe(true);
+    gate.resolve();
+    await waitFor(() =>
+      expect(buttonNamed("Add channel").disabled).toBe(false),
+    );
     await screen.findByText("general");
     await user.click(buttonNamed("Add channel"));
     expect(screen.queryByRole("option", { name: /general/ })).toBeNull();
-    await user.click(await screen.findByRole("option", { name: /random/ }));
+    await screen.findByRole("option", { name: /random/ });
+    const search = screen.getByRole("combobox", { name: "Add channel" });
+    expect(document.activeElement).toBe(search);
+    await user.keyboard("{Home}{Enter}");
 
     expect(checkboxes("Mention")).toHaveLength(3);
     expect(isChecked(nth(checkboxes("Mention"), 2))).toBe(true);
@@ -1182,6 +1192,88 @@ describe("a connected bot's channels", () => {
     });
   });
 
+  it.each([
+    ["paid_plan_required", "A paid Slack plan is required."],
+    [
+      "admin_usergroups_required",
+      "Ask a Slack admin to allow managing user groups.",
+    ],
+  ] as const)(
+    "keeps enabled Slack rename refusal %s through Telegram refresh and clears it on edit or install change",
+    async (code, guidance) => {
+      for (const clearBy of ["edit", "install change"] as const) {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const server = createServer({
+          channels: [
+            ENABLED_SLACK,
+            { provider: "telegram", state: "not_connected" },
+          ],
+          channelUpdateFailure: { kind: "channel_refused", code },
+        });
+        const user = userEvent.setup({
+          advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
+        });
+        mount(server, EDITABLE);
+        const region = await sectionLoaded();
+        await user.clear(handleInput());
+        await user.type(handleInput(), "new-handle");
+        await user.click(buttonNamed("Save"));
+        await screen.findByText(guidance);
+        expect(opsOf(server, "channels.update")).toMatchObject([
+          {
+            op: "channels.update",
+            write: {
+              provider: "slack",
+              installKey: "T1",
+              enabled: true,
+              handle: "new-handle",
+            },
+          },
+        ]);
+        expect(handleInput().getAttribute("aria-invalid")).toBe("false");
+
+        const readsBeforeTelegram = opsOf(server, "channels.list").length;
+        const telegramConnect = within(region).getByRole("button", {
+          name: "Connect",
+        });
+        await user.click(telegramConnect);
+        await waitFor(() =>
+          expect(opsOf(server, "channels.claim")).toHaveLength(1),
+        );
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3_000);
+        });
+        await waitFor(() =>
+          expect(opsOf(server, "channels.list").length).toBeGreaterThan(
+            readsBeforeTelegram,
+          ),
+        );
+        expect(screen.getByText(guidance)).not.toBeNull();
+
+        if (clearBy === "edit") {
+          await user.type(handleInput(), "2");
+          await waitFor(() => expect(screen.queryByText(guidance)).toBeNull());
+          expect(handleInput().getAttribute("aria-invalid")).toBe("false");
+        } else {
+          server.state.channels = [
+            { ...ENABLED_SLACK, installKey: "T2" },
+            { provider: "telegram", state: "not_connected" },
+          ];
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(3_000);
+          });
+          await waitFor(() =>
+            expect(opsOf(server, "channels.list").length).toBeGreaterThan(
+              readsBeforeTelegram + 1,
+            ),
+          );
+          expect(screen.queryByText(guidance)).toBeNull();
+          expect(handleInput().getAttribute("aria-invalid")).toBe("false");
+        }
+        cleanup();
+      }
+    },
+  );
   it("locks every control while the person cannot edit", async () => {
     mount(createServer(enabled), { ...EDITABLE, canEdit: false });
 

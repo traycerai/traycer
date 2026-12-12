@@ -126,6 +126,8 @@ interface ServerState {
   claimGate: Promise<void> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
+  /** Holds each bindings.update until its answer is released. */
+  bindingUpdateGate: Promise<void> | null;
   /** Holds the next audience reads, one gate each, in turn. */
   audienceGates: Array<Promise<void>>;
   /** When set, the bindings read lists only the rows of this install. */
@@ -492,6 +494,7 @@ export function createServer(init: Partial<ServerState>): Server {
     claimUrl: "https://t.me/claim?start=abc",
     claimGate: null,
     channelUpdateGate: null,
+    bindingUpdateGate: null,
     audienceGates: [],
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -624,6 +627,8 @@ function gateFor(
       return state.claimGate;
     case "channels.update":
       return state.channelUpdateGate;
+    case "bindings.update":
+      return state.bindingUpdateGate;
     case "bindings.remove":
       return state.removeGate;
     default:

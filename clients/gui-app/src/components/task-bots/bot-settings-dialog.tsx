@@ -101,6 +101,8 @@ export function BotSettingsDialogMount(props: {
   }
   return (
     <BotSettingsDialog
+      key={target.opening}
+      opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
       botChatId={target.botChatId}
@@ -112,6 +114,7 @@ function BotSettingsDialog(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
+  readonly opening: number;
 }): ReactNode {
   const { viewTabId } = props;
   const sessionHostId = useEpicSessionHostId();
@@ -123,10 +126,11 @@ function BotSettingsDialog(props: {
   const hostId = chat.hostId ?? sessionHostId;
   if (hostId === null) return null;
   const onOpenChange = (open: boolean) => {
-    if (!open) closeBotSettings();
+    if (!open) closeSettingsOf(props.epicId, props.botChatId, props.opening);
   };
   const formProps: BotSettingsFormProps = {
     epicId: props.epicId,
+    opening: props.opening,
     viewTabId,
     chat,
     hostId,
@@ -140,9 +144,13 @@ function BotSettingsDialog(props: {
   const form = (
     <TabHostContext.Provider value={hostId}>
       {bot === null ? (
-        <BotSettingsForm key={chat.id} {...formProps} />
+        <BotSettingsForm key={props.opening} {...formProps} />
       ) : (
-        <BotSettingsFormWithConnectors key={chat.id} {...formProps} bot={bot} />
+        <BotSettingsFormWithConnectors
+          key={props.opening}
+          {...formProps}
+          bot={bot}
+        />
       )}
     </TabHostContext.Provider>
   );
@@ -208,6 +216,7 @@ interface BotConnectorForms {
 
 interface BotSettingsFormProps {
   readonly epicId: string;
+  readonly opening: number;
   readonly viewTabId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
@@ -321,7 +330,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     mutationKey: epicMutationKeys.saveBotSettings(),
     mutationFn: unsavedFields,
     onSuccess: (failed) => {
-      if (failed.length === 0) closeSettingsOf(chat.id);
+      if (failed.length === 0) closeSettingsOf(epicId, chat.id, props.opening);
     },
   });
   const shownName = name.trim().length > 0 ? name.trim() : chat.title;
@@ -451,6 +460,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         {canEditTask ? (
           <EditFooterActions
             epicId={epicId}
+            opening={props.opening}
             chat={chat}
             hostId={hostId}
             saveDisabled={isSaveBlocked({
@@ -480,6 +490,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
 /** Archive bot, Cancel and Save; Archive bot opens its confirm. */
 function EditFooterActions(props: {
   readonly epicId: string;
+  readonly opening: number;
   readonly chat: ChatProjection;
   readonly hostId: string;
   readonly saveDisabled: boolean;
@@ -498,7 +509,7 @@ function EditFooterActions(props: {
           hostId={hostId}
           last={last}
           onOpenChange={setConfirmingArchive}
-          onArchived={() => closeSettingsOf(chat.id)}
+          onArchived={() => closeSettingsOf(epicId, chat.id, props.opening)}
         />
       ) : null}
       <ArchiveBotButton
@@ -691,14 +702,20 @@ function MemoryLoadError(props: {
   );
 }
 
-/**
- * Closes the dialog for a write that answered after it, unless it now shows
- * another bot.
- */
-function closeSettingsOf(botChatId: string): void {
-  if (useBotSettingsDialogStore.getState().target?.botChatId !== botChatId) {
+/** A completed write may close only the dialog opening that sent it. */
+function closeSettingsOf(
+  taskId: string,
+  botChatId: string,
+  opening: number,
+): void {
+  const target = useBotSettingsDialogStore.getState().target;
+  if (
+    target === null ||
+    target.taskId !== taskId ||
+    target.botChatId !== botChatId ||
+    target.opening !== opening
+  )
     return;
-  }
   closeBotSettings();
 }
 
