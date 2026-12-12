@@ -1,3 +1,4 @@
+import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -206,6 +207,7 @@ function sessionAnswering(
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: () => {
       dialAt.push(Date.now());
       return Promise.resolve(grant);
@@ -502,7 +504,8 @@ function cachedIdentity(hostId: string): RemoteSessionIdentity {
   return {
     hostId,
     userId: "user-1",
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: staticKeyHex(hostId),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

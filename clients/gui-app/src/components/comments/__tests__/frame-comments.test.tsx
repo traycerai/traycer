@@ -15,7 +15,9 @@ describe("<FrameCommentsToolbar />", () => {
   it("reflects whether Comments mode is active and reports a toggle request", async () => {
     const user = userEvent.setup();
     const onToggle = vi.fn();
-    render(<FrameCommentsToolbar active={false} onToggle={onToggle} />);
+    render(
+      <FrameCommentsToolbar active={false} openCount={0} onToggle={onToggle} />,
+    );
 
     const button = screen.getByRole("button", { name: "Comments" });
     expect(button.getAttribute("aria-pressed")).toBe("false");
@@ -26,7 +28,9 @@ describe("<FrameCommentsToolbar />", () => {
   });
 
   it("shows the pressed state the caller gives it", () => {
-    render(<FrameCommentsToolbar active onToggle={() => undefined} />);
+    render(
+      <FrameCommentsToolbar active openCount={0} onToggle={() => undefined} />,
+    );
 
     expect(
       screen

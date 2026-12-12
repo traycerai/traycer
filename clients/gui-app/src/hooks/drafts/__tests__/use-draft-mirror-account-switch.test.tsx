@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { DRAFT_UPSERT_DEBOUNCE_MS } from "@/lib/drafts/draft-mirror-timing";
+import type { CloudDraftTurnInput } from "@/lib/drafts/cloud-draft-read-admission";
 import {
   acknowledgedProjection,
   afterLandingApply,
@@ -325,4 +326,39 @@ it("discards an abandoned cloud head after its account returns", async () => {
   expect(renderer.rows().map(({ id }) => id)).not.toContain(
     summary.identity.chatId,
   );
+});
+
+function backgroundTurn(chatId: string): CloudDraftTurnInput {
+  return {
+    chatId,
+    identityKey: chatId,
+    headSha256: "head",
+    hash: null,
+    priority: "background",
+    isCurrent: () => true,
+  };
+}
+
+it("admits four cloud-draft reads when the signed-in account changes while four reads are in flight", async () => {
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  const admission = await import("@/lib/drafts/cloud-draft-read-admission");
+  admission.resetCloudDraftReadAdmissionForTests();
+  for (let index = 0; index < 4; index += 1) {
+    const held = admission.claimCloudDraftTurn(backgroundTurn(`held-${index}`));
+    if (held === null || held.status !== "go") {
+      throw new Error("a read slot was not free before the account change");
+    }
+  }
+  renderer.switchAccount();
+  const claimed = [0, 1, 2, 3].map((index) =>
+    admission.claimCloudDraftTurn(backgroundTurn(`next-${index}`)),
+  );
+  expect(
+    claimed.map((outcome) => (outcome === null ? "waiting" : outcome.status)),
+  ).toEqual(["go", "go", "go", "go"]);
 });

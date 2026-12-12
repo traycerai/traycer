@@ -129,6 +129,12 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     });
   }
 
+  cancelDial(): boolean {
+    if (this.closeRequested || !this.ticket.cancel()) return false;
+    this.closeRequested = true;
+    return true;
+  }
+
   send(data: string | Uint8Array): void {
     const native = this.native;
     if (native === null) {

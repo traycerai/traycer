@@ -2706,6 +2706,9 @@ export default tseslint.config(
     files: [
       "src/components/epic-canvas/sidebar/use-chat-tree-row-model.ts",
       "src/components/epic-canvas/sidebar/use-chat-tree-row-presence.ts",
+      // The notification feed holds an on-screen row that just left so its
+      // exit can play. Same committed-ref derivation as the chat tree.
+      "src/hooks/notifications/use-notification-feed-presence.ts",
     ],
     rules: {
       "react-hooks/refs": "off",

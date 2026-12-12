@@ -38,21 +38,30 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
  * failing for a transport error.
  */
 export function createHostCloudChatReadPort(
-  client: Pick<HostRequester<HostRpcRegistry>, "request">,
+  client: Pick<HostRequester<HostRpcRegistry>, "request"> &
+    Partial<Pick<HostRequester<HostRpcRegistry>, "requestWithSignal">>,
   mayReadCloud: () => boolean,
+  signal: AbortSignal | undefined,
 ): CloudChatReadPort {
   const refuse = cloudChatReadRefusedWithoutVerdict;
+  const request: HostRequester<HostRpcRegistry>["request"] = (
+    method,
+    params,
+  ) =>
+    signal !== undefined && client.requestWithSignal !== undefined
+      ? client.requestWithSignal(method, params, signal)
+      : client.request(method, params);
   return {
     resolveHead: (identity) =>
       mayReadCloud()
-        ? client.request("epic.resolveCloudChatHead", identity)
+        ? request("epic.resolveCloudChatHead", identity)
         : Promise.reject(refuse("epic.resolveCloudChatHead")),
-    readPart: (request) =>
+    readPart: (part) =>
       mayReadCloud()
-        ? client.request("epic.readCloudChatPart", {
-            ...request.identity,
-            sha256: request.sha256,
-            declaredByteLength: request.declaredByteLength,
+        ? request("epic.readCloudChatPart", {
+            ...part.identity,
+            sha256: part.sha256,
+            declaredByteLength: part.declaredByteLength,
           })
         : Promise.reject(refuse("epic.readCloudChatPart")),
   };

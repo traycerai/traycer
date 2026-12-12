@@ -2733,6 +2733,7 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
         useComposerPickerItems({
           pickerStore,
           hostClient: fixture.client,
+          settingsPending: false,
           harnessId,
           profileId,
           mentionRoots: ["/repo"],

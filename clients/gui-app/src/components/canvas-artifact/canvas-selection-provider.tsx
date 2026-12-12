@@ -349,15 +349,16 @@ export function CanvasSelectionProvider(
         });
       },
       renderCanvasPins: (page, viewport) => (
-        <CanvasCommentPointPins
-          scope={scope}
-          page={page}
-          viewport={viewport}
-          registry={registry}
-        />
+        <CanvasCommentPointPins scope={scope} page={page} viewport={viewport} />
       ),
-      renderToolbarControls: () =>
-        commentsEnabled ? <CanvasCommentsControl registry={registry} /> : null,
+      renderToolbarControls: (fullscreenBoard) =>
+        commentsEnabled ? (
+          <CanvasCommentsControl
+            scope={scope}
+            registry={registry}
+            fullscreenBoard={fullscreenBoard}
+          />
+        ) : null,
       renderCommentDraft: () =>
         props.viewOnly === true ? null : (
           <AnchoredDraftPopover

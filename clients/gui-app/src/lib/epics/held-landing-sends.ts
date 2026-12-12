@@ -50,7 +50,10 @@ import {
   stampLandingSend,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   importedPendingStillSaved,
@@ -69,13 +72,15 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
-  fleetConfirmsHostAbsent,
-  fleetMembershipMatchesAccount,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
+import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
+import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -325,18 +330,59 @@ function attemptDeliveryDelete(
 ): Promise<void> | null {
   if (deleteTarget === null || sendingAccount(deleteTarget) !== "signed-in")
     return null;
+  const lifetime = draftMirrorWriteSignal();
   const client = deps.deleteClientFor?.(deleteTarget.hostId) ?? null;
-  const { attached, fleetMembership } = useSelectionAuthorityStore.getState();
-  const hostAbsent =
-    client === null &&
-    attached &&
-    fleetMembershipMatchesAccount(fleetMembership, deleteTarget.accountId) &&
-    fleetConfirmsHostAbsent(fleetMembership, deleteTarget.hostId);
-  if (!hostAbsent && deps.deleteClientFor !== undefined && client === null)
-    return null;
-  const deletion = hostAbsent
-    ? Promise.resolve("absent" as const)
-    : deleteDeliveredLandingDraft(deleteTarget, draftId, client);
+  if (deps.deleteClientFor !== undefined && client === null) {
+    const candidates = [
+      deleteTarget.retract === true ? deleteTarget.hostId : null,
+      landingPlacementHostId(),
+      servingPeerHostIdOf(useSelectionAuthorityStore.getState().servingPeer),
+    ];
+    if (
+      !candidates.some(
+        (hostId) =>
+          hostId !== null &&
+          deps.deleteClientFor?.(hostId)?.getRequestContextUserId() ===
+            deleteTarget.accountId,
+      )
+    )
+      return null;
+  }
+  const retract = async () => {
+    const servingHostId = servingPeerHostIdOf(
+      useSelectionAuthorityStore.getState().servingPeer,
+    );
+    for (const hostId of new Set([
+      deleteTarget.retract === true ? deleteTarget.hostId : null,
+      landingPlacementHostId(),
+      servingHostId,
+    ])) {
+      if (hostId === null) continue;
+      if (
+        !draftMirrorWriteIsCurrent(lifetime) ||
+        sendingAccount(deleteTarget) !== "signed-in" ||
+        !authorizesCloudCapability(useAuthStore.getState().status)
+      )
+        return "failed" as const;
+      const servingClient = deps.deleteClientFor?.(hostId) ?? null;
+      if (servingClient?.getRequestContextUserId() !== deleteTarget.accountId)
+        continue;
+      const outcome = await deleteDeliveredLandingDraft(
+        { ...deleteTarget, hostId, retract: true },
+        draftId,
+        servingClient,
+      );
+      if (outcome === "deleted" || outcome === "absent") return outcome;
+    }
+    return "failed" as const;
+  };
+  const deletion =
+    (deps.deleteClientFor !== undefined && client === null) ||
+    deleteTarget.retract === true
+      ? retract()
+      : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
+          (outcome) => (outcome === "absent" ? retract() : outcome),
+        );
   return deletion.then((outcome) => {
     if (
       (outcome === "deleted" || outcome === "absent") &&

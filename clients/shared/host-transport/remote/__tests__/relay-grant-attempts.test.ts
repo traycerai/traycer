@@ -198,6 +198,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: Buffer.from(relay.hostStaticPublicKey).toString("hex"),
+      hostPqPublicKey: relay.hostPqPublicKeyWire,
       bearer: () => bearerSource,
       hostTokens: tokens,
       door: null,

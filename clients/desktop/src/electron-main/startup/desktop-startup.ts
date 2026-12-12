@@ -1,4 +1,5 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   imagesLegacyApplier,
@@ -226,6 +227,7 @@ import {
 } from "../browser-view/storage/browser-saved-logins";
 import {
   browserForgetLedgerFilePath,
+  flushBrowserForgetLedger,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
 import {
@@ -233,6 +235,7 @@ import {
   initBrowserPrimaryUnansweredRemovals,
 } from "../browser-view/storage/browser-primary-unanswered-removals";
 import {
+  flushLegacyBrowserForgets,
   keepLegacyBrowserForgets,
   retireLegacyBrowserJar,
 } from "../browser-view/storage/browser-legacy-jar";
@@ -1378,6 +1381,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   setHostKeyPinMismatchEmitter((entry) => {
     bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
   });
+  bridge.disposeFns.push(
+    observeHostPqKeySignals((signal) => {
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
+    }),
+  );
   installScreenMonitor((reason, topology) => {
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
   });
@@ -1976,6 +1984,12 @@ function wireAppLifecycle(
       },
       geometry: services.windowGeometryPersistence,
       endPicksCopy: () => services.bridge.endLegacyLandingPicks(),
+      flushBrowserForgets: async () => {
+        await Promise.all([
+          flushBrowserForgetLedger(),
+          flushLegacyBrowserForgets(),
+        ]);
+      },
     }),
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {

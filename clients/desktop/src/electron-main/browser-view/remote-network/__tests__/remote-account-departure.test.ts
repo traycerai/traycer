@@ -48,6 +48,7 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => closeCalls > 0,
     isReady: () => true,
+    noiseSuite: () => (closeCalls === 0 ? 1 : null),
     isSilentFor: () => false,
     sendUnary: vi.fn(async () => ({}) as never),
     subscribe: notExercised,
@@ -78,7 +79,8 @@ function identity(hostId: string, userId: string): RemoteSessionIdentity {
   return {
     hostId,
     userId,
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: "11".repeat(32),
+    hostPqPublicKey: null,
     relayAttachUrl: "wss://relay.test/attach",
     authRecovery: "revalidate",
     authEpoch: "lease-1",

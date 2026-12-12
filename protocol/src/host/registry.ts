@@ -1488,6 +1488,7 @@ import {
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
   hostInventorySubscribeV12,
+  hostInventorySubscribeV13,
 } from "@traycer/protocol/host/host-inventory";
 import {
   hostChatRecordsSubscribeV16,
@@ -16899,7 +16900,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // the host strips the fields and drops sandbox rows for a 1.0 subscriber.
   "host.hostInventory.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostInventorySubscribeV10,
@@ -16911,6 +16912,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         // T141); the serving host drops those rows for a 1.1 subscriber.
         2: {
           contract: hostInventorySubscribeV12,
+        },
+        3: {
+          contract: hostInventorySubscribeV13,
         },
       },
     },

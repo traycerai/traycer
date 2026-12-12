@@ -1,4 +1,9 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -33,9 +38,16 @@ import {
   dialableHostEndpoint,
   remoteAwareOwnerIdentityKey,
 } from "@/lib/host/transport-key";
+import {
+  OTHER_ORIGIN_FEED_DIAL_LIMIT,
+  otherOriginDialsInFlight,
+  resetOtherOriginFeedAdmissionForTests,
+  tryAcquireOtherOriginDial,
+} from "@/providers/other-origin-feed-admission";
 
 afterEach(() => {
   readySessionHosts.value = new Set();
+  resetOtherOriginFeedAdmissionForTests();
 });
 
 function entry(overrides: Partial<HostDirectoryEntry>): HostDirectoryEntry {
@@ -54,6 +66,7 @@ function remoteEntry(
   overrides: Partial<RemoteHostDirectoryEntry>,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: "host-a",
     label: "Host A",
     kind: "remote",
@@ -298,6 +311,60 @@ describe("remoteAwareOwnerIdentityKey", () => {
       remoteAwareOwnerIdentityKey(remoteEntry({ hostId: "host-b" }), "user-1"),
     );
   });
+
+  it("gives two spellings of one S and K the same owner identity", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x20 + index);
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const sBase64 = Buffer.from(s32).toString("base64");
+    const key = pqKeyWire("owner-identity-held");
+    const keyed = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey: sHex, pqPublicKey: key }),
+      "user-1",
+    );
+
+    expect(
+      remoteAwareOwnerIdentityKey(
+        remoteEntry({
+          hostId: "host-held",
+          publicKey: sBase64,
+          pqPublicKey: key,
+        }),
+        "user-1",
+      ),
+    ).toBe(keyed);
+  });
+
+  it("distinguishes a held K from keyless identity and detects K rotation", () => {
+    const publicKey = staticKeyHex("owner-identity-k");
+    const classical = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: null }),
+      "user-1",
+    );
+    const key = pqKeyWire("owner-identity-k");
+    const hybrid = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: key }),
+      "user-1",
+    );
+    const hybridAgain = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: key }),
+      "user-1",
+    );
+    const rotated = remoteAwareOwnerIdentityKey(
+      remoteEntry({
+        hostId: "host-held",
+        publicKey,
+        pqPublicKey: pqKeyWire("owner-identity-k2"),
+      }),
+      "user-1",
+    );
+
+    expect(classical).not.toBeNull();
+    expect(hybrid).not.toBe(classical);
+    expect(hybrid).toBe(hybridAgain);
+    expect(rotated).not.toBe(hybrid);
+  });
 });
 
 // F7 fuse-vs-lease reconciliation: a recovery dial must still be ATTEMPTED for
@@ -325,6 +392,40 @@ function offlineHostListItem(lastSeenAt: string): HostListItem {
     updatePolicy: "manual",
   };
 }
+
+describe("launch admission does not queue a transport dial behind other-origin feeds", () => {
+  function fillOtherOriginSlots(): void {
+    for (let index = 0; index < OTHER_ORIGIN_FEED_DIAL_LIMIT; index += 1) {
+      expect(tryAcquireOtherOriginDial(`feed-${String(index)}`)).toBe(true);
+    }
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+  }
+
+  it("dials fuse grace, an indeterminate listing, and a ready session immediately, and still refuses confirmed-offline past fuse grace", () => {
+    fillOtherOriginSlots();
+    const recentLastSeen = new Date(Date.now() - 60_000).toISOString();
+    const fuseGrace = hostListItemToDirectoryEntry(
+      offlineHostListItem(recentLastSeen),
+      "wss://relay.example.test/attach",
+    );
+    const indeterminate = remoteWithConnectivity("unknown");
+    const pastFuse = remoteWithConnectivity("offline");
+
+    // The key is the dial decision, and it is synchronous: a full feed
+    // queue does not hold it. Nothing here takes a feed slot.
+    expect(hostTransportKey(fuseGrace)).not.toBeNull();
+    expect(dialableHostEndpoint(fuseGrace)).not.toBeNull();
+    expect(hostTransportKey(indeterminate)).not.toBeNull();
+    expect(dialableHostEndpoint(indeterminate)).not.toBeNull();
+    expect(hostTransportKey(pastFuse)).toBeNull();
+    expect(dialableHostEndpoint(pastFuse)).toBeNull();
+
+    readySessionHosts.value = new Set([pastFuse.hostId]);
+    expect(hostTransportKey(pastFuse)).not.toBeNull();
+    expect(dialableHostEndpoint(pastFuse)).not.toBeNull();
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+  });
+});
 
 describe("F7 relay fuse grace - recovery dial on a lease-lapse offline entry", () => {
   it("attempts the dial (non-null key and endpoint) for an offline entry still within the relay fuse grace", () => {

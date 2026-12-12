@@ -36,7 +36,6 @@ import {
 } from "../desktop-state/desktop-state-service";
 import { log } from "../app/logger";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -189,12 +188,6 @@ const markSeenSchema = z.strictObject({
 });
 const awaitDurableSchema = z.strictObject({ requestId: requestIdSchema });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
-const rendererReceiptsSchema = z.array(
-  z.strictObject({
-    accountHash: z.string().regex(/^[0-9a-f]{16}$/),
-    id: z.uuid(),
-  }),
-);
 /** Answers with what ends the copy of old landing picks (`LegacyLandingPickMigration.dispose`). */
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
@@ -229,10 +222,7 @@ export function registerDesktopStateIpc(
       );
     }
   }
-  accounts.trackRetirementReceipts(
-    (accountId) => service.accountRetirementReceipt(accountId),
-    () => service.stagingCutoffs(),
-  );
+  accounts.trackStagingCutoffs(() => service.stagingCutoffs());
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
@@ -268,30 +258,18 @@ export function registerDesktopStateIpc(
   bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>
     accounts.current(),
   );
-  bridge.handleInvoke(RunnerHostInvoke.authSessionReadAccountRetirements, () =>
-    service.rendererAccountRetirements(),
-  );
-  bridge.handleInvoke(
-    RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
-    (_event, raw) =>
-      service.acknowledgeRendererRetirements(rendererReceiptsSchema.parse(raw)),
-  );
-
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateLoadAccount,
     async (event, raw): Promise<DesktopStateLoadAccountResult> => {
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
       const importReport: DesktopStateImportReport = request.importReport;
-      const profile = bridge.authSession.get().profile;
       const loaded =
         windowId === null
           ? null
           : await service.loadAccount({
               requestId: request.requestId,
               accountId: request.accountId,
-              legacyEmail:
-                profile?.userId === request.accountId ? profile.email : null,
               ...(windows === undefined
                 ? {}
                 : {
@@ -500,15 +478,14 @@ export function registerDesktopStateIpc(
           requestId: randomUUID(),
           accountId: removed.accountId,
           legacyEmail: removed.legacyEmail,
-          accepted: (firstNotice) => {
-            const before = accounts.current();
-            if (firstNotice)
-              bridge.fanOut(RunnerHostEvent.authAccountRetired, {
-                accountId: removed.accountId,
-                legacyEmail: removed.legacyEmail,
-              });
+          accepted: () => {
+            const before = accounts.current().admissionId;
+            bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+              accountId: removed.accountId,
+              legacyEmail: removed.legacyEmail,
+            });
             endRemovedCredential(removed);
-            if (firstNotice && accounts.current() === before)
+            if (accounts.current().admissionId === before)
               accounts.retire(removed.accountId);
           },
         })
@@ -518,17 +495,8 @@ export function registerDesktopStateIpc(
   if (unsubscribeRemoval !== undefined)
     bridge.disposeFns.push(unsubscribeRemoval);
   bridge.disposeFns.push(
-    service.onAccountFence((fence) => {
-      if (fence.kind === "retirement") {
-        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
-          accountHash: fence.accountHash,
-        });
-      }
-      const accountId = accounts.current().accountId;
-      if (accountId === null) return;
-      if (fence.kind === "evidence-changed") accounts.renewAccountView();
-      else if (credentialAccountHash(accountId) === fence.accountHash)
-        accounts.renewCurrentAccount();
+    service.onAccountFence(() => {
+      if (accounts.current().accountId !== null) accounts.renewAccountView();
     }),
   );
 

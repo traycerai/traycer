@@ -112,6 +112,7 @@ describe("<ComposerToolbarLeft />", () => {
           turnActive={false}
           judgeBilling={null}
           settingsLocked={false}
+          settingsPending={false}
           store={testStore()}
           createProfileHostId={null}
           runTargetHostId={null}
@@ -184,6 +185,7 @@ function renderToolbar(
         turnActive={false}
         judgeBilling={null}
         settingsLocked={settingsLocked}
+        settingsPending={false}
         store={testStore()}
         createProfileHostId={null}
         runTargetHostId={null}

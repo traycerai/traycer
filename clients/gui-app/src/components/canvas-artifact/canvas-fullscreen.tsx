@@ -167,7 +167,7 @@ export function CanvasFullscreen({
           Fill width
         </Button>
       </div>
-      {events.renderToolbarControls?.()}
+      {events.renderToolbarControls?.(path)}
     </div>
   );
 }

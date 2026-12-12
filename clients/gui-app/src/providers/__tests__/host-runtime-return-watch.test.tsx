@@ -103,6 +103,9 @@ function rowFor(): RemoteHostDirectoryEntry {
   return {
     ...base,
     publicKey: btoa(String.fromCharCode(...relay.hostStaticPublicKey)),
+    // The fake relay's own K, so the watch dials over the hybrid handshake as
+    // a keyed computer does.
+    pqPublicKey: relay.hostPqPublicKeyWire,
     owner: { kind: "user", id: USER_ID },
     transportDialability: connectable ? "dialable" : "not-dialable",
     relayFuseGrace: false,

@@ -325,6 +325,7 @@ function renderToolbar(): void {
           dictation={null}
           dictationPreparing={null}
           settingsLocked
+          settingsPending={false}
           createProfileHostId={null}
           runTargetHostId={null}
           terminalLoginSurface={null}

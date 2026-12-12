@@ -26,8 +26,8 @@ import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
 import {
   getTileSurfaceEnvironment,
+  hasLiveTileEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
-  type ReadyTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
@@ -151,11 +151,13 @@ function renderSlot(headerChat: string | null): RenderResult {
 /** The hosted body, mounted from what the slot published, in a root of its own. */
 async function renderHostedBody(): Promise<void> {
   await waitFor(() => {
-    expect(getTileSurfaceEnvironment(INSTANCE_ID)).not.toBeNull();
+    expect(hasLiveTileEnvironment(getTileSurfaceEnvironment(INSTANCE_ID))).toBe(
+      true,
+    );
   });
-  const environment: ReadyTileSurfaceEnvironment | null =
-    getTileSurfaceEnvironment(INSTANCE_ID);
-  if (environment === null) throw new Error("expected published environment");
+  const environment = getTileSurfaceEnvironment(INSTANCE_ID);
+  if (!hasLiveTileEnvironment(environment))
+    throw new Error("expected a live published environment");
   render(<HostedChatSurfaceContextBridge environment={environment} />);
 }
 

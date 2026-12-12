@@ -19,7 +19,7 @@ const EMPTY = new Uint8Array(0);
 describe("NoiseChannel (client initiator) interop with the protocol responder", () => {
   it("completes the NK handshake and encrypts/decrypts both directions", async () => {
     const hostStatic = generateStaticKeyPair();
-    const client = await NoiseChannel.begin(hostStatic.publicKey);
+    const client = await NoiseChannel.begin(hostStatic.publicKey, null);
     const responder = await createResponderHandshake(
       hostStatic,
       NOISE_PROLOGUE,
@@ -47,7 +47,7 @@ describe("NoiseChannel (client initiator) interop with the protocol responder", 
 
   it("rejects transport use before the handshake completes", async () => {
     const hostStatic = generateStaticKeyPair();
-    const client = await NoiseChannel.begin(hostStatic.publicKey);
+    const client = await NoiseChannel.begin(hostStatic.publicKey, null);
     await expect(client.encrypt(EMPTY)).rejects.toBeInstanceOf(
       NoiseChannelNotReadyError,
     );

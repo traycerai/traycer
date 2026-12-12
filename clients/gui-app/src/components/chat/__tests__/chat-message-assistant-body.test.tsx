@@ -1170,7 +1170,7 @@ describe("AssistantMessageBody shared block ids", () => {
     fireEvent.click(screen.getByRole("button", { name: /Ran 1 command/ }));
 
     expect(screen.getByText("echo tool-row-text")).toBeTruthy();
-    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(screen.getByText("Allowed once")).toBeTruthy();
     const sameKey = errors.mock.calls.filter((call) =>
       call.some((arg) => typeof arg === "string" && arg.includes("same key")),
     );
@@ -1193,10 +1193,10 @@ function decidedApproval(approved: boolean): ApprovalSegment {
 
 describe("AssistantMessageBody decided approvals in a bot's chat", () => {
   it.each([
-    { approved: true, verdict: "Approved" },
+    { approved: true, verdict: "Allowed once" },
     { approved: false, verdict: "Denied" },
   ])(
-    "draws a decision of approved=$approved as the classic settled approval",
+    "draws a decision of approved=$approved as a settled line with its command",
     ({ approved, verdict }) => {
       render(
         <CourierSkinContext value>
@@ -1210,8 +1210,8 @@ describe("AssistantMessageBody decided approvals in a bot's chat", () => {
       // A decided approval folds into the turn's activity group; open it.
       fireEvent.click(screen.getByRole("button", { name: /1 request/ }));
       expect(screen.getByText(verdict)).toBeTruthy();
-      // The classic verdict line is titled by the tool's name.
-      expect(screen.getByText("Bash")).toBeTruthy();
+      // The command shows on the line and again in the folded card.
+      expect(screen.getAllByText("bun install").length).toBeGreaterThan(0);
     },
   );
 });
