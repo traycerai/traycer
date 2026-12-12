@@ -161,6 +161,23 @@ export function useCourierChatSkin(chatId: string): boolean {
 }
 
 /**
+ * Whether this bot's chat offers the switch between its conversation and
+ * Detailed view. An old chat nothing has been sent in since the update does
+ * not while it shows its conversation, which draws the same classic rows as
+ * the Detailed view until the person writes again; one kept in Detailed view
+ * keeps the way back.
+ */
+export function useCourierViewSwitchOffered(chatId: string): boolean {
+  const courierChat = useIsCourierChat(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  const unfolded = useMaybeEpicStore(
+    (s) => oldHistoryOf(s, chatId)?.state === "unfolded",
+    false,
+  );
+  return courierChat && (detailed || !unfolded);
+}
+
+/**
  * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
  * over it, so no message slides under the toggle; empty otherwise.
  */
@@ -168,7 +185,7 @@ export function useCourierDetailedViewToggleInset(
   chatId: string,
   hasMessages: boolean,
 ): string {
-  return useIsCourierChat(chatId) && hasMessages ? "pt-12" : "";
+  return useCourierViewSwitchOffered(chatId) && hasMessages ? "pt-12" : "";
 }
 
 /**

@@ -62,7 +62,7 @@ import {
   showTaskPanel,
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
   setCourierDetailedView,
@@ -731,19 +731,20 @@ function TaskPaneMoreMenu(props: {
 
 /**
  * Switches the bot's chat or the thread in front between its conversation and
- * Detailed view, as the eye in the chat does; none for any other chat, nor for
- * a new thread nothing has been written in yet. `onSwitched` runs after the
- * switch, for a menu drawn over the chat that should get out of its way.
+ * Detailed view, as the eye in the chat does; none for any other chat, nor
+ * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
+ * thread nothing has been written in yet. `onSwitched` runs after the switch,
+ * for a menu drawn over the chat that should get out of its way.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: (() => void) | null;
 }): ReactNode {
   const { chatId } = props.chat;
-  const courierChat = useIsCourierChat(chatId);
+  const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
   const blank = useIsBlankNewThread(props.chat);
-  if (!courierChat || blank) return null;
+  if (!offered || blank) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
