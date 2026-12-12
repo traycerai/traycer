@@ -12,7 +12,7 @@ import { CourierBotDoingContext } from "@/components/courier/courier-skin-contex
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
-import { courierWorker, courierWorkerLists } from "./courier-workers-fixture";
+import { courierWorkerLists } from "./courier-workers-fixture";
 
 // Stopping a worker is the host's call; this file is about the line.
 vi.mock("@/components/chat/agent-stop-button", () => ({
