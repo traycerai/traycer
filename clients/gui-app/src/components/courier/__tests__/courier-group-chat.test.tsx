@@ -27,6 +27,11 @@ import {
   settle,
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import {
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import {
@@ -317,5 +322,125 @@ describe("what each person's bubble offers in a group chat, with the chat's real
 
     expect(buttonNames(rowOfMessage("message-2"))).toContain("Edit");
     expect(buttonNames(rowOfMessage("message-0"))).not.toContain("Edit");
+  });
+});
+
+describe("a bot's chat becoming a group chat", () => {
+  it("keeps the rows it held, with what they hold, and shows the mascot", async () => {
+    const before: ReadonlyArray<ChatMessage> = [
+      userRow(0, "Is the deploy green?", 100),
+      bubbleRow(1, "Yes, it is green.", 110, false),
+    ];
+    const mounted = mount(scene(null, before));
+    await settle();
+    const botBubble = rowOfMessage("message-1").querySelector(
+      "[data-courier-bubble]",
+    );
+    const viewerColumn = rowOfMessage("message-0").querySelector(
+      "[data-user-message-display]",
+    );
+    if (botBubble === null || viewerColumn === null) {
+      throw new Error("the rows are not drawn");
+    }
+    // A field a row holds, placed beside the bubble where React keeps no
+    // record of it: it survives only if the bubble's parent does.
+    const field = document.createElement("input");
+    botBubble.parentElement?.append(field);
+    field.focus();
+    field.value = "half a sentence";
+    expect(document.querySelector(MASCOT)).toBeNull();
+
+    mounted.update({
+      messages: [...before, teammateRow(2, "Can you also check staging?", 120)],
+    });
+    await settle();
+
+    expect(document.querySelector(MASCOT)).not.toBeNull();
+    expect(
+      rowOfMessage("message-1").querySelector("[data-courier-bubble]"),
+    ).toBe(botBubble);
+    expect(
+      rowOfMessage("message-0").querySelector("[data-user-message-display]"),
+    ).toBe(viewerColumn);
+    expect(document.body.contains(field)).toBe(true);
+    expect(field.value).toBe("half a sentence");
+    expect(document.activeElement).toBe(field);
+  });
+});
+
+describe("a group chat's faces, for a screen reader", () => {
+  it("names the bot before each of its runs and hides a teammate's picture, which their name labels", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    // "Old bot" is the bot's title in the scene.
+    expect(within(rowOfMessage("message-1")).getByText("Old bot")).toBeTruthy();
+    expect(within(rowOfMessage("message-2")).queryByText("Old bot")).toBeNull();
+    expect(within(rowOfMessage("message-4")).getByText("Old bot")).toBeTruthy();
+    const avatar = within(rowOfMessage("message-3")).getByTestId(
+      "person-avatar",
+    );
+    expect(avatar.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+});
+
+describe("a teammate the chat cannot name", () => {
+  const UNNAMED: ReadonlyArray<ChatMessage> = [
+    userRow(0, "Is the deploy green?", 100),
+    {
+      ...userRow(1, "Can you also check staging?", 110),
+      senderUserId: "user-dana",
+      senderLabel: "user-dana",
+    },
+  ];
+
+  it("shows as Teammate and is named so when the viewer replies to them", async () => {
+    mount(scene(null, UNNAMED));
+    await settle();
+
+    const row = rowOfMessage("message-1");
+    expect(within(row).getByText("Teammate")).toBeTruthy();
+    expect(within(row).queryByText("user-dana")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Reply" }));
+
+    expect(readCourierReply({ hostId: HOST, chatId: BOT })?.author).toBe(
+      "Teammate",
+    );
+  });
+});
+
+describe("an answer to the bot's request, in a chat the viewer does not own", () => {
+  it("sits on the left as another person's when the owner gave it", async () => {
+    const approval = {
+      id: "approval",
+      kind: "approval" as const,
+      toolName: "bash",
+      description: null,
+      inputSummary: "ls",
+      inputDetail: null,
+      decision: { approved: true, reason: null },
+      request: stampOf("r1", null, settlement({ by: "owner" })),
+    };
+    const rows: ReadonlyArray<ChatMessage> = [
+      userRow(0, "Is the deploy green?", 100),
+      {
+        ...bubbleRow(1, "May I run it?", 110, false),
+        segments: [approval],
+      },
+      { ...userRow(2, "", 120), id: requestAnswerMessageId("r1") },
+    ];
+    mount(scene(null, rows));
+    await settle();
+
+    const answer = rowOfMessage(requestAnswerMessageId("r1"));
+    expect(
+      answer.querySelector('[data-courier-author="person"]'),
+    ).not.toBeNull();
+    expect(
+      within(answer).getByText("An answer to an earlier request"),
+    ).toBeTruthy();
+    expect(
+      rowOfMessage("message-0").querySelector("[data-courier-author]"),
+    ).toBeNull();
   });
 });
