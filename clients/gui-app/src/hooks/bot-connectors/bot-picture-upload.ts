@@ -171,8 +171,10 @@ export interface SavedBotLook {
 /**
  * Sends the picture of the saved look when the bot's stored picture, as
  * `read`, does not show it: there is none, or it was drawn from another
- * saved look (or from one it does not name). Answers whether the stored
- * picture shows the saved look now.
+ * saved look (or from one it does not name). `wanted` is asked again once
+ * the picture is uploaded, before it is named: false leaves the upload
+ * unnamed with nothing owed, and null, for an unknown answer, fails the
+ * action. Answers whether the action's picture step is done.
  */
 export async function publishSavedLook(args: {
   readonly queryClient: QueryClient;
@@ -180,6 +182,7 @@ export async function publishSavedLook(args: {
   readonly bot: ConnectorBotKey;
   readonly saved: SavedBotLook;
   readonly read: ConnectorBotPictureResponse;
+  readonly wanted: () => boolean | null;
 }): Promise<boolean> {
   const source = await botPictureSourceOf(args.saved.appearance);
   if (args.read.pictureId !== null && args.read.source === source) return true;
@@ -191,7 +194,9 @@ export async function publishSavedLook(args: {
     source,
     read: args.read,
   });
-  return (await upload.stage()) && upload.commit();
+  if (!(await upload.stage())) return false;
+  const wanted = args.wanted();
+  return wanted === true ? upload.commit() : wanted === false;
 }
 
 /**
@@ -230,5 +235,7 @@ export async function connectPicture(args: {
     ),
     read,
   );
-  return publishSavedLook({ ...args, read });
+  // Slack is turned on only after the picture lands, so the press alone
+  // decides that it is wanted.
+  return publishSavedLook({ ...args, read, wanted: () => true });
 }
