@@ -346,7 +346,7 @@ describe("UsageChatBreakdown", () => {
       expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", OTHER_LOOK));
     });
 
-    it("draws no mascot for a thread or an agent, and keeps their titles", () => {
+    it("gives every row a lead slot that holds a mascot for a bot only, and keeps titles", () => {
       renderRows(
         [
           chatProjection("chat-1", { chatKind: "bot" }),
@@ -356,8 +356,27 @@ describe("UsageChatBreakdown", () => {
         ],
         ["chat-1", "chat-2", "thread-by-parent", "agent-row"],
       );
-      expect(screen.getByTestId("bot-mascot-chat-1")).not.toBeNull();
+      for (const chatId of [
+        "chat-1",
+        "chat-2",
+        "thread-by-parent",
+        "agent-row",
+      ]) {
+        expect(
+          screen
+            .getByTestId(`usage-chat-breakdown-lead-${chatId}`)
+            .getAttribute("aria-hidden"),
+        ).toBe("true");
+      }
+      expect(
+        within(
+          screen.getByTestId("usage-chat-breakdown-lead-chat-1"),
+        ).getByTestId("bot-mascot-chat-1"),
+      ).not.toBeNull();
       for (const chatId of ["chat-2", "thread-by-parent", "agent-row"]) {
+        expect(
+          screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`).children,
+        ).toHaveLength(0);
         expect(screen.queryByTestId(`bot-mascot-${chatId}`)).toBeNull();
       }
       expect(

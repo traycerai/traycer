@@ -30,9 +30,9 @@ export interface UsageChatBreakdownProps {
  * tolerantly: a bot tab opens this panel with no epic session around it.
  *
  * A bot's row wears its mascot beside its name, in its own look, as its row
- * in Bots does. A thread's or an agent's row does not, and neither does a row
- * the open task holds no record for (one not loaded, or one this viewer is
- * not served): there is no look to draw it in.
+ * in Bots does. A thread's or an agent's row leaves that slot empty, and so
+ * does a row the open task holds no record for (one not loaded, or one this
+ * viewer is not served): there is no look to draw it in.
  */
 export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
   if (props.rows.length === 0) {
@@ -95,14 +95,17 @@ function UsageChatBreakdownRow(props: {
       data-testid={`usage-chat-breakdown-row-${row.chatId}`}
     >
       <td className="py-1.5 pr-3 wrap-anywhere text-foreground">
-        {isBot ? (
-          <span className="flex min-w-0 items-center gap-2">
-            <UsageBotMascot chatId={row.chatId} />
-            <span className="min-w-0">{title}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {/* Every row keeps the lead slot, so all titles start on one line. */}
+          <span
+            className="flex size-4 shrink-0"
+            aria-hidden
+            data-testid={`usage-chat-breakdown-lead-${row.chatId}`}
+          >
+            {isBot ? <UsageBotMascot chatId={row.chatId} /> : null}
           </span>
-        ) : (
-          title
-        )}
+          <span className="min-w-0">{title}</span>
+        </span>
       </td>
       <td className="py-1.5 pr-3 text-right tabular-nums text-muted-foreground">
         {tokens.toLocaleString()}
