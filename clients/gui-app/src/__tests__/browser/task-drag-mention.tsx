@@ -193,47 +193,71 @@ const SESSION = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
-function artifact(
-  id: string,
-  title: string,
-  age: number,
-  kind: ArtifactProjection["kind"],
-  status: number | null,
-): ArtifactProjection {
+function artifact(input: {
+  readonly id: string;
+  readonly title: string;
+  readonly age: number;
+  readonly kind: ArtifactProjection["kind"];
+  readonly status: number | null;
+}): ArtifactProjection {
   return {
-    id,
-    kind,
-    title,
+    id: input.id,
+    kind: input.kind,
+    title: input.title,
     layout: "file",
-    folderName: id,
+    folderName: input.id,
     parentId: null,
-    artifactRoomId: `${id}-room`,
-    createdAt: NOW - age,
-    updatedAt: NOW - age,
-    status,
+    artifactRoomId: `${input.id}-room`,
+    createdAt: NOW - input.age,
+    updatedAt: NOW - input.age,
+    status: input.status,
     createdManually: false,
   };
 }
 
 const ARTIFACTS = [
-  artifact("task-drag-plan", "Release plan", 3_600_000, "spec", null),
-  artifact("task-drag-notes", "Rollout notes", 7_200_000, "spec", null),
-  artifact("task-drag-ticket", "Fix checkout", 5_000_000, "ticket", 1),
+  artifact({
+    id: "task-drag-plan",
+    title: "Release plan",
+    age: 3_600_000,
+    kind: "spec",
+    status: null,
+  }),
+  artifact({
+    id: "task-drag-notes",
+    title: "Rollout notes",
+    age: 7_200_000,
+    kind: "spec",
+    status: null,
+  }),
+  artifact({
+    id: "task-drag-ticket",
+    title: "Fix checkout",
+    age: 5_000_000,
+    kind: "ticket",
+    status: 1,
+  }),
   // Nested under the plan, so the tree has a second level.
   {
-    ...artifact(
-      "task-drag-appendix",
-      "Rollback appendix",
-      3_000_000,
-      "spec",
-      null,
-    ),
+    ...artifact({
+      id: "task-drag-appendix",
+      title: "Rollback appendix",
+      age: 3_000_000,
+      kind: "spec",
+      status: null,
+    }),
     parentId: "task-drag-plan",
   },
   // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
   // Artifacts leaves out.
   {
-    ...artifact("task-drag-skill", "SKILL.md", 10_800_000, "spec", null),
+    ...artifact({
+      id: "task-drag-skill",
+      title: "SKILL.md",
+      age: 10_800_000,
+      kind: "spec",
+      status: null,
+    }),
     relativePath: "skills/greeter/SKILL.md",
   },
 ];
