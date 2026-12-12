@@ -414,19 +414,24 @@ function shownDrafts(
   );
 }
 
-function hasHeldEdit(
-  phase: BotTriggersController["phase"],
-  owned: readonly ConnectorBindingRead[],
-  touches: Readonly<Record<string, BindingTouch>>,
-  newDrafts: Readonly<Record<string, NewTriggerDraft>>,
-): boolean {
-  if (Object.values(newDrafts).some((draft) => draft.scopeKey !== null)) {
+function hasHeldEdit(input: {
+  readonly phase: BotTriggersController["phase"];
+  readonly owned: readonly ConnectorBindingRead[];
+  readonly touches: Readonly<Record<string, BindingTouch>>;
+  readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+}): boolean {
+  if (
+    Object.values(input.newDrafts).some((draft) =>
+      openNewDraft(input.services, draft),
+    )
+  ) {
     return true;
   }
-  if (phase !== "ready") return Object.keys(touches).length > 0;
-  return owned.some((binding) =>
+  if (input.phase !== "ready") return Object.keys(input.touches).length > 0;
+  return input.owned.some((binding) =>
     bindingDirty(
-      applyBindingTouch(binding, touchAt(touches, binding.id)),
+      applyBindingTouch(binding, touchAt(input.touches, binding.id)),
       binding,
     ),
   );
@@ -440,12 +445,13 @@ function sectionSaveBlocked(input: {
   readonly visible: readonly BotTriggerServiceAdvertisement[];
 }): boolean {
   if (
-    !hasHeldEdit(
-      input.phase,
-      input.owned,
-      input.held.touches,
-      input.held.newDrafts,
-    )
+    !hasHeldEdit({
+      phase: input.phase,
+      owned: input.owned,
+      touches: input.held.touches,
+      newDrafts: input.held.newDrafts,
+      services: input.visible,
+    })
   ) {
     return false;
   }
@@ -551,6 +557,29 @@ function initialNewDrafts(
   return drafts;
 }
 
+function connectedService(
+  services: readonly BotTriggerServiceAdvertisement[],
+  provider: string,
+): BotTriggerServiceAdvertisement | undefined {
+  return services.find(
+    (service) => service.provider === provider && service.connected,
+  );
+}
+
+/** The card this new draft was opened on. A missing card is not a block. */
+function openNewDraft(
+  services: readonly BotTriggerServiceAdvertisement[],
+  draft: NewTriggerDraft,
+): boolean {
+  if (draft.scopeKey === null) return false;
+  return services.some(
+    (service) =>
+      service.connected &&
+      service.provider === draft.provider &&
+      service.installKey === draft.installKey,
+  );
+}
+
 function saveIsReady(
   drafts: readonly ExistingBindingDraft[],
   owned: readonly ConnectorBindingRead[],
@@ -561,12 +590,8 @@ function saveIsReady(
   for (const draft of drafts) {
     const binding = owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
-    const service = services.find(
-      (item) =>
-        item.provider === binding.provider &&
-        item.installKey === binding.installKey,
-    );
-    if (service === undefined) return false;
+    const service = connectedService(services, binding.provider);
+    if (service === undefined) continue;
     if (
       !draft.removed &&
       !selectionComplete(draft.triggers, service.descriptor)
@@ -576,12 +601,8 @@ function saveIsReady(
     dirty = true;
   }
   for (const draft of Object.values(newDrafts)) {
-    if (draft.scopeKey === null) continue;
-    const service = services.find(
-      (item) =>
-        item.provider === draft.provider &&
-        item.installKey === draft.installKey,
-    );
+    if (!openNewDraft(services, draft)) continue;
+    const service = connectedService(services, draft.provider);
     if (
       service === undefined ||
       !selectionComplete(draft.triggers, service.descriptor)
@@ -642,6 +663,7 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
       drafts: shownDrafts(input.owned, input.touches),
       owned: input.owned,
       newDrafts: input.newDrafts,
+      services: input.visible,
       now: input.now,
       newId: input.newId,
     });
@@ -696,10 +718,11 @@ async function refreshQueries(
   queryClient: QueryClient,
   keys: readonly (readonly unknown[])[],
 ): Promise<void> {
-  for (const queryKey of keys) {
-    await queryClient.cancelQueries({ queryKey });
-    await queryClient.invalidateQueries({ queryKey });
-  }
+  const filters = keys.map((queryKey) => ({ queryKey, exact: true }));
+  await Promise.all(filters.map((filter) => queryClient.cancelQueries(filter)));
+  await Promise.all(
+    filters.map((filter) => queryClient.invalidateQueries(filter)),
+  );
 }
 
 type PlannedCreate = {
@@ -713,10 +736,11 @@ async function writeDrafts(input: {
   readonly drafts: readonly ExistingBindingDraft[];
   readonly owned: readonly ConnectorBindingRead[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
+  readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly now: () => string;
   readonly newId: () => string;
 }): Promise<Exclude<BotTriggerSaveResult, "idle" | "stale" | "refused">> {
-  const { io, drafts, owned, newDrafts, now, newId } = input;
+  const { io, drafts, owned, newDrafts, services, now, newId } = input;
   const removals: ExistingBindingDraft[] = [];
   const updates: ConnectorBindingWrite[] = [];
   for (const draft of drafts) {
@@ -732,7 +756,7 @@ async function writeDrafts(input: {
   }
   const creates: PlannedCreate[] = [];
   for (const [key, draft] of Object.entries(newDrafts)) {
-    if (draft.scopeKey === null) continue;
+    if (!openNewDraft(services, draft) || draft.scopeKey === null) continue;
     const write = createBindingWrite({
       id: newId(),
       bot: io.bot,
@@ -747,6 +771,12 @@ async function writeDrafts(input: {
     creates.push({ key, draft, write });
   }
   for (const draft of removals) {
+    const listed = listedBinding(io, draft.bindingId);
+    if (listed === "absent") {
+      io.setHeld(retireTouch(draft.bindingId));
+      continue;
+    }
+    if (listed !== "present") continue;
     await sendBotConnectorCall(
       io.client,
       {
@@ -789,6 +819,17 @@ function withAnswer(
 ): readonly ConnectorBindingRead[] {
   if (!list.some((row) => row.id === binding.id)) return [...list, binding];
   return list.map((row) => (row.id === binding.id ? binding : row));
+}
+
+function listedBinding(
+  io: WriteIO,
+  bindingId: string,
+): "present" | "absent" | "unknown" {
+  const list = io.queryClient.getQueryData<readonly ConnectorBindingRead[]>(
+    botConnectorQueryKeys.bindings(io.client, io.userId, io.bot),
+  );
+  if (list === undefined) return "unknown";
+  return list.some((row) => row.id === bindingId) ? "present" : "absent";
 }
 
 function holdBindings(

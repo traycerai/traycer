@@ -61,6 +61,12 @@ const LINEAR: BotTriggerServiceAdvertisement = {
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
+const LINEAR_L2: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: "L2",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
 const LINEAR_DISCONNECTED: BotTriggerServiceAdvertisement = {
   provider: "linear",
   installKey: null,
@@ -119,6 +125,13 @@ const MAIN_ONLY = stored({
   scopeKey: "repo:1",
   triggers: [{ kind: "push", parameters: { branch: "main" } }],
 });
+const SECOND = stored({
+  id: "b2",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:2",
+  triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+});
 /** Two push instances and a kind this form does not show. */
 const MULTI = stored({
   id: "b1",
@@ -146,6 +159,7 @@ interface ServerState {
   bindingsFailure: BotConnectorSettingsFailure | null;
   writeFailure: BotConnectorSettingsFailure | null;
   listHold: Promise<void> | null;
+  removeHold: Promise<void> | null;
 }
 
 /**
@@ -218,6 +232,7 @@ function createServer(init: Partial<ServerState>): Server {
     bindingsFailure: null,
     writeFailure: null,
     listHold: null,
+    removeHold: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -274,6 +289,9 @@ function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     if (request.op === "bindings.list" && state.listHold !== null) {
       await state.listHold;
+    }
+    if (request.op === "bindings.remove" && state.removeHold !== null) {
+      await state.removeHold;
     }
     return answer(request);
   });
@@ -758,6 +776,91 @@ describe("Triggers reconnect", () => {
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
   });
+
+  it("saves a returned row after the advertisement install changes and holds the edit while disconnected", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(branchInput())).toBe(true);
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+
+    rerender({ ...BASE, services: [LINEAR_L2] });
+
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding.installKey).toBe("L1");
+    expect(update.binding.triggers).toStrictEqual([
+      { kind: "push", parameters: { branch: "topic" } },
+    ]);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("does not let a hidden draft block the advertisement that replaced it", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [LINEAR_L2] });
+
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.create")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.create")).binding.installKey).toBe(
+      "L2",
+    );
+  });
+
+  it("marks Channels stale while the bindings reload is still in flight", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    const channelsKey = botConnectorQueryKeys.channels(
+      server.client,
+      "user-1",
+      BOT,
+    );
+    queryClient.setQueryData(channelsKey, []);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    server.state.listHold = hold;
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
+    });
+    release();
+    server.state.listHold = null;
+  });
 });
 
 describe("Triggers create", () => {
@@ -895,6 +998,38 @@ describe("Triggers remove", () => {
     const removal = single(only(server, "bindings.remove"));
     expect(removal.query).toStrictEqual({ ...BOT, bindingId: "b1" });
     expect(Object.hasOwn(removal.query, "environmentId")).toBe(false);
+  });
+
+  it("does not remove a row the refreshed list already omitted", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({ bindings: [MAIN_ONLY, SECOND] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    const [first, second] = screen.getAllByRole("button", { name: "Remove" });
+    await user.click(first);
+    await user.click(second);
+    server.state.removeHold = hold;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+
+    queryClient.setQueryData(
+      botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+      [MAIN_ONLY],
+    );
+    server.state.removeHold = null;
+    release();
+
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(true);
+    });
+    expect(only(server, "bindings.remove")).toHaveLength(1);
+    expect(single(only(server, "bindings.remove")).query.bindingId).toBe("b1");
   });
 });
 
