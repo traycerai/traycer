@@ -5,7 +5,6 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { TaskPanelAgentsTab } from "@/components/task-bots/task-panel/task-panel-agents-tab";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
   TeammateTaskBotsContext,
@@ -37,7 +36,7 @@ import "@/index.css";
  * A TASK WHOSE ONLY CHATS ARE A TEAMMATE'S, none of them labelled yet, in
  * real Chrome.
  *
- * The real Bots and Agents tabs of the task panel, with no bot of the
+ * The real Bots tab of the task panel, with no bot of the
  * viewer's own, over the rows the task's `epic.listCloudChats` answers: one
  * top-level chat of a teammate whose computer states no kind for it, and 46
  * chats under it, 44 of them archived. The list is answered on a computer
@@ -175,7 +174,7 @@ handleHostIds.set(SESSION, HOST_ID);
 
 window.__teammateUnlabelledProbe = { ready: true };
 
-/** The panel's two tabs, given the teammates as the panel gives them. */
+/** The panel's Bots tab, given the teammates as the panel gives them. */
 function Tabs(): ReactNode {
   const teammates = useTeammateTaskBots(EPIC_ID);
   return (
@@ -187,14 +186,6 @@ function Tabs(): ReactNode {
           sessionHostId={HOST_ID}
           bots={[]}
           frontBotId={null}
-        />
-      </div>
-      <div className="mt-4 w-80">
-        <TaskPanelAgentsTab
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          sessionHostId={HOST_ID}
-          bots={[]}
         />
       </div>
     </TeammateTaskBotsContext>
