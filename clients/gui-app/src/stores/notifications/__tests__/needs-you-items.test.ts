@@ -335,4 +335,40 @@ describe("withLiveTitles", () => {
       "Deploy checkout fix",
     );
   });
+
+  describe("for a row that says who it is from", () => {
+    const docsBot = { chatId: "bot-1", title: "Docs bot", appearance: null };
+    const withSender = (
+      chatSender: NonNullable<MergedNotificationRow["chatSender"]>,
+    ) =>
+      selectNeedsYouItems(
+        [buildRow({ chatSender })],
+        () => "Untitled agent",
+      )[0];
+
+    it.each([
+      [
+        "a bot by its live name over the filed one",
+        { chatKind: "bot", bot: docsBot },
+        { title: "Docs bot" },
+        "Docs bot",
+      ],
+      [
+        "an unnamed worker as Worker",
+        { chatKind: "agent", bot: null },
+        { title: null },
+        "Worker",
+      ],
+      [
+        "a thread by its name and its bot",
+        { chatKind: "thread", bot: docsBot },
+        { title: "Release notes" },
+        "Release notes · Docs bot",
+      ],
+    ] as const)("names %s", (_name, sender, agent, expected) => {
+      expect(withLiveTitles(withSender(sender), null, agent).agentTitle).toBe(
+        expected,
+      );
+    });
+  });
 });

@@ -127,6 +127,61 @@ describe("merged notifications feed", () => {
     expect(row.agentSurface).toBe("tui");
   });
 
+  describe("a row's chat sender", () => {
+    const sender = {
+      chatKind: "thread",
+      bot: { chatId: "bot-1", title: "Docs bot", appearance: null },
+    };
+
+    it("is read from a host entry's payload", () => {
+      const entry = hostEntry("approval", 10, null);
+      const row = rowFromHostEntry({
+        ...entry,
+        payload: { ...entry.payload, sender },
+      });
+
+      expect(row.chatSender).toEqual(sender);
+    });
+
+    it("is read from a cloud row's entry payload", () => {
+      const entry = hostEntry("approval", 10, null);
+      const row = rowFromCloudFeedRow({
+        entryId: "entry-sender",
+        originHostId: "host-a",
+        coalesceKey: "approval.requested:chat-1",
+        entry: { ...entry, payload: { ...entry.payload, sender } },
+        presentation: { epicTitle: null, chatTitle: null },
+      });
+
+      expect(row.chatSender).toEqual(sender);
+    });
+
+    it("is none on a terminal agent's row, even when its payload carries one", () => {
+      const row = rowFromHostEntry({
+        id: "agent.stopped:tui-1",
+        updatedAt: 10,
+        readAt: null,
+        kind: "agent.stopped",
+        sourceRef: "tui-1",
+        severity: "done",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "tui-1",
+        payload: {
+          kind: "epic",
+          epicId: "epic-1",
+          tuiAgentId: "tui-1",
+          agentName: "Terminal agent",
+          taskTitle: "Checkout notifications",
+          outcome: "completed",
+          sender,
+        },
+      });
+
+      expect(row.chatSender).toBeNull();
+    });
+  });
+
   it("preserves transcript anchors from failure and qualified Done rows", () => {
     const base: HostNotificationEntry = {
       id: "agent.stopped:chat-1",
