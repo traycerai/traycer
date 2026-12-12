@@ -1,5 +1,6 @@
 import { useLayoutEffect } from "react";
 import type { ChatTreeVirtualApi } from "@/components/epic-canvas/sidebar/chat-tree-virtual-context";
+import type { ChatTreeRowModel } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import {
   clearSidebarNodeRevealRequest,
@@ -43,11 +44,17 @@ export function useChatTreeReveal(
     ) {
       return;
     }
-    if (revealSidebarNode(region, request.nodeId, request.nonce)) {
+    const index = indexOfNodeId(request.nodeId, request.localChat);
+    // A request for the task's own chat looks only inside that chat's row, so
+    // another owner's row with the same id is never the one revealed.
+    const scope = request.localChat ? rowElement(region, model, index) : region;
+    if (
+      scope !== null &&
+      revealSidebarNode(scope, request.nodeId, request.nonce)
+    ) {
       clearSidebarNodeRevealRequest(tabId, request.nonce);
       return;
     }
-    const index = indexOfNodeId(request.nodeId);
     if (index >= 0) scrollToIndex(index);
   }, [
     request,
@@ -59,4 +66,19 @@ export function useChatTreeReveal(
     scrollToIndex,
     rangeVersion,
   ]);
+}
+
+/** The drawn element of the row at `index`, or null while it is not drawn. */
+function rowElement(
+  region: HTMLElement,
+  model: ChatTreeRowModel,
+  index: number,
+): HTMLElement | null {
+  if (index < 0) return null;
+  const key = model.rows[index].key;
+  return (
+    Array.from(region.querySelectorAll<HTMLElement>("li[data-row-key]")).find(
+      (element) => element.dataset.rowKey === key,
+    ) ?? null
+  );
 }

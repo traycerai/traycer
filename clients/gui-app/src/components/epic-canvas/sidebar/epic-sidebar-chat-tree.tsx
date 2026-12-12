@@ -1012,7 +1012,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     const visible = filterMatchingCloudChats.filter((chat) =>
       cloudRowMatchesArchiveVisibility(chat, archiveVisibility),
     );
-    if (revealRequest === null) return visible;
+    if (revealRequest === null || revealRequest.localChat) return visible;
     const revealedCloudChat = unfoldedCloudChats.find(
       (chat) => chat.identity.chatId === revealRequest.nodeId,
     );

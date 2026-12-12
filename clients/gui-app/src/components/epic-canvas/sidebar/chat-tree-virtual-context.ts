@@ -16,8 +16,8 @@ export interface ChatTreeVirtualApi {
   readonly scrollElement: () => HTMLDivElement | null;
   /** The tree region (type-to-filter, reveal lookups). */
   readonly regionElement: () => HTMLDivElement | null;
-  /** The first live row drawing `nodeId`, or -1. */
-  readonly indexOfNodeId: (nodeId: string) => number;
+  /** The first live row drawing `nodeId` (a local row when `localOnly`), or -1. */
+  readonly indexOfNodeId: (nodeId: string, localOnly: boolean) => number;
   readonly scrollToIndex: (index: number) => void;
   /** Changes exactly when the set of rendered rows changes. */
   readonly rangeVersion: string;

@@ -24,6 +24,7 @@ import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import {
+  requestLocalChatReveal,
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
@@ -192,6 +193,36 @@ describe("reveal of a row outside the window", () => {
     });
     expect(pendingRequest()).toBeUndefined();
     expect(chatTreeLayout.scrollOffset()).not.toBe(before);
+  });
+
+  it("flashes the task's own row, not a teammate's row drawn above it that has the same chat id", async () => {
+    const own = cloudSummary("shared", null, "Teammate's fork");
+    setCloudChats([
+      {
+        ...own,
+        identity: { ...own.identity, ownerUserId: "teammate-user" },
+        isOwnedByViewer: false,
+        metadataUpdatedAt: 900_000,
+      },
+    ]);
+    chatTreeLayout.setViewport(ALL_ROWS_VIEWPORT_PX);
+    mountTree([{ id: "shared", parentId: null, updatedAt: 100 }]);
+    const teammateRow = screen.getByTestId("epic-sidebar-cloud-item-shared");
+    expect(
+      teammateRow.compareDocumentPosition(
+        screen.getByTestId("epic-sidebar-item-shared"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
+    act(() => {
+      requestLocalChatReveal(TAB_ID, "shared");
+    });
+
+    await waitFor(() => {
+      expect(highlighted("epic-sidebar-item-shared")).toBe(true);
+    });
+    expect(teammateRow.dataset.sidebarRevealHighlighted).toBeUndefined();
+    expect(pendingRequest()).toBeUndefined();
   });
 
   it("expands a collapsed ancestor, then reveals and flashes the off-screen nested row", async () => {

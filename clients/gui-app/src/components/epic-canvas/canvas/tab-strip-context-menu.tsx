@@ -17,6 +17,9 @@ import {
   Pencil,
 } from "lucide-react";
 
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useTaskPanelViewReachable } from "@/components/task-bots/task-panel/task-panel-open";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import {
   useTaskPanelHasRow,
@@ -41,9 +44,10 @@ export interface TabStripContextMenuProps {
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
-   * The task panel row a chat tab's reveal lands on;
-   * `null` for every other tab. A tab whose row is not in the panel offers
-   * no reveal.
+   * The task panel row a chat tab's reveal lands on; `null` for every other
+   * tab. A tab offers the reveal while the panel lists its chat as a bot, a
+   * thread or an agent; on desktop, also a tab of any other chat of this task
+   * (an archived one, an artifact's) while Agents is not switched off.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
@@ -91,7 +95,17 @@ function RevealRowInSidebarItem(props: {
   readonly row: PanelRowRef;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (!useTaskPanelHasRow(props.row)) return null;
+  const phone = useIsMobileViewport();
+  const hasRow = useTaskPanelHasRow(props.row);
+  const inTask = useMaybeEpicStore(
+    (state) => Object.hasOwn(state.chats.byId, props.row.id),
+    false,
+  );
+  const agentsShown = useTaskPanelViewReachable("agents");
+  // The desktop column's Agents tree has a row for every chat of the task,
+  // archived ones included.
+  const inAgents = !phone && !props.row.published && inTask && agentsShown;
+  if (!hasRow && !inAgents) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 

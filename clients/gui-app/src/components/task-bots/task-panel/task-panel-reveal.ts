@@ -15,7 +15,10 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  requestLocalChatReveal,
+  requestSidebarNodeReveal,
+} from "@/stores/epics/sidebar-node-reveal-store";
 import {
   railPanelForTaskPanelView,
   useTaskPanelStore,
@@ -45,7 +48,13 @@ export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
 /** The task panel row a tile's reveal lands on; null for any other tile. */
 export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
   const chatId = revealedChatIdOf(tab);
-  return chatId === null ? null : { kind: "chat", id: chatId };
+  return chatId === null
+    ? null
+    : {
+        kind: "chat",
+        id: chatId,
+        published: tab.type === TILE_KIND_PUBLISHED_CHAT,
+      };
 }
 
 /**
@@ -81,7 +90,14 @@ export function revealChatInTaskPanel(
   }
   const panelId = railPanelForChatList(list);
   if (panelId === "chats") showEveryWorker(tabId);
-  revealOnRail(tabId, panelId, chatId);
+  if (list !== null) {
+    revealOnRail(tabId, panelId, chatId);
+    return;
+  }
+  // Agents also draws another owner's chat with this id, if the cloud lists
+  // one, as a row of its own: the reveal names the task's own row.
+  requestLocalChatReveal(tabId, chatId);
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }
 
 /**
