@@ -5967,17 +5967,14 @@ describe("chat row archive", () => {
   it("does not close the open tab when archiving the active chat (B10)", () => {
     seedChatTree();
     testState.activeArtifactId = "chat-root";
-    useChatTreeViewStore.setState({
-      viewByTabId: {
-        [TAB_ID]: { followed: "chat-root", pick: null, working: false },
-      },
-    });
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     // The bot in front draws no row of its own; picking All bots keeps it.
     act(() => {
-      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
+      useChatTreeViewStore
+        .getState()
+        .pickBot(TAB_ID, { bot: null, anchor: null });
     });
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 
