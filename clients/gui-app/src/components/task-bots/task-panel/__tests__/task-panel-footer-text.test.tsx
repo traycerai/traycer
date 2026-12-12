@@ -1,6 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useTaskPanelFooterText } from "../task-panel-footer-text";
 
 vi.mock("@/components/task-bots/listed-task", () => ({
@@ -24,5 +25,14 @@ describe("useTaskPanelFooterText", () => {
     expect(footer("skills")).toBe(
       "What every bot in this task knows how to do. Choose one to read or change it.",
     );
+  });
+
+  it.each([
+    ["mine", "Threads you started."],
+    ["all", "Every thread in this task."],
+  ] as const)("says what the Threads filter %s lists", (filter, text) => {
+    useTaskPanelStore.getState().setThreadFilter("tab", filter);
+
+    expect(footer("threads")).toBe(text);
   });
 });
