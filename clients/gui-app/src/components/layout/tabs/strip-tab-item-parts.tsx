@@ -1,5 +1,5 @@
 import { isPreservedOrphanEpic } from "./preserved-orphan-epic";
-import { type ReactElement, type ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -23,6 +23,7 @@ export function StripTabContextMenu(props: {
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
+  const [open, setOpen] = useState(false);
   return (
     // `modal={false}` is load-bearing for Edit Title. A modal menu keeps a
     // TRAPPED focus scope while it closes: the rename input mounts and focuses
@@ -32,6 +33,7 @@ export function StripTabContextMenu(props: {
     <ContextMenu
       modal={false}
       onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
         if (
           !nextOpen ||
           input.tab.kind !== "epic" ||
@@ -47,7 +49,19 @@ export function StripTabContextMenu(props: {
         input.onTaskPinMenuOpen(input.tab.epicId);
       }}
     >
-      <ContextMenuTrigger asChild>{props.children}</ContextMenuTrigger>
+      <ContextMenuTrigger
+        asChild
+        // A touch held until the menu opens ends in a click on the row as it
+        // lifts. That click is the hold's, not a press that opens the task. A
+        // pointer's own press closes the menu before its click arrives.
+        onClickCapture={(event) => {
+          if (!open) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      >
+        {props.children}
+      </ContextMenuTrigger>
       <TabContextMenuContent
         tab={item.displayTab}
         canClose={item.canClose}

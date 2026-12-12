@@ -458,6 +458,9 @@ export function TabContextMenuContent(
 
   return (
     <ContextMenuContent
+      // Opened where the row was pressed, it opens toward the wider side and
+      // keeps to the room there, which on a phone is less than its width.
+      className="max-w-(--radix-popper-available-width)"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         // An "Edit group…" the menu was closed for, now that it is gone.

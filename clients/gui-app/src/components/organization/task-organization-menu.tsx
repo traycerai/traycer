@@ -152,7 +152,8 @@ export function TaskOrganizationMenu(props: {
           <Group />
           {groupId ? "Move to group" : "Add to group"}
         </MenuSubTrigger>
-        <MenuSubContent>
+        {/* Kept to the room beside its menu, as the appearance panel is. */}
+        <MenuSubContent className="max-w-(--radix-popper-available-width)">
           <MenuItem
             disabled={!canEditOrganization}
             onSelect={() =>

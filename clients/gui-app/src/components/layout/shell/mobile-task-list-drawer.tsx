@@ -115,6 +115,14 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
     if (!(event.target instanceof Element)) return;
     const control = event.target.closest('input, button, [role="tab"]');
     if (!(control instanceof HTMLElement)) return;
+    // The lift of a touch held on a row until its menu opened, which the row
+    // swallows: the drawer stays for the menu.
+    if (
+      control.closest(
+        '[data-slot="context-menu-trigger"][data-state="open"]',
+      ) !== null
+    )
+      return;
     if (control.getAttribute("role") === "tab") {
       onClose();
       if (control.dataset.tabKind !== "epic") return;
