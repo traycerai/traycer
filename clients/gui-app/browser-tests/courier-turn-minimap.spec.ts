@@ -6,7 +6,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `src/__tests__/browser/courier-turn-minimap.tsx`: the real list under the
 // bubble skin over thirty exchanges, and the phone tile bar's minimap button).
 // On a desktop width the rail is on screen, hovering it opens the list of the
-// person's messages, a pick brings that bubble into view flashed, and
+// person's messages, a pick brings that bubble into view, and
 // scrolling moves the current marker. On a phone width the rail is not drawn
 // and the tile bar's button opens the same list. Layout, hit testing and
 // scroll position, so a real browser.
