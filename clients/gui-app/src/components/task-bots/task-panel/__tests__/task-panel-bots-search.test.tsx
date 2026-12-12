@@ -867,7 +867,7 @@ describe("TaskPanelBotsTab task search", () => {
       );
       renderPanel();
       await user.type(searchInput(), "passage");
-      return await screen.findByRole("region", {
+      return screen.findByRole("region", {
         name: "Other chats in this task",
       });
     }
@@ -923,7 +923,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), text);
-    return await screen.findByTestId("task-panel-bots-search-result");
+    return screen.findByTestId("task-panel-bots-search-result");
   }
 
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {

@@ -17,6 +17,7 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -95,15 +96,22 @@ function renderIcon(tab: EpicCanvasTileRef): HTMLElement {
   return container;
 }
 
-function publishedCopy(ownerUserId: string): EpicCanvasTileRef {
+function publishedCopyOn(
+  ownerUserId: string,
+  ownerHostId: string,
+): EpicCanvasTileRef {
   return makePublishedChatTileRef({
     taskId: EPIC_ID,
     chatId: "thread-x",
     ownerUserId,
-    ownerHostId: "host-a",
+    ownerHostId,
     name: "A thread",
     hostId: "host-a",
   });
+}
+
+function publishedCopy(ownerUserId: string): EpicCanvasTileRef {
+  return publishedCopyOn(ownerUserId, "host-a");
 }
 
 describe("TabItemIcon for a chat tab", () => {
@@ -119,6 +127,18 @@ describe("TabItemIcon for a chat tab", () => {
   it("draws the stated thread's mark for the viewer's own published thread", () => {
     const icon = renderIcon(publishedCopy(VIEWER_ID));
     expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+  });
+
+  it("draws the thread mark for the owner's published copy saved without its owner's host", () => {
+    const icon = renderIcon(publishedCopyOn(VIEWER_ID, ""));
+    expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+  });
+
+  it("draws a bot's own mascot for a live tab whose host is the unknown-host placeholder", () => {
+    const icon = renderIcon(chatTileOn("bot-x", UNKNOWN_HOST_PLACEHOLDER));
+    expect(
+      icon.querySelector('[data-testid="bot-mascot-bot-x"]'),
+    ).not.toBeNull();
   });
 
   it("draws the thread mark, no mascot, for a live thread tab", () => {
