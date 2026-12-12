@@ -286,7 +286,8 @@ function mountPage(options: {
   readonly pick: EnvironmentPick;
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    EnvironmentStatusResponseV13 | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV13
+    | Promise<EnvironmentStatusResponseV13>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   return mountSection({
@@ -303,7 +304,8 @@ function mountSection(options: {
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    EnvironmentStatusResponseV13 | Promise<EnvironmentStatusResponseV13>;
+    | EnvironmentStatusResponseV13
+    | Promise<EnvironmentStatusResponseV13>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   const handlers: MockHandlerMap<HostRpcRegistry> = {

@@ -2205,7 +2205,8 @@ class MobileTokenStore implements ITokenStore {
    */
   private chain: Promise<void> = Promise.resolve();
   private beforeDestructiveChange:
-    ((current: StoredCredentials) => Promise<void>) | null = null;
+    | ((current: StoredCredentials) => Promise<void>)
+    | null = null;
 
   constructor(
     private readonly secureStorage: ISecureStorage,

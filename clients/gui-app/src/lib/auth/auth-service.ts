@@ -481,7 +481,8 @@ export interface ExternalSignedInSession {
 }
 
 export type ExternalSession =
-  ExternalSignedInSession | { readonly status: "signing-in" };
+  | ExternalSignedInSession
+  | { readonly status: "signing-in" };
 
 /**
  * Stable error identifier emitted when the device-authorization request itself
@@ -661,7 +662,8 @@ type ValidationOutcome = AuthIdentityValidationResult;
  * {@link AuthService.revalidateCurrentContext} tells the two apart.
  */
 export type LiveRevalidationOutcome =
-  ValidationOutcome | { readonly kind: "superseded" };
+  | ValidationOutcome
+  | { readonly kind: "superseded" };
 
 /**
  * What a live same-user rotation did. These name the fate of the REQUEST that
