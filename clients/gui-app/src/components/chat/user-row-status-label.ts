@@ -69,12 +69,12 @@ export function userRowStatusLabel(
 
 /**
  * Whom a waiting row waits for: in a bot's or a thread's conversation its
- * bot, by name where the task has the chat; `null` in any other chat and in
- * the Detailed view.
+ * bot, by the bot's own title where the task has loaded it, else "the bot";
+ * `null` in any other chat and in the Detailed view.
  */
 export function useStatusWaitingFor(): string | null {
   const courierSkin = useCourierSkin();
   const scope = useCourierChatScope();
   if (!courierSkin) return null;
-  return scope?.botName ?? "the bot";
+  return scope?.botTitle ?? "the bot";
 }
