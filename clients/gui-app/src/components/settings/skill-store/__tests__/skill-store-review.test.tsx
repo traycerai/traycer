@@ -259,6 +259,57 @@ describe("the notes before a decision", () => {
 
   it.each([
     {
+      made: { kind: "team", name: "Acme" } as const,
+      line: "Removed on Acme's computers. Declining restores it there.",
+    },
+    {
+      made: { kind: "user", name: "Dana" } as const,
+      line: "Removed on Dana's own computers. Declining restores it there.",
+    },
+    {
+      made: { kind: "team", name: null } as const,
+      line: "Removed on other computers. Declining restores it there.",
+    },
+  ])(
+    "says where a removal not held back already took the skill away: $line",
+    async ({ made, line }) => {
+      const shell = shellWaiting(
+        [
+          waitingChange({
+            version: "w1",
+            name: "notes",
+            gone: true,
+            environment: made,
+          }),
+        ],
+        { frozen: false },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(within(review).getByText(line)).toBeTruthy();
+      expect(within(review).queryByText(/Already in use/)).toBeNull();
+    },
+  );
+
+  it("says nothing of a removal or of use where a frozen skill's removal waits", async () => {
+    const shell = shellWaiting(
+      [waitingChange({ version: "w1", name: "notes", gone: true })],
+      { frozen: true },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const review = await openReview(user);
+
+    expect(within(review).queryByText(/Removed on/)).toBeNull();
+    expect(within(review).queryByText(/Already in use/)).toBeNull();
+  });
+
+  it.each([
+    {
       others: 1,
       line: "Another change is waiting on this skill. Either choice drops it.",
     },
