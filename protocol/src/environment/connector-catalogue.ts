@@ -359,7 +359,7 @@ export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntr
 
 /** The direct-install provider behind each catalogue id that has one. */
 export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
-  Record<string, ConnectorProviderId>
+  Partial<Record<string, ConnectorProviderId>>
 > = {
   slack: "slack",
   github: "github",
@@ -379,7 +379,7 @@ export function connectorCatalogueProvider(
   catalogueId: string,
 ): ConnectorProviderId | null {
   return Object.hasOwn(CONNECTOR_CATALOGUE_PROVIDERS, catalogueId)
-    ? CONNECTOR_CATALOGUE_PROVIDERS[catalogueId]
+    ? (CONNECTOR_CATALOGUE_PROVIDERS[catalogueId] ?? null)
     : null;
 }
 
