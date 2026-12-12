@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
+import { readVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
 import { BrowserViewportFrame } from "../browser-viewport-frame";
@@ -55,6 +56,17 @@ class ControllableViewportResizeObserver implements ResizeObserver {
     if (this.target === null) throw new Error("viewport target is not mounted");
     this.callback([], this);
   }
+}
+
+class TestVirtualKeyboard extends EventTarget {
+  boundingRect = { height: 0 };
+  overlaysContent = false;
+}
+
+class TestVisualViewport extends EventTarget {
+  height = 800;
+  offsetTop = 0;
+  scale = 1;
 }
 
 function triggerLastViewportResize(): void {
@@ -571,6 +583,8 @@ function NativeFrameProbe(input: {
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, "virtualKeyboard");
+  Reflect.deleteProperty(window, "visualViewport");
   // The window hand-off is module state; a press ends whatever a test left.
   window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   coordinatorSnapshot.value = null;
@@ -584,7 +598,8 @@ afterEach(() => {
 });
 
 describe("useBrowserViewport", () => {
-  it("keeps coarse phone-web shape stable across same-width height changes", () => {
+  it("keeps coarse phone-web shape stable across same-width height changes", async () => {
+    vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     let width = 640;
     let height = 280;
@@ -615,6 +630,10 @@ describe("useBrowserViewport", () => {
       }),
     );
 
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(1);
     expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
       geometry: { width: 640, height: 280, dpr: 1, touch: true },
@@ -636,6 +655,13 @@ describe("useBrowserViewport", () => {
     width = 700;
     height = 600;
     act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(2);
     expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
       width: 700,
@@ -795,6 +821,9 @@ describe("useBrowserViewport", () => {
         },
       ),
     );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(1);
 
     setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300);
@@ -857,7 +886,80 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("reports a stable web width change without waiting indefinitely for an editable field to blur", () => {
+  it("settles a keyboard-closed native rotation once after its initial report", async () => {
+    vi.useFakeTimers();
+    pointerSnapshot.coarse = true;
+    setMobileApp(true);
+    let width = 640;
+    let height = 800;
+    setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    render(
+      measuredViewportTree(
+        new QueryClient(),
+        sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), touch: true },
+          reportViewport,
+          true,
+        ),
+        {
+          activity: { visible: true, focused: false },
+          probe: {
+            instanceId: "keyboard-closed-rotation",
+            pageZoom: 1,
+            registrationId: null,
+            visible: true,
+          },
+        },
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
+      width: 640,
+      height: 800,
+      touch: true,
+    });
+
+    width = 800;
+    height = 800;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    height = 390;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+      width: 800,
+      height: 390,
+      touch: true,
+    });
+  });
+
+  it("reports a stable web width change without waiting indefinitely for an editable field to blur", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     let width = 640;
@@ -890,12 +992,20 @@ describe("useBrowserViewport", () => {
         },
       ),
     );
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
     fireEvent.focus(
       screen.getByRole("textbox", { name: "Editable browser field" }),
     );
     width = 700;
     height = 800;
     act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(2);
     expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
       width: 700,
@@ -914,6 +1024,152 @@ describe("useBrowserViewport", () => {
     height = 800;
     act(() => triggerLastViewportResize());
     expect(reportViewport).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces a phone web width and keyboard height stagger into its settled shape", async () => {
+    vi.useFakeTimers();
+    pointerSnapshot.coarse = true;
+    setMobileApp(false);
+    let width = 390;
+    let height = 800;
+    const virtualKeyboard = new TestVirtualKeyboard();
+    const visualViewport = new TestVisualViewport();
+    Object.defineProperty(navigator, "virtualKeyboard", {
+      configurable: true,
+      value: virtualKeyboard,
+    });
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: visualViewport,
+    });
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === document.documentElement ? 800 : height;
+      },
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    render(
+      measuredViewportTree(
+        new QueryClient(),
+        sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), touch: true },
+          reportViewport,
+          true,
+        ),
+        {
+          activity: { visible: true, focused: false },
+          probe: {
+            instanceId: "web-width-keyboard-stagger",
+            pageZoom: 1,
+            registrationId: null,
+            visible: true,
+          },
+        },
+      ),
+    );
+
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
+      width: 390,
+      height: 800,
+    });
+    fireEvent.focus(
+      screen.getByRole("textbox", { name: "Editable browser field" }),
+    );
+    virtualKeyboard.boundingRect = { height: 410 };
+    width = 800;
+    act(() => triggerLastViewportResize());
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    height = 390;
+    visualViewport.height = 390;
+    expect(screen.getByTestId("viewport-measurement").clientHeight).toBe(390);
+    expect(document.documentElement.clientHeight).toBe(800);
+    expect(readVirtualKeyboardInset()).toBe(410);
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+      width: 800,
+      height: 390,
+      touch: true,
+    });
+  });
+
+  it("settles the first phone-web subscription after an initial height stagger", async () => {
+    vi.useFakeTimers();
+    pointerSnapshot.coarse = true;
+    setMobileApp(false);
+    const width = 800;
+    let height = 800;
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    render(
+      measuredViewportTree(
+        new QueryClient(),
+        sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), touch: true },
+          reportViewport,
+          true,
+        ),
+        {
+          activity: { visible: true, focused: false },
+          probe: {
+            instanceId: "web-initial-stagger",
+            pageZoom: 1,
+            registrationId: null,
+            visible: true,
+          },
+        },
+      ),
+    );
+
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+    height = 390;
+    expect(screen.getByTestId("viewport-measurement").clientHeight).toBe(390);
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
+      width: 800,
+      height: 390,
+      touch: true,
+    });
   });
 
   it("validates an invalid resize before claiming the measured Fit viewport", async () => {

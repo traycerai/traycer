@@ -116,16 +116,16 @@ interface ViewportFailure {
   readonly connectionGeneration: number;
 }
 
-interface NativeWidthMeasurement {
+interface WidthMeasurement {
   readonly width: number;
   readonly height: number;
   readonly keyboardHeight: number;
   readonly transitioning: boolean;
 }
 
-function sameNativeWidthMeasurement(
-  left: NativeWidthMeasurement | null,
-  right: NativeWidthMeasurement,
+function sameWidthMeasurement(
+  left: WidthMeasurement | null,
+  right: WidthMeasurement,
 ): boolean {
   return (
     left !== null &&
@@ -133,6 +133,20 @@ function sameNativeWidthMeasurement(
     left.height === right.height &&
     left.keyboardHeight === right.keyboardHeight &&
     left.transitioning === right.transitioning
+  );
+}
+
+function needsSettledWidth(input: {
+  readonly coarsePointer: boolean;
+  readonly native: boolean;
+  readonly transitioning: boolean;
+  readonly previousWidth: number | null;
+  readonly measuredWidth: number;
+}): boolean {
+  if (!input.coarsePointer) return false;
+  return (
+    (input.native && input.transitioning) ||
+    input.measuredWidth !== input.previousWidth
   );
 }
 
@@ -180,6 +194,7 @@ export function useBrowserViewport(input: {
     (BrowserViewportGeometry & { readonly touch?: boolean }) | null
   >(null);
   const heldWidthRef = useRef(false);
+  const pendingClaimRef = useRef<"claim" | "takeover" | null>(null);
   const coarseHeightsRef = useRef(new Map<number, number>());
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
@@ -188,7 +203,7 @@ export function useBrowserViewport(input: {
   } | null>(null);
   const actionRevision = useRef(0);
   const activationPending = useRef(false);
-  const report = sessions?.reportViewport;
+  const { reportViewport: report, takeOverTab } = sessions ?? {};
   const supported = state !== null;
   const connectionGeneration = sessions?.connectionGeneration;
   const lifecycle = sessions?.lifecycle;
@@ -214,7 +229,22 @@ export function useBrowserViewport(input: {
     heldWidthRef.current = false;
     coarseHeightsRef.current.clear();
     lastShapeReportRef.current = null;
-  }, [viewerId, input.sessionId, input.tabId]);
+  }, [viewerId, input.hostId, input.sessionId, input.tabId]);
+
+  useEffect(() => {
+    if (!input.visible || !canChange) pendingClaimRef.current = null;
+    return () => {
+      pendingClaimRef.current = null;
+    };
+  }, [
+    viewerId,
+    input.hostId,
+    input.sessionId,
+    input.tabId,
+    input.visible,
+    canChange,
+    connectionGeneration,
+  ]);
 
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
@@ -276,6 +306,7 @@ export function useBrowserViewport(input: {
   }, [
     input.visible,
     input.pageZoom,
+    input.hostId,
     input.sessionId,
     input.tabId,
     report,
@@ -301,7 +332,7 @@ export function useBrowserViewport(input: {
         : null;
     let lastWidth: number | null = lastGeometry?.width ?? null;
     let timer: number | null = null;
-    let pendingNativeMeasurement: NativeWidthMeasurement | null = null;
+    let pendingMeasurement: WidthMeasurement | null = null;
     const emit = (
       geometry: BrowserViewportGeometry & { readonly touch: boolean },
     ): void => {
@@ -322,6 +353,23 @@ export function useBrowserViewport(input: {
         geometry,
         claim: false,
       });
+    };
+    const flushPendingClaim = (
+      geometry: BrowserViewportGeometry & { readonly touch: boolean },
+    ): void => {
+      const pending = pendingClaimRef.current;
+      if (pending === null || !supported || !canChange) return;
+      pendingClaimRef.current = null;
+      if (pending === "takeover" && takeoverRequired)
+        takeOverTab?.(input.sessionId, input.tabId, viewerId);
+      if (!ownedHere)
+        report?.({
+          sessionId: input.sessionId,
+          tabId: input.tabId,
+          viewerId,
+          geometry,
+          claim: true,
+        });
     };
     const applyMeasurement = (): void => {
       const width = element.clientWidth - (expanded ? 48 : 0);
@@ -357,12 +405,15 @@ export function useBrowserViewport(input: {
       geometryRef.current = geometry;
       if (coarsePointer) {
         if (lastWidth !== geometry.width) emit(geometry);
+        flushPendingClaim(geometry);
         return;
       }
       if (lastGeometry === null) {
         emit(geometry);
+        flushPendingClaim(geometry);
         return;
       }
+      flushPendingClaim(geometry);
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
@@ -379,36 +430,41 @@ export function useBrowserViewport(input: {
       if (width <= 0) return;
       const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
       const keyboard = getNativeKeyboardState();
+      const native = isMobileApp();
       const previousWidth = lastWidth ?? geometryRef.current?.width ?? null;
       if (
-        coarsePointer &&
-        isMobileApp() &&
-        (keyboard.transitioning ||
-          (keyboard.open && measuredWidth !== previousWidth))
+        needsSettledWidth({
+          coarsePointer,
+          native,
+          transitioning: keyboard.transitioning,
+          previousWidth,
+          measuredWidth,
+        })
       ) {
         heldWidthRef.current = true;
         const pending = {
           width,
           height: element.clientHeight,
-          keyboardHeight: readNativeKeyboardHeight(),
-          transitioning: keyboard.transitioning,
+          keyboardHeight: native
+            ? readNativeKeyboardHeight()
+            : (readWebVirtualKeyboard()?.height ?? 0),
+          transitioning: native && keyboard.transitioning,
         };
-        if (sameNativeWidthMeasurement(pendingNativeMeasurement, pending))
-          return;
-        pendingNativeMeasurement = pending;
+        if (sameWidthMeasurement(pendingMeasurement, pending)) return;
+        pendingMeasurement = pending;
         if (timer !== null) window.clearTimeout(timer);
         timer = null;
-        if (!keyboard.transitioning)
+        if (!pending.transitioning)
           timer = window.setTimeout(() => {
             timer = null;
-            pendingNativeMeasurement = null;
+            pendingMeasurement = null;
             applyMeasurement();
           }, 350);
         return;
       }
       window.clearTimeout(timer ?? undefined);
       timer = null;
-      pendingNativeMeasurement = null;
+      pendingMeasurement = null;
       applyMeasurement();
     };
     const observer = new ResizeObserver(measure);
@@ -435,6 +491,7 @@ export function useBrowserViewport(input: {
     nativeShape,
     input.visible,
     input.pageZoom,
+    input.hostId,
     input.sessionId,
     input.tabId,
     expanded,
@@ -444,14 +501,20 @@ export function useBrowserViewport(input: {
     report,
     viewerId,
     connectionGeneration,
+    takeOverTab,
+    takeoverRequired,
+    ownedHere,
   ]);
 
   const mayClaim = !nativeShape || !ownedHere;
   const claim = useCallback(() => {
     const geometry = geometryRef.current;
-    if (!supported || !canChange || geometry === null || !input.visible) return;
-    if (heldWidthRef.current) return;
-    if (!mayClaim) return;
+    if (!supported || !canChange || !input.visible || !mayClaim) return;
+    if (geometry === null || heldWidthRef.current) {
+      if (nativeShape && pendingClaimRef.current === null)
+        pendingClaimRef.current = "claim";
+      return;
+    }
     report?.({
       sessionId: input.sessionId,
       tabId: input.tabId,
@@ -468,6 +531,7 @@ export function useBrowserViewport(input: {
     canChange,
     viewerId,
     mayClaim,
+    nativeShape,
   ]);
 
   const mutation = useMutation({
@@ -586,8 +650,14 @@ export function useBrowserViewport(input: {
     claim();
   };
   const takeOver = (): void => {
-    if (takeoverRequired)
-      sessions?.takeOverTab?.(input.sessionId, input.tabId, viewerId);
+    if (takeoverRequired) {
+      if (!input.visible || !canChange) return;
+      if (geometryRef.current === null || heldWidthRef.current) {
+        pendingClaimRef.current = "takeover";
+        return;
+      }
+      takeOverTab?.(input.sessionId, input.tabId, viewerId);
+    }
     claim();
   };
   const release = (): void => {

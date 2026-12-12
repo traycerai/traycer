@@ -829,6 +829,192 @@ describe("screencast input transport", () => {
     expect(channels.sends).toEqual([]);
   });
 
+  it.each([
+    ["already armed", true],
+    ["arm pending", false],
+  ] as const)(
+    "sends native touch release displacement through the ordered mux when %s",
+    (_armState, alreadyArmed) => {
+      const mounted = mountController({
+        readHostIsMac: () => null,
+        readNativeTouch: () => true,
+      });
+      const channels = channelRecorder();
+      paintVideo(mounted, 4);
+      mounted.controller.setInputTransport(channels.transport);
+      if (alreadyArmed) armViaGesture(mounted, 1);
+
+      touchAt(mounted.overlay, "pointerDown", {
+        clientX: 200,
+        clientY: 300,
+        buttons: 1,
+      });
+      touchAt(mounted.overlay, "pointerUp", {
+        clientX: 200,
+        clientY: 360,
+        buttons: 0,
+      });
+      if (!alreadyArmed) mounted.controller.noteArmed(1);
+
+      const pointerFrames = mounted.sent.filter(
+        (frame) => frame.kind === "pointer",
+      );
+      expect(kinds(pointerFrames)).toEqual([
+        "pointer:touchStart",
+        "pointer:touchMove",
+        "pointer:touchEnd",
+      ]);
+      expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
+      expect(pointerFrames[1]).toMatchObject({
+        kind: "pointer",
+        type: "touchMove",
+        normalizedX: 0.25,
+        normalizedY: 0.6,
+      });
+      expect(pointerFrames[2]).toMatchObject({
+        kind: "pointer",
+        type: "touchEnd",
+        normalizedX: 0.25,
+        normalizedY: 0.6,
+      });
+      expect(channels.sends).toEqual([]);
+    },
+  );
+
+  it("keeps a release-only sub-slop native touch displacement a tap after the viewport shifts", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    const channels = channelRecorder();
+    let videoLeft = 0;
+    mounted.video.getBoundingClientRect = () =>
+      new DOMRect(videoLeft, 0, 800, 600);
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    videoLeft = 20;
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 202,
+      clientY: 300,
+      buttons: 0,
+    });
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1]);
+    expect(pointerFrames[1]).toMatchObject({
+      kind: "pointer",
+      type: "touchEnd",
+      normalizedX: 0.2275,
+      normalizedY: 0.5,
+    });
+    expect(channels.sends).toEqual([]);
+  });
+
+  it("does not send a touch move for a sub-slop native move while the viewport shifts", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    const channels = channelRecorder();
+    let videoLeft = 0;
+    mounted.video.getBoundingClientRect = () =>
+      new DOMRect(videoLeft, 0, 800, 600);
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    touchAt(mounted.overlay, "pointerMove", {
+      clientX: 202,
+      clientY: 300,
+      buttons: 1,
+    });
+    videoLeft = 20;
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 202,
+      clientY: 300,
+      buttons: 0,
+    });
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchEnd",
+    ]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1]);
+    expect(channels.sends).toEqual([]);
+  });
+
+  it("sends a final changed touch location after an already-dragged native gesture", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    const channels = channelRecorder();
+    let videoLeft = 0;
+    mounted.video.getBoundingClientRect = () =>
+      new DOMRect(videoLeft, 0, 800, 600);
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    const start = mounted.sent.at(-1);
+    if (start === undefined) throw new Error("native touch start was not sent");
+    mounted.controller.noteInputAck(1, frameSeq(start));
+    touchAt(mounted.overlay, "pointerMove", {
+      clientX: 200,
+      clientY: 340,
+      buttons: 1,
+    });
+    videoLeft = 20;
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 202,
+      clientY: 360,
+      buttons: 0,
+    });
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+    ]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
+    expect(pointerFrames[1]).toMatchObject({
+      kind: "pointer",
+      type: "touchMove",
+      normalizedX: 0.2275,
+      normalizedY: 0.6,
+    });
+    expect(channels.sends).toEqual([]);
+  });
+
   it("dispatches a key once whichever copy the host sees first", () => {
     const { sent, imeInput, channels } = armedOnChannels();
 

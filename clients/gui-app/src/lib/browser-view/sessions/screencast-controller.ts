@@ -2851,11 +2851,12 @@ export function createScreencastController(options: {
   ): void => {
     const touch = nativeTouch;
     if (touch === null || touch.id !== event.pointerId) return;
-    const frame = nativeTouchFrame(event, "touchMove");
-    if (frame === null) return;
     touch.moved ||=
       Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
       Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
+    if (!touch.moved) return;
+    const frame = nativeTouchFrame(event, "touchMove");
+    if (frame === null) return;
     touch.lastFrame = frame;
     sendNativeTouch(frame);
   };
@@ -2879,6 +2880,19 @@ export function createScreencastController(options: {
       touch.moved ||
       Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
       Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
+    if (
+      !cancelled &&
+      moved &&
+      (frame.normalizedX !== touch.lastFrame.normalizedX ||
+        frame.normalizedY !== touch.lastFrame.normalizedY)
+    ) {
+      sendNativeTouch({
+        ...frame,
+        type: "touchMove",
+        button: touch.lastFrame.button,
+        buttons: touch.lastFrame.buttons,
+      });
+    }
     const focus =
       cancelled || moved
         ? {}
