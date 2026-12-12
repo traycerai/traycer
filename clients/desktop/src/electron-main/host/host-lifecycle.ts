@@ -1,8 +1,8 @@
 import { mkdir, readFile } from "node:fs/promises";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "./host-endpoint-check-timeout";
+import { probeLocalHostEndpoint } from "./local-host-endpoint";
 import { watch, type FSWatcher } from "node:fs";
 import { EventEmitter } from "node:events";
-import { createConnection } from "node:net";
-import { connect as createTlsConnection } from "node:tls";
 import { basename } from "node:path";
 import { log } from "../app/logger";
 import {
@@ -70,7 +70,6 @@ const HOST_READY_TIMEOUT_MS = 60_000;
  */
 const HOST_READY_MAX_WAIT_MS = 15 * 60_000;
 const HOST_POLL_INTERVAL_MS = 250;
-const HOST_ENDPOINT_CHECK_TIMEOUT_MS = 750;
 const CLI_START_STOP_TIMEOUT_MS = 60_000;
 /**
  * Backoff ladder for re-probing a pid.json that is present but whose
@@ -459,7 +458,7 @@ export class HostLifecycle extends EventEmitter {
 
   /**
    * Out-of-band evidence that the published endpoint just answered someone
-   * ELSE - the health monitor's own probe, or the controller's status poll.
+   * ELSE - the health monitor's own probe, or a controller status read.
    *
    * The 2026-08-11 incident had successful probes running against this very
    * endpoint every few seconds for two hours while the renderer was still
@@ -969,98 +968,17 @@ export class HostLifecycle extends EventEmitter {
   }
 }
 
+/**
+ * Whether the published endpoint completes the WebSocket upgrade the RPC
+ * client makes, on this computer's own address only
+ * ({@link probeLocalHostEndpoint}).
+ */
 export function canReachHostWebsocketUrl(url: string): Promise<boolean> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return Promise.resolve(false);
-  }
-
-  const port =
-    parsed.port === ""
-      ? parsed.protocol === "wss:"
-        ? 443
-        : 80
-      : Number(parsed.port);
-  if (!Number.isInteger(port) || port <= 0) {
-    return Promise.resolve(false);
-  }
-
-  return new Promise((resolve) => {
-    const socket =
-      parsed.protocol === "wss:"
-        ? createTlsConnection({
-            host: parsed.hostname,
-            port,
-            // The host's loopback endpoint is authenticated by the
-            // pid-record contract, not a public CA. TLS is still required
-            // here: writing an HTTP upgrade before its handshake completes
-            // would make a `wss://` host look unreachable.
-            rejectUnauthorized: false,
-          })
-        : createConnection({
-            host: parsed.hostname,
-            port,
-          });
-
-    const settle = (reachable: boolean): void => {
-      socket.removeAllListeners();
-      socket.destroy();
-      resolve(reachable);
-    };
-
-    socket.setTimeout(HOST_ENDPOINT_CHECK_TIMEOUT_MS);
-    let response = "";
-    socket.once(
-      parsed.protocol === "wss:" ? "secureConnect" : "connect",
-      () => {
-        socket.write(
-          [
-            `GET ${parsed.pathname} HTTP/1.1`,
-            `Host: ${parsed.host}`,
-            "Upgrade: websocket",
-            "Connection: Upgrade",
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-            "Sec-WebSocket-Version: 13",
-            "",
-            "",
-          ].join("\r\n"),
-        );
-      },
-    );
-    socket.on("data", (chunk: Buffer) => {
-      response += chunk.toString("utf8");
-      if (!response.includes("\r\n\r\n")) return;
-      const [statusLine = "", ...headerLines] = response.split("\r\n");
-      const headers = headerLines
-        .filter((line) => line.includes(":"))
-        .map((line) => {
-          const separator = line.indexOf(":");
-          return [
-            line.slice(0, separator).trim().toLowerCase(),
-            line
-              .slice(separator + 1)
-              .trim()
-              .toLowerCase(),
-          ] as const;
-        });
-      const upgrade = headers.find(([name]) => name === "upgrade")?.[1];
-      const connection = headers.find(([name]) => name === "connection")?.[1];
-      const accept = headers.find(
-        ([name]) => name === "sec-websocket-accept",
-      )?.[1];
-      settle(
-        /^HTTP\/1\.1 101(?:\s|$)/.test(statusLine) &&
-          upgrade === "websocket" &&
-          connection?.includes("upgrade") === true &&
-          typeof accept === "string" &&
-          accept.length > 0,
-      );
-    });
-    socket.once("timeout", () => settle(false));
-    socket.once("error", () => settle(false));
-  });
+  return probeLocalHostEndpoint(
+    url,
+    { kind: "upgrade" },
+    HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+  );
 }
 
 /**
