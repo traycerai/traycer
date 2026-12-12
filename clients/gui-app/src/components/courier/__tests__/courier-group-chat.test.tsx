@@ -27,6 +27,7 @@ import {
   settle,
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   settlement,
@@ -429,7 +430,16 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
       },
       // Another bubble between, so the answer is drawn apart from its card.
       bubbleRow(2, "Working on it.", 115, false),
-      { ...userRow(3, "", 120), id: requestAnswerMessageId("r1") },
+      {
+        ...userRow(3, "", 120),
+        id: requestAnswerMessageId("r1"),
+        agentSenderInfo: {
+          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+          senderTitle: null,
+          expectReply: false,
+          responseId: null,
+        },
+      },
     ];
     mount(scene(null, rows));
     await settle();
@@ -438,9 +448,9 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
     expect(
       answer.querySelector('[data-courier-author="person"]'),
     ).not.toBeNull();
-    expect(
-      within(answer).getByText("An answer to an earlier request"),
-    ).toBeTruthy();
+    // The chat's owner is not a name this scene can resolve.
+    expect(within(answer).getByText("Teammate")).toBeTruthy();
+    expect(answer.textContent).toContain("An answer to an earlier request");
     expect(
       rowOfMessage("message-0").querySelector("[data-courier-author]"),
     ).toBeNull();
