@@ -70,12 +70,9 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
     "Task",
   );
 
-  await page.getByTestId("task-panel-more").click();
-  await expect(page.getByRole("menuitem").first()).toBeVisible();
-  for (const name of ["Files", "Comments", "Sharing"]) {
-    await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
-  }
-  await page.keyboard.press("Escape");
+  // The column's menu holds only the factory and archived bots; this task
+  // offers neither, so the header draws no ⋯.
+  await expect(page.getByTestId("task-panel-more")).toHaveCount(0);
   await shot(page, "expanded");
 
   await page.getByTestId("epic-sidebar-close").click();
