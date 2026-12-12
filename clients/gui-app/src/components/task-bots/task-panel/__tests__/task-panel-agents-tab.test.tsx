@@ -69,6 +69,14 @@ const cloud = vi.hoisted(() => ({
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
 }));
 
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, isMobileViewport: () => viewport.mobile };
+});
+
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -865,7 +873,18 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
   });
 });
 
+// TaskPanel is the phone drawer's panel, so the reveal that reaches it is the
+// phone's: it shows the Agents view. The desktop column's routing is pinned in
+// `task-panel-reveal-agent.test.ts`.
 describe("Reveal in sidebar on an agent's tile", () => {
+  beforeEach(() => {
+    viewport.mobile = true;
+  });
+
+  afterEach(() => {
+    viewport.mobile = false;
+  });
+
   it("shows the Agents tab and has the row of that agent served, which carries its chat id as its node id", () => {
     warm(twoBotsOneWithAgents());
     showAgentsTab();

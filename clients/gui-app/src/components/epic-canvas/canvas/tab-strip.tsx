@@ -58,7 +58,10 @@ import {
 } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
+import {
+  showTaskPanel,
+  useTaskPanelViewReachable,
+} from "@/components/task-bots/task-panel/task-panel-open";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
@@ -679,6 +682,7 @@ function TaskPaneMoreMenu(props: {
   readonly canCloseOtherTiles: boolean;
   readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
+  const panelReachable = useTaskPanelViewReachable("bots");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -704,14 +708,16 @@ function TaskPaneMoreMenu(props: {
           <Plus aria-hidden />
           Add a bot
         </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            showTaskPanel(props.epicId, "bots", null);
-          }}
-        >
-          <Maximize2 aria-hidden />
-          Everything in this task
-        </DropdownMenuItem>
+        {panelReachable ? (
+          <DropdownMenuItem
+            onSelect={() => {
+              showTaskPanel(props.epicId, "bots", null);
+            }}
+          >
+            <Maximize2 aria-hidden />
+            Everything in this task
+          </DropdownMenuItem>
+        ) : null}
         {props.canCloseOtherTiles && props.onCloseOtherTiles !== undefined ? (
           <DropdownMenuItem onSelect={props.onCloseOtherTiles}>
             <X aria-hidden />

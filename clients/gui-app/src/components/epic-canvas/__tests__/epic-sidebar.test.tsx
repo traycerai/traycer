@@ -1277,27 +1277,29 @@ describe("<EpicLeftPanelRail />", () => {
       fireEvent.contextMenu(screen.getByTestId("epic-sidebar-rail"));
     }
 
+    function menuPanelNames(): ReadonlyArray<string> {
+      return screen
+        .getAllByRole("menuitemcheckbox")
+        .map((item) => item.textContent.replace(/No PRs yet|Needs.*/, ""));
+    }
+
     it("lists every panel with its current visibility", () => {
       testState.activeArtifactId = "artifact-1";
       testState.activeArtifact = { kind: "spec" };
       renderRail();
       openRailMenu();
 
-      // Every panel in the registry is offered, not just the gated ones - the
-      // menu is the only place a hidden panel can be found again.
-      expect(
-        screen
-          .getAllByRole("menuitemcheckbox")
-          .map((item) => item.textContent.replace(/No PRs yet|Needs.*/, "")),
-      ).toEqual([
-        "Agents",
+      // Every panel is offered, not just the gated ones - the menu is the only
+      // place a hidden panel can be found again - in the rail's own order.
+      expect(menuPanelNames()).toEqual([
         "Bots",
+        "Artifacts",
+        "Agents",
         "Threads",
         "Skills",
         "Terminals",
         "Browsers",
         "Mobile simulators",
-        "Artifacts",
         "Git Diff",
         "Pull Requests",
         "File Tree",
@@ -1316,6 +1318,25 @@ describe("<EpicLeftPanelRail />", () => {
           .getByTestId("epic-rail-toggle-comments")
           .getAttribute("aria-checked"),
       ).toBe("false");
+    });
+
+    it("follows the rail when a panel is moved", () => {
+      const { arrangement } = useLayoutStore.getState();
+      useLayoutStore.getState().setArrangement({
+        ...arrangement,
+        rail: [
+          ...arrangement.rail.filter((entry) => entry.id === "railTerminals"),
+          ...arrangement.rail.filter((entry) => entry.id !== "railTerminals"),
+        ],
+      });
+      renderRail();
+      openRailMenu();
+
+      expect(menuPanelNames().slice(0, 3)).toEqual([
+        "Terminals",
+        "Bots",
+        "Artifacts",
+      ]);
     });
 
     it("hides a panel when its item is unchecked", () => {

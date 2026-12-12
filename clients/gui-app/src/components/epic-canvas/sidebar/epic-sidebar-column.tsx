@@ -7,10 +7,14 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  * Per-pane Epic sidebar. It is mounted beneath the same `EpicSessionProvider`
  * as its canvas, so split Epics retain independent sidebar/session ownership.
  *
- * The column holds the task panel. Collapse is CSS-only (`hidden`, stays
- * mounted) so expanding is instant and panel DOM/scroll state survives;
- * nothing in the canvas is touched, so the canvas can never remount from a
- * collapse.
+ * The column draws the rail of the task's panels across its top, the task's
+ * header, and the panel (or stack) the rail has open. Collapse is CSS-only for
+ * the panel column (`hidden`, stays mounted) so expanding is instant and panel
+ * DOM/scroll state survives; nothing in the canvas is touched, so the canvas
+ * can never remount from a collapse. The rails still swap (a vertical strip of
+ * the same icons at the pane's edge when collapsed, horizontal when expanded)
+ * because both orientations register the same dnd-kit droppable ids and must
+ * never be mounted together.
  *
  * Width is a single global persisted px value (`sidebarWidthPx`); the
  * resize handle mutates `style.width` per frame (zero React renders during
@@ -20,17 +24,24 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  */
 import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Pencil } from "lucide-react";
+import { Minimize2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  EpicLeftPanelHost,
+  EpicLeftPanelLoadingHost,
+} from "@/components/epic-canvas/sidebar/epic-sidebar";
+import {
+  EpicLeftPanelRail,
+  EpicLeftPanelStaticRail,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-rail";
 import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sidebar-keybinding-bridge";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentation";
-import {
-  TaskPanel,
-  TaskPanelLoading,
-} from "@/components/task-bots/task-panel/task-panel";
+import { TaskPanelMoreMenu } from "@/components/task-bots/task-panel/task-panel";
+import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import { TeamTaskChip } from "@/components/epics/team-task-chip";
 import { useEpicOwningTeamId } from "@/hooks/epics/use-epic-owning-team";
@@ -119,10 +130,24 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   const mainCollapsed = useMainPanelCollapsed(tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const sidebarWidthPx = useSidebarWidthPx();
-  // Never narrower than the store's floor; the persisted value itself is
-  // untouched, so the panel settles back to it without a second write.
+  // Widened past the persisted preference when this (or another open) tab's
+  // rail currently needs more room than that (`sidebar-rail-width-store.ts`).
+  // The persisted value itself is untouched; narrowing the rail's content
+  // (closing panels, another tab taking over) lets the panel settle back to it
+  // without a second write.
   const minWidthPx = useMinSidebarWidthPx();
   const effectiveWidthPx = Math.max(sidebarWidthPx, minWidthPx);
+
+  const collapsedRail = mainCollapsed ? (
+    <div className="shrink-0 overflow-clip bg-background">
+      <ColumnRail
+        epicId={epicId}
+        tabId={tabId}
+        orientation="vertical"
+        sessionReady={sessionReady}
+      />
+    </div>
+  ) : null;
 
   const panel = (
     <div
@@ -139,16 +164,44 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
     >
       <SidebarArtwork />
       <SidebarProvider defaultOpen className="h-full min-h-0 w-full flex-col">
+        {mainCollapsed ? null : (
+          <ColumnRail
+            epicId={epicId}
+            tabId={tabId}
+            orientation="horizontal"
+            sessionReady={sessionReady}
+          />
+        )}
         <SidebarKeybindingBridge tabId={tabId} />
-        <div className="min-h-0 flex-1">
-          {sessionReady ? (
-            <SidebarSnapshotScope>
-              <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-            </SidebarSnapshotScope>
-          ) : (
-            <TaskPanelLoading key={epicId} epicId={epicId} tabId={tabId} />
-          )}
-        </div>
+        {sessionReady ? (
+          <SidebarSnapshotScope>
+            <TaskRailScope key={epicId} epicId={epicId} tabId={tabId}>
+              {mainCollapsed ? null : (
+                <ColumnTaskHeader epicId={epicId} tabId={tabId} sessionReady />
+              )}
+              <div className="min-h-0 flex-1">
+                <EpicLeftPanelHost epicId={epicId} tabId={tabId} />
+              </div>
+            </TaskRailScope>
+          </SidebarSnapshotScope>
+        ) : (
+          <>
+            {mainCollapsed ? null : (
+              <ColumnTaskHeader
+                epicId={epicId}
+                tabId={tabId}
+                sessionReady={false}
+              />
+            )}
+            <div className="min-h-0 flex-1">
+              <EpicLeftPanelLoadingHost
+                key={epicId}
+                epicId={epicId}
+                tabId={tabId}
+              />
+            </div>
+          </>
+        )}
       </SidebarProvider>
     </div>
   );
@@ -159,21 +212,96 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
 
   return (
     <ColumnEdgeContext.Provider value={side}>
-      {/* Fragment order is DOM order, never CSS `order`: the handle has to
-          be adjacent to the panel on the side matching `side` so
+      {/* Fragment order is DOM order, never CSS `order`: the collapsed
+          vertical rail has to sit at the PANE's outer edge, and the handle
+          has to be adjacent to the panel on the side matching `side` so
           `SidebarWidthResizeHandle` can find it through a sibling lookup. */}
       {side === "right" ? (
         <>
           {handle}
           {panel}
+          {collapsedRail}
         </>
       ) : (
         <>
+          {collapsedRail}
           {panel}
           {handle}
         </>
       )}
     </ColumnEdgeContext.Provider>
+  );
+}
+
+/**
+ * Live rail when the session handle is available, static rail (no
+ * session-bound selectors) while it is not. The vertical and horizontal
+ * variants are never mounted together: both register the same dnd-kit
+ * droppable ids.
+ */
+function ColumnRail(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly orientation: "vertical" | "horizontal";
+  readonly sessionReady: boolean;
+}) {
+  if (props.sessionReady) {
+    return (
+      <EpicLeftPanelRail
+        epicId={props.epicId}
+        tabId={props.tabId}
+        orientation={props.orientation}
+      />
+    );
+  }
+  return (
+    <EpicLeftPanelStaticRail
+      epicId={props.epicId}
+      tabId={props.tabId}
+      orientation={props.orientation}
+    />
+  );
+}
+
+/**
+ * The row under the rail: the task's chip and title, then the task's upkeep
+ * menu (once its session is open) and the button that collapses the column to
+ * its strip of icons.
+ */
+function ColumnTaskHeader(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionReady: boolean;
+}) {
+  const { epicId, tabId } = props;
+  return (
+    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
+      <div className="min-w-0 flex-1">
+        <PanelTaskHeader epicId={epicId} tabId={tabId} />
+      </div>
+      {props.sessionReady ? (
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} moreRegion={null} />
+      ) : null}
+      <TooltipWrapper
+        label="Close panel"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          aria-label="Close panel"
+          data-testid="epic-sidebar-close"
+          onClick={() => {
+            useLeftPanelStore.getState().setMainCollapsed(tabId, true);
+          }}
+        >
+          <Minimize2 />
+        </Button>
+      </TooltipWrapper>
+    </div>
   );
 }
 
