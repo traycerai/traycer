@@ -22,6 +22,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
+  skillsRequestViaHttp,
+  type SkillsRequestResult,
+  type SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "@traycer-clients/shared/host-client/environment-directory";
@@ -1444,6 +1449,21 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      nativeEnvironmentTransport,
+      route,
+      body,
+    );
+  }
+
   async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
@@ -2185,8 +2205,7 @@ class MobileTokenStore implements ITokenStore {
    */
   private chain: Promise<void> = Promise.resolve();
   private beforeDestructiveChange:
-    | ((current: StoredCredentials) => Promise<void>)
-    | null = null;
+    ((current: StoredCredentials) => Promise<void>) | null = null;
 
   constructor(
     private readonly secureStorage: ISecureStorage,

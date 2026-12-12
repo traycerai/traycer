@@ -48,6 +48,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -477,8 +481,7 @@ export interface ExternalSignedInSession {
 }
 
 export type ExternalSession =
-  | ExternalSignedInSession
-  | { readonly status: "signing-in" };
+  ExternalSignedInSession | { readonly status: "signing-in" };
 
 /**
  * Stable error identifier emitted when the device-authorization request itself
@@ -658,8 +661,7 @@ type ValidationOutcome = AuthIdentityValidationResult;
  * {@link AuthService.revalidateCurrentContext} tells the two apart.
  */
 export type LiveRevalidationOutcome =
-  | ValidationOutcome
-  | { readonly kind: "superseded" };
+  ValidationOutcome | { readonly kind: "superseded" };
 
 /**
  * What a live same-user rotation did. These name the fate of the REQUEST that
@@ -3868,6 +3870,15 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.attachTaskEnvironment(bearer, request);
+  }
+
+  async skillsRequest(
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    return this.runnerHost.skillsRequest(bearer, route, body);
   }
 
   async listTeamComputers(environmentId: string): Promise<TeamComputersResult> {

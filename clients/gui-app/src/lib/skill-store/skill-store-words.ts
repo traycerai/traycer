@@ -1,0 +1,115 @@
+import { toast } from "sonner";
+import type {
+  Author,
+  SkillInUse,
+  SkillOwner,
+  SkillPlace,
+} from "./skill-store-answers";
+
+/**
+ * Said when what the person was looking at changed under them: a write that
+ * came too late, or an open skill or change that went from the list. One id,
+ * so a stale write and the page noticing the same change say it once.
+ */
+export function sayChangedWhileLooking(): void {
+  toast.info("This changed while you were looking.", {
+    id: "skill-store-changed-while-looking",
+  });
+}
+
+/** The frozen lock's tooltip, on a row and in a skill's header. */
+export const FROZEN_LOCK_TOOLTIP =
+  "Frozen. Agents' changes need an admin's approval.";
+
+/** Beside View, where the person is not the reviewer, on a strip line, in a skill and in a review. */
+export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
+
+/**
+ * Who asked for or made something: the bot's name, or the person's. Neither
+ * arrives for an agent no person asked through, and for a person with no
+ * display name or an erased account.
+ */
+export function authorName(author: Author): string {
+  if (author.bot !== null) return author.bot.name ?? "A bot";
+  return author.person ?? "Someone";
+}
+
+/** How far a place reaches. A bot lives in a task, so a task reaches further than a bot. */
+const PLACE_REACH: Readonly<Record<SkillPlace["kind"], number>> = {
+  all_users: 4,
+  all_environments: 3,
+  environment: 2,
+  factory: 1,
+  bot: 0,
+};
+
+/** The place a skill is shown by: the widest that applies here. */
+export function widestPlace(places: SkillInUse["places"]): SkillPlace {
+  return places.reduce((widest, place) =>
+    PLACE_REACH[place.kind] > PLACE_REACH[widest.kind] ? place : widest,
+  );
+}
+
+export interface PlaceWords {
+  readonly text: string;
+  readonly tooltip: string;
+}
+
+/**
+ * One place in the page's words. `personal`: the page is open for a person's
+ * own environment, where a team's skill arrives only as `all_users` and
+ * carries the team's name.
+ */
+export function placeWords(
+  place: SkillPlace,
+  owner: SkillOwner,
+  personal: boolean,
+): PlaceWords {
+  switch (place.kind) {
+    case "all_users": {
+      if (!personal)
+        return {
+          text: "Everywhere",
+          tooltip: "Also on each member's own computers.",
+        };
+      return {
+        text: owner.name ?? "A team",
+        tooltip: `From ${owner.name ?? "a team"}. Also on each member's own computers.`,
+      };
+    }
+    case "all_environments":
+    case "environment":
+      return personal
+        ? { text: "Personal", tooltip: "Every agent on your own computers." }
+        : { text: "Team", tooltip: "Every agent on the team's computers." };
+    case "factory":
+      return place.name === null
+        ? { text: "A task", tooltip: "Used only in a task." }
+        : { text: place.name, tooltip: `Used only in the task ${place.name}.` };
+    case "bot":
+      return place.name === null
+        ? { text: "A bot", tooltip: "Used only by a bot." }
+        : { text: place.name, tooltip: `Used only by ${place.name}.` };
+  }
+}
+
+/**
+ * The chip for where a skill applies: its widest place, with "+N" for the
+ * others, which its tooltip names.
+ */
+export function placeChipWords(
+  places: SkillInUse["places"],
+  owner: SkillOwner,
+  personal: boolean,
+): PlaceWords {
+  const widest = widestPlace(places);
+  const words = placeWords(widest, owner, personal);
+  const others = places.filter((place) => place !== widest);
+  if (others.length === 0) return words;
+  return {
+    text: `${words.text} +${String(others.length)}`,
+    tooltip: others
+      .map((place) => placeWords(place, owner, personal).text)
+      .join(", "),
+  };
+}

@@ -121,6 +121,11 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
   usePickedTeamLabel: () => null,
   useInvitedTeamName: () => null,
 }));
+// The Skills entry's count reads the skill store on the person's sign-in,
+// which this suite does not mount.
+vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
+  SkillsSidebarCount: () => null,
+}));
 vi.mock("@/components/settings/environment/team-rows", () => ({
   TeamRows: () => null,
 }));

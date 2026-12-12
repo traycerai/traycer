@@ -44,6 +44,7 @@ import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import { environmentSectionShown } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 
 export type SettingsSidebarMode =
   | { readonly kind: "route" }
@@ -353,7 +354,10 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
     </span>
   );
   const label = (
-    <span className="min-w-0 flex-1 truncate">{section.label}</span>
+    <>
+      <span className="min-w-0 flex-1 truncate">{section.label}</span>
+      {section.id === "skills" ? <SkillsSidebarCount /> : null}
+    </>
   );
   if (mode.kind === "modal") {
     const active = mode.activeSection === section.id;

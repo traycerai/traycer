@@ -286,8 +286,7 @@ function mountPage(options: {
   readonly pick: EnvironmentPick;
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    EnvironmentStatusResponseV13 | Promise<EnvironmentStatusResponseV13>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   return mountSection({
@@ -304,8 +303,7 @@ function mountSection(options: {
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
   readonly status: () =>
-    | EnvironmentStatusResponseV13
-    | Promise<EnvironmentStatusResponseV13>;
+    EnvironmentStatusResponseV13 | Promise<EnvironmentStatusResponseV13>;
   readonly extraHandlers?: Partial<MockHandlerMap<HostRpcRegistry>>;
 }): Mounted {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -1112,7 +1110,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it.each([
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
-    { section: "skills" as const, page: <EnvironmentSkillsPage /> },
+    {
+      section: "skills" as const,
+      page: <EnvironmentSkillsPage environmentId="env-personal" />,
+    },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
     async ({ section, page }) => {
