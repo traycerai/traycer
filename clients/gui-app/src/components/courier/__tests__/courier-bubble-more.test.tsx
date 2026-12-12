@@ -196,6 +196,7 @@ describe("on a phone", () => {
     mobile.phone = true;
     renderIn(
       <CourierBubbleLine
+        place="below"
         align="end"
         actions={
           <CourierBubbleActions
@@ -235,9 +236,9 @@ describe("on a phone", () => {
       screen
         .getByRole("button", { name: "Copy text" })
         .getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
     expect(
       screen.getByRole("button", { name: "Reply" }).getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
   });
 });
