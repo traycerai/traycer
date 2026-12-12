@@ -769,15 +769,37 @@ describe("<CurrentTasksSection />", () => {
       setGroups({
         open: [task("a", { permissionRole: null, ownership: "shared" })],
       });
-      renderSectionWithOrganization(organizationView({}));
+      renderSectionWithOrganization(
+        organizationView({
+          catalog: [
+            {
+              ownerId: "user-1",
+              labelId: "label-Mine",
+              kind: "custom",
+              systemKey: null,
+              name: "Mine",
+              color: "#8ab4f8",
+              version: "0",
+            },
+          ],
+          taskLabels: { "epic-a": { labels: [], removed: [] } },
+        }),
+      );
 
       fireEvent.contextMenu(screen.getByTestId("epics-list-row-card"));
       fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
+      expect(
+        screen
+          .getByRole("menuitemcheckbox", { name: "Mine" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Manage labels…" }));
       expect(openOrganizationDialog).toHaveBeenCalledWith({
         kind: "labels",
         taskId: "epic-a",
         canEdit: false,
+        poolFallback: false,
       });
     });
   });
