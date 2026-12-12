@@ -109,6 +109,10 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  CourierWorkingAnnouncer,
+  type CourierWorkPhase,
+} from "@/components/courier/courier-working-announcer";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -694,6 +698,11 @@ export const ChatLowerInteractionSurfaces = memo(
       approvals: props.approvals,
       interview: props.interview,
     });
+    const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
+      snapshotLoaded: props.runtime.snapshotLoaded,
+      selfAgent: stopControls.self,
+      workers: activeAgents.length,
+    });
     const chrome = useChatDockChrome({
       snapshotLoaded: props.runtime.snapshotLoaded,
       epicId: props.epicId,
@@ -916,6 +925,7 @@ export const ChatLowerInteractionSurfaces = memo(
                 </div>
               </ComposerSlotShell>
             ) : null}
+            {courierWorkingAnnouncer}
             <ComposerFocusLayoutContext value={focusLayout}>
               <ChatComposerRegion
                 model={composerModel}
@@ -1148,6 +1158,34 @@ function useCourierWorkingLine(props: {
       working={working}
     />
   );
+}
+
+/**
+ * What a screen reader is told of a bot's work in its chat: drawn in every
+ * bot's chat once its snapshot is in, whether or not the working line is, so
+ * the region is there before the change it announces. `null` elsewhere.
+ */
+function useCourierWorkingAnnouncer(props: {
+  readonly snapshotLoaded: boolean;
+  readonly selfAgent: AgentRow | null;
+  readonly workers: number;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const working = useCourierWorking();
+  if (!courierSkin || !props.snapshotLoaded || props.selfAgent === null) {
+    return null;
+  }
+  return (
+    <CourierWorkingAnnouncer
+      phase={courierWorkPhase(working, props.workers)}
+      workers={props.workers}
+    />
+  );
+}
+
+function courierWorkPhase(working: boolean, workers: number): CourierWorkPhase {
+  if (working) return "working";
+  return workers > 0 ? "waiting" : "idle";
 }
 
 /**
