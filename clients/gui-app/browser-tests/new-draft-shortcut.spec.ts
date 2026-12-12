@@ -416,11 +416,10 @@ test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
   await expect.poll(() => createRequests(page)).toBe(1);
 });
 
-test("a warm window: the shortcut opens a new task, marked as one, with its bot's greeting", async ({
+test("a warm window: the shortcut opens a new task, marked as one, on the start page with no bot greeting", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
-  // The first page is a plain draft; the new one is drawn with the greeting.
   await expect
     .poll(() =>
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
@@ -435,14 +434,10 @@ test("a warm window: the shortcut opens a new task, marked as one, with its bot'
       page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
     )
     .toBe("task");
-  const greeting = page
-    .locator(`[data-surface-ref="${surface}"]`)
-    .getByTestId("intro-draft-hero");
-  await expect(greeting).toBeVisible();
-  await expect(greeting).toContainText("New bot");
-  await expect(page.getByText(/good (morning|afternoon|evening)/i)).toHaveCount(
-    0,
-  );
+  const drawn = page.locator(`[data-surface-ref="${surface}"]`);
+  await expect(drawn.locator("[data-landing-hero]")).toBeVisible();
+  await expect(drawn.locator('[data-composer-placement="top"]')).toBeVisible();
+  await expect(drawn.getByTestId("intro-draft-hero")).toHaveCount(0);
 });
 
 test("a warm window: the shortcut again goes back to the open new task and opens no second one", async ({

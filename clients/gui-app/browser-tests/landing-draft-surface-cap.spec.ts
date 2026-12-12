@@ -143,14 +143,16 @@ test.describe("phone", () => {
   });
 });
 
-// The bot's greeting card on the first screen: its choices end with "Something
-// else". On a phone the greeting takes every row above the composer, as it
-// does from md up, and the composer keeps its own height at the bottom.
-// Before, a phone gave the composer's row 1.4fr of the free height: the card
-// was cut after its first choice in a short inner scroll box while the space
-// under the composer stayed empty.
+// A new factory's greeting card on the first screen: its choices end with
+// "Something else". On a phone the greeting takes every row above the
+// composer, as it does from md up, and the composer keeps its own height at
+// the bottom. Before, a phone gave the composer's row 1.4fr of the free
+// height: the card was cut after its first choice in a short inner scroll box
+// while the space under the composer stayed empty. A new task opens on the start
+// page instead (see "a new task" below), so the fixture marks its first page as a factory.
 const LAST_CHOICE = "Something else";
-const GREETING = "Hey Row, I'm new here";
+const GREETING = "Hey Row, a factory keeps doing";
+const QUESTION = "What should this factory keep doing?";
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 
@@ -171,7 +173,7 @@ function expectNear(actual: number, expected: number): void {
 }
 
 async function openGreeting(page: Page): Promise<void> {
-  await page.goto(fixture("landing-draft-surface-cap"));
+  await page.goto(`${fixture("landing-draft-surface-cap")}?intro=factory`);
   await expect(page.locator(VISIBLE).getByText(LAST_CHOICE)).toBeAttached();
   await expect(page.locator(EDITOR)).toBeVisible();
   await nextFrames(page, 4);
@@ -192,7 +194,7 @@ for (const width of [360, 390] as const) {
       deviceScaleFactor: 1,
     });
 
-    test("the greeting card's last choice is reachable above the composer", async ({
+    test("a new factory's greeting card's last choice is reachable above the composer", async ({
       page,
     }) => {
       await openGreeting(page);
@@ -200,9 +202,9 @@ for (const width of [360, 390] as const) {
       const choice = page.locator(VISIBLE).getByText(LAST_CHOICE);
       // The card's question is in view at the start, on the short phone too:
       // the old grid left it a sliver above the composer.
-      await expect(
-        page.locator(VISIBLE).getByText("What do you want done?"),
-      ).toBeInViewport({ ratio: 1 });
+      await expect(page.locator(VISIBLE).getByText(QUESTION)).toBeInViewport({
+        ratio: 1,
+      });
       // 390x844 shows the whole card; 360x640 is short, and reaches the last
       // choice by scrolling the card.
       if (width === 360) await choice.scrollIntoViewIfNeeded();
@@ -214,7 +216,7 @@ for (const width of [360, 390] as const) {
       );
     });
 
-    test("the composer sits at the bottom with no empty band under it", async ({
+    test("a new factory's composer sits at the bottom with no empty band under it", async ({
       page,
     }) => {
       await openGreeting(page);
@@ -230,7 +232,9 @@ for (const width of [360, 390] as const) {
 test.describe("desktop", () => {
   test.use({ viewport: DESKTOP });
 
-  test("the greeting and the composer keep their places", async ({ page }) => {
+  test("a new factory's greeting and the composer keep their places", async ({
+    page,
+  }) => {
     await openGreeting(page);
     const greeting = await rectOfLocator(
       page.locator(VISIBLE).getByText(GREETING),
@@ -239,13 +243,165 @@ test.describe("desktop", () => {
       page.locator(VISIBLE).getByText(LAST_CHOICE),
     );
     const composer = await rectOfLocator(page.locator(COMPOSER));
-    // Measured at 1280x800 before the phone grid changed; the desktop rows
-    // did not.
     expectNear(greeting.top, 133);
     expectNear(greeting.height, 48);
     expectNear(choice.top, 439);
     expectNear(choice.bottom, 463);
     expectNear(composer.top, 632);
     expectNear(composer.bottom, 800);
+  });
+});
+
+// A new task (any draft not marked as a factory) opens on the start page: the
+// time-of-day hero above the box. From md up the grid gives the hero row and
+// the composer row one equal share (`1fr` each) of the page below the top
+// notices, so the composer's row starts at the middle of that area. The
+// tolerance is 2px because layout rounds to whole pixels.
+const TOLERANCE_PX = 2;
+const HERO = "[data-landing-hero]";
+
+const AreaSchema = z.object({
+  areaTop: z.number(),
+  areaBottom: z.number(),
+  composerTop: z.number(),
+  heroBottom: z.number(),
+});
+
+/** The page below the top notices: the hero row's top to the surface's bottom. */
+async function measureArea(page: Page): Promise<z.infer<typeof AreaSchema>> {
+  return AreaSchema.parse(
+    await page.evaluate(
+      ([composerSelector, heroSelector]: readonly [string, string]) => {
+        const composer = document.querySelector(composerSelector);
+        const hero = document.querySelector(heroSelector);
+        const heroRow = composer?.previousElementSibling;
+        const surface = composer?.parentElement;
+        if (
+          !(composer instanceof HTMLElement) ||
+          !(hero instanceof HTMLElement) ||
+          !(heroRow instanceof HTMLElement) ||
+          !(surface instanceof HTMLElement)
+        ) {
+          throw new Error("the start page's rows are missing");
+        }
+        return {
+          areaTop: heroRow.getBoundingClientRect().top,
+          areaBottom: surface.getBoundingClientRect().bottom,
+          composerTop: composer.getBoundingClientRect().top,
+          heroBottom: hero.getBoundingClientRect().bottom,
+        };
+      },
+      [COMPOSER, `${VISIBLE} ${HERO}`] as const,
+    ),
+  );
+}
+
+async function openStartPage(page: Page): Promise<void> {
+  await page.goto(fixture("landing-draft-surface-cap"));
+  await expect(page.locator(EDITOR)).toBeVisible();
+  await expect(page.locator(`${VISIBLE} ${HERO}`)).toBeVisible();
+  await nextFrames(page, 4);
+  await expect(
+    page.locator(VISIBLE).getByTestId("intro-draft-hero"),
+  ).toHaveCount(0);
+  await expect(page.locator(COMPOSER)).toHaveAttribute(
+    "data-composer-placement",
+    "top",
+  );
+}
+
+test.describe("a new task on desktop", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("opens on the start page, the hero above a box that starts at the middle of the page", async ({
+    page,
+  }) => {
+    await openStartPage(page);
+
+    const area = await measureArea(page);
+    expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
+    expect(
+      Math.abs(area.composerTop - (area.areaTop + area.areaBottom) / 2),
+    ).toBeLessThanOrEqual(TOLERANCE_PX);
+  });
+});
+
+test.describe("a new task on a phone", () => {
+  test.use({
+    viewport: PHONE,
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("opens on the start page, the hero above the box", async ({ page }) => {
+    await openStartPage(page);
+
+    const area = await measureArea(page);
+    expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
+  });
+});
+
+// A composer taller than its row (a long draft in a short window) runs past
+// the page, so the start page scrolls and Send and the folder row can be
+// reached. At a normal height nothing overflows, so nothing scrolls.
+const SURFACE = `${VISIBLE} .landing-appearance-surface`;
+const SHORT_DESKTOP = { width: 1280, height: 500 } as const;
+
+const ScrollSchema = z.object({
+  clientHeight: z.number(),
+  scrollHeight: z.number(),
+});
+
+async function expectFullyInViewport(
+  target: Locator,
+  viewportHeight: number,
+): Promise<void> {
+  await expect(target).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await target.boundingBox();
+      if (box === null) return false;
+      return box.y >= 0 && box.y + box.height <= viewportHeight;
+    })
+    .toBe(true);
+}
+
+test.describe("a new task on a short desktop window", () => {
+  test.use({ viewport: SHORT_DESKTOP });
+
+  test("scrolls so Send and Add folder can be reached under a long draft", async ({
+    page,
+  }) => {
+    await openStartPage(page);
+    await typeTallDraft(page.locator(EDITOR));
+    const send = page.locator(VISIBLE).getByRole("button", { name: "Send" });
+    const addFolder = page
+      .locator(VISIBLE)
+      .getByRole("button", { name: "Add folder" });
+
+    // Wheel over the page's left margin, outside the editor that scrolls on
+    // its own.
+    await page.mouse.move(20, SHORT_DESKTOP.height / 2);
+    await page.mouse.wheel(0, 2000);
+
+    await expectFullyInViewport(send, SHORT_DESKTOP.height);
+    await expectFullyInViewport(addFolder, SHORT_DESKTOP.height);
+  });
+});
+
+test.describe("a new task at a normal desktop height", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("has nothing to scroll with an empty box", async ({ page }) => {
+    await openStartPage(page);
+
+    const surface = ScrollSchema.parse(
+      await page.locator(SURFACE).evaluate((node) => ({
+        clientHeight: node.clientHeight,
+        scrollHeight: node.scrollHeight,
+      })),
+    );
+    expect(surface.scrollHeight).toBe(surface.clientHeight);
   });
 });

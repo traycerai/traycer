@@ -77,7 +77,15 @@ vi.mock("@/lib/host/runtime", () => ({
 }));
 
 vi.mock("@/components/task-bots/intro-conversation", () => ({
-  IntroDraftHero: () => <div data-testid="intro-draft-hero" />,
+  NewFactoryHero: () => <div data-testid="intro-draft-hero" />,
+}));
+
+vi.mock("@/components/home/home-hero", () => ({
+  HomeHero: () => <div data-testid="home-hero" />,
+}));
+
+vi.mock("@/components/home/current-tasks-section", () => ({
+  CurrentTasksSection: () => <div data-testid="current-tasks-section" />,
 }));
 
 vi.mock("@/components/home/composer/landing-composer", () => ({

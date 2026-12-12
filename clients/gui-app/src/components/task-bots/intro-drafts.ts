@@ -48,8 +48,9 @@ export interface IntroDraftSpec {
 }
 
 /**
- * A Start Page draft opened from the list's New task or New factory, which
- * opens with the bot's greeting instead of the Start Page. Its marker rides
+ * A Start Page draft opened from the list's New task or New factory, under
+ * the environment it was opened for; a new factory opens with the bot's
+ * greeting above its composer. Its marker rides
  * on the draft's own row (`LandingDraftTab.intro`), so it is stored, restored
  * and moved with the text, and stays on this device.
  */
@@ -88,7 +89,7 @@ function introDraftNow(draftId: string | null): IntroDraft | null {
   return { ...intro, draftId };
 }
 
-export function useIntroDraft(draftId: string | null): IntroDraft | null {
+function useIntroDraft(draftId: string | null): IntroDraft | null {
   const intro = useLandingDraftStore((state) =>
     markerOf(state.drafts, draftId),
   );
@@ -102,6 +103,15 @@ export function useIntroDraft(draftId: string | null): IntroDraft | null {
         : { ...intro, draftId },
     [draftId, intro, userId],
   );
+}
+
+/**
+ * Draft `draftId` as a new factory this account is shown, the one kind that
+ * opens on a greeting; `null` for any other draft.
+ */
+export function useNewFactoryDraft(draftId: string | null): IntroDraft | null {
+  const intro = useIntroDraft(draftId);
+  return intro?.kind === "factory" ? intro : null;
 }
 
 /** Marked drafts that are open and shown to this account, oldest first. */
@@ -365,25 +375,27 @@ export interface IntroDraftNames {
 }
 
 /**
- * The names marked draft `draftId`'s task and its first bot are created with
- * when it is sent with one of its greeting's choices, `text`. Untitled for any
- * other draft or message: those are named by the generated titles, which a
- * name given at create leaves alone.
+ * The names new factory draft `draftId`'s task and its first bot are created
+ * with when it is sent with one of its greeting's choices, `text`. Untitled
+ * for any other draft or message (a new task offers no choices): those are
+ * named by the generated titles, which a name given at create leaves alone.
  */
 export function introDraftNames(
   draftId: string | null,
   text: string,
 ): IntroDraftNames {
   const intro = introDraftNow(draftId);
-  const choice = intro === null ? null : introChoiceSent(intro.kind, text);
+  const choice =
+    intro?.kind === "factory" ? introChoiceSent(intro.kind, text) : null;
   return { task: choice?.task ?? "", bot: choice?.bot ?? "" };
 }
 
 /**
  * The task a marked draft was sent as now exists. `intro` is the marker the
- * draft had when its text was sent: its first chat keeps that greeting above
- * its first message, and a factory draft makes it a factory, whatever the
- * draft has become since. The draft itself is left as it is, marker and all:
+ * draft had when its text was sent: a factory draft makes it a factory, and
+ * its first chat keeps the factory's greeting above its first message,
+ * whatever the draft has become since. A new task opened on no greeting, so
+ * its chat keeps none. The draft itself is left as it is, marker and all:
  * the landing removes it while it still holds what was sent, so it never
  * stands unmarked with that text (which would put it in the shared drafts),
  * and keeps it, still a new task or factory, when it has changed since.
@@ -395,17 +407,16 @@ export function landIntroDraft(input: {
   readonly hostId: string;
 }): void {
   const { intro } = input;
-  if (intro === null) return;
+  if (intro?.kind !== "factory") return;
   recordChatGreeting({
     chatId: input.chatId,
     taskId: input.epicId,
     script: intro.kind,
-    // A new task's and a new factory's draft greeted before the task existed.
+    // A new factory's draft greeted before the task existed.
     mode: "fixed",
     at: intro.openedAt,
     opensInTabId: null,
   });
-  if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
@@ -446,11 +457,11 @@ export function introDraftMarkedAs(
 
 /**
  * The task a marked draft was sent as now exists with no chat yet: its first
- * agent starts later, on a sandbox, and that agent's chat keeps the greeting
- * once the sandbox has it. `intro` is the marker taken as the text was handed
- * over, which took the draft's row with it, so nothing is left to clear. A
- * factory draft makes it a factory at once, so it is one even if it is closed
- * before the agent arrives.
+ * agent starts later, on a sandbox. `intro` is the marker taken as the text
+ * was handed over, which took the draft's row with it, so nothing is left to
+ * clear. A factory draft makes it a factory at once, so it is one even if it
+ * is closed before the agent arrives, and that agent's chat keeps the
+ * factory's greeting once the sandbox has it.
  */
 export function landIntroDraftWithoutChat(input: {
   readonly intro: LandingDraftIntro | null;
@@ -458,7 +469,7 @@ export function landIntroDraftWithoutChat(input: {
   readonly hostId: string;
 }): void {
   const { intro } = input;
-  if (intro === null) return;
+  if (intro?.kind !== "factory") return;
   whenSandboxFirstChat(input.epicId, (chatId) => {
     if (chatId === null) return;
     recordChatGreeting({
@@ -470,7 +481,6 @@ export function landIntroDraftWithoutChat(input: {
       opensInTabId: null,
     });
   });
-  if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,

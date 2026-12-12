@@ -95,12 +95,20 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   }),
 }));
 
+vi.mock("@/components/home/home-hero", () => ({
+  HomeHero: () => null,
+}));
+
 vi.mock("@/components/home/composer/landing-composer", () => ({
   LandingComposer: ({
     workspaceControls,
   }: {
     workspaceControls: (disabled: boolean) => ReactNode;
   }) => <div>{workspaceControls(false)}</div>,
+}));
+
+vi.mock("@/components/home/current-tasks-section", () => ({
+  CurrentTasksSection: () => null,
 }));
 
 vi.mock("@/components/home/host-update-banner", () => ({

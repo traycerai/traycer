@@ -136,7 +136,7 @@ export function SignedInFixture(props: {
 }
 
 /** The device's one Start Page in the strip, active, as `tab-recovery.tsx` seeds one. */
-function seedStartPage(): void {
+function seedStartPage(): string {
   const draftIds = [useLandingDraftStore.getState().createDraft(null)];
   const layout: PersistedTabStripLayout = {
     version: 2,
@@ -154,6 +154,7 @@ function seedStartPage(): void {
     ...layout,
     stripOrder: draftIds.map((id) => ({ kind: "draft", id })),
   }));
+  return draftIds[0];
 }
 
 /** The unpicked "New tab" row active, the panel left collapsed (its default). */
@@ -161,7 +162,24 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
-seedStartPage();
+const draftId = seedStartPage();
+// `?intro=factory` marks the Start Page as a new factory, the one draft
+// that opens on a greeting; unmarked, it opens on the start page.
+if (new URLSearchParams(window.location.search).get("intro") === "factory") {
+  useLandingDraftStore.getState().setDraftIntro(draftId, {
+    kind: "factory",
+    environment: {
+      id: "personal",
+      bucket: "personal",
+      ownerId: null,
+      hostId: null,
+    },
+    badgeColor: "green",
+    openedAt: Date.now(),
+    accountId: null,
+    hostId: null,
+  });
+}
 seedCollapsedPanelWithActiveTab();
 // 16px keeps 12.5rem at 200px and 15rem at 240px.
 useSettingsStore.setState({ uiFontSize: 16 });

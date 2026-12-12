@@ -1,7 +1,8 @@
 /**
- * What the landing surface greets a draft with: the bot's greeting, always.
- * The start page it replaced (a time-of-day greeting, the Current tasks list,
- * the phone's View history and Customize start page buttons) is not drawn.
+ * What the landing surface draws for a draft: the start page for a new task
+ * (the time-of-day hero, Current tasks under the box and the Customize
+ * button, or on a phone View history), and the factory's greeting for a new
+ * factory.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -10,6 +11,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DraftSurfaceContext } from "@/providers/draft-surface-context";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -36,10 +38,22 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   }),
 }));
 
+vi.mock("@/components/task-bots/intro-conversation", () => ({
+  NewFactoryHero: () => <div data-testid="intro-draft-hero" />,
+}));
+
 vi.mock("@/components/home/composer/landing-composer", () => ({
   LandingComposer: ({ draftId }: { draftId: string | null }) => (
     <div data-testid="landing-composer">{draftId}</div>
   ),
+}));
+
+vi.mock("@/components/home/home-hero", () => ({
+  HomeHero: () => <div data-landing-hero data-testid="home-hero" />,
+}));
+
+vi.mock("@/components/home/current-tasks-section", () => ({
+  CurrentTasksSection: () => <div data-testid="current-tasks-section" />,
 }));
 
 vi.mock("@/components/home/host-update-banner", () => ({
@@ -65,14 +79,6 @@ function setViewportWidth(width: number): void {
     value: width,
   });
   window.dispatchEvent(new Event("resize"));
-}
-
-function renderSurface(draftId: string): void {
-  render(
-    <DraftSurfaceContext.Provider value={draftId}>
-      <LandingDraftSurface />
-    </DraftSurfaceContext.Provider>,
-  );
 }
 
 let draftCount = 0;
@@ -112,79 +118,110 @@ afterEach(() => {
   cleanup();
   setViewportWidth(DESKTOP_WIDTH);
   useAuthStore.getState().setSignedOut();
+  useSettingsStore.setState({ showGreeting: true, showRecentHistory: true });
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
   }
 });
 
-describe("the landing surface's greeting", () => {
-  it("greets a draft no control marked as a new task, by the bot", () => {
-    const id = makeDraft("none");
+const PLACEMENT = "[data-composer-placement]";
+const CUSTOMIZE = { name: "Customize start page" };
 
-    renderSurface(id);
+function placementOf(container: HTMLElement): string | null {
+  return (
+    container
+      .querySelector(PLACEMENT)
+      ?.getAttribute("data-composer-placement") ?? null
+  );
+}
 
-    const hero = screen.getByTestId("intro-draft-hero");
-    expect(hero.textContent).toContain("New bot");
-    expect(hero.textContent).not.toContain("New factory");
+function renderIn(draftId: string | null): HTMLElement {
+  return render(
+    <DraftSurfaceContext.Provider value={draftId}>
+      <LandingDraftSurface />
+    </DraftSurfaceContext.Provider>,
+  ).container;
+}
+
+/** The start page: the hero above the box, the task list beneath it. */
+function expectStartPage(container: HTMLElement): void {
+  expect(screen.getByTestId("home-hero")).toBeTruthy();
+  expect(screen.queryByTestId("intro-draft-hero")).toBeNull();
+  expect(screen.queryByText("New bot")).toBeNull();
+  expect(placementOf(container)).toBe("top");
+  expect(screen.getByTestId("landing-composer")).toBeTruthy();
+}
+
+describe("the landing surface's start page", () => {
+  it.each([{ intro: "none" as const }, { intro: "task" as const }])(
+    "draws the start page for a draft marked $intro: the hero, Current tasks and Customize",
+    ({ intro }) => {
+      const container = renderIn(makeDraft(intro));
+
+      expectStartPage(container);
+      expect(screen.getByTestId("current-tasks-section")).toBeTruthy();
+      expect(screen.getByRole("button", CUSTOMIZE)).toBeTruthy();
+      expect(screen.queryByTestId("home-view-history")).toBeNull();
+    },
+  );
+
+  it("draws the start page for a surface bound to no draft yet", () => {
+    expectStartPage(renderIn(null));
   });
 
-  it("greets a draft marked as a new task the same way", () => {
-    const id = makeDraft("task");
+  it("draws View history instead of Current tasks, and no Customize, on a phone", () => {
+    setViewportWidth(PHONE_WIDTH);
 
-    renderSurface(id);
+    const container = renderIn(makeDraft("none"));
 
-    expect(screen.getByTestId("intro-draft-hero").textContent).toContain(
-      "New bot",
-    );
-  });
-
-  it("greets a draft marked as a factory with the factory's greeting", () => {
-    const id = makeDraft("factory");
-
-    renderSurface(id);
-
-    const hero = screen.getByTestId("intro-draft-hero");
-    expect(hero.textContent).toContain("New factory");
-  });
-
-  it("greets a surface bound to no draft yet as a new task", () => {
-    render(
-      <DraftSurfaceContext.Provider value={null}>
-        <LandingDraftSurface />
-      </DraftSurfaceContext.Provider>,
-    );
-
-    expect(screen.getByTestId("intro-draft-hero").textContent).toContain(
-      "New bot",
-    );
-  });
-
-  it.each([
-    { label: "desktop", width: DESKTOP_WIDTH },
-    { label: "phone", width: PHONE_WIDTH },
-  ])("draws none of the old start page on $label widths", ({ width }) => {
-    setViewportWidth(width);
-    const id = makeDraft("none");
-
-    renderSurface(id);
-
-    expect(screen.queryByText(/good (morning|afternoon|evening)/i)).toBeNull();
-    expect(screen.queryByText(/where shall we start/i)).toBeNull();
+    expectStartPage(container);
+    expect(screen.getByTestId("home-view-history")).toBeTruthy();
     expect(screen.queryByTestId("current-tasks-section")).toBeNull();
-    expect(screen.queryByText("Current tasks")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /customize start page/i }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: /view history/i })).toBeNull();
-    expect(screen.getByTestId("intro-draft-hero")).toBeTruthy();
+    expect(screen.queryByRole("button", CUSTOMIZE)).toBeNull();
   });
 
-  it("changes to the factory greeting when the draft is marked as a factory after it is drawn", () => {
+  it("hides only the hero when the greeting is off", () => {
+    useSettingsStore.setState({ showGreeting: false });
+
+    const container = renderIn(makeDraft("none"));
+
+    expect(placementOf(container)).toBe("top");
+    expect(
+      screen.getByTestId("home-hero").closest("section")?.className,
+    ).toContain("invisible");
+    expect(screen.getByTestId("current-tasks-section")).toBeTruthy();
+  });
+
+  it("centres the box and draws no task list when the greeting and the list are both off", () => {
+    useSettingsStore.setState({
+      showGreeting: false,
+      showRecentHistory: false,
+    });
+
+    const container = renderIn(makeDraft("none"));
+
+    expect(placementOf(container)).toBe("centered");
+    expect(screen.queryByTestId("current-tasks-section")).toBeNull();
+  });
+});
+
+describe("the landing surface's new factory", () => {
+  it("greets a draft marked as a factory with the factory's greeting, with the box at the bottom and no start page", () => {
+    const container = renderIn(makeDraft("factory"));
+
+    expect(screen.getByTestId("intro-draft-hero")).toBeTruthy();
+    expect(placementOf(container)).toBe("bottom");
+    expect(screen.queryByTestId("home-hero")).toBeNull();
+    expect(screen.queryByTestId("current-tasks-section")).toBeNull();
+    expect(screen.queryByTestId("home-view-history")).toBeNull();
+    expect(screen.queryByRole("button", CUSTOMIZE)).toBeNull();
+  });
+
+  it("changes to the factory greeting when the draft is marked as a factory after it is drawn, without remounting the composer", () => {
     const id = makeDraft("none");
-    renderSurface(id);
-    expect(screen.getByTestId("intro-draft-hero").textContent).toContain(
-      "New bot",
-    );
+    const container = renderIn(id);
+    expectStartPage(container);
+    const composer = screen.getByTestId("landing-composer");
 
     act(() => {
       useLandingDraftStore.getState().setDraftIntro(id, {
@@ -202,9 +239,10 @@ describe("the landing surface's greeting", () => {
       });
     });
 
-    expect(screen.getByTestId("intro-draft-hero").textContent).toContain(
-      "New factory",
-    );
+    expect(screen.getByTestId("intro-draft-hero")).toBeTruthy();
+    expect(screen.queryByTestId("home-hero")).toBeNull();
+    expect(placementOf(container)).toBe("bottom");
+    expect(screen.getByTestId("landing-composer")).toBe(composer);
     expect(isOpenLandingDraft(useLandingDraftStore.getState().drafts[0])).toBe(
       true,
     );

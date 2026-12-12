@@ -313,10 +313,8 @@ describe("where focus goes as the surface comes and goes", () => {
       true,
     );
     const landingBody = document.querySelector(".landing-appearance-surface");
-    expect(landingBody?.classList.contains("overflow-hidden")).toBe(true);
-    expect(landingBody?.classList.contains("max-md:overflow-y-auto")).toBe(
-      true,
-    );
+    expect(landingBody?.classList.contains("overflow-x-hidden")).toBe(true);
+    expect(landingBody?.classList.contains("overflow-y-auto")).toBe(true);
     terminal.focus();
     expect(document.activeElement).toBe(terminal);
 

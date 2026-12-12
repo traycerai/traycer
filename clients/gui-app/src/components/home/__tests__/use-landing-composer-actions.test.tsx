@@ -3333,9 +3333,14 @@ describe("useLandingComposerActions", () => {
       useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
       createGate.resolve({ roomInfo: null });
 
+      // Landed in the background: the draft is not what was sent any more.
       await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
+        expect(
+          useEpicCanvasStore.getState().mostRecentTabIdByEpicId[epicId],
+        ).toBeDefined();
       });
+      // It was sent as a new task: no greeting, and not a factory.
+      expect(readChatGreeting(chatId)).toBeNull();
       expect(persistedFactoryColor(epicId)).toBeNull();
       // Its text is the one sent, but it is a new factory now: it stays.
       expect(hasDraft(draftId)).toBe(true);
@@ -3356,11 +3361,14 @@ describe("useLandingComposerActions", () => {
       const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
       if (chatId === null) throw new Error("expected a chat id");
 
-      await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
-      });
       const epicId = epicIdFromCreateEpicPayload(createPayload());
       if (epicId === null) throw new Error("expected an epic id");
+      await waitFor(() => {
+        expect(hasDraft(draftId)).toBe(false);
+      });
+      // A new task opens on no greeting, so its first chat keeps none.
+      expect(readChatGreeting(chatId)).toBeNull();
+      expect(persistedFactoryColor(epicId)).toBeNull();
       expect(useHostLocalTasksStore.getState().accountId).toBe("user-landing");
       expect(
         useHostLocalTasksStore.getState().syncingTasks.get(epicId),
@@ -3376,7 +3384,6 @@ describe("useLandingComposerActions", () => {
           taskEnvironment: { teamId: null, environmentId: null },
         }),
       );
-      expect(hasDraft(draftId)).toBe(false);
       queryClient.clear();
     });
 
@@ -3552,9 +3559,9 @@ describe("useLandingComposerActions", () => {
       const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
       if (chatId === null) throw new Error("expected a chat id");
       await waitFor(() => {
-        expect(readChatGreeting(chatId)?.script).toBe("task");
+        expect(introOf(draftId)).toBeUndefined();
       });
-      expect(introOf(draftId)).toBeUndefined();
+      expect(readChatGreeting(chatId)).toBeNull();
       queryClient.clear();
     });
 
