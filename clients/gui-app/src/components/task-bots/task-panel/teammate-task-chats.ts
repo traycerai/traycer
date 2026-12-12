@@ -1,9 +1,6 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
-import {
-  cloudChatLastActiveAt,
-  cloudChatRowKey,
-} from "@/lib/chats/unified-chat-list";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudChatRoles } from "./cloud-chat-roles";
 
 /**
@@ -19,7 +16,7 @@ export interface TeammateTaskBot {
    * and the threads that computer would make of its chats are not known.
    */
   readonly unlabelled: boolean;
-  /** Most recently active first. */
+  /** By when each was started, newest first. */
   readonly threads: ReadonlyArray<CloudChatSummaryV13>;
 }
 
@@ -49,11 +46,11 @@ function inOrderAdded(
   return compareIds(left.identity.chatId, right.identity.chatId);
 }
 
-function newestFirst(
+function newestStartedFirst(
   left: CloudChatSummaryV13,
   right: CloudChatSummaryV13,
 ): number {
-  const diff = cloudChatLastActiveAt(right) - cloudChatLastActiveAt(left);
+  const diff = right.createdAt - left.createdAt;
   return diff !== 0
     ? diff
     : compareIds(left.identity.chatId, right.identity.chatId);
@@ -109,7 +106,7 @@ export function teammateTaskBots(
         key,
         chat,
         unlabelled: isUnlabelledCloudChat(chat),
-        threads: (threadsByBot.get(key) ?? []).sort(newestFirst),
+        threads: (threadsByBot.get(key) ?? []).sort(newestStartedFirst),
       };
     });
 }

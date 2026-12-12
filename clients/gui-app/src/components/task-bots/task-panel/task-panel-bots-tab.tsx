@@ -64,7 +64,7 @@ import {
   botStateLine,
   inMyThreads,
   threadUnread,
-  unreadFirst,
+  newestStartedFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
@@ -367,8 +367,7 @@ function TaskBotBlock(props: {
     ...bot.threads.map((thread) => thread.chat.id),
   ]);
   const readState = { byChatId };
-  const threads = unreadFirst(
-    readState,
+  const threads = newestStartedFirst(
     bot.threads.filter((thread) => inMyThreads(readState, thread)),
   );
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);

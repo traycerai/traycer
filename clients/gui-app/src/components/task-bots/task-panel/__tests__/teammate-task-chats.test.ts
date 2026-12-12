@@ -72,35 +72,45 @@ describe("teammateTaskBots", () => {
     expect(bots[0]?.threads).toEqual([]);
   });
 
-  it("lists a teammate's thread under its bot, the most recently active first", () => {
+  it("lists a teammate's thread under its bot, the newest started first, whatever its activity", () => {
     const bots = listBots([
       row({ chatId: "bot-a", kind: "bot" }),
       row({
-        chatId: "thread-old",
+        chatId: "thread-first",
         kind: "thread",
         threadOf: "bot-a",
-        updatedAt: 300,
+        createdAt: 100,
+        updatedAt: 900,
       }),
       row({
-        chatId: "thread-new",
+        chatId: "thread-last",
         kind: "thread",
         threadOf: "bot-a",
-        updatedAt: 900,
+        createdAt: 300,
+        updatedAt: 150,
       }),
       row({
         chatId: "thread-published",
         kind: "thread",
         threadOf: "bot-a",
+        createdAt: 200,
         updatedAt: 100,
         publishedAt: 500,
+      }),
+      row({
+        chatId: "thread-b-tied",
+        kind: "thread",
+        threadOf: "bot-a",
+        createdAt: 200,
       }),
     ]);
 
     expect(bots).toHaveLength(1);
     expect(ids(bots[0]?.threads.map((chat) => ({ chat })) ?? [])).toEqual([
-      "thread-new",
+      "thread-last",
+      "thread-b-tied",
       "thread-published",
-      "thread-old",
+      "thread-first",
     ]);
   });
 

@@ -39,7 +39,7 @@ import {
   inMyThreads,
   panelTimeLabel,
   threadUnread,
-  unreadFirst,
+  newestStartedFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
@@ -70,8 +70,7 @@ export function TaskPanelThreadsTab(props: {
   const groups = props.bots
     .map((bot) => ({
       bot,
-      threads: unreadFirst(
-        readState,
+      threads: newestStartedFirst(
         filter === "mine"
           ? bot.threads.filter((thread) => inMyThreads(readState, thread))
           : bot.threads,
