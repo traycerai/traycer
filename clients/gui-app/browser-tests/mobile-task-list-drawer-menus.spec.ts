@@ -22,12 +22,22 @@ const KEYBOARD_PX = 310;
 const OTHER_TASK = "Onboarding copy";
 const OPEN_TASK = "Fix login redirect";
 
-/** The card of a row, opened by a touch tap on its card button and left there. */
-async function tapOpenCard(page: Page, title: string): Promise<void> {
+/**
+ * The card of a row, opened by a touch tap on its card button. A touch ends
+ * with the mouse leaving the row, which the browser makes up from the tap's own
+ * mouse events: here the mouse is on the button for the tap and then moves off.
+ */
+async function tapOpenCard(
+  page: Page,
+  title: string,
+  phone: Phone,
+): Promise<void> {
   const opener = rowOf(page, title).getByTestId("task-list-row-card-opener");
   const { x, y } = await centreOf(opener);
+  await page.mouse.move(x, y);
   await page.touchscreen.tap(x, y);
   await expect(page.getByTestId("task-row-hover-card")).toBeVisible();
+  await page.mouse.move(phone.width - 4, 4);
 }
 
 /** A hold of a finger on a point, as the browser delivers it, then its lift. */
@@ -70,7 +80,7 @@ async function titlePoint(
   };
 }
 
-function defineCardTests(mode: Mode): void {
+function defineCardTests(mode: Mode, phone: Phone): void {
   for (const [kind, title] of [
     ["the open task's", OPEN_TASK],
     ["another task's", OTHER_TASK],
@@ -79,7 +89,7 @@ function defineCardTests(mode: Mode): void {
       page,
     }) => {
       await openDrawer(page, mode, null);
-      await tapOpenCard(page, title);
+      await tapOpenCard(page, title, phone);
       const card = page.getByTestId("task-row-hover-card");
       await nextFrames(page, 10);
       // The hover card's own close delay is 150 ms: the wait is the claim.
@@ -184,7 +194,7 @@ for (const mode of MODES) {
       });
       test.describe("by touch", () => {
         test.use({ hasTouch: true });
-        defineCardTests(mode);
+        defineCardTests(mode, phone);
       });
       defineMenuTests(mode, phone);
       defineKeyboardTest(mode, phone);
