@@ -550,6 +550,26 @@ function subscribeTileSessionAddresses(listener: () => void): () => void {
 }
 
 /**
+ * The session the chat tile `instanceId` last selected, as recorded by its
+ * binding: the session's key, and the build of that session it selected. Null
+ * until the tile's binding has selected one. Read once, for a decision made
+ * outside a render; {@link subscribeTileSessionSelections} hears it change.
+ */
+export function readTileSessionSelection(instanceId: string): {
+  readonly address: ChatSessionAddress;
+  readonly sessionGeneration: number;
+} | null {
+  return tileSessionAddresses.get(instanceId) ?? null;
+}
+
+/** Calls `listener` whenever a tile's recorded selection changes or is dropped. */
+export function subscribeTileSessionSelections(
+  listener: () => void,
+): () => void {
+  return subscribeTileSessionAddresses(listener);
+}
+
+/**
  * The key of the session a chat tile's binding selected, read from the
  * binding itself: its own session's key, or the chat's shared one. Null
  * until the tile's binding has selected one.

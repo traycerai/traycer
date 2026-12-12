@@ -259,35 +259,6 @@ export class ChatSessionRegistry {
   }
 
   /**
-   * The sessions of one epic's chats `chatIds` that something holds now (a
-   * mounted tile, a lease), with the host each reads its chat from, in one
-   * pass. A session kept warm after its last holder released it is not
-   * listed: it presents nothing, and may be one a newer session replaced.
-   */
-  listHeldSessionsOfChats(
-    epicId: string,
-    chatIds: ReadonlySet<string>,
-  ): ReadonlyArray<{
-    readonly hostId: string;
-    readonly session: ChatSessionStoreHandle;
-  }> {
-    const held: Array<{
-      readonly hostId: string;
-      readonly session: ChatSessionStoreHandle;
-    }> = [];
-    for (const entry of this.sessions.entries()) {
-      if (entry.demand <= 0) continue;
-      if (entry.session.epicId !== epicId) continue;
-      if (!chatIds.has(entry.session.chatId)) continue;
-      held.push({
-        hostId: chatSessionKeyHostId(entry.key),
-        session: entry.session,
-      });
-    }
-    return held;
-  }
-
-  /**
    * Live session keys bound to one host, across every epic. Overview's
    * `host.status` refresh uses this so a membership change on host B does
    * not void host A's settled busy. Reads the acquire-time identity out of

@@ -13,7 +13,10 @@ import {
   statedKindOn,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import { displayTitle } from "@/lib/display-title";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  getChatSessionRegistry,
+  readTileSessionSelection,
+} from "@/lib/registries/chat-session-registry";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -22,8 +25,10 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isPublishedChatTileRef,
+  type EpicCanvasState,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 
 /** The tab a task's bot opens as: its live chat, or its published copy. */
 export function botTileRef(
@@ -60,21 +65,14 @@ export function currentOwnBot(
 }
 
 /**
- * Whether the message box of the task's bot `botId` would take what is put in
- * it, read now from the bot's current row. Its chat tile closes its box by
- * the same reads, made here on the sessions of the chat that something holds
- * now (a mounted tab's included), not on ones only kept warm:
- * - the chat's powers in the task (an older computer's bot is not open);
- * - its own host's answer to a person's write: a refusal, or an answer that
- *   it is an agent's chat (`answersAsAgent`, `chatReadOnlyReasonAnswered`);
- * - a session that reads a read-only copy from the pool;
- * - a published copy: a tab of the bot open as one, or its computer known to
- *   refuse the task's store, for which the canvas shows that copy even in a
- *   live tab.
- * One held session that takes the message is enough; a bot with none held
- * and nothing refused stays eligible.
+ * Whether "Message <bot>" offers the task's bot `botId`: the person's own
+ * live bot, open to people as the task sees it (an older computer's bot is
+ * not), and not known to open read-only: its computer refusing the task's
+ * store, or a tab of it open as its published copy. A guess about where the
+ * message can go, read from the task alone; whether the box that opens takes
+ * it is decided by that box ({@link presentedBotSession}).
  */
-export function botTakesMessageNow(
+export function botOfferable(
   taskId: string,
   botId: string,
   sessionHostId: string,
@@ -83,58 +81,131 @@ export function botTakesMessageNow(
   if (task === null) return false;
   const bot = currentOwnBot(taskId, botId);
   if (bot === null) return false;
+  const laneHostId = getEpicSessionHandleHostId(task);
+  const powers = chatPowersIn(
+    task.store.getState(),
+    { chatId: bot.id, hostId: bot.hostId },
+    laneHostId,
+    readChatPowersFacts(bot.id, bot.hostId, laneHostId),
+  );
+  if (powers !== "full") return false;
+  if (readHostRefusesEpicStore(bot.hostId, taskId)) return false;
+  return !hasPublishedTab(taskId, bot.id, bot.hostId ?? sessionHostId);
+}
+
+/**
+ * The tab of the task's bot that the task shows now: the active tab of the
+ * focused pane when it is one of the bot's, else the first tab of the bot in
+ * the task's header. `null` while none is open.
+ */
+export function presentedBotTile(
+  taskId: string,
+  bot: TaskChatRow,
+  sessionHostId: string,
+): { readonly instanceId: string; readonly ref: EpicCanvasTileRef } | null {
+  const canvas = taskCanvas(taskId);
+  if (canvas === null) return null;
+  const hostId = bot.hostId ?? sessionHostId;
+  const pane =
+    canvas.root === null || canvas.activePaneId === null
+      ? null
+      : findPaneById(canvas.root, canvas.activePaneId);
+  const activeId = pane?.activeTabId ?? null;
+  const active =
+    activeId === null ? undefined : canvas.tilesByInstanceId[activeId];
+  if (activeId !== null && active !== undefined) {
+    if (isTileOfChat(active, bot.id, hostId)) {
+      return { instanceId: activeId, ref: active };
+    }
+  }
+  for (const [instanceId, ref] of Object.entries(canvas.tilesByInstanceId)) {
+    if (ref !== undefined && isTileOfChat(ref, bot.id, hostId)) {
+      return { instanceId, ref };
+    }
+  }
+  return null;
+}
+
+/**
+ * The session the chat tile `instanceId` of the task's bot has selected, as
+ * its binding recorded it: the one its message box writes through. `null`
+ * while it has selected none, or the session it recorded is gone or rebuilt.
+ */
+export function presentedBotSession(
+  taskId: string,
+  bot: TaskChatRow,
+  sessionHostId: string,
+  instanceId: string,
+): ChatSessionStoreHandle | null {
+  const selection = readTileSessionSelection(instanceId);
+  if (selection === null) return null;
+  const registry = getChatSessionRegistry();
+  const hostId = bot.hostId ?? sessionHostId;
+  for (const servingHostId of [hostId, POOL_HOST_ID]) {
+    const session = registry.peek(taskId, selection.address, servingHostId);
+    if (session?.sessionGeneration === selection.sessionGeneration) {
+      return session;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether the message box a chat tile draws over `session` takes a person's
+ * message: by the reads the chat tile closes its box with - a read-only copy
+ * from the pool, the chat stated or answered an agent's, and the reason its
+ * own host gives (`answersAsAgent`, `chatReadOnlyReasonAnswered`).
+ */
+export function botSessionTakesMessage(
+  taskId: string,
+  bot: TaskChatRow,
+  sessionHostId: string,
+  session: ChatSessionStoreHandle,
+): boolean {
+  if (session.readOnlyPool === true) return false;
+  const task = getOpenEpicRegistry().peek(taskId);
+  if (task === null) return false;
   const state = task.store.getState();
   const laneHostId = getEpicSessionHandleHostId(task);
   const chat = { chatId: bot.id, hostId: bot.hostId };
+  const conversation = session.store.getState();
+  const answer = conversation.personWrite;
+  if (statedKindOn(state, chat, laneHostId) === "agent") return false;
+  if (answersAsAgent(answer)) return false;
+  const hostId = bot.hostId ?? sessionHostId;
   const powers = chatPowersIn(
     state,
     chat,
     laneHostId,
     readChatPowersFacts(bot.id, bot.hostId, laneHostId),
   );
-  if (powers !== "full") return false;
-  if (readHostRefusesEpicStore(bot.hostId, taskId)) return false;
-  const hostId = bot.hostId ?? sessionHostId;
-  if (hasPublishedTab(taskId, bot.id, hostId)) return false;
-  const held = heldBotSessions(taskId, [bot], sessionHostId);
-  if (held.length === 0) return true;
-  const statedAgent = statedKindOn(state, chat, laneHostId) === "agent";
-  return held.some((session) => {
-    if (session.readOnlyPool === true) return false;
-    const conversation = session.store.getState();
-    const answer = conversation.personWrite;
-    if (statedAgent || answersAsAgent(answer)) return false;
-    return (
-      chatReadOnlyReasonAnswered(powers, answer, {
-        live: true,
-        mayAct: conversation.access?.canAct === true,
-        hostId,
-        onLaneHost: hostId === laneHostId,
-      }) === null
-    );
-  });
+  return (
+    powers !== "set-aside" &&
+    chatReadOnlyReasonAnswered(powers, answer, {
+      live: true,
+      mayAct: conversation.access?.canAct === true,
+      hostId,
+      onLaneHost: hostId === laneHostId,
+    }) === null
+  );
 }
 
-/**
- * The sessions of the task's `bots` that something holds now, each read from
- * its bot's host or from the pool, in one pass over the registry.
- */
-export function heldBotSessions(
-  taskId: string,
-  bots: ReadonlyArray<TaskChatRow>,
-  sessionHostId: string,
-): ReadonlyArray<ChatSessionStoreHandle> {
-  if (bots.length === 0) return [];
-  const hostOf = new Map(
-    bots.map((bot) => [bot.id, bot.hostId ?? sessionHostId]),
-  );
-  return getChatSessionRegistry()
-    .listHeldSessionsOfChats(taskId, new Set(hostOf.keys()))
-    .filter(
-      ({ hostId, session }) =>
-        hostId === POOL_HOST_ID || hostId === hostOf.get(session.chatId),
-    )
-    .map(({ session }) => session);
+function taskCanvas(taskId: string): EpicCanvasState | null {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.resolveTabIdForEpic(taskId);
+  if (tabId === null) return null;
+  return canvasStore.canvasByTabId[tabId] ?? null;
+}
+
+function isTileOfChat(
+  ref: EpicCanvasTileRef,
+  chatId: string,
+  hostId: string,
+): boolean {
+  if (isPublishedChatTileRef(ref)) {
+    return ref.chatId === chatId && ref.ownerHostId === hostId;
+  }
+  return ref.type === "chat" && ref.id === chatId && ref.hostId === hostId;
 }
 
 /** Whether a tab of the task shows the chat `chatId` of `hostId` as its published copy. */
@@ -143,11 +214,8 @@ function hasPublishedTab(
   chatId: string,
   hostId: string,
 ): boolean {
-  const canvasStore = useEpicCanvasStore.getState();
-  const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return false;
-  const canvas = canvasStore.canvasByTabId[tabId];
-  if (canvas === undefined) return false;
+  const canvas = taskCanvas(taskId);
+  if (canvas === null) return false;
   return Object.values(canvas.tilesByInstanceId).some(
     (ref) =>
       ref !== undefined &&
