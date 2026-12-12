@@ -26,7 +26,10 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
-import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import {
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -53,8 +56,8 @@ import "@/index.css";
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
  * front; `?front=<tile id>` starts with that tile in front instead.
- * `?create=ok` answers the host's `epic.createChat` and `?create=refuse`
- * refuses it, for "Add a bot" when no unused bot is open. `?newbot=1` adds one
+ * `?create=ok` answers the host's `epic.createChat`, `?create=refuse` fails it
+ * with an error and `?create=refuse-typed` answers with a refusal, for "Add a bot" when no unused bot is open. `?newbot=1` adds one
  * more bot, `new-bot`, that is unused: the viewer's own bot this device
  * added, its session loaded with nothing in it, so "Add a bot" reuses its tab
  * rather than opening another. `?form=row`
@@ -69,6 +72,8 @@ interface ThreadMarkProbe {
   readonly openTileIds: () => ReadonlyArray<string>;
   /** How many `epic.createChat` requests the host was sent. */
   readonly createChatCount: () => number;
+  /** Whether the last create was sent and its requested greeting is cleared, as a failed create leaves it. */
+  readonly createFailureHandled: () => boolean;
   readonly showFront: (tileId: string) => void;
 }
 
@@ -212,6 +217,16 @@ const messengerFactory = createFixtureMessengerFactory({
           fatalDetails: null,
         });
       }
+      if (CREATE === "refuse-typed") {
+        return {
+          chatId: request.chatId,
+          refusal: {
+            kind: "local-store-unavailable",
+            message: "Store unavailable",
+            remedy: "Repair",
+          },
+        };
+      }
       return { chatId: request.chatId };
     },
   },
@@ -341,6 +356,10 @@ if (NEW_BOT) {
 window.__threadMarkProbe = {
   ready: true,
   createChatCount: () => createChatRequests.length,
+  createFailureHandled: () => {
+    const last = createChatRequests.at(-1);
+    return last !== undefined && readChatGreeting(last) === null;
+  },
   openTileIds: () => {
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
     if (canvas === undefined)

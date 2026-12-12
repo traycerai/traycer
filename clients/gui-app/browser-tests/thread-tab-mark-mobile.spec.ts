@@ -44,6 +44,7 @@ declare global {
       readonly ready: true;
       readonly openTileIds: () => ReadonlyArray<string>;
       readonly createChatCount: () => number;
+      readonly createFailureHandled: () => boolean;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -219,25 +220,35 @@ test("Add a bot in the drawer, with no unused bot, closes it once the host makes
   expect(tilesAfter?.length).toBe((tilesBefore?.length ?? 0) + 1);
 });
 
-test("Add a bot in the drawer, with no unused bot, leaves it open when the host refuses", async ({
-  page,
-}) => {
-  await open(page, "?create=refuse");
-  const front = page.getByTestId("mobile-front-tab");
-  const tilesBefore = await openTileIds(page);
+for (const [create, how] of [
+  ["refuse", "fails the create"],
+  ["refuse-typed", "refuses the create"],
+] as const) {
+  test(`Add a bot in the drawer, with no unused bot, leaves it open when the host ${how}`, async ({
+    page,
+  }) => {
+    await open(page, `?create=${create}`);
+    const front = page.getByTestId("mobile-front-tab");
+    const tilesBefore = await openTileIds(page);
 
-  const drawer = await openDrawerAndAddBot(page);
+    const drawer = await openDrawerAndAddBot(page);
 
-  // The host was asked and refused; the drawer is still over the thread.
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
-    )
-    .toBe(1);
-  await expect(drawer).toBeVisible();
-  await expect(front).toContainText("Live thread");
-  expect(await openTileIds(page)).toEqual(tilesBefore);
-});
+    // The failure has been handled: the host was asked once and the bot's
+    // requested greeting is gone. A drawer closed by Add would by now be
+    // leaving, so its state, not its visibility, says it stayed.
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__threadMarkProbe?.createFailureHandled()),
+      )
+      .toBe(true);
+    expect(
+      await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
+    ).toBe(1);
+    await expect(drawer).toHaveAttribute("data-state", "open");
+    await expect(front).toContainText("Live thread");
+    expect(await openTileIds(page)).toEqual(tilesBefore);
+  });
+}
 
 test("the drawer's Detailed view switch acts on the thread in front, closes the drawer and hands focus back", async ({
   page,

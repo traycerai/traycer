@@ -16,6 +16,7 @@ declare global {
       readonly ready: true;
       readonly openTileIds: () => ReadonlyArray<string>;
       readonly createChatCount: () => number;
+      readonly createFailureHandled: () => boolean;
       readonly showFront: (tileId: string) => void;
     };
   }
