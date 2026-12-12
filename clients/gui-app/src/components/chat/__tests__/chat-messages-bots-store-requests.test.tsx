@@ -81,12 +81,7 @@ const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
   contentBlocksPreview: () => "",
 };
 
-function doc(text: string): Message extends never
-  ? never
-  : {
-      readonly type: "doc";
-      readonly content: readonly unknown[];
-    } {
+function doc(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
