@@ -311,6 +311,41 @@ function request(id: number, method: string, params: Record<string, unknown>) {
   };
 }
 
+/**
+ * Presses a key and returns whether the page kept the event (not cancelled),
+ * after the page's deferred verdict callbacks, captured from its own window
+ * timer and run once the whole dispatch is over, have run.
+ */
+function pressAndSettle(
+  page: Page,
+  target: Element,
+  init: KeyboardEventInit,
+): boolean {
+  const deferred: Array<() => void> = [];
+  const pageSetTimeout = page.window.setTimeout;
+  page.window.setTimeout = (handler) => {
+    if (typeof handler !== "function") {
+      throw new Error("expected a callback timer in the key fixture");
+    }
+    return deferred.push(() => {
+      Reflect.apply(handler, page.window, []);
+    });
+  };
+  try {
+    const kept = target.dispatchEvent(
+      new page.window.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    );
+    for (const callback of deferred.splice(0)) callback();
+    return kept;
+  } finally {
+    page.window.setTimeout = pageSetTimeout;
+  }
+}
+
 function loaded(page: Page): void {
   page.window.dispatchEvent(new page.window.Event("load"));
 }
@@ -691,12 +726,84 @@ describe("the canvas bootstrap in a running page", () => {
       expect(shortcutPosts(page)).toEqual([]);
     });
 
-    it("tells the app about a bare Escape in play mode too, so it can leave Play", () => {
-      const page = runCanvasPage(MARKUP);
-      loaded(page);
-      page.deliver(request(1, "set-mode", { mode: "play" }));
-      expect(pressEscape(page, {})).toBe(false);
-      expect(shortcutPosts(page)).toHaveLength(1);
+    describe("while the page is tried out", () => {
+      const POPUP = `<div id="popup" class="open"><button id="inner">x</button></div>`;
+      function playing(): Page {
+        const page = runCanvasPage(POPUP);
+        loaded(page);
+        page.deliver(request(1, "set-mode", { mode: "play" }));
+        return page;
+      }
+      const pressSettled = (page: Page): boolean =>
+        pressAndSettle(page, page.window.document.body, {
+          code: "Escape",
+          key: "Escape",
+        });
+
+      it("lets the page see a bare Escape it does nothing with, and tells the app once the dispatch is over", () => {
+        const page = playing();
+        let pageSaw = 0;
+        page.window.document.body.addEventListener("keydown", () => {
+          pageSaw += 1;
+        });
+
+        expect(pressSettled(page)).toBe(true);
+
+        expect(pageSaw).toBe(1);
+        expect(shortcutPosts(page)).toHaveLength(1);
+      });
+
+      it("tells the app nothing of an Escape the page cancelled", () => {
+        const page = playing();
+        page.window.document.body.addEventListener("keydown", (event) => {
+          event.preventDefault();
+        });
+
+        expect(pressSettled(page)).toBe(false);
+
+        expect(shortcutPosts(page)).toEqual([]);
+      });
+
+      it.each([
+        [
+          "removes an element",
+          (page: Page) =>
+            page.window.document.getElementById("inner")?.remove(),
+        ],
+        [
+          "changes a class value",
+          (page: Page) =>
+            page.window.document
+              .getElementById("popup")
+              ?.classList.remove("open"),
+        ],
+      ])(
+        "tells the app nothing of an Escape the page answered by it %s",
+        (_label, answer) => {
+          const page = playing();
+          page.window.document.body.addEventListener("keydown", () => {
+            answer(page);
+          });
+
+          pressSettled(page);
+
+          expect(shortcutPosts(page)).toEqual([]);
+        },
+      );
+
+      it("keeps a covered page from seeing Escape, and tells the app at once", () => {
+        const page = playing();
+        page.deliver(request(2, "set-covered", { covered: true }));
+        let pageSaw = 0;
+        page.window.document.body.addEventListener("keydown", () => {
+          pageSaw += 1;
+        });
+
+        expect(pressEscape(page, {})).toBe(false);
+
+        expect(pageSaw).toBe(0);
+        expect(shortcutPosts(page)).toHaveLength(1);
+      });
     });
 
     it("says nothing before the page has loaded", () => {
@@ -711,41 +818,16 @@ describe("the canvas bootstrap in a running page", () => {
       page.posted.filter(
         (message) => message.method === "traycer/notifications/shortcut",
       );
-    /**
-     * Returns whether the page kept the event (not cancelled), after the
-     * page's deferred verdict callbacks, captured from its own window timer
-     * and run once the whole dispatch is over, have run.
-     */
     function pressArrow(
       page: Page,
       target: Element,
       init: KeyboardEventInit,
     ): boolean {
-      const deferred: Array<() => void> = [];
-      const pageSetTimeout = page.window.setTimeout;
-      page.window.setTimeout = (handler) => {
-        if (typeof handler !== "function") {
-          throw new Error("expected a callback timer in the arrow fixture");
-        }
-        return deferred.push(() => {
-          Reflect.apply(handler, page.window, []);
-        });
-      };
-      try {
-        const kept = target.dispatchEvent(
-          new page.window.KeyboardEvent("keydown", {
-            code: "ArrowRight",
-            key: "ArrowRight",
-            bubbles: true,
-            cancelable: true,
-            ...init,
-          }),
-        );
-        for (const callback of deferred.splice(0)) callback();
-        return kept;
-      } finally {
-        page.window.setTimeout = pageSetTimeout;
-      }
+      return pressAndSettle(page, target, {
+        code: "ArrowRight",
+        key: "ArrowRight",
+        ...init,
+      });
     }
     function playing(markup: string): Page {
       const page = runCanvasPage(markup);

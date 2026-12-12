@@ -179,6 +179,9 @@ export function CanvasBoardFrame({
   } | null;
 }) {
   const actions = useContext(CanvasNodeContext);
+  // A playing board under the comment shield is not being tried out, so its
+  // page does not hear Escape before the board.
+  const covered = mode === "play" && actions?.commentMode === true;
   const bridgeRef = useRef<SandboxBridgeHost | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const appliedNavigation = useRef<typeof navigation>(null);
@@ -270,12 +273,13 @@ export function CanvasBoardFrame({
     (status: SandboxStatus) => {
       if (status === "ready") {
         void bridgeRef.current?.setMode(mode);
+        void bridgeRef.current?.setCovered(covered);
         navigate();
       }
       if (status === "crashed") setCrashed(true);
       events?.onStatus(path, status);
     },
-    [events, path, mode, navigate],
+    [events, path, mode, covered, navigate],
   );
   const onFrame = useCallback(
     (iframe: HTMLIFrameElement | null) => {
@@ -311,6 +315,9 @@ export function CanvasBoardFrame({
   useEffect(() => {
     void bridgeRef.current?.setMode(mode);
   }, [mode]);
+  useEffect(() => {
+    void bridgeRef.current?.setCovered(covered);
+  }, [covered]);
   const sourceEquivalent = useCallback(
     (previous: SandboxSource, next: SandboxSource): boolean => {
       const verdict = boardSourceEquivalent(
