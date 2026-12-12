@@ -8994,6 +8994,11 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
     },
   },
+} as const;
+
+// Keep each inferred literal below the declaration emitter's serialization
+// limit (TS7056). The split preserves every method's exact contract type.
+const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "agent.gui.listModels": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10166,17 +10171,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
 } as const;
 
-// The tail of the base literal, cut out for one reason only: `.d.ts` emission.
-// `HostRpcRegistryDefinition` names these consts from an EXPORTED type
-// position, and a single literal holding every non-editing method exceeds
-// TS7056's declaration-serialization ceiling. Two nodes, each under it, keep
-// the definition FULLY precise - no method slot is widened, unlike
-// `hostStreamRpcRegistry`, whose weight sits in one indivisible method.
-//
-// Where the cut falls carries no meaning: move methods between the two freely,
-// and add a third literal if either crosses the ceiling again. The
-// `_NoOverlappingHostRpcMethods` assertion below is what keeps a method from
-// silently existing in more than one of them.
 const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.read": {
     degrade: { kind: "unsupported" },
@@ -15927,12 +15921,8 @@ type HostRpcNotificationMethodMap = {
   };
 };
 
-// The six local literals and the profile sync family must not declare the
-// same method. Nothing about the merge
-// below would tell you if they did: the spread silently keeps the LAST
-// occurrence, while the intersection claims a method that has two
-// contradictory version lines - so a duplicate would compile, type-check, and
-// then dispatch against whichever literal happened to be spread last.
+// A duplicate method would let the last spread silently override an earlier
+// definition while the intersection type still promises both contracts.
 //
 // `AssertNever` fails the moment this resolves to anything but `never`, and the
 // error names the offending method. It is consumed by
@@ -15951,14 +15941,26 @@ type HostRpcEnvironmentMethods = typeof ENVIRONMENT_RPC_METHODS;
 type HostRpcEnvironmentRedesignMethods =
   typeof ENVIRONMENT_REDESIGN_RPC_METHODS;
 
+type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
+  typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
+  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
+
 type DuplicateHostRpcMethodNames =
+  | Extract<
+      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      | keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION
+      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+    >
+  | Extract<
+      keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
+      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+    >
   | Extract<
       keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15970,8 +15972,7 @@ type DuplicateHostRpcMethodNames =
       keyof HostRpcEnvironmentRedesignMethods,
       | keyof HostRpcEnvironmentMethods
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15982,8 +15983,7 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof HostRpcEnvironmentMethods,
       | keyof HostRpcProfileMethods
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -15993,8 +15993,7 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof HostRpcProfileMethods,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -16004,8 +16003,7 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
@@ -16014,36 +16012,27 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION,
-      | keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION
-      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof HostRpcBaseMethods
       | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
       | keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
     >
   | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
+      keyof HostRpcBaseMethods,
       keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
@@ -16052,14 +16041,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
       keyof typeof HOST_RPC_NOTIFICATION_METHODS
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
@@ -16068,10 +16049,6 @@ type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION,
       keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
-    >
-  | Extract<
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
-      keyof typeof HOST_RPC_NOTIFICATION_METHODS
     >
   | Extract<
       keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION,
@@ -16085,9 +16062,7 @@ type DuplicateHostRpcMethodNames =
 /**
  * The definition every consumer sees.
  *
- * Eight of the nine local literals, the profile sync family and the two
- * environment families contribute
- * their own precise `typeof`. The
+ * Each family contributes its precise `typeof` except notifications. The
  * notification literal contributes `HostRpcNotificationMethodMap` instead:
  * its post-v1 minors carry the large protocol Zod unions that tip declaration
  * emit over TS7056's serialization ceiling, so those slots are manually named
@@ -16101,8 +16076,7 @@ type DuplicateHostRpcMethodNames =
  * `Record<never, never>` is `{}` while the key sets stay disjoint, so the
  * duplicate intersection is a no-op in the healthy case.
  */
-type HostRpcRegistryDefinition = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
-  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION &
+type HostRpcRegistryDefinition = HostRpcBaseMethods &
   HostRpcProfileMethods &
   HostRpcEnvironmentMethods &
   HostRpcEnvironmentRedesignMethods &
@@ -16117,6 +16091,7 @@ type HostRpcRegistryDefinition = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
 
 const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_REGISTRY_BASE_DEFINITION,
+  ...HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
   ...PROFILE_SYNC_LINK_RPC_METHODS,
   ...ENVIRONMENT_RPC_METHODS,
   ...ENVIRONMENT_REDESIGN_RPC_METHODS,
