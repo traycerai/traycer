@@ -269,13 +269,17 @@ function threadRowSubtitle(
 
 /**
  * The newest message, credited to whoever the summary knows wrote it: the
- * person, or the bot. A teammate's message carries no name, rather than the
- * bot's.
+ * person, the bot, or an external sender. A teammate's message carries no
+ * name, rather than the bot's.
  */
 function newestLine(newest: CourierThreadNewest, botTitle: string): string {
   const text = threadTitleFromText(newest.text);
   if (newest.author === "you") return `You: ${text}`;
   if (newest.author === "bot")
     return `${displayTitle(botTitle, "bot")}: ${text}`;
+  if (newest.author === "external") {
+    const name = newest.sender === null ? "" : newest.sender.name;
+    return name.length === 0 ? text : `${name}: ${text}`;
+  }
   return text;
 }

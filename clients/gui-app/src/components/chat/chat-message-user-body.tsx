@@ -94,6 +94,8 @@ import {
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { externalSenderName } from "@/components/chat/external-sender-label";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
@@ -249,6 +251,15 @@ export function UserMessageBody({
     );
   }
 
+  if (message.externalMessage !== undefined) {
+    return (
+      <ExternalMessageDisplayView
+        message={message}
+        external={message.externalMessage}
+      />
+    );
+  }
+
   if (editing !== null) {
     return courierSkin ? (
       <CourierUserMessageEditor editing={editing} />
@@ -308,6 +319,29 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+function ExternalMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { message, external } = props;
+  return (
+    <div className="flex min-w-0 w-full flex-col gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+        <ExternalProviderMark provider={external.sender.provider} />
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {externalSenderName(external.sender)}
+        </span>
+        <ChatMessageTimestamp
+          timestamp={external.occurredAt ?? message.createdAt}
+          separated={false}
+          instanceId={message.id}
+        />
+      </div>
+      <UserMessageDisplayView message={message} actions={null} />
+    </div>
+  );
 }
 
 /**
@@ -718,6 +752,12 @@ function useCourierReplyQuote(
   );
 }
 
+function userMessageReplyAuthor(message: ChatMessageModel): string {
+  return message.externalMessage === undefined
+    ? COURIER_PERSON_REPLY_AUTHOR
+    : externalSenderName(message.externalMessage.sender);
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -856,6 +896,7 @@ function UserMessageDisplayView({
         copyText={copyText}
         structuredContent={message.structuredContent}
         onEdit={courierEditAction(actions)}
+        author={userMessageReplyAuthor(message)}
       />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
@@ -950,6 +991,7 @@ interface UserMessageCourierInput {
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  readonly author: string;
 }
 
 /**
@@ -1018,7 +1060,7 @@ function userMessageCourierLineActions(
   const actions = (
     <CourierBubbleActions
       scope={scope}
-      author={COURIER_PERSON_REPLY_AUTHOR}
+      author={props.author}
       anchor={{
         messageId: props.messageId,
         at: props.at,

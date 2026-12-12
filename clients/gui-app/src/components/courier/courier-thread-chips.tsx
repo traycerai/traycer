@@ -158,6 +158,10 @@ function ThreadChipAuthor(props: {
       </>
     );
   }
+  if (newest.author === "external") {
+    const name = newest.sender === null ? "" : newest.sender.name;
+    return name.length === 0 ? null : <ThreadChipName name={name} />;
+  }
   const person =
     newest.author === "someone" ? newest.sender : viewerAsSender(profile);
   if (person === null) return <ThreadChipName name="You" />;

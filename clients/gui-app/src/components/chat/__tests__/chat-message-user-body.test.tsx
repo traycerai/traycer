@@ -1731,6 +1731,308 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  it("copies an unavailable external attachment as its filename in whole-message text", async () => {
+    const clipboard = installRichClipboardMock();
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Review this upload: ",
+              marks: [{ type: "bold" }],
+            },
+            {
+              type: "externalUnavailableAttachment",
+              attrs: {
+                id: "external-file-1",
+                fileName: "design.pdf",
+                mediaType: "application/pdf",
+                size: 4096,
+                availability: "unavailable",
+              },
+            },
+            { type: "text", text: " and see " },
+            {
+              type: "fileAttachment",
+              attrs: {
+                id: "file-2",
+                hash: "ab".repeat(32),
+                fileName: "notes.pdf",
+                mediaType: "application/pdf",
+                size: 2048,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: content,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "Review this upload: design.pdf and see notes.pdf",
+      );
+      const html = await payload["text/html"].text();
+      expect(parseComposerClipboardHtml(html)).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "Review this upload: ",
+                marks: [{ type: "bold" }],
+              },
+              { type: "text", text: "design.pdf" },
+              { type: "text", text: " and see " },
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: "file-2",
+                  hash: "ab".repeat(32),
+                  fileName: "notes.pdf",
+                  mediaType: "application/pdf",
+                  size: 2048,
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect(clipboard.writeText).not.toHaveBeenCalled();
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("shows an external human sender's name and provider mark", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A human message"),
+          externalMessage: {
+            sender: { displayName: "Ada Lovelace", provider: "slack" },
+            replyable: true,
+            late: false,
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A human message" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Ada Lovelace")).not.toBeNull();
+    expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+    expect(screen.getByText("A human message")).not.toBeNull();
+  });
+
+  it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
+    const clipboard = installRichClipboardMock();
+    try {
+      render(
+        <UserMessageBody
+          actions={null}
+          message={{
+            ...plainUserMessage("A file arrived"),
+            externalMessage: {
+              sender: { displayName: "  ", provider: "slack" },
+              replyable: false,
+              late: false,
+            },
+            structuredContent: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    { type: "text", text: "Uploaded: " },
+                    {
+                      type: "externalUnavailableAttachment",
+                      attrs: {
+                        id: "external-file-1",
+                        fileName: "design.pdf",
+                        mediaType: "application/pdf",
+                        size: 4096,
+                        availability: "unavailable",
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          }}
+        />,
+      );
+
+      expect(screen.getByText("Slack · Event")).not.toBeNull();
+      expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+      expect(screen.getByText("File unavailable")).not.toBeNull();
+      expect(
+        screen.getByLabelText("design.pdf, file unavailable"),
+      ).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe("Uploaded: design.pdf");
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("separates adjacent unavailable files when the whole message is copied", async () => {
+    const clipboard = installRichClipboardMock();
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "See " },
+            unavailableAttachment("missing-a", "report.pdf"),
+            unavailableAttachment("missing-b", "notes.txt"),
+            { type: "text", text: " now" },
+          ],
+        },
+      ],
+    };
+
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: content,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "See report.pdf notes.txt now",
+      );
+      const html = await payload["text/html"].text();
+      expect(parseComposerClipboardHtml(html)).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "See " },
+              { type: "text", text: "report.pdf" },
+              { type: "text", text: " " },
+              { type: "text", text: "notes.txt" },
+              { type: "text", text: " now" },
+            ],
+          },
+        ],
+      });
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("separates a held file from missing files when the whole message is copied", async () => {
+    const clipboard = installRichClipboardMock();
+    const kept = heldFileAttachment("held-file", "kept.pdf");
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            unavailableAttachment("missing-a", "report.pdf"),
+            kept,
+            unavailableAttachment("missing-b", "notes.txt"),
+          ],
+        },
+      ],
+    };
+
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: content,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "report.pdf kept.pdf notes.txt",
+      );
+      const html = await payload["text/html"].text();
+      expect(parseComposerClipboardHtml(html)).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "report.pdf" },
+              { type: "text", text: " " },
+              kept,
+              { type: "text", text: " " },
+              { type: "text", text: "notes.txt" },
+            ],
+          },
+        ],
+      });
+    } finally {
+      clipboard.restore();
+    }
+  });
+
   // The copy path resolves bytes through the CHAT attachment reader
   // (`useChatAttachmentByteReader`), not through a synchronous doc-map presence
   // pre-check: chat image bytes live on the chat plane now, so presence is not
@@ -2015,6 +2317,32 @@ const CHIP_COPY_EXAMPLE: JsonContent = {
     },
   ],
 };
+
+function heldFileAttachment(id: string, fileName: string): JsonContent {
+  return {
+    type: "fileAttachment",
+    attrs: {
+      id,
+      hash: "ab".repeat(32),
+      fileName,
+      mediaType: "application/pdf",
+      size: 12,
+    },
+  };
+}
+
+function unavailableAttachment(id: string, fileName: string): JsonContent {
+  return {
+    type: "externalUnavailableAttachment",
+    attrs: {
+      id,
+      fileName,
+      mediaType: "application/pdf",
+      size: 4096,
+      availability: "unavailable",
+    },
+  };
+}
 
 function plainUserMessage(content: string): ChatMessageModel {
   return {
@@ -2574,6 +2902,54 @@ describe("<ChatMessage /> sender overline timestamp", () => {
 
     screen.getByText("You");
     expect(screen.getAllByTestId("chat-message-timestamp")).toHaveLength(1);
+  });
+
+  it("renders one external sender and timestamp without a generic local overline", () => {
+    renderUserRow(
+      {
+        ...plainUserMessage("Message from Slack"),
+        externalMessage: {
+          sender: { displayName: "Ada Lovelace", provider: "slack" },
+          replyable: true,
+          late: false,
+        },
+      },
+      null,
+    );
+
+    expect(screen.getAllByText("Ada Lovelace")).toHaveLength(1);
+    expect(screen.getAllByRole("img", { name: "Slack" })).toHaveLength(1);
+    expect(screen.getAllByTestId("chat-message-timestamp")).toHaveLength(1);
+    expect(screen.queryByText("You")).toBeNull();
+  });
+
+  it("stamps an external row with the vendor time, not its admission time", () => {
+    const occurredAt = Date.now() - 26 * 60 * 60_000;
+    const createdAt = Date.now() - 5 * 60_000;
+    renderUserRow(
+      {
+        ...plainUserMessage("Message from Slack"),
+        createdAt,
+        externalMessage: {
+          sender: { displayName: "Ada Lovelace", provider: "slack" },
+          replyable: true,
+          late: true,
+          occurredAt,
+        },
+      },
+      null,
+    );
+
+    const now = Date.now();
+    const expected = formatMessageTime(occurredAt, now);
+    const admission = formatMessageTime(createdAt, now);
+    expect(expected).not.toBe(admission);
+    expect(screen.getByTestId("chat-message-timestamp").textContent).toBe(
+      expected,
+    );
+    expect(
+      screen.getByTestId("chat-message-timestamp").getAttribute("datetime"),
+    ).toBe(new Date(occurredAt).toISOString());
   });
 
   // Paired with the test above: same fixture, only `statusLabel` flipped to

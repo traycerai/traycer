@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   courierLiftedSendCard,
@@ -270,6 +271,20 @@ function projected(
   return projectCourierTranscript({ messages, judgingApprovalIds: new Set() });
 }
 
+function sendWithExternalReply(
+  status: ExternalReplyStamp["status"],
+): ToolSegment {
+  return {
+    ...sendToPerson({
+      id: "external-send-1",
+      message: "The report is ready.",
+      status: "completed",
+      parentId: null,
+    }),
+    externalReply: { sendId: "send-1", status },
+  };
+}
+
 describe("projectCourierTranscript: host warnings", () => {
   it("keeps the unchecked-command warning and drops other notices", () => {
     const notice = (id: string): MessageSegment => ({
@@ -351,5 +366,76 @@ describe("projectCourierTranscript: the agent's own prose", () => {
       },
     ]);
     expect(courierSegmentTime(segments[0])).toBe(1);
+  });
+
+  it("keeps stamped recovery text at its own time and still drops unstamped prose", () => {
+    const stamped: MessageSegment = {
+      id: "recovery-text",
+      kind: "text",
+      markdown: "The event was received.",
+      isStreaming: false,
+      sentAt: 4_200,
+      externalReply: { sendId: "recovery-send", status: "queued" },
+    };
+    const rows = projected(
+      exchange([
+        stamped,
+        {
+          id: "local-plan",
+          kind: "text",
+          markdown: "internal",
+          isStreaming: false,
+        },
+      ]),
+    );
+
+    expect(rows).toHaveLength(2);
+    const projectedRow = rows.at(1);
+    if (projectedRow === undefined)
+      throw new Error("The external recovery text was not projected.");
+    expect(projectedRow.segments).toEqual([stamped]);
+    const projectedText = projectedRow.segments.at(0);
+    if (projectedText === undefined || projectedText.kind !== "text")
+      throw new Error("The external recovery text was not projected.");
+    expect(projectedText.externalReply).toEqual({
+      sendId: "recovery-send",
+      status: "queued",
+    });
+    expect(courierSegmentTime(projectedText)).toBe(4_200);
+  });
+
+  it("projects a person send's external reply stamp without moving its timestamp on status updates", () => {
+    const queued = projected(
+      exchange([MAIN_TEXT, sendWithExternalReply("queued"), REASON]),
+    );
+    const refused = projected(
+      exchange([MAIN_TEXT, sendWithExternalReply("refused"), REASON]),
+    );
+    const posted = projected(
+      exchange([MAIN_TEXT, sendWithExternalReply("posted"), REASON]),
+    );
+    const unknown = projected(
+      exchange([MAIN_TEXT, sendWithExternalReply("unknown"), REASON]),
+    );
+
+    for (const [rows, status] of [
+      [queued, "queued"],
+      [refused, "refused"],
+      [posted, "posted"],
+      [unknown, "unknown"],
+    ] as const) {
+      expect(rows).toHaveLength(2);
+      const text = rows[1]?.segments.find(
+        (segment) => segment.id === "external-send-1",
+      );
+      expect(text).toMatchObject({
+        id: "external-send-1",
+        kind: "text",
+        externalReply: { sendId: "send-1", status },
+      });
+      if (text === undefined)
+        throw new Error("The person-facing send was not projected.");
+      expect(courierSegmentTime(text)).toBe(1);
+    }
   });
 });
