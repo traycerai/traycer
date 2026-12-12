@@ -2095,6 +2095,10 @@ function wireAppLifecycle(
     },
     revealDelayMs: QUIT_STOPPING_REVEAL_DELAY_MS,
     createUnsyncedEditsGate: () => {
+      services.bridge.closeExitAdmission = (closed) => {
+        services.windowRegistry.refuseNewWindows(closed);
+        refuseWindowReloads(closed);
+      };
       const attempt = services.bridge.unsyncedExitGate.createAttempt({
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
@@ -2105,8 +2109,7 @@ function wireAppLifecycle(
         restorePresentation: attempt.restorePresentation,
         windowJoined: attempt.windowJoined,
         setExitAuthorized: (authorized) => {
-          services.windowRegistry.refuseNewWindows(authorized);
-          refuseWindowReloads(authorized);
+          services.bridge.closeExitAdmission(authorized);
         },
       };
     },
@@ -2216,6 +2219,8 @@ async function runUnsyncedEditsGate(
  * a blank window when nothing restorable survives.
  */
 function openWindowWithoutLiveWindow(services: LifecycleServices): void {
+  // An authorized exit admits no window: the click is simply ignored.
+  if (services.windowRegistry.isRefusingNewWindows()) return;
   const plan = planActivateWithoutLiveWindow(
     services.desktopStateStore.getRestorableWindowEntries(),
   );

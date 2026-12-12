@@ -98,6 +98,10 @@ export class WindowRegistry<
     this.newWindowsRefused = refused;
   }
 
+  isRefusingNewWindows(): boolean {
+    return this.newWindowsRefused;
+  }
+
   async create(options: WindowRegistryCreateOptions): Promise<string> {
     if (this.newWindowsRefused) {
       throw new Error("no new window while the app is quitting");
@@ -114,6 +118,9 @@ export class WindowRegistry<
   }
 
   createWithId(options: WindowRegistryCreateWithIdOptions): string {
+    if (this.newWindowsRefused) {
+      throw new Error("no new window while the app is quitting");
+    }
     if (this.recordsByWindowId.has(options.windowId)) {
       throw new Error(`windowId is already registered: ${options.windowId}`);
     }

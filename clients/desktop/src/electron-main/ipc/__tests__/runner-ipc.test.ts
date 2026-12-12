@@ -6320,6 +6320,11 @@ exit 1
     }
     interface OrderingWindow {
       responsive: boolean;
+      /** Whether replies carry the exit fence: an older renderer's do not. */
+      fenced: boolean;
+      /** Runs after this window's fence reply was sent. */
+      afterFenceReply: () => void;
+      bridgeWindowId: string;
       row: number;
       questions: number;
       readonly window: CapturingWindow;
@@ -6363,6 +6368,9 @@ exit 1
         const window = buildWindow();
         const state: OrderingWindow = {
           responsive: true,
+          fenced: true,
+          afterFenceReply: () => undefined,
+          bridgeWindowId: id,
           row: 1,
           questions: 0,
           window,
@@ -6379,9 +6387,12 @@ exit 1
             void freshResponseHandler(sender(webContentsId), {
               requestId,
               snapshot: [dirtyRow(id, state.row)],
-              supportsExitFence: true,
-              ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+              ...(state.fenced ? { supportsExitFence: true } : {}),
+              ...(state.fenced && typeof fenceId === "string"
+                ? { heldFenceId: fenceId }
+                : {}),
             });
+            if (typeof fenceId === "string") state.afterFenceReply();
             return;
           }
           if (channel !== RunnerHostEvent.quitRequested) return;
@@ -6530,6 +6541,96 @@ exit 1
           expect(rig.get("window-b").questions).toBe(0);
           expect(dialog.showMessageBox).not.toHaveBeenCalled();
           rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a reply without the exit fence is not sealed: one box, and Cancel keeps the app open",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          rig.get("window-a").fenced = false;
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label: "a renderer replaced after its fence reply is unfenced: one box",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          a.afterFenceReply = () => {
+            rig.bridge.markRendererUnavailable("window-a");
+            rig.bridge.appLifecycleReadyWindowIds.add("window-a");
+          };
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a window that registers while a dialog is open abandons the quit without that dialog being answered",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          a.onQuestion = () => undefined;
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(10);
+          rig.addWindow("window-c", 301);
+          await vi.advanceTimersByTimeAsync(10);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(1);
+          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a window that registers and disappears during the review still abandons it",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          const held: OrderingQuestion[] = [];
+          a.onQuestion = (question) => held.push(question);
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(10);
+          rig.addWindow("window-c", 301);
+          await rig.bridge.windowRegistry.closeById("window-c");
+          held[0]?.respond("userConfirmedDiscard");
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "admission closes at the verdict: after a clean final read and after Quit anyway, never on Cancel",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const closed: boolean[] = [];
+          rig.bridge.closeExitAdmission = (value) => closed.push(value);
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBe("quit");
+          expect(closed).toEqual([true]);
+          rig.bridge.dispose();
+
+          const cancelled = await openRig(["window-a"]);
+          const cancelledCalls: boolean[] = [];
+          cancelled.bridge.closeExitAdmission = (value) =>
+            cancelledCalls.push(value);
+          cancelled.get("window-a").fenced = false;
+          const cancelledQuit = cancelled.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(cancelledQuit).resolves.toBeUndefined();
+          expect(cancelledCalls).toEqual([]);
+          cancelled.bridge.dispose();
         },
       },
       {

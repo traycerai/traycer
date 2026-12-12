@@ -117,7 +117,16 @@ describe("WindowRegistry", () => {
       registry.create({ initialRoute: "/", beforeLoad: null }),
     ).rejects.toThrow("no new window while the app is quitting");
     expect(registry.records()).toEqual([]);
+    expect(registry.isRefusingNewWindows()).toBe(true);
+    expect(() =>
+      registry.createWithId({
+        windowId: "restored",
+        initialRoute: null,
+        beforeLoad: null,
+      }),
+    ).toThrow("no new window while the app is quitting");
     registry.refuseNewWindows(false);
+    expect(registry.isRefusingNewWindows()).toBe(false);
     await expect(
       registry.create({ initialRoute: "/", beforeLoad: null }),
     ).resolves.toEqual(expect.any(String));

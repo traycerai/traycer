@@ -875,6 +875,7 @@ export class RunnerIpcBridge {
     Map<string, { signature: string; revision: number }>
   >();
   private nextWorkRevision = 0;
+  private readonly rendererEpochs = new Map<string, number>();
 
   recordUnsyncedSnapshot(
     windowId: string,
@@ -1517,7 +1518,19 @@ export class RunnerIpcBridge {
     await this.browserViewManager?.closeNativeSessionsForWindow(windowId);
   }
 
+  /**
+   * Counts the renderer resets of a window. A fence is held by one renderer:
+   * a changed count means the renderer that answered is gone.
+   */
+  rendererEpoch(windowId: string): number {
+    return this.rendererEpochs.get(windowId) ?? 0;
+  }
+
+  /** Closes or reopens every route that admits a window or replaces a renderer. */
+  closeExitAdmission: (closed: boolean) => void = () => undefined;
+
   markRendererUnavailable(windowId: string): void {
+    this.rendererEpochs.set(windowId, this.rendererEpoch(windowId) + 1);
     this.sandboxArtifacts.dropWindow(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
     this.exitFenceCapableWindowIds.delete(windowId);

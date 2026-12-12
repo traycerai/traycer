@@ -143,6 +143,20 @@ afterEach(() => {
 });
 
 describe("installProcessGoneListeners", () => {
+  it("holds a crash recovery reload back during an authorized exit and runs it once the exit is abandoned", async () => {
+    const { installProcessGoneListeners } = await loadCrashReporter();
+    const { refuseWindowReloads } =
+      await import("../../menu/window-reload-controller");
+    installProcessGoneListeners();
+
+    refuseWindowReloads(true);
+    emitRendererCrash();
+    expect(harness.reload).not.toHaveBeenCalled();
+
+    refuseWindowReloads(false);
+    expect(harness.reload).toHaveBeenCalledTimes(1);
+  });
+
   it("never reloads the app window for a crash of a guest drawn in it, and still reloads it for its own renderer's", async () => {
     const { installProcessGoneListeners, markSentryEnabled } =
       await loadCrashReporter();

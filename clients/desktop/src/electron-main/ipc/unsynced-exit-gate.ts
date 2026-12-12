@@ -130,15 +130,35 @@ export class UnsyncedExitGate {
     ): boolean =>
       this.bridge.windowRegistry.getRecordById(windowId)?.window === window &&
       !window.isDestroyed();
-    // A window registered after this attempt began was never reviewed: the
-    // attempt is abandoned and the person quits again.
-    // "Quit anyway" covers everything in the app at the moment it is chosen.
+    // A window registered after this attempt began was never reviewed. The
+    // registration is latched when it happens, even if the window is gone
+    // again: pending questions are withdrawn and the attempt is abandoned at
+    // once; a repeated Quit starts a new attempt. A registration while the
+    // system box is open is covered by its answer.
+    const registry = this.bridge.windowRegistry;
+    let joined = false;
     let quitAnyway = false;
-    const windowJoined = (): boolean =>
-      !quitAnyway &&
-      this.bridge.windowRegistry
-        .records()
-        .some(({ window }) => !members.has(window));
+    let box: Promise<boolean> | null = null;
+    const watchRegistrations = (): void => {
+      if (joined || box !== null) return;
+      if (registry.records().every(({ window }) => members.has(window))) return;
+      joined = true;
+      for (const { windowId: id } of registry.records()) {
+        this.bridge.quitDecisions.rejectWindow(
+          id,
+          new Error("A window joined the quit"),
+        );
+      }
+    };
+    registry.on("change", watchRegistrations);
+    const stopWatching = (): void => registry.off("change", watchRegistrations);
+    const windowJoined = (): boolean => joined && !quitAnyway;
+    // The verdict closes every way a window or a renderer could join or be
+    // replaced, in the same step that records it.
+    const reachVerdict = (): void => {
+      stopWatching();
+      this.bridge.closeExitAdmission(true);
+    };
     const read = (fenceId: string | undefined) =>
       this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
         reviewOnly: true,
@@ -172,19 +192,23 @@ export class UnsyncedExitGate {
         new Map(rows.map(({ row, revision }) => [row.epicId, revision])),
       );
     };
-    // A sample is checked when every member answered it, held this attempt's
-    // fence if one is asked for, and holds no dirty row beyond what was
-    // discarded at the revision the person saw.
+    // A sample is checked when every member answered it, holds no dirty row
+    // beyond what was discarded at the revision the person saw, and, for the
+    // final read, holds this attempt's fence in the renderer that took it.
     const isChecked = (
       snapshots: readonly WindowUnsyncedSnapshot[],
-      fenceId: string | undefined,
+      fence:
+        | { readonly id: string; readonly epochs: ReadonlyMap<string, number> }
+        | undefined,
     ): boolean =>
       snapshots.every(
         ({ record, fresh, heldFenceId }) =>
           fresh &&
-          (fenceId === undefined ||
-            !this.bridge.exitFenceCapableWindowIds.has(record.windowId) ||
-            heldFenceId === fenceId),
+          (fence === undefined ||
+            (heldFenceId === fence.id &&
+              this.bridge.appLifecycleReadyWindowIds.has(record.windowId) &&
+              this.bridge.rendererEpoch(record.windowId) ===
+                fence.epochs.get(record.windowId))),
       ) &&
       dirtyWork(snapshots).every(({ record, rows }) =>
         rows.every(
@@ -194,7 +218,6 @@ export class UnsyncedExitGate {
       );
     let reviewed = false;
     let reevaluated = false;
-    let box: Promise<boolean> | null = null;
     // Something could not be checked. Nobody is asked again: one fresh look
     // at what is already known, once, and otherwise the one system box.
     const couldNotCheck = async (): Promise<boolean> => {
@@ -207,23 +230,28 @@ export class UnsyncedExitGate {
       box ??= confirmCouldNotCheck();
       if (!(await box)) return false;
       quitAnyway = true;
+      reachVerdict();
       return true;
+    };
+    const abandon = (): false => {
+      stopWatching();
+      return false;
     };
     return {
       run: (proceed) =>
         this.runWithDecision(
           windowId,
           async () => {
-            if (windowJoined()) return false;
+            if (windowJoined()) return abandon();
             const snapshots = await sample(undefined);
-            if (windowJoined()) return false;
+            if (windowJoined()) return abandon();
             // Every window that answered its sample is asked once, whatever
             // happened to the others.
             const answers = await this.ask(
               scope,
               dirtyWork(snapshots.filter(({ fresh }) => fresh)),
             );
-            if (answers === null) return false;
+            if (answers === null || windowJoined()) return abandon();
             let unconsented = snapshots.some(({ fresh }) => !fresh);
             for (const { owner, decision } of answers) {
               if (decision === "userConfirmedDiscard") consent(owner);
@@ -233,7 +261,7 @@ export class UnsyncedExitGate {
               reviewed = true;
               return true;
             }
-            if (!(await couldNotCheck())) return false;
+            if (!(await couldNotCheck())) return abandon();
             reviewed = true;
             return true;
           },
@@ -249,15 +277,26 @@ export class UnsyncedExitGate {
           async () => {
             while (reviewed) {
               if (quitAnyway) return true;
-              if (windowJoined()) return false;
+              if (windowJoined()) return abandon();
+              const epochs = new Map(
+                registry
+                  .records()
+                  .map(({ windowId: id }) => [
+                    id,
+                    this.bridge.rendererEpoch(id),
+                  ]),
+              );
               const snapshots = await sample(fenceId);
               if (windowJoined()) {
                 release();
-                return false;
+                return abandon();
               }
-              if (isChecked(snapshots, fenceId)) return true;
+              if (isChecked(snapshots, { id: fenceId, epochs })) {
+                reachVerdict();
+                return true;
+              }
               release();
-              if (!(await couldNotCheck())) return false;
+              if (!(await couldNotCheck())) return abandon();
             }
             return false;
           },
@@ -267,6 +306,7 @@ export class UnsyncedExitGate {
         return held;
       },
       restorePresentation: () => {
+        stopWatching();
         for (const { windowId: id, window } of hidden) {
           if (
             (windowId === null || id === windowId) &&
