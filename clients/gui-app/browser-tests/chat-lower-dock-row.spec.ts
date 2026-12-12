@@ -27,14 +27,13 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
 type WorkingState = "none" | "plain" | "agents" | "waiting";
-type Doing = string;
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
 
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
-  readonly doing: Doing;
+  readonly doing: string;
   readonly chips: ChipsState;
   readonly view: ViewState;
   readonly question: boolean;
@@ -69,7 +68,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly agents?: number;
-  readonly doing?: Doing;
+  readonly doing?: string;
   readonly question?: boolean;
 }
 
@@ -599,7 +598,7 @@ test.describe("the bots view, at desktop width", () => {
 });
 
 /** What the line says for each of the bot's steps, and while it waits. */
-const STEPS: ReadonlyArray<readonly [Doing, string]> = [
+const STEPS: ReadonlyArray<readonly [string, string]> = [
   ["thinking", "Thinking…"],
   ["writingToYou", "Writing to you…"],
   ["messagingWorker", "Messaging a worker…"],
@@ -617,7 +616,7 @@ const STEPS: ReadonlyArray<readonly [Doing, string]> = [
 ];
 
 const WORDINGS: ReadonlyArray<{
-  readonly patch: { readonly working: WorkingState; readonly doing: Doing };
+  readonly patch: { readonly working: WorkingState; readonly doing: string };
   readonly text: string;
 }> = [
   ...STEPS.map(([doing, text]) => ({

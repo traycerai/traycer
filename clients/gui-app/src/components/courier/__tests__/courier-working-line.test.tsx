@@ -157,6 +157,50 @@ describe("CourierWorkingLine", () => {
     expect(status.className).not.toContain("text-info-foreground");
   });
 
+  describe("the wait on workers", () => {
+    it("follows the workers chip's count at once", () => {
+      const view = render(
+        line({ doing: "working", working: false, count: 13 }),
+      );
+      expect(statusText()).toBe("Waiting on 13 workers…");
+
+      view.rerender(line({ doing: "working", working: false, count: 12 }));
+
+      expect(statusText()).toBe("Waiting on 12 workers…");
+    });
+
+    it("gives way to Working… at once for a new turn when it has been up for 600 ms", () => {
+      const view = render(
+        line({ doing: "working", working: false, count: 13 }),
+      );
+      advance(HOLD_MS);
+
+      view.rerender(line({ doing: "working", working: true, count: 13 }));
+      advance(0);
+
+      expect(statusText()).toBe("Working…");
+      expect(
+        screen
+          .getByTestId("courier-working-status")
+          .hasAttribute("data-waiting"),
+      ).toBe(false);
+    });
+
+    it("gives way for a new turn after the rest of its 600 ms, not a full 600 ms more", () => {
+      const view = render(
+        line({ doing: "working", working: false, count: 13 }),
+      );
+      advance(200);
+
+      view.rerender(line({ doing: "working", working: true, count: 13 }));
+      advance(HOLD_MS - 200 - 1);
+      expect(statusText()).toBe("Waiting on 13 workers…");
+
+      advance(1);
+      expect(statusText()).toBe("Working…");
+    });
+  });
+
   describe("the workers chip", () => {
     it("is absent without workers", () => {
       render(line({ doing: "thinking", working: true, count: 0 }));
@@ -182,27 +226,27 @@ describe("CourierWorkingLine", () => {
       const chip = screen.getByRole("button", { name: "2 workers" });
       expect(chip.getAttribute("aria-pressed")).toBe("false");
       expect(
-        screen.queryByRole("group", { name: "Agents working" }),
+        screen.queryByRole("group", { name: "Workers working" }),
       ).toBeNull();
 
       fireEvent.click(chip);
-      const list = screen.getByRole("group", { name: "Agents working" });
+      const list = screen.getByRole("group", { name: "Workers working" });
       expect(chip.getAttribute("aria-pressed")).toBe("true");
       expect(chip.getAttribute("aria-controls")).toBe(list.id);
 
       fireEvent.click(chip);
       expect(
-        screen.queryByRole("group", { name: "Agents working" }),
+        screen.queryByRole("group", { name: "Workers working" }),
       ).toBeNull();
 
       fireEvent.click(chip);
-      const reopened = screen.getByRole("group", { name: "Agents working" });
+      const reopened = screen.getByRole("group", { name: "Workers working" });
       fireEvent.keyDown(reopened.querySelector("button") ?? reopened, {
         key: "Escape",
       });
 
       expect(
-        screen.queryByRole("group", { name: "Agents working" }),
+        screen.queryByRole("group", { name: "Workers working" }),
       ).toBeNull();
       expect(document.activeElement).toBe(chip);
     });
@@ -215,7 +259,7 @@ describe("CourierWorkingLine", () => {
       fireEvent.keyDown(chip, { key: "Escape" });
 
       expect(
-        screen.queryByRole("group", { name: "Agents working" }),
+        screen.queryByRole("group", { name: "Workers working" }),
       ).toBeNull();
       expect(document.activeElement).toBe(chip);
     });
