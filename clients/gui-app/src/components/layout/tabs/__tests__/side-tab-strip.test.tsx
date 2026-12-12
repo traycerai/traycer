@@ -195,6 +195,24 @@ vi.mock(
   },
 );
 
+// The cloud listing the task list groups: empty unless a case lists tasks.
+const listing = vi.hoisted(
+  (): { tasks: unknown[]; viewerId: string | null } => ({
+    tasks: [],
+    viewerId: null,
+  }),
+);
+vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epics/use-cloud-epic-tasks-query")
+  >()),
+  useCloudEpicTasksQuery: () => ({
+    tasks: listing.tasks,
+    currentUserId: listing.viewerId,
+    hostId: null,
+  }),
+}));
+
 // Motion is off in jsdom (no pane visibility); the easing case turns it on.
 const motion = vi.hoisted((): { enabled: boolean } => ({ enabled: false }));
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
@@ -857,6 +875,8 @@ describe("<SideTabStrip />", () => {
     registrations.peak.clear();
     waitingState.byEpicId.clear();
     indicatorState.value = { epics: {}, chats: {} };
+    listing.tasks = [];
+    listing.viewerId = null;
     motion.enabled = false;
     setHomeTabEnabled(false);
     resetStores();
@@ -4453,6 +4473,81 @@ describe("<SideTabStrip />", () => {
         expect(precedes(home, newTask)).toBe(true);
         expect(precedes(newTask, tasksLabel)).toBe(true);
         expect(titleRow.contains(newTask)).toBe(false);
+      });
+    });
+
+    describe("the task list's environment headings", () => {
+      const VIEWER = "user-1";
+      const OTHER = "user-2";
+
+      function listedCloudTask(
+        id: string,
+        owner: string,
+        permissionUserId: string | null,
+      ): unknown {
+        return {
+          epic: {
+            light: {
+              id,
+              title: id,
+              initialUserPrompt: "",
+              ticketCount: 0,
+              specCount: 0,
+              storyCount: 0,
+              reviewCount: 0,
+              status: "draft",
+              createdAt: 0,
+              updatedAt: 0,
+              createdBy: owner,
+              version: "1.0.0",
+            },
+            permission:
+              permissionUserId === null
+                ? null
+                : { accessType: "direct", userId: permissionUserId },
+            repos: [],
+            workspaces: [],
+            roomInfo: null,
+          },
+          pinned: false,
+          home: "cloud",
+        };
+      }
+
+      it("draws rows flush in the tablist while every task is in one group", async () => {
+        listing.viewerId = VIEWER;
+        listing.tasks = [
+          listedCloudTask("e-alpha", VIEWER, null),
+          listedCloudTask("e-beta", VIEWER, null),
+        ];
+        openEpicTabs(["Alpha", "Beta"]);
+        const strip = await renderStrip("/elsewhere", LEFT_STRIP);
+
+        const tablist = within(strip).getByRole("tablist", {
+          name: "Open tabs",
+        });
+        expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+        expect(within(tablist).queryByText("Personal")).toBeNull();
+        expect(tablist.querySelector("[data-strip-section]")).toBeNull();
+      });
+
+      it("names each group and wraps its rows once tasks sit in a second group", async () => {
+        listing.viewerId = VIEWER;
+        listing.tasks = [
+          listedCloudTask("e-alpha", VIEWER, null),
+          listedCloudTask("e-beta", OTHER, OTHER),
+        ];
+        openEpicTabs(["Alpha", "Beta"]);
+        const strip = await renderStrip("/elsewhere", LEFT_STRIP);
+
+        const tablist = within(strip).getByRole("tablist", {
+          name: "Open tabs",
+        });
+        expect(within(tablist).getByText("Personal")).toBeTruthy();
+        expect(within(tablist).getByText("Shared with me")).toBeTruthy();
+        expect(tablist.querySelectorAll("[data-strip-section]")).toHaveLength(
+          2,
+        );
       });
     });
 
