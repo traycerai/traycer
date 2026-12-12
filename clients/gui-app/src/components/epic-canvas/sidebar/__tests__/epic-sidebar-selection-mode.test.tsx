@@ -7782,8 +7782,11 @@ describe("artifact tree on a mounting surface", () => {
   it("opens a finger's long press as the row's own … menu", async () => {
     vi.useFakeTimers();
     renderArtifactsOnSurface(mountedArtifactSurface({}));
-    const trigger = screen.getByTestId("epic-sidebar-more-spec-root");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const expanded = (): string | null =>
+      screen
+        .getByTestId("epic-sidebar-more-spec-root")
+        .getAttribute("aria-expanded");
+    expect(expanded()).toBe("false");
 
     fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
       pointerType: "touch",
@@ -7795,8 +7798,9 @@ describe("artifact tree on a mounting surface", () => {
     });
     vi.useRealTimers();
 
+    // The trigger is replaced by the real one as the menu mounts.
     await waitFor(() => {
-      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(expanded()).toBe("true");
     });
     expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
     // A menu abandoned open under fake timers would corrupt the next test's.
