@@ -13,7 +13,9 @@ const WORKING_LINE = '[data-testid="courier-working-line"]';
 const WORKING_STATUS = '[data-testid="courier-working-status"]';
 const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
 const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
-const DOCK_CHIPS = '[data-testid^="chat-dock-chip-"]';
+// Every chip button of the row, the two worker chips among them; the row
+// itself is not one.
+const CHIP_BUTTONS = "button[data-chat-dock-chip]";
 const ROWS = '[data-testid="courier-worker-row"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
 
@@ -86,9 +88,9 @@ function overlap(a: Box, b: Box): boolean {
   );
 }
 
-/** Every chip of the row, the two worker chips first, then the dock's. */
+/** Every chip of the row, left to right: the worker chips, then the dock's. */
 async function chipBoxes(page: Page): Promise<Box[]> {
-  const chips = page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${DOCK_CHIPS}`);
+  const chips = page.locator(CHIP_BUTTONS);
   const boxes: Box[] = [];
   for (let index = 0; index < (await chips.count()); index += 1) {
     boxes.push(await boxOf(chips.nth(index)));
