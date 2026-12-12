@@ -93,6 +93,7 @@ function tooltipAt(option: UsageChartOption, index: number): string {
     componentIndex: 0,
     name: "",
     dataIndex: index,
+    axisValue: index + 0.5,
     data: 1,
     value: 1,
     $vars: [],
@@ -116,6 +117,8 @@ describe("resource charts", () => {
       />,
     );
     expect(tooltipAt(calls.options[0], 0)).toContain("201 of 250 sandboxes");
+    expect(tooltipAt(calls.options[0], 3)).toBe("");
+    expect(tooltipAt(calls.options[0], -1)).toBe("");
   });
   it("shows zero of running for Given-only points and no coverage for kept-only points", () => {
     const view = render(
@@ -268,6 +271,7 @@ describe("resource charts", () => {
       componentIndex: 0,
       name: "",
       dataIndex: 0,
+      axisValue: 0.5,
       data: 1,
       value: 1,
       $vars: [],
@@ -300,6 +304,67 @@ describe("resource charts", () => {
       /\d{2}:\d{2}/,
     );
   });
+  it.each([false, true])(
+    "uses the last bucket on a real axis hover with kept asleep %s",
+    async (kept) => {
+      const start = Date.parse("2026-12-08T12:00:00Z");
+      const data = {
+        ...response,
+        at: [start, start + 3_600_000, start + 7_200_000],
+        running: [3, 0, 3],
+        memoryUsed: series,
+        diskActivityMeasured: true,
+        keptAsleep: kept ? series : empty,
+      };
+      render(
+        <ResourceCharts
+          data={data}
+          loading={false}
+          unavailable={false}
+          retry={() => {}}
+          totals
+          layout="totals"
+        />,
+      );
+      const [echarts, charts, components, renderers] = await Promise.all([
+        vi.importActual<typeof import("echarts/core")>("echarts/core"),
+        vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+        vi.importActual<typeof import("echarts/components")>(
+          "echarts/components",
+        ),
+        vi.importActual<typeof import("echarts/renderers")>(
+          "echarts/renderers",
+        ),
+      ]);
+      echarts.use([
+        charts.LineChart,
+        components.GridComponent,
+        components.TooltipComponent,
+        components.MarkAreaComponent,
+        renderers.SVGRenderer,
+      ]);
+      const at = data.at[2];
+      const expected = `${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(at)} ${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at)}`;
+      expect(calls.options).toHaveLength(4);
+      for (const chartOption of calls.options) {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const chart = echarts.init(container, null, {
+          renderer: "svg",
+          width: 320,
+          height: 160,
+        });
+        chart.setOption(chartOption);
+        const x = Number(chart.convertToPixel({ xAxisIndex: 0 }, 2.1));
+        chart.dispatchAction({ type: "showTip", x, y: 60 });
+        const tooltip = container.lastElementChild;
+        expect(tooltip?.textContent).toContain(expected);
+        expect(tooltip?.textContent).toContain("1 of 3 sandboxes");
+        chart.dispose();
+        container.remove();
+      }
+    },
+  );
   it("renders the asleep area through ECharts", async () => {
     render(
       <ResourceCharts

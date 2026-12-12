@@ -161,6 +161,7 @@ function option(
       ]),
       showSymbol: false,
       silent: true,
+      tooltip: { show: false },
       lineStyle: { opacity: 0 },
       areaStyle: { color: keptColor, opacity: 0.32 },
     });
@@ -193,8 +194,17 @@ function option(
     tooltip: {
       trigger: "axis",
       formatter: (params) => {
+        if (Array.isArray(params) && params.length === 0) return "";
         const first = Array.isArray(params) ? params[0] : params;
-        const index = first.dataIndex;
+        const axis = "axisValue" in first ? first.axisValue : null;
+        if (
+          typeof axis !== "number" ||
+          !Number.isFinite(axis) ||
+          axis < 0 ||
+          axis >= data.at.length
+        )
+          return "";
+        const index = Math.floor(axis);
         const parts = [date(data.at[index], data.grain)];
         const add = (label: string, value: number | null | undefined) => {
           if (value !== null && value !== undefined)

@@ -84,7 +84,7 @@ function fixture(
   >,
 ) {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    defaultOptions: { queries: { retry: false, gcTime: 300_000 } },
   });
   const started = Array.from({ length: 8 }, () =>
     Promise.withResolvers<void>(),
@@ -287,6 +287,66 @@ describe("sandbox resource refresh", () => {
     expect(handler).toHaveBeenCalledTimes(2);
     await advance(299_000);
     await settle(3);
+  });
+  it("retains the last attempt after unmount cancels an in-flight refresh", async () => {
+    const held = Promise.withResolvers<HostSandboxResourcesResponse>();
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => held.promise)
+      .mockResolvedValue(answer);
+    const { requester, wrapper, queryClient, settle } = fixture(handler);
+    const useResource = () =>
+      useSandboxResourcesQuery({
+        client: requester,
+        scope: { kind: "sandbox", sandboxId: "sandbox" },
+        window: { kind: "hours", hours: 24 },
+        timezone: "UTC",
+        enabled: true,
+      });
+    const first = renderHook(useResource, { wrapper });
+    await settle(1);
+    await act(async () => {
+      const cache = queryClient.getQueryCache();
+      const done = Promise.withResolvers<void>();
+      const check = () => {
+        const query = cache
+          .getAll()
+          .find((entry) =>
+            entry.queryKey.includes("host.usage.sandboxResources"),
+          );
+        if (
+          query?.state.status === "success" &&
+          query.state.fetchStatus === "idle"
+        )
+          done.resolve();
+      };
+      const unsubscribe = cache.subscribe(check);
+      check();
+      await done.promise;
+      unsubscribe();
+    });
+    const cached = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((entry) => entry.queryKey.includes("host.usage.sandboxResources"));
+    expect(cached?.state.data).toEqual(answer);
+    await advance(300_000);
+    await settle(2);
+    await advance(1_000);
+    first.unmount();
+    renderHook(useResource, { wrapper });
+    await advance(0);
+    expect(handler).toHaveBeenCalledTimes(2);
+    await advance(298_999);
+    expect(handler).toHaveBeenCalledTimes(2);
+    await advance(1);
+    await settle(3);
+    act(() => held.resolve(answer));
   });
   it("measures the next automatic refresh from a manual retry", async () => {
     const handler = vi

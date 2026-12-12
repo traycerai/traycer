@@ -1,9 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostSandboxResourcesRequest } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
 import {
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
@@ -16,6 +20,17 @@ import {
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 
 const REFRESH_MS = 300_000;
+
+class AttemptClock {
+  private last: number | null = null;
+  record(): void {
+    this.last = Date.now();
+  }
+  read(): number | null {
+    return this.last;
+  }
+}
+
 type Window =
   | { readonly kind: "hours"; readonly hours: number }
   | { readonly kind: "calendar"; readonly days: number };
@@ -46,14 +61,6 @@ export function useSandboxResourcesQuery(input: {
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
   const readiness = useReactiveHostReadiness(input.client);
-  const identity = JSON.stringify([
-    readiness.hostId,
-    input.scope,
-    input.window,
-    input.timezone,
-    viewerId,
-  ]);
-  const attempts = useRef(new Map<string, number>());
   // The stable key names a rolling range; its concrete edges are set at dispatch.
   const duration =
     input.window.kind === "hours" ? input.window.hours : input.window.days * 24;
@@ -63,23 +70,41 @@ export function useSandboxResourcesQuery(input: {
     toAtMs: duration * 3_600_000,
     timezone: input.timezone,
   };
+  const cacheKeyIdentity = [viewerId, input.window.kind];
+  const client = useQueryClient();
+  const queryHash = useHostQueryEntryHash<
+    HostRpcRegistry,
+    "host.usage.sandboxResources"
+  >({
+    client: input.client,
+    method: "host.usage.sandboxResources",
+    params,
+    cacheKeyIdentity,
+  });
+  const clock = useMemo(() => {
+    const prior = client.getQueryCache().get(queryHash)
+      ?.meta?.sandboxResourceAttempt;
+    return prior instanceof AttemptClock ? prior : new AttemptClock();
+  }, [client, queryHash]);
   const query = useHostQuery<HostRpcRegistry, "host.usage.sandboxResources">({
     client: input.client,
     method: "host.usage.sandboxResources",
     params,
-    cacheKeyIdentity: [viewerId, input.window.kind],
+    cacheKeyIdentity,
     buildRequest: (request) => ({
       ...request,
       ...windowAt(input.window, Date.now()),
     }),
     preflight: () => {
       cloudVerdictPreflight("host.usage.sandboxResources")();
-      attempts.current.set(identity, Date.now());
+      clock.record();
     },
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
     options: {
       enabled: false,
       poll: false,
+      meta: { sandboxResourceAttempt: clock },
+      gcTime: REFRESH_MS,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
@@ -95,7 +120,7 @@ export function useSandboxResourcesQuery(input: {
     const schedule = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       const cachedAt = Math.max(dataUpdatedAt, errorUpdatedAt);
-      const lastAt = Math.max(attempts.current.get(identity) ?? 0, cachedAt);
+      const lastAt = Math.max(clock.read() ?? 0, cachedAt);
       const last = lastAt > 0 ? lastAt : null;
       if (
         !input.enabled ||
@@ -109,7 +134,7 @@ export function useSandboxResourcesQuery(input: {
         last === null ? 0 : Math.max(0, last + REFRESH_MS - Date.now());
       timer = window.setTimeout(() => {
         if (!foreground()) return;
-        const latest = attempts.current.get(identity) ?? last;
+        const latest = clock.read() ?? last;
         if (latest !== null && Date.now() - latest < REFRESH_MS) {
           schedule();
           return;
@@ -130,7 +155,7 @@ export function useSandboxResourcesQuery(input: {
   }, [
     authorized,
     input.enabled,
-    identity,
+    clock,
     readiness.canExecute,
     computerNeeded,
     isFetching,
