@@ -44,6 +44,7 @@ import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
+  chatRunSettingsSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
   selectionFromChatRunSettings,
@@ -613,19 +614,6 @@ function sandboxRunTargetOf(
 ): ComposerToolbarStoreState["sandboxRunTarget"] {
   if (sendsToRestingSandbox) return "resting";
   return staged ? "staged" : null;
-}
-
-function chatRunSettingsSeedKey(settingsSeed: ChatRunSettings | null): string {
-  if (settingsSeed === null) return "default";
-  return [
-    settingsSeed.harnessId,
-    settingsSeed.model,
-    settingsSeed.permissionMode,
-    settingsSeed.reasoningEffort ?? "",
-    settingsSeed.serviceTier ?? "",
-    settingsSeed.profileId ?? "",
-    settingsSeed.ultracode ? "true" : "false",
-  ].join("\u0000");
 }
 
 function valuesFromSettingsSeed(

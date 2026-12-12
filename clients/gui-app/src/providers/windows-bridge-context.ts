@@ -1,5 +1,11 @@
 import { createContext, use } from "react";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
+
+export interface RestoredWindowChat {
+  readonly tile: StartupChatTile;
+  readonly localHostId: string;
+}
 
 /**
  * Combined value: the resolved bridge (or `null` outside desktop) plus a
@@ -11,6 +17,7 @@ import type { DesktopWindowsBridge } from "@/lib/windows/types";
 export interface WindowsBridgeContextValue {
   readonly bridge: DesktopWindowsBridge | null;
   readonly hasHydrated: boolean;
+  readonly restoredChat?: RestoredWindowChat | null;
 }
 
 const DEFAULT_VALUE: WindowsBridgeContextValue = {
@@ -27,4 +34,8 @@ export function useWindowsBridge(): DesktopWindowsBridge | null {
 
 export function useWindowsBridgeHydrated(): boolean {
   return use(WindowsBridgeContext).hasHydrated;
+}
+
+export function useRestoredWindowChat(): RestoredWindowChat | null {
+  return use(WindowsBridgeContext).restoredChat ?? null;
 }
