@@ -83,6 +83,7 @@ const RECONNECTING_DETAILS = "Reconnecting to the screencast stream.";
 // The host sends an RTT probe every 10s, even when the page is unchanged.
 const HOST_PROBE_SILENCE_MS = 15_000;
 const INPUT_ACK_TIMEOUT_MS = 2_000;
+const UNBOUNDED_LOSS_TIMEOUT_MS = 30_000;
 
 function showsDecodedJpeg(
   element: HTMLImageElement,
@@ -271,6 +272,7 @@ export interface ScreencastSessionOptions {
   readonly visible: boolean;
   readonly hasRetainedPicture?: boolean | undefined;
   readonly pageCrashed?: boolean | undefined;
+  readonly hostUnreachable?: boolean | undefined;
   /**
    * Called from the `<video>` attach effect's cleanup, before `srcObject` is
    * cleared - the element still has its last decoded frame at that point,
@@ -375,6 +377,7 @@ export function useScreencastSession(
   const appliedTouchRef = useAppliedNativeTouch(tabId);
   const runnerHost = useRunnerHostOrNull();
   const [networkGeneration, setNetworkGeneration] = useState(0);
+  const [retryGeneration, setRetryGeneration] = useState(0);
   const [inputAckStalled, setInputAckStalled] = useState(false);
   const [hasPainted, setHasPainted] = useState(
     options.hasRetainedPicture ?? false,
@@ -1454,14 +1457,29 @@ export function useScreencastSession(
     };
   }, [notePresented]);
 
-  const { presentation, hostSilent, reconnecting } = screencastPresentation({
+  const {
+    presentation: basePresentation,
+    hostSilent,
+    reconnecting,
+  } = screencastPresentation({
     streamState,
     client,
     subscribed,
     videoActive: videoView.active,
     hasPainted,
     inputAckStalled,
+    hostUnreachable: options.hostUnreachable === true,
   });
+  const lossActive = hasBoundedLoss({
+    visible,
+    hostSilent,
+    inputAckStalled,
+    presentation: basePresentation,
+    lifecycle: planeView.lifecycle,
+    pageCrashed: options.pageCrashed,
+  });
+  const lossExpired = useBoundedLoss(lossActive, retryGeneration);
+  const presentation = lossExpired ? "unavailable" : basePresentation;
   const inputHeld = isInputHeld({
     presentation,
     hostSilent,
@@ -1478,8 +1496,9 @@ export function useScreencastSession(
     ...planeView,
     presentation,
     inputHeld,
-    reconnecting,
+    reconnecting: reconnecting && presentation === "held",
     retry: () => {
+      setRetryGeneration((generation) => generation + 1);
       patchStreamState({ lifecycle: "waiting", details: null });
       setNetworkGeneration((generation) => generation + 1);
     },
@@ -1509,6 +1528,7 @@ function screencastPresentation(input: {
   readonly videoActive: boolean;
   readonly hasPainted: boolean;
   readonly inputAckStalled: boolean;
+  readonly hostUnreachable: boolean;
 }): {
   presentation: ScreencastSession["presentation"];
   hostSilent: boolean;
@@ -1519,11 +1539,7 @@ function screencastPresentation(input: {
   const lifecycle = current ? streamState.lifecycle : "connecting";
   const planeWaiting =
     streamState.captureMode === "video" && !input.videoActive;
-  const hostSilent =
-    input.subscribed &&
-    current &&
-    streamState.hostSilent &&
-    canPresentPixels(lifecycle);
+  const hostSilent = isHostSilent(input, current, lifecycle);
   const held = isPresentationHeld({
     lifecycle,
     hostSilent: hostSilent || input.inputAckStalled,
@@ -1546,6 +1562,57 @@ function screencastPresentation(input: {
         (!streamState.switchingPlane &&
           !(lifecycle === "live" && planeWaiting))),
   };
+}
+
+function isHostSilent(
+  input: {
+    readonly hostUnreachable: boolean;
+    readonly subscribed: boolean;
+    readonly streamState: ScreencastRenderState;
+  },
+  current: boolean,
+  lifecycle: ScreencastLifecycle,
+): boolean {
+  return (
+    input.hostUnreachable ||
+    (input.subscribed &&
+      current &&
+      input.streamState.hostSilent &&
+      canPresentPixels(lifecycle))
+  );
+}
+
+function hasBoundedLoss(input: {
+  readonly visible: boolean;
+  readonly hostSilent: boolean;
+  readonly inputAckStalled: boolean;
+  readonly presentation: ScreencastSession["presentation"];
+  readonly lifecycle: ScreencastLifecycle;
+  readonly pageCrashed: boolean | undefined;
+}): boolean {
+  return (
+    input.visible &&
+    (input.hostSilent || input.inputAckStalled) &&
+    input.presentation === "held" &&
+    input.lifecycle !== "complete" &&
+    input.pageCrashed !== true
+  );
+}
+
+function useBoundedLoss(active: boolean, retryGeneration: number): boolean {
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setTimeout(
+      () => setExpired(true),
+      UNBOUNDED_LOSS_TIMEOUT_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      setExpired(false);
+    };
+  }, [active, retryGeneration]);
+  return active && expired;
 }
 
 function isPresentationHeld(input: {

@@ -1006,6 +1006,70 @@ describe("browser sessions coordinator registry", () => {
     );
   });
 
+  it("resolves retryCrashedTab from its matching actionAck", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+
+    const retryPromise = state.retryCrashedTab(
+      "session-1",
+      "tab-1",
+      "viewer-1",
+    );
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: true,
+        reason: null,
+      },
+      null,
+    );
+
+    await expect(retryPromise).resolves.toBeUndefined();
+  });
+
+  it("rejects retryCrashedTab with the host's actionAck refusal", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+
+    const retryPromise = state.retryCrashedTab(
+      "session-1",
+      "tab-1",
+      "viewer-1",
+    );
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: false,
+        reason: "the tab is no longer crashed",
+      },
+      null,
+    );
+
+    await expect(retryPromise).rejects.toThrow("the tab is no longer crashed");
+  });
+
   it("times out attachTab when no ack arrives, and leaves no pending entry behind", async () => {
     vi.useFakeTimers();
     try {

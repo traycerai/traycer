@@ -1189,7 +1189,7 @@ export function createScreencastController(options: {
     for (const run of waiting) run();
   };
 
-  const resetLocalArmRefs = (): number | null => {
+  const resetLocalArmRefs = (preserveKeyboard: boolean): number | null => {
     cancelNativeTouch(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
@@ -1206,10 +1206,16 @@ export function createScreencastController(options: {
       activeDialog = null;
       listeners.onDialogSettled();
     }
-    if (!endsMirroredWord) composing = false;
+    if (!preserveKeyboard && !endsMirroredWord) composing = false;
     resetTransientInput();
-    if (endsMirroredWord) resetMirroredComposition(composition);
-    resetTextFocus();
+    if (!preserveKeyboard && endsMirroredWord)
+      resetMirroredComposition(composition);
+    if (preserveKeyboard) {
+      pendingFocusTap = null;
+      textFocusEditable = null;
+    } else {
+      resetTextFocus();
+    }
     settlePressWaiters();
     return armEpoch;
   };
@@ -1269,14 +1275,14 @@ export function createScreencastController(options: {
   };
 
   const clearLocalArm = (notifyHost: boolean): void => {
-    const armEpoch = resetLocalArmRefs();
+    const armEpoch = resetLocalArmRefs(false);
     listeners.onLocalArmCleared();
     if (!notifyHost || armEpoch === null) return;
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
 
   const detachLocalArm = (): void => {
-    const armEpoch = resetLocalArmRefs();
+    const armEpoch = resetLocalArmRefs(false);
     if (armEpoch === null) return;
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
@@ -2157,7 +2163,7 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
-    if (!inputEnabled) return;
+    if (!inputEnabled || options.readInputHeld?.() === true) return;
     invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
@@ -3312,10 +3318,17 @@ export function createScreencastController(options: {
     },
     noteStreamLost: (redials) => {
       compositionCapability = null;
-      retireMirroredComposition();
+      if (!redials) retireMirroredComposition();
       navUrl = null;
       navLoading = false;
-      if (streamOpen || !redials) clearLocalArm(false);
+      if (streamOpen || !redials) {
+        if (redials) {
+          resetLocalArmRefs(true);
+          listeners.onLocalArmCleared();
+        } else {
+          clearLocalArm(false);
+        }
+      }
       textFocusSupported = null;
       textFocusDocument = null;
       textFocusEditable = null;
@@ -3670,7 +3683,8 @@ export function createScreencastController(options: {
         releaseForwardedKeys(true);
       },
       onKeyDown: (event) => {
-        if (inputEnabled && options.readInputHeld?.() !== true) onImeKeyDown(event);
+        if (inputEnabled && options.readInputHeld?.() !== true)
+          onImeKeyDown(event);
       },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
@@ -3794,11 +3808,7 @@ function maySendWhileHeld(frame: ScreencastInputFrame): boolean {
     (frame.kind === "pointer" &&
       (frame.type === "up" ||
         frame.type === "touchEnd" ||
-        frame.type === "touchCancel")) ||
-    frame.kind === "navigate" ||
-    frame.kind === "goBack" ||
-    frame.kind === "goForward" ||
-    frame.kind === "reload"
+        frame.type === "touchCancel"))
   );
 }
 

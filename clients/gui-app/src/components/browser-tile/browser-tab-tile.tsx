@@ -177,6 +177,9 @@ export function PendingBrowserTabTile(props: {
 }
 
 interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
+  readonly hostUnreachable: boolean;
+  readonly hostLabel: string;
+  readonly frameGeneration: number;
   readonly session: BrowserSessionInfo | undefined;
   readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
   readonly binding: ElectronTabBinding | null;
@@ -361,6 +364,7 @@ function shouldRequestTabAttach(args: {
   if (!args.canMaterializeElectron || !args.inventoryReady) return false;
   if (!args.visible || !args.hostReachable) return false;
   if (args.session === undefined || args.tab === undefined) return false;
+  if (args.tab.status === "crashed") return false;
   if (args.binding !== null) return false;
   // Looking never relocates: a session live on another device stays there
   // until the reader presses Continue here.
@@ -418,7 +422,114 @@ function streamsTab(
   );
 }
 
+interface StreamedTabPresentation {
+  readonly identity: string;
+  readonly frameGeneration: number;
+  readonly node: BrowserPeekNode;
+  readonly completeMeans: BrowserPeekCompleteMeaning;
+}
+
+function currentStreamedTab(
+  props: BrowserTabTileSurfaceProps,
+): StreamedTabPresentation | null {
+  const { session, tab } = props;
+  if (!props.inventoryReady || session === undefined || tab === undefined)
+    return null;
+  if (
+    props.remoteWakeStatus === "pending" ||
+    (props.remoteDesktopPlacementPending && session.runtime.kind === "dormant")
+  )
+    return null;
+  if (!streamsTab(props, session, tab)) return null;
+  return {
+    identity: browserPeekFrameKey(props.node),
+    frameGeneration: props.frameGeneration,
+    node: {
+      instanceId: props.node.instanceId,
+      hostId: props.node.hostId,
+      sessionId: props.node.sessionId,
+      tabId: props.node.tabId,
+      initialUrl: tab.url,
+      runtimeRevision: session.runtime.revision,
+    },
+    completeMeans: browserPeekCompleteMeaning(
+      session.runtime.kind,
+      props.canMaterializeElectron,
+    ),
+  };
+}
+
+function sameStreamedTab(
+  a: StreamedTabPresentation | null,
+  b: StreamedTabPresentation | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.identity === b.identity &&
+    a.frameGeneration === b.frameGeneration &&
+    a.node.initialUrl === b.node.initialUrl &&
+    a.node.runtimeRevision === b.node.runtimeRevision &&
+    a.completeMeans === b.completeMeans
+  );
+}
+
+function retainedStreamOnLoss(
+  retained: StreamedTabPresentation | null,
+  props: BrowserTabTileSurfaceProps,
+  loss: boolean,
+): StreamedTabPresentation | null {
+  if (!loss || retained === null) return null;
+  if (retained.frameGeneration !== props.frameGeneration) return null;
+  return retained.identity === browserPeekFrameKey(props.node)
+    ? retained
+    : null;
+}
+
+function renderStreamedTab(
+  props: BrowserTabTileSurfaceProps,
+  stream: StreamedTabPresentation,
+  held: boolean,
+) {
+  return (
+    <BrowserPeekTile
+      scope={browserTileScope(props.placement)}
+      node={stream.node}
+      visible={props.visible}
+      hostUnreachable={held}
+      onConvertToPip={props.onConvertToPip}
+      onRequestNewTab={props.onRequestNewTab}
+      onRequestCloseTab={
+        browserTileHostOwnsClose(props.placement)
+          ? () => props.onRequestClose("user")
+          : null
+      }
+      completeMeans={stream.completeMeans}
+    />
+  );
+}
+
 function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
+  const loss = props.hostUnreachable || !props.inventoryReady;
+  const current = currentStreamedTab(props);
+  const [retained, setRetained] = useState<StreamedTabPresentation | null>(
+    loss ? null : current,
+  );
+  if (!loss && !sameStreamedTab(current, retained)) setRetained(current);
+  const retainedOnLoss = retainedStreamOnLoss(retained, props, loss);
+  if (retainedOnLoss !== null)
+    return renderStreamedTab(props, retainedOnLoss, true);
+  if (props.hostUnreachable) {
+    return (
+      <BrowserTabDormantPlaceholder
+        key={JSON.stringify([
+          browserPeekFrameKey(props.node),
+          props.frameGeneration,
+        ])}
+        node={props.node}
+        hostLabel={props.hostLabel}
+      />
+    );
+  }
   if (!props.inventoryReady) {
     return (
       <div className="flex h-full w-full items-center justify-center px-4 text-ui-sm text-muted-foreground">
@@ -433,17 +544,6 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
       </div>
     );
   }
-
-  // The wake-capable branch is chosen per TAB, not per session. A session's
-  // runtime says where the tabs that ARE attached live; it says nothing about
-  // a durable tab that has not been attached yet. `materialize` provisions
-  // only the tab it was asked for, so an `electron` session routinely holds
-  // dormant siblings - and the peek tile's screencast subscription is what
-  // funnels one into the host's `ensureTabAttached`, which attaches a tab
-  // into an already-electron session and publishes its native binding. Take
-  // that branch only while there is no binding: a bound tab's pixels are
-  // native, whatever the host has published for its status.
-  //
   if (
     props.remoteWakeStatus === "pending" ||
     (props.remoteDesktopPlacementPending &&
@@ -455,38 +555,7 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
       </div>
     );
   }
-  if (streamsTab(props, props.session, props.tab)) {
-    const peek: BrowserPeekNode = {
-      instanceId: props.node.instanceId,
-      hostId: props.node.hostId,
-      sessionId: props.node.sessionId,
-      tabId: props.node.tabId,
-      initialUrl: props.tab.url,
-      runtimeRevision: props.session.runtime.revision,
-    };
-    return (
-      <BrowserPeekTile
-        scope={browserTileScope(props.placement)}
-        node={peek}
-        visible={props.visible}
-        onConvertToPip={props.onConvertToPip}
-        onRequestNewTab={props.onRequestNewTab}
-        // The same predicate the native branch's `closeTab` command tests
-        // (`agent-browser-tile.tsx`): only a surface that OWNS its row's close
-        // is asked, and a canvas tile - which closes its own tile and has no
-        // row - hands the streamed viewer nothing to claim `mod+w` with.
-        onRequestCloseTab={
-          browserTileHostOwnsClose(props.placement)
-            ? () => props.onRequestClose("user")
-            : null
-        }
-        completeMeans={browserPeekCompleteMeaning(
-          props.session.runtime.kind,
-          props.canMaterializeElectron,
-        )}
-      />
-    );
-  }
+  if (current !== null) return renderStreamedTab(props, current, false);
 
   if (props.binding === null) {
     return (
@@ -1498,15 +1567,6 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node,
   ]);
 
-  if (reachability.status === "unreachable") {
-    return (
-      <BrowserTabDormantPlaceholder
-        node={props.node}
-        hostLabel={reachability.hostLabel}
-      />
-    );
-  }
-
   return (
     <div className="flex h-full w-full min-h-0 flex-col">
       {/* A desktop on another machine shows where the tab went in the tile
@@ -1529,6 +1589,9 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           tab={tab}
           binding={binding}
           inventoryReady={sessions.inventoryReady}
+          hostUnreachable={reachability.status === "unreachable"}
+          hostLabel={reachability.hostLabel}
+          frameGeneration={frameGeneration}
           canMaterializeElectron={sessions.canMaterializeElectron}
           desktopWindowId={desktopWindowId}
           remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}

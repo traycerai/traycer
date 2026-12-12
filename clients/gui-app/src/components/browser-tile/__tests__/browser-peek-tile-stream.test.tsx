@@ -10,6 +10,7 @@ import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
+import { browserTabId } from "@/lib/browser-tab-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emitDialogOpened,
@@ -97,6 +98,17 @@ function clearPeekFrameCache(): void {
   if (additionalPeekFrameKey !== null)
     clearLastBrowserPeekFrame(additionalPeekFrameKey);
   additionalPeekFrameKey = null;
+}
+
+function deferredVoid(): {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+} {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((fulfill) => {
+    resolve = fulfill;
+  });
+  return { promise, resolve };
 }
 
 let additionalPeekFrameKey: string | null = null;
@@ -3240,6 +3252,101 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(screen.queryByTestId("screencast-connecting")).toBeNull();
   });
 
+  it.each([
+    "host silence",
+    "input acknowledgement stall",
+    "overlapping causes",
+  ])(
+    "keeps a held picture and becomes unavailable after 30 seconds of %s",
+    (cause) => {
+      renderPeekTile(tile(true, 1));
+      receiveJpeg();
+      const image = screen.getByAltText("Browser screencast");
+      fireEvent.load(image);
+      const stream = liveStream();
+      const sentKey = (): Record<string, unknown> => {
+        const key = framesOfKind(stream, "keyboard").at(-1);
+        if (key === undefined) throw new Error("expected keyboard input");
+        return key;
+      };
+      const startAckStall = (): void => {
+        armPeekTile(stream);
+        fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
+        expect(sentKey()).toMatchObject({ type: "rawKeyDown" });
+      };
+      const probe = (): void => {
+        act(() => {
+          stream.emit(
+            {
+              kind: "rttProbe",
+              hasBinaryPayload: false,
+              probeId: 1,
+              controlPlaneRttMs: null,
+            },
+            null,
+          );
+        });
+      };
+
+      if (cause === "host silence") {
+        probe();
+        advance(15_000);
+      } else {
+        startAckStall();
+        advance(2_000);
+        if (cause === "overlapping causes") {
+          probe();
+          advance(15_000);
+        }
+      }
+
+      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+      expect(screen.getByAltText("Browser screencast")).toBe(image);
+      advance(cause === "overlapping causes" ? 14_999 : 29_999);
+      expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+      expect(screen.getByAltText("Browser screencast")).toBe(image);
+      advance(1);
+      expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+      expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    },
+  );
+
+  it("recovers input held by a missing acknowledgement when that ack arrives", () => {
+    renderPeekTile(tile(true, 1));
+    receiveJpeg();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = imeInput();
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    const outstanding = framesOfKind(stream, "keyboard").at(-1);
+    if (
+      typeof outstanding?.armEpoch !== "number" ||
+      typeof outstanding.seq !== "number"
+    ) {
+      throw new Error("expected sequenced keyboard input");
+    }
+    advance(2_000);
+    fireEvent.keyDown(input, { key: "a", code: "KeyA" });
+    const sentBeforeAck = framesOfKind(stream, "keyboard").length;
+    act(() => {
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: outstanding.armEpoch,
+          lastSeq: outstanding.seq,
+        },
+        null,
+      );
+    });
+    fireEvent.keyDown(input, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(framesOfKind(stream, "keyboard").length).toBeGreaterThan(
+      sentBeforeAck,
+    );
+    expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  });
+
   it("uses the host logical viewport as the picture geometry", () => {
     renderPeekTile(tile(true, 1));
     const stream = liveStream();
@@ -3365,14 +3472,33 @@ describe("BrowserPeekTile quiet stream status", () => {
     },
   );
 
-  it("shows Retry for a crashed tab and retry only resubscribes the stream", () => {
+  it("waits for the crashed-tab action acknowledgement before resubscribing", async () => {
     const sessions = peekSessions(null);
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
+    const recovery = deferredVoid();
+    const retryCrashedTab = vi.fn(() => recovery.promise);
     const rendered = renderPeekTile(
       <BrowserSessionsContext.Provider
         value={{
           ...sessions,
           openTab,
+          retryCrashedTab,
+          supportsNativeBrowserShape: true,
+          viewports: {
+            [PEEK_NODE.tabId]: {
+              sessionId: PEEK_NODE.sessionId,
+              tabId: PEEK_NODE.tabId,
+              intent: { mode: "fit" },
+              applied: null,
+              revision: 0,
+              source: null,
+              fitOwnerId: JSON.stringify([
+                browserTabId(),
+                PEEK_NODE.instanceId,
+              ]),
+              touch: false,
+            },
+          },
           items: [
             sessionInfo({
               sessionId: PEEK_NODE.sessionId,
@@ -3387,6 +3513,14 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
     expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
+    );
+    expect(client.subscribes).toHaveLength(1);
+    recovery.resolve();
+    await act(() => recovery.promise);
     expect(client.subscribes).toHaveLength(2);
     expect(openTab).not.toHaveBeenCalled();
     rendered.unmount();
