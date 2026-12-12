@@ -82,7 +82,10 @@ const INBOX_ATTENTION_COUNT = 746;
 const NOW = 1_700_000_000_000;
 const PHONE_INNER_WIDTH = 390;
 const HOST_PAGE_LIMIT = 50;
-const KEYBOARD_TEST_TIMEOUT_MS = 60_000;
+/** More rows than the window mounts, so a walk this long leaves the mounted set. */
+const KEYBOARD_WALK_ROWS = 80;
+/** Rows per section in the boundary walk: more than the window mounts of Attention. */
+const BOUNDARY_SECTION_ROWS = 40;
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -492,15 +495,15 @@ interface LongFeed {
   readonly orderedIds: ReadonlyArray<string>;
 }
 
-function longCenterFeed(): LongFeed {
+function centerFeed(attentionCount: number, recentCount: number): LongFeed {
   const entries: HostNotificationEntry[] = [];
   const orderedIds: string[] = [];
-  for (let index = 0; index < ATTENTION_COUNT; index += 1) {
+  for (let index = 0; index < attentionCount; index += 1) {
     const id = `fail-${paddedIndex(index)}`;
     entries.push(hostFailure(id, NOW - index, null));
     orderedIds.push(hostFeedId(id));
   }
-  for (let index = 0; index < RECENT_COUNT; index += 1) {
+  for (let index = 0; index < recentCount; index += 1) {
     const id = `done-${paddedIndex(index)}`;
     entries.push(hostDone(id, NOW - 100_000 - index, NOW));
     orderedIds.push(hostFeedId(id));
@@ -530,15 +533,26 @@ function seedLongCenter(input: {
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionCursor: HostNotificationsAttentionCursor | null;
 }): LongFeed {
-  const feed = longCenterFeed();
+  return seedCenter(ATTENTION_COUNT, RECENT_COUNT, input);
+}
+
+function seedCenter(
+  attentionCount: number,
+  recentCount: number,
+  cursors: {
+    readonly recentCursor: HostNotificationsChronologicalCursor | null;
+    readonly attentionCursor: HostNotificationsAttentionCursor | null;
+  },
+): LongFeed {
+  const feed = centerFeed(attentionCount, recentCount);
   applyHostSnapshot({
     entries: feed.entries,
     summary: {
-      unreadCount: ATTENTION_COUNT,
-      attentionCount: ATTENTION_COUNT,
+      unreadCount: attentionCount,
+      attentionCount,
     },
-    recentCursor: input.recentCursor,
-    attentionCursor: input.attentionCursor,
+    recentCursor: cursors.recentCursor,
+    attentionCursor: cursors.attentionCursor,
   });
   return feed;
 }
@@ -827,40 +841,67 @@ describe("bounded notification rows", () => {
     expect(entries).toHaveLength(FEED_TOTAL);
   });
 
-  it(
-    "walks all 1,500 rows from the shell, including rows that start unmounted",
-    async () => {
-      const feed = seedLongCenter({
-        recentCursor: null,
-        attentionCursor: null,
-      });
-      renderCenter();
+  it("walks past the mounted rows at both ends of 1,500 rows from the shell, in order", async () => {
+    const feed = seedLongCenter({
+      recentCursor: null,
+      attentionCursor: null,
+    });
+    renderCenter();
 
-      const shell = await screen.findByTestId("notifications-popover");
-      expectMountedBound(shell);
-      const lastId = feed.orderedIds[FEED_TOTAL - 1];
-      expect(
-        shell.querySelector(`[data-notification-id="${CSS.escape(lastId)}"]`),
-      ).toBeNull();
+    const shell = await screen.findByTestId("notifications-popover");
+    expectMountedBound(shell);
+    const lastId = feed.orderedIds[FEED_TOTAL - 1];
+    expect(
+      shell.querySelector(`[data-notification-id="${CSS.escape(lastId)}"]`),
+    ).toBeNull();
 
-      for (const id of feed.orderedIds) {
-        fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
-        expect(focusedNotificationId()).toBe(id);
-      }
-      expect(entriesWithin(shell).length).toBeLessThan(MOUNTED_ENTRY_LIMIT);
-
+    // Further than the window ever mounts, so the walk reaches rows that
+    // were not in the document when it began.
+    const head = feed.orderedIds.slice(0, KEYBOARD_WALK_ROWS);
+    for (const id of head) {
       fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
-      expect(focusedNotificationId()).toBe(feed.orderedIds[0]);
+      expect(focusedNotificationId()).toBe(id);
+    }
+    expect(entriesWithin(shell).length).toBeLessThan(MOUNTED_ENTRY_LIMIT);
+
+    fireEvent.keyDown(shell, { key: "End", bubbles: false });
+    expect(focusedNotificationId()).toBe(lastId);
+    const tail = feed.orderedIds.slice(-KEYBOARD_WALK_ROWS, -1).reverse();
+    for (const id of tail) {
       fireEvent.keyDown(shell, { key: "ArrowUp", bubbles: false });
-      expect(focusedNotificationId()).toBe(lastId);
-      fireEvent.keyDown(shell, { key: "Home", bubbles: false });
-      expect(focusedNotificationId()).toBe(feed.orderedIds[0]);
-      fireEvent.keyDown(shell, { key: "End", bubbles: false });
-      expect(focusedNotificationId()).toBe(lastId);
-      expect(entriesWithin(shell).length).toBeLessThan(MOUNTED_ENTRY_LIMIT);
-    },
-    KEYBOARD_TEST_TIMEOUT_MS,
-  );
+      expect(focusedNotificationId()).toBe(id);
+    }
+    expect(entriesWithin(shell).length).toBeLessThan(MOUNTED_ENTRY_LIMIT);
+
+    fireEvent.keyDown(shell, { key: "End", bubbles: false });
+    fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
+    expect(focusedNotificationId()).toBe(feed.orderedIds[0]);
+    fireEvent.keyDown(shell, { key: "ArrowUp", bubbles: false });
+    expect(focusedNotificationId()).toBe(lastId);
+    fireEvent.keyDown(shell, { key: "Home", bubbles: false });
+    expect(focusedNotificationId()).toBe(feed.orderedIds[0]);
+  });
+
+  it("walks off the last Attention row, unmounted at the start, onto the first Recent row", async () => {
+    const feed = seedCenter(BOUNDARY_SECTION_ROWS, BOUNDARY_SECTION_ROWS, {
+      recentCursor: null,
+      attentionCursor: null,
+    });
+    renderCenter();
+
+    const shell = await screen.findByTestId("notifications-popover");
+    const lastAttentionId = feed.orderedIds[BOUNDARY_SECTION_ROWS - 1];
+    expect(
+      shell.querySelector(
+        `[data-notification-id="${CSS.escape(lastAttentionId)}"]`,
+      ),
+    ).toBeNull();
+
+    for (const id of feed.orderedIds) {
+      fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
+      expect(focusedNotificationId()).toBe(id);
+    }
+  });
 
   it("keeps load-more on buttons, and scrolling the long feed does not fetch", async () => {
     bindHostClient();
