@@ -3,7 +3,10 @@ import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
-import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import {
+  ColumnCoversScreenContext,
+  ColumnEdgeContext,
+} from "@/components/layout/column-edge-context";
 import {
   SideStripAccount,
   SideStripHostStatus,
@@ -127,7 +130,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   };
   return (
     <TaskListInDrawerContext value>
-      <ColumnEdgeContext.Provider value="left">
+      <DrawerColumn>
         <HoverCardGroup openDelayMs={0}>
           <div
             data-testid="mobile-task-list"
@@ -157,8 +160,22 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
             {controller.dialogs}
           </div>
         </HoverCardGroup>
-      </ColumnEdgeContext.Provider>
+      </DrawerColumn>
     </TaskListInDrawerContext>
+  );
+}
+
+/**
+ * The drawer is a left column for how its rows join the task, but one that
+ * covers the screen: its menus open over it rather than past its right edge.
+ */
+function DrawerColumn(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <ColumnEdgeContext value="left">
+      <ColumnCoversScreenContext value>
+        {props.children}
+      </ColumnCoversScreenContext>
+    </ColumnEdgeContext>
   );
 }
 
