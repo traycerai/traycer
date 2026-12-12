@@ -1128,14 +1128,15 @@ export const environmentConfigurationSkillsSearchV10 = defineRpcContract({
 
 // ── builtInSkills.list / read ───────────────────────────────────────────────
 
+const builtInSkillNameSchema = lazySchema(() => z.string().min(1).max(128));
+const appReleaseSchema = lazySchema(() => z.string().min(1).max(256));
+
 /**
  * `environment.builtInSkills.list@1.0`: each skill the app on the asked
  * computer ships for the environment it serves, by name and the description
  * its `SKILL.md` gives, with that app's release; `not_served` on a computer
  * that does not serve that environment.
  */
-const builtInSkillNameSchema = lazySchema(() => z.string().min(1).max(128));
-const appReleaseSchema = lazySchema(() => z.string().min(1).max(256));
 const environmentBuiltInSkillsListRequestSchema = lazySchema(() =>
   z.object({ environmentId: environmentIdSchema }),
 );

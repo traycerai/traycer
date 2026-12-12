@@ -721,8 +721,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   // configuration holds them: the page asks its viewing host.
   "environment.builtInSkills.list": "target-host",
   "environment.builtInSkills.read": "target-host",
-  // The configuration's room: its guide and skills, read and written with no
-  // host running the configuration.
+  // The configuration's room: its guide, read and written with no host running
+  // the configuration.
   "environment.configuration.guide.get": "account-wide",
   "environment.configuration.guide.reset": "account-wide",
   "environment.configuration.guide.set": "account-wide",

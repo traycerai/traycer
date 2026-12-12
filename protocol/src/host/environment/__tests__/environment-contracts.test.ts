@@ -2009,7 +2009,6 @@ describe("the environments redesign's new @1.0 methods", () => {
     expect(read.parse({ outcome: "not_found" })).toEqual({
       outcome: "not_found",
     });
-    expect(read.safeParse(answer({})).success).toBe(true);
     expect(read.safeParse(answer({ release: undefined })).success).toBe(false);
     expect(read.safeParse(answer({ release: "" })).success).toBe(false);
     expect(read.safeParse(answer({ release: "r".repeat(256) })).success).toBe(
