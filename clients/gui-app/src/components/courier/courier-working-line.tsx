@@ -37,8 +37,8 @@ const COURIER_WORKING_LINE_HOLD_MS = 600;
  * the row's chips counts them and opens their list under the row, above the
  * box; Escape closes it. Each row of the list names the worker and what it is
  * doing, opens the worker's own chat as its tab beside this one, and, from a
- * Stop shown while the row is hovered or holds focus,
- * stops it with everything it started.
+ * Stop shown while the row is hovered or holds focus, stops it with
+ * everything it started.
  *
  * The line is not a live region: a screen reader is not told each step, and
  * reads the line where it stands.

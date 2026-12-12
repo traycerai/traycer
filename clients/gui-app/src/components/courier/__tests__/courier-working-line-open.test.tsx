@@ -117,6 +117,7 @@ describe("a press on an agent in the working list", () => {
           <CourierWorkingLine
             epicId={EPIC_ID}
             chatId={BOT_ID}
+            working
             agents={[
               {
                 id: AGENT_ID,

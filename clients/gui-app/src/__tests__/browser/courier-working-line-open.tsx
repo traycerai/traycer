@@ -228,6 +228,7 @@ export function WorkingLineOpenFixture(): ReactNode {
               <CourierWorkingLine
                 epicId={EPIC_ID}
                 chatId={BOT_ID}
+                working
                 agents={[
                   {
                     id: AGENT_ID,
