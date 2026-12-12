@@ -354,9 +354,6 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   >({
     mutationKey: epicMutationKeys.saveBotSettings(),
     mutationFn: unsavedFields,
-    onSuccess: (failed) => {
-      if (failed.length === 0) closeSettingsOf(chat.id);
-    },
   });
   const shownName = name.trim().length > 0 ? name.trim() : chat.title;
   const nameTaken = useNameTakenByOtherBot(chat, name);
@@ -435,7 +432,14 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       });
     }
     writes.push(...connectorWritesOf(connectors));
-    saveFields.mutate(writes);
+    const opening = openingOf(chat.id);
+    saveFields.mutate(writes, {
+      onSuccess: (failed) => {
+        if (failed.length === 0 && opening !== null) {
+          closeSettingsOf(chat.id, opening);
+        }
+      },
+    });
   };
 
   return (
@@ -522,6 +526,7 @@ function EditFooterActions(props: {
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
   const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const [archiveOpening, setArchiveOpening] = useState<number | null>(null);
   const last = useTaskBots().length < 2;
   return (
     <>
@@ -532,13 +537,20 @@ function EditFooterActions(props: {
           hostId={hostId}
           last={last}
           onOpenChange={setConfirmingArchive}
-          onArchived={() => closeSettingsOf(chat.id)}
+          onArchived={() => {
+            if (archiveOpening !== null) {
+              closeSettingsOf(chat.id, archiveOpening);
+            }
+          }}
         />
       ) : null}
       <ArchiveBotButton
         hostId={hostId}
         disabled={saving}
-        onArchive={() => setConfirmingArchive(true)}
+        onArchive={() => {
+          setArchiveOpening(openingOf(chat.id));
+          setConfirmingArchive(true);
+        }}
       />
       <Button
         type="button"
@@ -726,14 +738,21 @@ function MemoryLoadError(props: {
 }
 
 /**
- * Closes the dialog for a write that answered after it, unless it now shows
- * another bot.
+ * Closes the dialog for a write that answered after it, when it still shows
+ * the same bot and the opening that write was pressed on.
  */
-function closeSettingsOf(botChatId: string): void {
-  if (useBotSettingsDialogStore.getState().target?.botChatId !== botChatId) {
-    return;
-  }
+function closeSettingsOf(botChatId: string, opening: number): void {
+  const target = useBotSettingsDialogStore.getState().target;
+  if (target === null) return;
+  if (target.botChatId !== botChatId || target.opening !== opening) return;
   closeBotSettings();
+}
+
+/** The opening on screen for this bot, read when a write is started. */
+function openingOf(botChatId: string): number | null {
+  const target = useBotSettingsDialogStore.getState().target;
+  if (target === null || target.botChatId !== botChatId) return null;
+  return target.opening;
 }
 
 /** The rename's entry among a Save's fields. */

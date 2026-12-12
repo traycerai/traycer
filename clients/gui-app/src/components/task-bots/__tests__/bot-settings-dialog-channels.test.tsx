@@ -1211,6 +1211,14 @@ function triggerInput(testId: string): HTMLInputElement {
   return element;
 }
 
+function deferred(): { readonly promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe("the bot settings dialog's Triggers section", () => {
   it("offers no trigger cards while the descriptor route is off, and Save writes none", async () => {
     const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
@@ -1517,5 +1525,73 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("does not close a reopened dialog when an older save answers", async () => {
+    const held = deferred();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [LINEAR_DESCRIPTOR],
+      bindingUpdateGate: held.promise,
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    const branch = await within(dialog).findByRole("textbox", {
+      name: "branch",
+    });
+    fireEvent.change(branch, { target: { value: "old" } });
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.update")).toHaveLength(1);
+    });
+
+    act(() => {
+      closeBotSettings();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const reopened = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+        "old",
+      );
+    });
+    fireEvent.change(
+      within(reopened).getByTestId("bot-trigger-param-lt1-push-branch"),
+      { target: { value: "fresh" } },
+    );
+
+    held.resolve();
+    server.state.bindingUpdateGate = null;
+    await act(async () => {
+      await held.promise;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+      "fresh",
+    );
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
 });

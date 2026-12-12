@@ -108,6 +108,8 @@ interface ServerState {
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
+  /** Holds a bindings.update acknowledgement after the server has stored it. */
+  bindingUpdateGate: Promise<void> | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
   /** Providers whose options.list answers not_connected. */
@@ -450,6 +452,7 @@ export function createServer(init: Partial<ServerState>): Server {
     audienceFailure: null,
     audienceUpdateFailure: null,
     bindingsGate: null,
+    bindingUpdateGate: null,
     optionsGate: null,
     optionsClosed: [],
     moreOptions: null,
@@ -563,7 +566,7 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.removeGate !== null) await state.removeGate;
       state.removalAnsweredAt = requests.length;
     }
-    return answer(request);
+    return answerHeldBindingUpdate(state, request, answer);
   };
   const client = new FakeClient(respond);
   return {
@@ -577,6 +580,20 @@ export function createServer(init: Partial<ServerState>): Server {
       });
     },
   };
+}
+
+/** A bindings update can be stored, then held, without adding a branch to respond. */
+async function answerHeldBindingUpdate(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+  answer: (request: BotConnectorSettingsRequest) => BotConnectorSettingsResult,
+): Promise<BotConnectorSettingsResult> {
+  if (request.op !== "bindings.update" || state.bindingUpdateGate === null) {
+    return answer(request);
+  }
+  const committed = answer(request);
+  await state.bindingUpdateGate;
+  return committed;
 }
 
 export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {

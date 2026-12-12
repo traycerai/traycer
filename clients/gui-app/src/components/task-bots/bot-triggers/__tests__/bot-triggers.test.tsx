@@ -186,6 +186,8 @@ interface ServerState {
   removeHold: Promise<void> | null;
   /** Holds bindings.update until it settles, so a late failure can be aimed. */
   writeHold: Promise<void> | null;
+  /** Holds a bindings.update acknowledgement after the server has stored it. */
+  writeAnswerHold: Promise<void> | null;
   /** Holds later options pages, one promise each, in the order they are asked. */
   optionsHolds: Array<Promise<void>>;
 }
@@ -280,6 +282,7 @@ function createServer(init: Partial<ServerState>): Server {
     listHold: null,
     removeHold: null,
     writeHold: null,
+    writeAnswerHold: null,
     optionsHolds: [],
     ...init,
   };
@@ -357,6 +360,11 @@ function createServer(init: Partial<ServerState>): Server {
     if (request.op === "bindings.update" && state.writeHold !== null) {
       await state.writeHold;
     }
+    if (request.op === "bindings.update" && state.writeAnswerHold !== null) {
+      const committed = answer(request);
+      await state.writeAnswerHold;
+      return committed;
+    }
     if (request.op === "options.list" && request.query.cursor !== undefined) {
       const hold = state.optionsHolds.shift();
       if (hold !== undefined) await hold;
@@ -380,6 +388,16 @@ function readScope(client: FakeClient) {
 
 function bindingsKey(server: Server) {
   return botConnectorQueryKeys.bindings(readScope(server.client), BOT);
+}
+
+function cachedTriggers(queryClient: QueryClient, server: Server) {
+  const list = queryClient.getQueryData<readonly ConnectorBindingRead[]>(
+    bindingsKey(server),
+  );
+  if (list === undefined) throw new Error("bindings cache is empty");
+  const row = list.find((item) => item.id === "b1");
+  if (row === undefined) throw new Error("b1 is not cached");
+  return row.triggers;
 }
 
 function saveGateText(): string {
@@ -2021,6 +2039,60 @@ describe("Triggers page, save, and conflict races", () => {
     await waitFor(() => {
       expect(only(server, "bindings.update")).toHaveLength(2);
     });
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+  });
+
+  it("keeps a newer bindings revision when an older post-commit response arrives", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(server.state.bindings[0].triggers).toEqual([
+      { kind: "push", parameters: { branch: "old" } },
+    ]);
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      expect(branchInput().value).toBe("old");
+    });
+    fireEvent.change(branchInput(), { target: { value: "fresh" } });
+    server.state.writeAnswerHold = null;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+      expect(branchInput().value).toBe("fresh");
+      expect(cachedTriggers(queryClient, server)).toEqual([
+        { kind: "push", parameters: { branch: "fresh" } },
+      ]);
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+
+    held.resolve();
+    await act(async () => {
+      await held.promise;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(cachedTriggers(queryClient, server)).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+    expect(branchInput().value).toBe("fresh");
+    expect(only(server, "bindings.update")).toHaveLength(2);
     expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
       { kind: "push", parameters: { branch: "fresh" } },
     ]);
