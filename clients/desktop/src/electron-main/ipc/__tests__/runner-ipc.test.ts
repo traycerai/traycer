@@ -6241,7 +6241,7 @@ exit 1
     },
   );
 
-  it('"Quit anyway" covers a window that joined while the system message was open', async () => {
+  it('a window that joined while the system message was open is not covered by "Quit anyway"', async () => {
     vi.useFakeTimers();
     const nativeDialogResult = Promise.withResolvers<{
       readonly response: number;
@@ -6298,7 +6298,7 @@ exit 1
       bridge.appLifecycleReadyWindowIds.add("joining-window");
       nativeDialogResult.resolve({ response: 0, checkboxChecked: false });
 
-      await expect(quit).resolves.toBe("quit");
+      await expect(quit).resolves.toBeUndefined();
       expect(
         joiningWindow.sentMessages.filter(
           ({ channel }) => channel === RunnerHostEvent.quitRequested,
