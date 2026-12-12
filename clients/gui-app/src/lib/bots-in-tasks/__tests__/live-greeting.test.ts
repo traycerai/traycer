@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
-import {
-  createsLiveGreetings,
-  liveGreetingState,
-} from "@/lib/bots-in-tasks/live-greeting";
+import { createsLiveGreetings } from "@/lib/bots-in-tasks/live-greeting";
+import { liveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 
 type Row = Parameters<typeof liveGreetingState>[0]["messages"][number];
 
@@ -58,6 +56,62 @@ describe("liveGreetingState", () => {
     ],
   ] as const)("%s reads as %s", (_case, messages, working, expected) => {
     expect(liveGreetingState({ messages, working })).toBe(expected);
+  });
+});
+
+const PEER_ROW: Row = {
+  id: "peer-1",
+  role: "user",
+  runState: null,
+  agentSenderInfo: senderOf("agent-7"),
+};
+const TRAYCER_NOTE: Row = {
+  id: "note-1",
+  role: "user",
+  runState: null,
+  agentSenderInfo: senderOf(TRAYCER_SYSTEM_SENDER_AGENT_ID),
+};
+const PERSON_ANSWER: Row = {
+  id: "request-answer:request-1",
+  role: "user",
+  runState: null,
+  agentSenderInfo: senderOf(TRAYCER_SYSTEM_SENDER_AGENT_ID),
+};
+
+describe("whose word ends a greeting's waiting", () => {
+  it.each([
+    [
+      "a peer's row and a running turn",
+      [GREETING, PEER_ROW, RUNNING_TURN],
+      false,
+      "working",
+    ],
+    [
+      "a peer's row while a turn is queued",
+      [GREETING, PEER_ROW],
+      true,
+      "working",
+    ],
+    [
+      "a Traycer note that is not an answer",
+      [GREETING, TRAYCER_NOTE, ENDED_TURN],
+      false,
+      "ended",
+    ],
+    [
+      "the person's answer to a question, which Traycer delivers",
+      [GREETING, ENDED_TURN, PERSON_ANSWER],
+      false,
+      "answered",
+    ],
+  ] as const)("%s reads as %s", (_case, messages, working, expected) => {
+    expect(liveGreetingState({ messages, working })).toBe(expected);
+  });
+
+  it("a greeting row that is not the chat's first row reads as absent", () => {
+    expect(
+      liveGreetingState({ messages: [PERSON, GREETING], working: true }),
+    ).toBe("absent");
   });
 });
 
