@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { HostSandboxResourcesResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
 import { EChartsContainer } from "@/components/usage-analytics/echarts-container";
@@ -151,23 +151,35 @@ function option(
         width: 1.25,
       },
     });
-  if (metric.kept !== null)
+  if (metric.kept !== null) {
+    const kept = values(metric.kept, "avg");
+    const areas: Array<
+      [{ xAxis: number; yAxis: number }, { xAxis: number; yAxis: number }]
+    > = [];
+    for (let i = 0; i < kept.length; i++) {
+      const value = kept[i];
+      if (value === null) continue;
+      const start = i;
+      while (i + 1 < kept.length && kept[i + 1] === value) i++;
+      areas.push([
+        { xAxis: start, yAxis: 0 },
+        { xAxis: i + 1, yAxis: value },
+      ]);
+    }
     series.push({
-      ...line("Kept asleep", values(metric.kept, "avg"), keptColor),
-      data: values(metric.kept, "avg").flatMap((value, index) =>
-        value === null
-          ? [[index, null]]
-          : [
-              [index, value],
-              [index + 1, value],
-            ],
-      ),
+      ...line("Kept asleep", kept, keptColor),
       showSymbol: false,
       silent: true,
       tooltip: { show: false },
       lineStyle: { opacity: 0 },
-      areaStyle: { color: keptColor, opacity: 0.32 },
+      markArea: {
+        silent: true,
+        label: { show: false },
+        itemStyle: { color: keptColor, opacity: 0.32 },
+        data: areas,
+      },
     });
+  }
   if (metric.write !== null)
     series.push(line("Write", values(metric.write, "avg"), writeColor));
   return {
@@ -336,6 +348,7 @@ function ChartFrame(
     readonly index: number;
   },
 ): ReactNode {
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const { data, frame } = props;
   const metric = frame.metric;
   let content: ReactNode;
@@ -359,9 +372,20 @@ function ChartFrame(
           className="h-[clamp(7rem,16vh,9rem)] w-full"
           ariaLabel={`${frame.title} over time`}
           testId={`resource-chart-${props.index}`}
+          onGridRect={(rect) => {
+            const overlay = overlayRef.current;
+            if (overlay === null) return;
+            overlay.style.left = `${rect.x}px`;
+            overlay.style.top = `${rect.y}px`;
+            overlay.style.width = `${rect.width}px`;
+            overlay.style.height = `${rect.height}px`;
+          }}
         />
         {missingUsed(metric, data) ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-xs text-muted-foreground">
+          <div
+            ref={overlayRef}
+            className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-xs text-muted-foreground"
+          >
             <span className="bg-background px-1">No resource data yet</span>
           </div>
         ) : null}
@@ -376,7 +400,7 @@ function ChartFrame(
     data === null ||
     isEmpty(metric, data);
   return (
-    <div className="min-w-0 space-y-1.5 rounded-lg border p-3">
+    <div className="min-w-0 space-y-1.5 rounded-lg border bg-background p-3">
       <div className="flex justify-between text-ui-xs">
         <span className="font-medium">{frame.title}</span>
         <span className="text-muted-foreground">{frame.unit}</span>

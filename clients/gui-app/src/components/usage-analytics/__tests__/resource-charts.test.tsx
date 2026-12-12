@@ -118,6 +118,21 @@ function emptySeries(length: number) {
   };
 }
 
+function polygonBounds(polygon: Element) {
+  const coordinates = (polygon.getAttribute("points") ?? "")
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  const xs = coordinates.filter((_, index) => index % 2 === 0);
+  const ys = coordinates.filter((_, index) => index % 2 === 1);
+  return {
+    minX: Math.min(...xs),
+    maxX: Math.max(...xs),
+    area:
+      (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)),
+  };
+}
+
 function chartSeries(option: UsageChartOption): readonly LineSeriesOption[] {
   if (!Array.isArray(option.series)) throw new Error("Expected chart series");
   return option.series;
@@ -669,16 +684,15 @@ describe("resource charts", () => {
       chart.renderToSVGString(),
       "image/svg+xml",
     );
-    const band = svg.querySelector('path[fill="#10b981"]');
+    const band = svg.querySelector('polygon[fill="#10b981"]');
     if (band === null) throw new Error("Expected kept-asleep band");
-    const path = band.getAttribute("d") ?? "";
-    const edges = /^M([\d.]+) [\d.]+L([\d.]+)/.exec(path);
-    if (edges === null) throw new Error("Expected a filled bucket");
-    expect(Number(edges[1])).toBeCloseTo(
+    const edges = polygonBounds(band);
+    expect(edges.area).toBeGreaterThan(0);
+    expect(edges.minX).toBeCloseTo(
       Number(chart.convertToPixel({ xAxisIndex: 0 }, 1)),
       0,
     );
-    expect(Number(edges[2])).toBeCloseTo(
+    expect(edges.maxX).toBeCloseTo(
       Number(chart.convertToPixel({ xAxisIndex: 0 }, 2)),
       0,
     );
@@ -724,7 +738,7 @@ describe("resource charts", () => {
     ).not.toBeNull();
     cpu.chart.dispose();
     const disk = await svgFor(calls.options[2], 420, 160);
-    expect(disk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
+    expect(disk.svg.querySelector('polygon[fill="#10b981"]')).not.toBeNull();
     disk.chart.dispose();
 
     calls.options = [];
@@ -759,7 +773,9 @@ describe("resource charts", () => {
     ).not.toBeNull();
     totalsCpu.chart.dispose();
     const totalsDisk = await svgFor(calls.options[2], 420, 160);
-    expect(totalsDisk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
+    expect(
+      totalsDisk.svg.querySelector('polygon[fill="#10b981"]'),
+    ).not.toBeNull();
     totalsDisk.chart.dispose();
   });
   it("keeps every all-null awake frame text-only", () => {
@@ -817,7 +833,7 @@ describe("resource charts", () => {
     ).not.toBeNull();
     cpu.chart.dispose();
     const disk = await svgFor(calls.options[2], 420, 160);
-    expect(disk.svg.querySelector('path[fill="#10b981"]')).not.toBeNull();
+    expect(disk.svg.querySelector('polygon[fill="#10b981"]')).not.toBeNull();
     disk.chart.dispose();
   });
   it("shows missing-data text after 22 asleep buckets and two awake buckets", () => {
@@ -1094,14 +1110,19 @@ describe("resource charts", () => {
     const option = calls.options[0];
     expect(chartSeries(option)[4]).toMatchObject({ name: "Kept asleep" });
     const continuous = await svgFor(option, 420, 160);
-    const longBand = continuous.svg.querySelector('path[fill="#10b981"]');
-    if (longBand === null) throw new Error("Expected long Kept band");
-    expect(longBand.getAttribute("d")?.match(/Z/g)).toHaveLength(1);
-    expect(longBand.getAttribute("d")).toContain(
-      String(continuous.chart.convertToPixel({ xAxisIndex: 0 }, 0)),
+    const longBands = continuous.svg.querySelectorAll(
+      'polygon[fill="#10b981"]',
     );
-    expect(longBand.getAttribute("d")).toContain(
-      String(continuous.chart.convertToPixel({ xAxisIndex: 0 }, 120)),
+    expect(longBands).toHaveLength(1);
+    const longBand = polygonBounds(longBands[0]);
+    expect(longBand.area).toBeGreaterThan(0);
+    expect(longBand.minX).toBeCloseTo(
+      Number(continuous.chart.convertToPixel({ xAxisIndex: 0 }, 0)),
+      0,
+    );
+    expect(longBand.maxX).toBeCloseTo(
+      Number(continuous.chart.convertToPixel({ xAxisIndex: 0 }, 120)),
+      0,
     );
     continuous.chart.dispose();
 
@@ -1131,28 +1152,19 @@ describe("resource charts", () => {
     const splitOption = calls.options[0];
     expect(chartSeries(splitOption)[4]).toMatchObject({ name: "Kept asleep" });
     const split = await svgFor(splitOption, 420, 160);
-    const splitBand = split.svg.querySelector('path[fill="#10b981"]');
-    if (splitBand === null) throw new Error("Expected split Kept band");
-    expect(splitBand.getAttribute("d")?.match(/Z/g)).toHaveLength(2);
-    const runs = splitBand.getAttribute("d")?.match(/M[^M]+/g) ?? [];
-    expect(runs).toHaveLength(2);
-    const firstRun = runs.at(0);
-    const secondRun = runs.at(1);
-    if (firstRun === undefined || secondRun === undefined)
-      throw new Error("Expected two separated Kept runs");
-    for (const [run, start, end] of [
-      [firstRun, 0, 60],
-      [secondRun, 61, 120],
+    const splitBands = split.svg.querySelectorAll('polygon[fill="#10b981"]');
+    expect(splitBands).toHaveLength(2);
+    for (const [index, start, end] of [
+      [0, 0, 60],
+      [1, 61, 120],
     ] as const) {
-      const xCoordinates = Array.from(
-        run.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g),
-        (match) => Number(match[1]),
-      );
-      expect(Math.min(...xCoordinates)).toBeCloseTo(
+      const bounds = polygonBounds(splitBands[index]);
+      expect(bounds.area).toBeGreaterThan(0);
+      expect(bounds.minX).toBeCloseTo(
         Number(split.chart.convertToPixel({ xAxisIndex: 0 }, start)),
         0,
       );
-      expect(Math.max(...xCoordinates)).toBeCloseTo(
+      expect(bounds.maxX).toBeCloseTo(
         Number(split.chart.convertToPixel({ xAxisIndex: 0 }, end)),
         0,
       );
@@ -1222,36 +1234,14 @@ describe("resource charts", () => {
         grain === "minute" ? 319 : 420,
         160,
       );
-      const band = rendered.svg.querySelector('path[fill="#10b981"]');
-      if (band === null) throw new Error(`Expected ${grain} Kept band`);
-      const subpaths = band.getAttribute("d")?.match(/M[^M]+/g) ?? [];
-      expect(subpaths).toHaveLength(2);
+      const bands = rendered.svg.querySelectorAll('polygon[fill="#10b981"]');
+      expect(bands).toHaveLength(2);
       const expectedX = Number(
         rendered.chart.convertToPixel({ xAxisIndex: 0 }, bucket),
       );
-      const isolated = subpaths
-        .map((subpath) => {
-          const points: Array<[number, number]> = [];
-          for (const match of subpath.matchAll(
-            /(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g,
-          )) {
-            const x = match[1];
-            const y = match[2];
-            points.push([Number(x), Number(y)]);
-          }
-          let twiceArea = 0;
-          for (let index = 0; index < points.length; index++) {
-            const point = points[index];
-            const next = points[(index + 1) % points.length];
-            twiceArea += point[0] * next[1] - next[0] * point[1];
-          }
-          return {
-            minX: Math.min(...points.map(([x]) => x)),
-            maxX: Math.max(...points.map(([x]) => x)),
-            area: Math.abs(twiceArea / 2),
-          };
-        })
-        .find((path) => Math.abs(path.minX - expectedX) < 1);
+      const isolated = Array.from(bands, polygonBounds).find(
+        (bounds) => Math.abs(bounds.minX - expectedX) < 1,
+      );
       if (isolated === undefined)
         throw new Error(`Expected isolated ${grain} bucket path`);
       expect(isolated.minX).toBeCloseTo(expectedX, 0);
