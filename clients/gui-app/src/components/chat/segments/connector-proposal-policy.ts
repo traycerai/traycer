@@ -1,0 +1,111 @@
+import {
+  CONNECTOR_SERVICE_ONLY_CATALOGUE,
+  connectorCatalogueName as catalogueName,
+} from "@traycer/protocol/environment/connector-catalogue";
+
+/**
+ * The chat an injected answer is about. `ownerUserId` stays null: this card
+ * does not infer an environment from a person, a bot, or a task grouping.
+ * Production passes no resolver and reads the computer the chat is on.
+ */
+export interface ProposalEnvironmentQuery {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string | null;
+}
+
+export type ProposalEnvironmentAnswer =
+  | { readonly kind: "environment"; readonly environmentId: string }
+  | { readonly kind: "unavailable" };
+
+/** An answer a test or a caller already holds. Production does not pass one. */
+export interface ProposalEnvironmentResolver {
+  resolve(query: ProposalEnvironmentQuery): Promise<ProposalEnvironmentAnswer>;
+}
+
+export type ProposalEnvironmentRead =
+  | { readonly kind: "pending" }
+  | ProposalEnvironmentAnswer;
+
+/** One offered part of a connector. Anything other than `connected` is not connected. */
+export interface ProposalConnectorPart {
+  readonly status: string;
+}
+
+/** A row from the viewer's connector-services list. An omitted id is not a row. */
+export interface ProposalListedConnector {
+  readonly catalogueId: string;
+  readonly tools: ProposalConnectorPart | null;
+  readonly events: ProposalConnectorPart | null;
+}
+
+export type ProposalServicesRead =
+  | { readonly kind: "idle" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "closed" }
+  | {
+      readonly kind: "success";
+      readonly connectors: readonly ProposalListedConnector[];
+    };
+
+export type ProposalCardView =
+  | { readonly kind: "hidden" }
+  | { readonly kind: "connected"; readonly name: string }
+  | {
+      readonly kind: "connect";
+      readonly name: string;
+      readonly connectEnabled: boolean;
+    }
+  | { readonly kind: "dismiss-only"; readonly name: string };
+
+/** The display name for a connector that can be proposed for an environment. */
+export function connectorCatalogueName(catalogueId: string): string | null {
+  const service = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+    (entry) => entry.id === catalogueId,
+  );
+  return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
+}
+
+function offeredConnectorConnected(entry: ProposalListedConnector): boolean {
+  if (entry.tools === null && entry.events === null) return false;
+  const toolsConnected =
+    entry.tools === null || entry.tools.status === "connected";
+  const eventsConnected =
+    entry.events === null || entry.events.status === "connected";
+  return toolsConnected && eventsConnected;
+}
+
+/**
+ * What the card shows. The stamp's reason is not an input. A missing
+ * catalogue name, a dismissal, or a successful list that omits the id
+ * draws nothing. Until an environment and a successful list agree, the
+ * card keeps the name and dismiss and offers neither Connect nor Connected.
+ */
+export function proposalCardView(input: {
+  readonly catalogueId: string;
+  readonly dismissed: boolean;
+  readonly environment: ProposalEnvironmentRead;
+  readonly services: ProposalServicesRead;
+  readonly connectReady: boolean;
+}): ProposalCardView {
+  const name = connectorCatalogueName(input.catalogueId);
+  if (name === null || input.dismissed) return { kind: "hidden" };
+  if (input.environment.kind !== "environment") {
+    return { kind: "dismiss-only", name };
+  }
+  if (input.services.kind !== "success") {
+    return { kind: "dismiss-only", name };
+  }
+  const entry = input.services.connectors.find(
+    (connector) => connector.catalogueId === input.catalogueId,
+  );
+  if (entry === undefined || (entry.tools === null && entry.events === null)) {
+    return { kind: "hidden" };
+  }
+  if (offeredConnectorConnected(entry)) return { kind: "connected", name };
+  return {
+    kind: "connect",
+    name,
+    connectEnabled: input.connectReady,
+  };
+}

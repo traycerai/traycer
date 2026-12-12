@@ -811,3 +811,99 @@ describe("botConnectorSettingsViaHttp picture routes", () => {
     });
   });
 });
+
+describe("botConnectorSettingsViaHttp trigger descriptors", () => {
+  const DEFINITION = {
+    triggers: [
+      {
+        kind: "mention",
+        label: "Mention",
+        sender: "human",
+        requiresExistingConversation: false,
+        addressesBot: true,
+        parameters: [],
+      },
+    ],
+    scopeKinds: ["channel"],
+  };
+  const SLACK = {
+    provider: "slack",
+    bindingSchema: DEFINITION,
+    installs: [{ installKey: "T1", accountDisplayName: null }],
+  };
+  const GITHUB = {
+    provider: "github",
+    bindingSchema: DEFINITION,
+    installs: [{ installKey: "org-1", accountDisplayName: "Acme" }],
+  };
+  const request: BotConnectorSettingsRequest = {
+    op: "descriptors.list",
+    bot: BOT,
+  };
+
+  it("lists the descriptors by the bot's key alone, with GET and no body, and drops what a newer answer adds", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { providers: [SLACK, GITHUB], extra: 1 }),
+    );
+
+    const result = await call(transport, request);
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: [SLACK, GITHUB] },
+      },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/descriptors");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("drops an extra key a newer answer adds to a provider or an install", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        providers: [
+          {
+            ...SLACK,
+            extra: 1,
+            installs: [
+              { installKey: "T1", accountDisplayName: null, extra: 1 },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: [SLACK] },
+      },
+    });
+  });
+
+  it.each([
+    [401, { kind: "unauthorized" }],
+    [403, { kind: "forbidden" }],
+    [404, { kind: "not_found" }],
+    [503, { kind: "unavailable" }],
+  ])("maps status %i to %j", async (status, expected) => {
+    const { transport } = transportAnswering(json(status, { code: "ANY" }));
+
+    expect(await call(transport, request)).toEqual(expected);
+  });
+
+  it.each([
+    ["an out-of-order answer", json(200, { providers: [GITHUB, SLACK] })],
+    ["an answer that is not JSON", { status: 200, text: "<html>" }],
+  ])("reads %s as unavailable", async (_name, answer) => {
+    const { transport } = transportAnswering(answer);
+
+    expect(await call(transport, request)).toEqual({ kind: "unavailable" });
+  });
+});

@@ -20,7 +20,10 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { toast } from "sonner";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
-import { controlTeamSignIn } from "./team-configuration-test-support";
+import {
+  controlTeamSignIn,
+  TEAM_TEST_VIEWER,
+} from "./team-configuration-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   personalPoolSource,
@@ -106,7 +109,7 @@ describe("The MCP server dialog", () => {
       handlers({ servers: [], secrets: [], answer: SAVED }),
     );
     const signIn = controlTeamSignIn(harness);
-    signIn.switchTo("user-me");
+    signIn.switchTo(TEAM_TEST_VIEWER);
     const toastError = vi.spyOn(toast, "error");
     onTestFinished(() => toastError.mockRestore());
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });

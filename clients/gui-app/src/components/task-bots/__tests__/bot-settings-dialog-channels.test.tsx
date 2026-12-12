@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -44,6 +45,8 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { BotTriggerDescriptorsRouteContext } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -78,6 +81,8 @@ const host = vi.hoisted(() => ({
   appearanceWrites: 0,
   /** Runs as an appearance write is asked for, with the look it names. */
   onAppearanceWrite: (_appearance: ChatAppearance): void => undefined,
+  archived: ((): string[] => [])(),
+  archiveGate: ((): Promise<void> | null => null)(),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
@@ -132,6 +137,18 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   >()),
   useEpicUpdateChatRunSettings: () => ({
     mutateAsync: () => Promise.resolve({ updated: true }),
+  }),
+  useEpicArchiveChats: () => ({
+    mutateAsync: async (input: {
+      readonly chats: ReadonlyArray<{ readonly chatId: string }>;
+    }) => {
+      host.archived.push(...input.chats.map((chat) => chat.chatId));
+      if (host.archiveGate !== null) await host.archiveGate;
+      return input.chats.map(() => ({
+        status: "fulfilled",
+        value: { updated: true },
+      }));
+    },
   }),
 }));
 vi.mock(
@@ -209,6 +226,9 @@ let queryClient: QueryClient;
 /** The appearance the bot's record holds when the dialog opens; null: none saved. */
 let storedAppearance: ChatAppearance | null = null;
 
+/** Whether the task holds a second bot, so this one may be archived. */
+let secondBot = false;
+
 function warmTask(ownerId: string | null): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, {
@@ -218,6 +238,16 @@ function warmTask(ownerId: string | null): void {
       chatKind: "bot",
       appearance: storedAppearance ?? undefined,
     }),
+    ...(secondBot
+      ? [
+          chatProjection("bot-dialog-other", {
+            title: "Other Bot",
+            userId: ownerId,
+            hostId: HOST_ID,
+            chatKind: "bot",
+          }),
+        ]
+      : []),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -228,6 +258,7 @@ function warmTask(ownerId: string | null): void {
 function Providers(props: {
   readonly server: Server;
   readonly pictureRoutes: boolean;
+  readonly descriptorsRoute: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -237,11 +268,13 @@ function Providers(props: {
       <TooltipProvider>
         <BotConnectorSettingsClientContext value={props.server.client}>
           <BotPictureRoutesContext value={props.pictureRoutes}>
-            <EpicSessionContext.Provider value={handle}>
-              <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
-                {props.children}
-              </EpicViewTabContext.Provider>
-            </EpicSessionContext.Provider>
+            <BotTriggerDescriptorsRouteContext value={props.descriptorsRoute}>
+              <EpicSessionContext.Provider value={handle}>
+                <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+                  {props.children}
+                </EpicViewTabContext.Provider>
+              </EpicSessionContext.Provider>
+            </BotTriggerDescriptorsRouteContext>
           </BotPictureRoutesContext>
         </BotConnectorSettingsClientContext>
       </TooltipProvider>
@@ -254,6 +287,7 @@ function openDialog(
   server: Server,
   ownerId: string | null,
   pictureRoutes: boolean,
+  descriptorsRoute: boolean,
 ): void {
   warmTask(ownerId);
   act(() => {
@@ -261,7 +295,11 @@ function openDialog(
   });
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
     wrapper: (props: { readonly children: ReactNode }) => (
-      <Providers server={server} pictureRoutes={pictureRoutes}>
+      <Providers
+        server={server}
+        pictureRoutes={pictureRoutes}
+        descriptorsRoute={descriptorsRoute}
+      >
         {props.children}
       </Providers>
     ),
@@ -304,6 +342,9 @@ afterEach(() => {
   host.appearanceAnswerLost = false;
   host.appearanceGate = null;
   storedAppearance = null;
+  secondBot = false;
+  host.archived = [];
+  host.archiveGate = null;
   host.onAppearanceWrite = () => undefined;
   vi.useRealTimers();
   signOut();
@@ -316,7 +357,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -355,7 +396,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -403,7 +444,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindingUpdateFailure: { kind: "unavailable" },
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -432,7 +473,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindingUpdateGate: gate.promise,
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
     const firstDialog = await screen.findByRole("dialog");
     await within(firstDialog).findByText("general");
     await user.click(nth(checkboxes("Every message"), 0));
@@ -470,7 +511,7 @@ describe("the bot settings dialog's Channels section", () => {
       claimGate: gate.promise,
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
     const firstDialog = await screen.findByRole("dialog");
     const channels = within(firstDialog).getByRole("region", {
       name: "Channels",
@@ -505,7 +546,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, null, false);
+    openDialog(server, null, false, false);
 
     const dialog = await screen.findByRole("dialog");
     const name = within(dialog).getByRole("textbox", { name: "Name" });
@@ -529,7 +570,7 @@ describe("the bot settings dialog's Channels section", () => {
       channels: [ENABLED_SLACK],
       bindings: [STORED],
     });
-    openDialog(server, ownerId, false);
+    openDialog(server, ownerId, false, false);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("textbox", { name: "Name" });
@@ -615,7 +656,7 @@ describe("the picture a Save of a changed look sends", () => {
   ): Promise<HTMLElement> {
     host.methods.add("epic.setChatAppearance");
     hostSavesTheLook(server);
-    openDialog(server, OWNER_ID, pictureRoutes);
+    openDialog(server, OWNER_ID, pictureRoutes, false);
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("region", { name: "Channels" });
     if (server.state.bindings.length > 0) {
@@ -787,7 +828,7 @@ describe("the picture a Save of a changed look sends", () => {
     const server = newServer({ pictureFailure: { kind: "unavailable" } });
     host.methods.add("epic.setChatAppearance");
     hostSavesTheLook(server);
-    openDialog(server, OWNER_ID, true);
+    openDialog(server, OWNER_ID, true, false);
     const user = userEvent.setup();
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -1171,7 +1212,7 @@ describe("a Save that lost to another writer in another workspace", () => {
       },
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    openDialog(server, OWNER_ID, false, false);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -1226,3 +1267,529 @@ describe("a Save that lost to another writer in another workspace", () => {
     );
   });
 });
+
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    scopeKinds: ["repo"],
+    triggers: [
+      {
+        kind: "push",
+        label: "Push",
+        sender: "either",
+        requiresExistingConversation: false,
+        addressesBot: false,
+        parameters: [{ key: "branch", type: "string", required: true }],
+      },
+    ],
+  },
+  installs: [{ installKey: "L1", accountDisplayName: null }],
+};
+
+const LINEAR_ROW: ConnectorBindingWrite = {
+  ...binding("lt1", "repo:1", [
+    { kind: "push", parameters: { branch: "main" } },
+  ]),
+  provider: "linear",
+  installKey: "L1",
+  ...KEY,
+};
+
+const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: LINEAR_DESCRIPTOR.bindingSchema,
+  installs: [{ installKey: "J1", accountDisplayName: null }],
+};
+
+const JIRA_ROW: ConnectorBindingWrite = {
+  ...binding("jt1", "repo:9", [
+    { kind: "push", parameters: { branch: "main" } },
+  ]),
+  provider: "jira",
+  installKey: "J1",
+  ...KEY,
+};
+
+function triggerInput(testId: string): HTMLInputElement {
+  const element = screen.getByTestId(testId);
+  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
+  return element;
+}
+
+interface Deferred {
+  readonly promise: Promise<void>;
+  resolve: () => void;
+}
+
+function deferred(): Deferred {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("the bot settings dialog's Triggers section", () => {
+  it("offers no trigger cards while the descriptor route is off, and Save writes none", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(within(dialog).queryByTestId("bot-triggers")).toBeNull();
+    expect(
+      within(dialog).queryByRole("heading", { name: "Triggers" }),
+    ).toBeNull();
+    expect(opsOf(server, "descriptors.list")).toHaveLength(0);
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("sends a trigger edit on the dialog Save and closes", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [LINEAR_DESCRIPTOR],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    const branch = await within(dialog).findByRole("textbox", {
+      name: "branch",
+    });
+    fireEvent.change(branch, { target: { value: "release" } });
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
+    expect(opsOf(server, "bindings.update")).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...LINEAR_ROW,
+          triggers: [{ kind: "push", parameters: { branch: "release" } }],
+        },
+      },
+    ]);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("draws a stored row when the provider is listed with no installs, and does not draw GitHub", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [
+        {
+          provider: "github",
+          bindingSchema: LINEAR_DESCRIPTOR.bindingSchema,
+          installs: [{ installKey: "G1", accountDisplayName: "octocat" }],
+        },
+        { ...LINEAR_DESCRIPTOR, installs: [] },
+      ],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    const branch = await within(dialog).findByRole("textbox", {
+      name: "branch",
+    });
+    expect(branch).toBeTruthy();
+    expect(
+      within(dialog).getByTestId("bot-trigger-connectors-linear"),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("GitHub")).toBeNull();
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("does not offer a provider the descriptor omits, and does not delete its row", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(0);
+    });
+    expect(within(dialog).queryByTestId("bot-triggers")).toBeNull();
+    expect(within(dialog).queryByText("Linear")).toBeNull();
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("shows the load failure when the descriptor read is unavailable, and writes nothing", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptorsFailure: { kind: "unavailable" },
+    });
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText("Couldn't load Triggers."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("textbox", { name: "branch" }),
+    ).toBeNull();
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps a closed provider's edit when another provider's save lands", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW, JIRA_ROW],
+      descriptors: [LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    const linear = await within(dialog).findByTestId(
+      "bot-trigger-param-lt1-push-branch",
+    );
+    const jira = await within(dialog).findByTestId(
+      "bot-trigger-param-jt1-push-branch",
+    );
+    fireEvent.change(linear, { target: { value: "release" } });
+    fireEvent.change(jira, { target: { value: "held" } });
+    server.state.optionsClosed = ["jira"];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "options"],
+      });
+    });
+
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
+        true,
+      );
+    });
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+      "release",
+    );
+    await user.click(saveButton());
+
+    expect(
+      await screen.findByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(opsOf(server, "bindings.update")).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...LINEAR_ROW,
+          triggers: [{ kind: "push", parameters: { branch: "release" } }],
+        },
+      },
+    ]);
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+
+    server.state.optionsClosed = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "options"],
+      });
+    });
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
+        false,
+      );
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.update")).toHaveLength(2);
+    expect(opsOf(server, "bindings.update")[0]).toMatchObject({
+      op: "bindings.update",
+      binding: { id: "lt1", installKey: "L1" },
+    });
+    expect(opsOf(server, "bindings.update")[1]).toMatchObject({
+      op: "bindings.update",
+      binding: {
+        id: "jt1",
+        installKey: "J1",
+        triggers: [{ kind: "push", parameters: { branch: "held" } }],
+      },
+    });
+  });
+
+  it("draws no trigger cards from a warm descriptor cache when the route is off", async () => {
+    let served = true;
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [LINEAR_DESCRIPTOR],
+    });
+    const user = userEvent.setup();
+    warmTask(OWNER_ID);
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const view = render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <Providers
+          server={server}
+          pictureRoutes={false}
+          descriptorsRoute={served}
+        >
+          {props.children}
+        </Providers>
+      ),
+    });
+
+    expect(
+      await screen.findByTestId("bot-trigger-service-linear"),
+    ).toBeTruthy();
+    const listed = opsOf(server, "descriptors.list").length;
+    expect(listed).toBeGreaterThan(0);
+
+    served = false;
+    view.rerender(<BotSettingsDialogMount epicId={EPIC_ID} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-trigger-service-linear")).toBeNull();
+    });
+    expect(screen.queryByTestId("bot-triggers")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+
+    cleanup();
+    render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <Providers
+          server={server}
+          pictureRoutes={false}
+          descriptorsRoute={false}
+        >
+          {props.children}
+        </Providers>
+      ),
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByTestId("bot-triggers")).toBeNull();
+    expect(within(dialog).queryByText("Linear")).toBeNull();
+    expect(
+      within(dialog).queryByRole("textbox", { name: "branch" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "descriptors.list")).toHaveLength(listed);
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("does not close a reopened dialog when an older save answers", async () => {
+    const { server, held } = await saveWithHeldAnswer(null);
+
+    act(() => {
+      closeBotSettings();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const reopened = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+        "old",
+      );
+    });
+    fireEvent.change(
+      within(reopened).getByTestId("bot-trigger-param-lt1-push-branch"),
+      { target: { value: "fresh" } },
+    );
+
+    server.state.bindingUpdateGate = null;
+    held.resolve();
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+      "fresh",
+    );
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("gives a dialog opened again over a pending save its own form, which the old save's failure does not reach", async () => {
+    const { server, held } = await saveWithHeldAnswer({ kind: "unavailable" });
+    const pressedOn = useBotSettingsDialogStore.getState().target;
+
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const opening = useBotSettingsDialogStore.getState().target;
+    expect(opening?.opening).not.toBe(pressedOn?.opening);
+    const dialog = screen.getByRole("dialog");
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+    expect(name).toHaveProperty("disabled", false);
+
+    server.state.bindingUpdateGate = null;
+    held.resolve();
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(screen.queryByText(/^Couldn't save/)).toBeNull();
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("drops an Archive confirm when the same bot is opened again, so it cannot archive", async () => {
+    secondBot = true;
+    host.methods.add("epic.setChatArchived");
+    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+
+    await openArchiveConfirm(user);
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+
+    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(host.archived).toEqual([]);
+  });
+
+  it("keeps a dialog opened again open when an Archive confirmed on the earlier opening finishes", async () => {
+    secondBot = true;
+    host.methods.add("epic.setChatArchived");
+    const gate = deferred();
+    host.archiveGate = gate.promise;
+    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+
+    await user.click(await openArchiveConfirm(user));
+    await waitFor(() => {
+      expect(host.archived).toEqual([BOT_ID]);
+    });
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const opening = useBotSettingsDialogStore.getState().target;
+
+    gate.resolve();
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+});
+
+/**
+ * Opens the dialog, edits the Linear branch, and presses Save; the server
+ * answers the update with `failure` (null: stores it) and holds that answer.
+ */
+async function saveWithHeldAnswer(
+  failure: Server["state"]["bindingUpdateFailure"],
+): Promise<{
+  readonly server: Server;
+  readonly held: Deferred;
+}> {
+  const held = deferred();
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    bindings: [LINEAR_ROW],
+    descriptors: [LINEAR_DESCRIPTOR],
+    bindingUpdateFailure: failure,
+    bindingUpdateGate: held.promise,
+  });
+  const user = userEvent.setup();
+  openDialog(server, OWNER_ID, false, true);
+
+  const dialog = await screen.findByRole("dialog");
+  const branch = await within(dialog).findByRole("textbox", {
+    name: "branch",
+  });
+  fireEvent.change(branch, { target: { value: "old" } });
+  await waitFor(() => {
+    expect(saveButton().disabled).toBe(false);
+  });
+  await user.click(saveButton());
+  await waitFor(() => {
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
+  return { server, held };
+}
+
+/** Presses Archive bot; answers the confirm's action button. */
+async function openArchiveConfirm(user: UserEvent): Promise<HTMLElement> {
+  const archiveBot = await screen.findByRole("button", { name: "Archive bot" });
+  await waitFor(() => {
+    expect(archiveBot).toHaveProperty("disabled", false);
+  });
+  await user.click(archiveBot);
+  return screen.findByRole("button", { name: "Archive" });
+}

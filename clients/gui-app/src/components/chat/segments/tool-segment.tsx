@@ -74,6 +74,8 @@ import { SandboxCreatedSegment } from "./sandbox-created-segment";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
+import { ConnectorProposalLive } from "./connector-proposal-live";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -127,6 +129,9 @@ interface ToolSegmentProps {
   // The feedback the call drafted (null otherwise). Routes the call to the
   // draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  // A connector the host proposed on this call. Routes the call to that card.
+  // Absent for every other call and from an older host.
+  connectorProposal?: ConnectorProposalStamp;
   // The sandbox of a block the host wrote for one (null otherwise). Routes
   // the block to the sandbox card.
   sandbox: ToolCallSandboxCreated | null;
@@ -291,6 +296,18 @@ function renderToolStreamingFooter(props: {
 }
 
 export function ToolSegment(props: ToolSegmentProps) {
+  if (props.connectorProposal !== undefined) {
+    return (
+      <ConnectorProposalLive
+        blockId={props.id}
+        catalogueId={props.connectorProposal.catalogueId}
+        dismissed={props.connectorProposal.dismissed}
+        environmentResolver={undefined}
+        connect={undefined}
+        dismiss={undefined}
+      />
+    );
+  }
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (
       <ImageGenerationCard

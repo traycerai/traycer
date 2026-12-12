@@ -5,6 +5,7 @@ import type {
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import type {
   EnvironmentMcpServer,
+  GuardedConnectorFence,
   McpServerSave,
 } from "@/hooks/environment/team/use-mcp-servers";
 
@@ -200,6 +201,7 @@ export function mcpServerSave(
   form: McpServerForm,
   server: EnvironmentMcpServer | null,
   environmentId: string,
+  fence: GuardedConnectorFence | null,
 ): McpServerSave {
   return {
     request: {
@@ -213,5 +215,6 @@ export function mcpServerSave(
       offFor: server?.item?.offFor ?? [],
     },
     seenItemRevision: server?.item?.revision ?? null,
+    fence,
   };
 }

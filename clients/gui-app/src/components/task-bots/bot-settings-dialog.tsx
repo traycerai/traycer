@@ -13,6 +13,12 @@ import {
   useBotChannelsForm,
   type BotChannelsForm,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
+import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import {
+  useBotTriggers,
+  type BotTriggersController,
+} from "@/hooks/bot-triggers/use-bot-triggers";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -212,6 +218,7 @@ const SHEET_FORM_BOXES: FormBoxes = {
  */
 interface BotConnectorForms {
   readonly channels: BotChannelsForm;
+  readonly triggers: BotTriggersController;
 }
 
 interface BotSettingsFormProps {
@@ -228,7 +235,8 @@ interface BotSettingsFormProps {
 function connectorWritesOf(
   connectors: BotConnectorForms | null,
 ): ReadonlyArray<FieldWrite> {
-  return connectors === null ? [] : connectors.channels.writes;
+  if (connectors === null) return [];
+  return [...connectors.channels.writes, ...connectors.triggers.writes];
 }
 
 /** Save is off while a field holds what it cannot send. */
@@ -242,7 +250,9 @@ function isSaveBlocked(state: {
     state.nameTaken ||
     state.memoryOverBy > 0 ||
     state.runsOnPickPending ||
-    (state.connectors !== null && state.connectors.channels.saveBlocked)
+    (state.connectors !== null &&
+      (state.connectors.channels.saveBlocked ||
+        state.connectors.triggers.saveBlocked))
   );
 }
 
@@ -251,11 +261,26 @@ function ConnectorSections(props: {
   readonly saving: boolean;
 }): ReactNode {
   if (props.connectors === null) return null;
+  const { channels, triggers } = props.connectors;
+  const showTriggers = triggers.services.length > 0 || triggers.loadFailed;
   return (
-    <BotChannelsSection
-      form={props.connectors.channels}
-      disabled={props.saving}
-    />
+    <>
+      <BotChannelsSection form={channels} disabled={props.saving} />
+      {showTriggers ? (
+        <BotTriggersSection
+          controller={{
+            ...triggers,
+            saving: triggers.saving || props.saving,
+            canEdit: triggers.canEdit && !props.saving,
+          }}
+          bot={channels.bot}
+          showSave={false}
+          onConnectors={() => {
+            navigateToSettingsSection("mcp-servers");
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -270,6 +295,7 @@ function BotSettingsFormWithConnectors(
   props: BotSettingsFormProps & { readonly bot: ConnectorBotKey },
 ): ReactNode {
   const { bot, ...formProps } = props;
+  const canEdit = useCanWriteOwn(props.chat);
   const channels = useBotChannelsForm({
     bot,
     botName: props.chat.title,
@@ -277,9 +303,17 @@ function BotSettingsFormWithConnectors(
       appearance: props.chat.appearance ?? null,
       look: chatMascot(props.chat.id, props.chat.appearance ?? null),
     },
-    canEdit: useCanWriteOwn(props.chat),
+    canEdit,
   });
-  return <BotSettingsForm {...formProps} connectors={{ channels }} />;
+  const triggers = useBotTriggers({
+    bot,
+    environmentKind: null,
+    services: [],
+    now: () => new Date().toISOString(),
+    newId: () => crypto.randomUUID(),
+    canEdit,
+  });
+  return <BotSettingsForm {...formProps} connectors={{ channels, triggers }} />;
 }
 
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {

@@ -59,6 +59,10 @@ export { chatContinueMutationKeys } from "@/lib/query-keys/chat-continue-mutatio
 export { chatHydrateMutationKeys } from "@/lib/query-keys/chat-hydrate-mutation-keys";
 export { feedbackDraftMutationKeys } from "@/lib/query-keys/feedback-draft-mutation-keys";
 export { feedbackDraftQueryKeys } from "@/lib/query-keys/feedback-draft-query-keys";
+export {
+  connectorProposalMutationKeys,
+  connectorProposalQueryKeys,
+} from "@/lib/query-keys/connector-proposal-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";
