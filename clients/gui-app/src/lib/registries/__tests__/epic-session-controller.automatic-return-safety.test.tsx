@@ -1,6 +1,32 @@
 /** Safety and progress edges for a retried automatic return. */
 import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+const { constructedHandles } = vi.hoisted(() => ({
+  constructedHandles: [] as OpenEpicStoreHandle[],
+}));
+
+vi.mock(
+  "@/lib/registries/epic-session-handle-factory",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/lib/registries/epic-session-handle-factory")
+      >();
+    return {
+      ...actual,
+      createEpicSessionHandle: (
+        spec: Parameters<typeof actual.createEpicSessionHandle>[0],
+      ) => {
+        const handle = actual.createEpicSessionHandle(spec);
+        constructedHandles.push(handle);
+        return handle;
+      },
+    };
+  },
+);
+
 import {
   documentParagraphs,
   openWaitRigWithLocalHostClient,
@@ -251,9 +277,15 @@ describe("automatic return safety and progress", () => {
 
     await advance(15_000);
     expect(rig.spy.sessions).toHaveLength(4);
+    await advance(14_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(1);
+    await advance(0);
+    expect(rig.spy.sessions).toHaveLength(4);
+
     rig.computerGoesAway();
     rig.republishSelection();
-    await advance(30_000);
+    await advance(5_001);
 
     expect(rig.spy.sessions).toHaveLength(4);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
@@ -288,6 +320,52 @@ describe("automatic return safety and progress", () => {
     expect(rig.servingHostId()).toBe("host-a");
     expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
     expect(first.session.statusClosed).toBe(true);
+  });
+
+  it("retries a stalled second document while the pool still owes the first document's acknowledgement", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-ack-a-does-not-hide-stalled-b",
+      2,
+    );
+    const [firstDoc, stalledDoc] = rig.documents.map(
+      (document) => document.artifactId,
+    );
+    for (const artifactId of [firstDoc, stalledDoc]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+    await rig.poolAnswersAndWait(stalledDoc);
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const artifactId of [firstDoc, stalledDoc])
+      await rig.computerSeedsAndWait(candidate, artifactId);
+    const stalledLane = await rig.computerLane(candidate, stalledDoc);
+    act(() => {
+      stalledLane.callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        null,
+        null,
+      );
+    });
+
+    await advance(89_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ epic: rig.epicId, reason: "stalled" }),
+    );
   });
 
   it("lets a manual candidate finish a settled document during pool-away while offline", async () => {
@@ -366,6 +444,93 @@ describe("automatic return safety and progress", () => {
     expect(rig.spy.sessions).toHaveLength(3);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+
+  it("keeps the pool serving when the last document closes during a disconnected local automatic return", async () => {
+    vi.useFakeTimers();
+    constructedHandles.length = 0;
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-empty-documents-target-disconnected",
+      1,
+    );
+    const artifactId = rig.documents[0].artifactId;
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    const candidateHandle = constructedHandles.at(-1);
+    assertTestFixture(candidateHandle, "expected the return candidate handle");
+    expect(candidateHandle.hostId).toBe("host-a");
+    const candidateTransport = fakeDurableStreamTransports().records.findLast(
+      (record) => record.hostId === "host-a",
+    );
+    assertTestFixture(
+      candidateTransport,
+      "expected the local automatic candidate transport",
+    );
+    const candidateBodyLane = await rig.computerLane(candidate, artifactId);
+    info.mockClear();
+    await rig.computerSeedsAndWaitWithInterruption(
+      candidate,
+      artifactId,
+      () => {
+        candidateTransport.setReady(false);
+        candidateBodyLane.callbacks.onConnectionStatus(
+          "reconnecting",
+          null,
+          null,
+          null,
+        );
+        setTaskLanes(rig, candidate.index, "reconnecting");
+      },
+    );
+    expect(candidateTransport.wsStreamClient.isReady()).toBe(false);
+    expect(candidateHandle.store.getState().hostTransportStatus).not.toBe(
+      "open",
+    );
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({
+        epic: rig.epicId,
+        blocker: "target-transport",
+      }),
+    );
+
+    await rig.closeDocument(artifactId);
+    const poolMountedBodyIds = rig.poolHandle.mountedBodyIds;
+    assertTestFixture(poolMountedBodyIds, "expected mounted pool body ids");
+    expect(poolMountedBodyIds()).not.toContain(artifactId);
+    const undeliveredBodyIds = rig.poolHandle.undeliveredBodyIds;
+    assertTestFixture(undeliveredBodyIds, "expected undelivered body tracking");
+    expect(undeliveredBodyIds()).toEqual([]);
+    await advance(0);
+
+    expect(candidateHandle.store.getState().hostTransportStatus).not.toBe(
+      "open",
+    );
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+
+    const candidateInstalled = new Promise<void>((resolve) => {
+      let unsubscribe = (): void => undefined;
+      unsubscribe = rig.registry.subscribe(() => {
+        if (rig.registry.peek(rig.epicId) !== candidateHandle) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+    candidateTransport.setReady(true);
+    act(() => {
+      candidateBodyLane.callbacks.onConnectionStatus("open", null, null, null);
+    });
+    setTaskLanes(rig, candidate.index, "open");
+    const candidateOpenCompleted = candidate.worker.flush();
+    await advance(0);
+    await candidateOpenCompleted;
+    await candidateInstalled;
+    expect(rig.registry.peek(rig.epicId)).toBe(candidateHandle);
   });
 
   it("does not swap to a disconnected local candidate when the pool-away budget expires", async () => {

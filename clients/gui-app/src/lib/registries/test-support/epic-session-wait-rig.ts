@@ -460,6 +460,12 @@ export interface WaitRig {
     computer: WaitRigComputer,
     artifactId: string,
   ): Promise<void>;
+  /** The computer seeds, then the caller changes lane state before the worker handles the frame. */
+  computerSeedsAndWaitWithInterruption(
+    computer: WaitRigComputer,
+    artifactId: string,
+    afterDelivery: () => void,
+  ): Promise<void>;
   /** The computer serves its copy at a stated document-stream minor. */
   computerSeedsAtMinor(
     computer: WaitRigComputer,
@@ -487,6 +493,11 @@ export interface WaitRig {
    * there.
    */
   computerTakesPoolSaveAt(
+    computer: WaitRigComputer,
+    artifactId: string,
+    position: number,
+  ): Promise<void>;
+  computerTakesPoolSaveAtAndWait(
     computer: WaitRigComputer,
     artifactId: string,
     position: number,
@@ -1110,7 +1121,8 @@ async function openWaitRigForHostClientKind(
       shownIds.delete(artifactId);
       tiles.get(artifactId)?.release();
       tiles.delete(artifactId);
-      await flush();
+      await waitForWorkerOutcome(Promise.resolve(), poolWorker);
+      followTiles();
     },
     servingHostId: () => registry.peek(epicId)?.hostId ?? null,
     presentation: () => controller.readTabSnapshot(epicId, tabId).presentation,
@@ -1695,6 +1707,24 @@ async function openWaitRigForHostClientKind(
       });
       await waitForWorkerOutcome(Promise.resolve(), computer.worker);
     },
+    computerSeedsAndWaitWithInterruption: async (
+      computer,
+      artifactId,
+      afterDelivery,
+    ) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      act(() => {
+        deliverPositionedDoc(lane, computer.epoch, {
+          docGuid: computerGuid(computer, d),
+          doc: d.computerDoc,
+          publishedSeq: computerStates(artifactId),
+          readOnly: undefined,
+        });
+        afterDelivery();
+      });
+      await waitForWorkerOutcome(Promise.resolve(), computer.worker);
+    },
     computerSeedsAtMinor: async (computer, artifactId, servedMinor) => {
       const lane = await rig.computerLane(computer, artifactId);
       const d = document(artifactId);
@@ -1748,6 +1778,11 @@ async function openWaitRigForHostClientKind(
     },
     computerTakesPoolSaveAt: (computer, artifactId, position) =>
       takesPoolSave(computer, artifactId, () => {
+        computerPosition.set(artifactId, position);
+        return position;
+      }),
+    computerTakesPoolSaveAtAndWait: (computer, artifactId, position) =>
+      takesPoolSaveAndWait(computer, artifactId, () => {
         computerPosition.set(artifactId, position);
         return position;
       }),

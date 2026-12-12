@@ -136,6 +136,8 @@ export interface ReturnWaitInspection {
     readonly artifactId: string;
     readonly served: boolean;
     readonly position: number | null;
+    /** Served, taking edits, and still short of the position it must hold. */
+    readonly behind: boolean;
   }[];
 }
 
@@ -537,13 +539,16 @@ export function createEpicSessionReturnWait({
    * A copy that takes no edits is not waited for, as a refused document is
    * not. The pool still has to answer for it.
    */
-  function documentsBehind(): string[] {
-    return [...documents.keys()].filter(
-      (artifactId) =>
-        computerServes(artifactId) &&
-        !servesReadOnly(artifactId) &&
-        !computerHolds(artifactId, requiredPosition(artifactId)),
+  function isBehind(artifactId: string): boolean {
+    return (
+      computerServes(artifactId) &&
+      !servesReadOnly(artifactId) &&
+      !computerHolds(artifactId, requiredPosition(artifactId))
     );
+  }
+
+  function documentsBehind(): string[] {
+    return [...documents.keys()].filter(isBehind);
   }
 
   function publishedSeqNeed(
@@ -726,14 +731,6 @@ export function createEpicSessionReturnWait({
    * document's connection to it reconnects.
    */
   function stepWhilePoolAway(involved: readonly string[]): boolean {
-    // Local automatic returns only: the pool-away budget preserves delivery
-    // custody; it cannot establish that the target transport is live at the
-    // moment of the move. Remote and manual returns keep their own guards.
-    if (poolAwayState !== undefined && !computerConnected()) {
-      blocker = "target-transport";
-      sendAgain("the computer's connection is away");
-      return false;
-    }
     if (away.clock?.givenUp === true || involved.every(finishedWithPool)) {
       blocker = "none";
       return true;
@@ -773,11 +770,26 @@ export function createEpicSessionReturnWait({
     }
     holdOpenDocuments(open);
     statePublishedSeqNeeds(true);
+    // Local automatic returns only, and ahead of every ordinary success: a
+    // pool that still serves is never left for a computer whose connection is
+    // away at this moment, whatever the pool-away budget or the open set says.
+    if (poolAwayState !== undefined && !computerConnected()) {
+      blocker = "target-transport";
+      sendAgain("the computer's connection is away");
+      return false;
+    }
     if (involved.length === 0) {
       blocker = "none";
       return true;
     }
     if (unreachable) return stepWhilePoolAway(involved);
+    return stepWhilePoolReachable(open, involved);
+  }
+
+  function stepWhilePoolReachable(
+    open: ReadonlySet<string>,
+    involved: readonly string[],
+  ): boolean {
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
@@ -818,6 +830,7 @@ export function createEpicSessionReturnWait({
           artifactId,
           served: computerServes(artifactId),
           position: readSeq(successor, artifactId),
+          behind: isBehind(artifactId),
         })),
       };
     },

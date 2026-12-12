@@ -124,8 +124,13 @@ import {
   disposeReturnPoolAway,
   type ReturnPoolAway,
   type ReturnWaitBlocker,
-  type ReturnWaitInspection,
 } from "./epic-session-return-wait";
+import {
+  createReturnWatchdog,
+  type ReturnProof,
+  type ReturnRetry,
+  type ReturnWatchdog,
+} from "./epic-session-return-watchdog";
 import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
@@ -488,17 +493,12 @@ interface PoolRetry {
 }
 
 interface AutomaticReturn {
-  readonly outgoing: OpenEpicStoreHandle;
+  /** The pool session being left; replaced when the pool handle is. */
+  outgoing: OpenEpicStoreHandle;
   readonly targetHostId: string;
-  readonly poolAway: ReturnPoolAway;
-  /** The ladder rung; it outlives selection flaps and blocker changes. */
-  attempts: number;
-  /** The attempt's absolute snapshot deadline starts here. */
-  attemptStartedAt: number;
-  /** Only the candidate's own progress advances this. */
-  lastProgressAt: number;
-  /** A retry was scheduled: the next candidate starts a new attempt. */
-  freshAttempt: boolean;
+  poolAway: ReturnPoolAway;
+  /** Owns the ladder, the deadlines and the progress watermark. */
+  readonly watchdog: ReturnWatchdog;
 }
 
 interface ControllerEntry {
@@ -1911,6 +1911,7 @@ function createEpicSessionController(): EpicSessionController {
   function clearAutomaticReturn(entry: ControllerEntry): void {
     if (entry.automaticReturn === null) return;
     disposeReturnPoolAway(entry.automaticReturn.poolAway);
+    entry.automaticReturn.watchdog.dispose();
     entry.automaticReturn = null;
   }
 
@@ -2650,68 +2651,64 @@ function createEpicSessionController(): EpicSessionController {
   ): AutomaticReturn | null {
     if (!isLocalAutomaticPoolReturn(entry, current, targetHostId)) return null;
     const existing = entry.automaticReturn;
-    if (
-      existing?.outgoing === current.handle &&
-      existing.targetHostId === targetHostId
-    )
+    if (existing?.targetHostId === targetHostId) {
+      // The record belongs to the task and its candidate computer, not to a
+      // pool handle: a replaced pool keeps the ladder and the deadlines.
+      if (existing.outgoing !== current.handle) {
+        disposeReturnPoolAway(existing.poolAway);
+        existing.outgoing = current.handle;
+        existing.poolAway = createReturnPoolAway();
+      }
       return existing;
+    }
     clearAutomaticReturn(entry);
     const next: AutomaticReturn = {
       outgoing: current.handle,
       targetHostId,
       poolAway: createReturnPoolAway(),
-      attempts: 0,
-      attemptStartedAt: Date.now(),
-      lastProgressAt: Date.now(),
-      freshAttempt: false,
+      watchdog: createReturnWatchdog({
+        timers: {
+          now: () => Date.now(),
+          setTimer: (action, delayMs) => window.setTimeout(action, delayMs),
+          clearTimer: (timer) => window.clearTimeout(timer),
+        },
+        wake: () => {
+          if (entry.automaticReturn === next) bumpRetry(entry);
+        },
+      }),
     };
     entry.automaticReturn = next;
     return next;
   }
 
-  /** A flap continues the record's attempt; only a retry starts a new one. */
-  function beginAutomaticAttempt(automatic: AutomaticReturn | null): number {
-    if (automatic === null) return Date.now();
-    if (automatic.freshAttempt) {
-      automatic.freshAttempt = false;
-      automatic.attemptStartedAt = Date.now();
-      automatic.lastProgressAt = automatic.attemptStartedAt;
-    }
-    return automatic.attemptStartedAt;
+  /** A pending redial delay keeps a serving pool; no candidate is built yet. */
+  function holdsRedialOnPool(
+    entry: ControllerEntry,
+    automatic: AutomaticReturn | null,
+    current: MountedSessionState | null,
+  ): boolean {
+    if (
+      automatic === null ||
+      current === null ||
+      !automatic.watchdog.holdsRedial() ||
+      !poolSessionServes(current)
+    )
+      return false;
+    present(entry, "ready", POOL_HOST_ID);
+    return true;
   }
 
-  function scheduleAutomaticReturnRetry(
+  function logAutomaticRetry(
     entry: ControllerEntry,
-    run: ActiveRun,
-    automatic: AutomaticReturn,
     reason: "lost" | "stalled" | "recovered" | "construction",
-  ): () => void {
-    const attempt = automatic.attempts + 1;
-    const rung =
-      [0, 5_000, 15_000, 30_000][Math.min(automatic.attempts, 3)] ?? 30_000;
-    const delayMs = rung;
-    automatic.attempts += 1;
-    automatic.freshAttempt = true;
+    retry: ReturnRetry,
+  ): void {
     appLogger.info("[epic-return] retrying", {
       epic: entry.epicId,
-      attempt,
+      attempt: retry.attempt,
       reason,
-      delayMs,
+      delayMs: retry.delayMs,
     });
-    let active = true;
-    const retry = (): void => {
-      if (!active || run.cancelled || entry.automaticReturn !== automatic)
-        return;
-      active = false;
-      bumpRetry(entry);
-    };
-    let timer: number | null = null;
-    if (delayMs === 0) queueMicrotask(retry);
-    else timer = window.setTimeout(retry, delayMs);
-    return () => {
-      active = false;
-      if (timer !== null) window.clearTimeout(timer);
-    };
   }
 
   function watchRepoint(
@@ -2748,14 +2745,12 @@ function createEpicSessionController(): EpicSessionController {
         poolSessionServes(current)
       ) {
         present(entry, "ready", POOL_HOST_ID);
-        run.cleanup = scheduleAutomaticReturnRetry(
-          entry,
-          run,
-          automatic,
-          "construction",
-        );
+        logAutomaticRetry(entry, "construction", automatic.watchdog.retry());
       } else retryConstruction();
     }
+    // A pending redial delay outlives selection flaps: no candidate is built
+    // before the watchdog's wake.
+    if (holdsRedialOnPool(entry, automatic, current)) return;
     const candidate = takeRepointHandle(args, poolWinner);
     if (!candidate) {
       retryFailedConstruction();
@@ -2828,18 +2823,13 @@ function createEpicSessionController(): EpicSessionController {
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
     let lostReturnTimer: number | null = null;
-    let cancelAutomaticRetry: (() => void) | null = null;
-    let returnStallTimer: number | null = null;
-    const returnStartedAt = beginAutomaticAttempt(automatic);
-    const returnAttempt = automatic === null ? 0 : automatic.attempts + 1;
+    let detachWatchdog: (() => void) | null = null;
+    const returnStartedAt = Date.now();
+    const returnAttempt =
+      automatic === null ? 0 : automatic.watchdog.attempts() + 1;
     let returnBlocker: ReturnWaitBlocker | "snapshot" | "handoff" = "snapshot";
     let loggedBlocker: ReturnWaitBlocker | "snapshot" | "handoff" | null = null;
     let returnEnded = false;
-    const seenServed = new Set<string>();
-    const seenPositions = new Map<string, number>();
-    let sawSnapshot = false;
-    let sawTransport = false;
-    let sawCloud = false;
     function startReturnLog(): void {
       if (automatic === null) return;
       appLogger.info("[epic-return] started", {
@@ -2862,107 +2852,36 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
 
-    function documentProgress(inspection: ReturnWaitInspection): boolean {
-      let progress = false;
-      for (const document of inspection.documents) {
-        if (document.served && !seenServed.has(document.artifactId)) {
-          seenServed.add(document.artifactId);
-          progress = true;
-        }
-        const previous = seenPositions.get(document.artifactId);
-        if (
-          document.position !== null &&
-          (previous === undefined || document.position > previous)
-        ) {
-          seenPositions.set(document.artifactId, document.position);
-          progress = true;
-        }
-      }
-      return progress;
-    }
-
-    /**
-     * Progress is monotonic within one candidate: its first snapshot, first
-     * open transport, first connected cloud, each newly served open document,
-     * and each increase in a document's published position. The snapshot
-     * deadline is absolute; afterward, unrelated store notifications and a
-     * transport flap cannot keep a stalled candidate alive.
-     */
-    function candidateProgress(inspection: ReturnWaitInspection): boolean {
+    /** What the candidate has proven; the watchdog keeps the watermark. */
+    function readReturnProof(): ReturnProof {
       const state = nextHandle.store.getState();
-      let progress = documentProgress(inspection);
-      if (state.snapshotLoaded && !sawSnapshot) {
-        sawSnapshot = true;
-        progress = true;
-      }
-      if (state.hostTransportStatus === "open" && !sawTransport) {
-        sawTransport = true;
-        progress = true;
-      }
-      if (state.cloudSyncStatus === "connected" && !sawCloud) {
-        sawCloud = true;
-        progress = true;
-      }
-      return progress;
-    }
-
-    function armReturnStall(
-      automaticReturn: AutomaticReturn,
-      progress: boolean,
-      snapshotLoaded: boolean,
-    ): void {
-      const targetBlocked =
-        returnBlocker === "snapshot" ||
-        returnBlocker === "target-transport" ||
-        returnBlocker === "target-cloud" ||
-        returnBlocker === "documents" ||
-        returnBlocker === "target-position";
-      if (!targetBlocked) {
-        if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
-        returnStallTimer = null;
-        return;
-      }
-      if (returnStallTimer !== null && (!snapshotLoaded || !progress)) return;
-      if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
-      returnStallTimer = window.setTimeout(
-        () => {
-          returnStallTimer = null;
-          if (run.cancelled) return;
-          if (settled) {
-            deadlineMissed = true;
-            return;
-          }
-          if (!staysOnPool()) {
-            onDeadline();
-            return;
-          }
-          if (leavesChainBodyBehind()) return;
-          returnHeld = true;
-          appLogger.info("[epic-return] held", {
-            epic: epicId,
-            attempt: returnAttempt,
-            elapsedMs: Date.now() - returnStartedAt,
-          });
-          beginReturnAgain("stalled");
-        },
-        // Measured from the record, so a pool-side blocker change that
-        // paused the timer never grants the candidate a fresh budget.
-        Math.max(
-          0,
-          (snapshotLoaded
-            ? automaticReturn.lastProgressAt + 90_000
-            : returnStartedAt + ESTABLISHING_DEADLINE_MS) - Date.now(),
-        ),
-      );
+      const documents = returnWait?.inspect().documents ?? [];
+      const behindPositions = new Map<string, number>();
+      for (const document of documents)
+        if (document.behind && document.position !== null)
+          behindPositions.set(document.artifactId, document.position);
+      return {
+        snapshot: state.snapshotLoaded,
+        transportOpen: state.hostTransportStatus === "open",
+        cloudConnected: state.cloudSyncStatus === "connected",
+        served: documents
+          .filter((document) => document.served)
+          .map((document) => document.artifactId),
+        behindPositions,
+        caughtUp: documents
+          .filter((document) => document.served && !document.behind)
+          .map((document) => document.artifactId),
+      };
     }
 
     function observeAutomaticReturn(): void {
-      if (automatic === null || returnWait === null || run.cancelled || settled)
-        return;
+      if (automatic === null || returnWait === null || run.cancelled) return;
+      // The stall verdict is the watchdog's, decided from the candidate's own
+      // proof; the blocker below only says what the log line reports.
+      automatic.watchdog.observe();
+      if (settled) return;
       const state = nextHandle.store.getState();
       const inspection = returnWait.inspect();
-      const progress = candidateProgress(inspection);
-      if (progress) automatic.lastProgressAt = Date.now();
       if (leavesChainBodyBehind()) returnBlocker = "too-old";
       else if (!state.snapshotLoaded) returnBlocker = "snapshot";
       else returnBlocker = inspection.blocker;
@@ -2979,13 +2898,10 @@ function createEpicSessionController(): EpicSessionController {
           poolAwayMs: inspection.poolAwayMs,
         });
       }
-      armReturnStall(automatic, progress, state.snapshotLoaded);
     }
 
     function beginReturnHandoff(): void {
       if (automatic === null) return;
-      if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
-      returnStallTimer = null;
       returnBlocker = "handoff";
       if (loggedBlocker === returnBlocker) return;
       loggedBlocker = returnBlocker;
@@ -3047,25 +2963,49 @@ function createEpicSessionController(): EpicSessionController {
      * Stays on the pool, and begins the return again with a new session. One
      * that never loads is tried on the widening ladder.
      */
-    function beginReturnAgain(reason: "lost" | "stalled" | "recovered"): void {
-      const { snapshotLoaded, poolTaskStatus } = nextHandle.store.getState();
+    function releaseCandidateToPool(): void {
       settled = true;
       lostReturn = true;
-      if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
-      returnStallTimer = null;
       disposeRepointCandidate();
       current?.handle.refreshDisplayedWriterAuthority?.();
       presentOnPool();
+    }
+
+    function attachReturnWatchdog(): (() => void) | null {
+      if (automatic === null || returnWait === null) return null;
+      return automatic.watchdog.attach({
+        readProof: readReturnProof,
+        eligible: canJudgeReturn,
+        discard: discardStalledCandidate,
+      });
+    }
+
+    function canJudgeReturn(): boolean {
+      return (
+        !run.cancelled && !settled && staysOnPool() && !leavesChainBodyBehind()
+      );
+    }
+
+    function discardStalledCandidate(retry: ReturnRetry): void {
+      returnHeld = true;
+      appLogger.info("[epic-return] held", {
+        epic: epicId,
+        attempt: returnAttempt,
+        elapsedMs: Date.now() - returnStartedAt,
+      });
+      logAutomaticRetry(entry, "stalled", retry);
+      releaseCandidateToPool();
+      finishReturnLog("retry");
+    }
+
+    function beginReturnAgain(reason: "lost" | "recovered"): void {
+      const { snapshotLoaded, poolTaskStatus } = nextHandle.store.getState();
+      releaseCandidateToPool();
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
       };
       if (automatic !== null) {
-        cancelAutomaticRetry = scheduleAutomaticReturnRetry(
-          entry,
-          run,
-          automatic,
-          reason,
-        );
+        logAutomaticRetry(entry, reason, automatic.watchdog.retry());
         finishReturnLog("retry");
       } else if (poolTaskStatus === "replace") queueMicrotask(again);
       else if (snapshotLoaded)
@@ -3726,10 +3666,6 @@ function createEpicSessionController(): EpicSessionController {
         deadlineMissed = true;
         return;
       }
-      if (automatic !== null && staysOnPool() && !leavesChainBodyBehind()) {
-        beginReturnAgain("stalled");
-        return;
-      }
       if (restartingComputer) {
         beginReturnAgain("lost");
         return;
@@ -3771,9 +3707,8 @@ function createEpicSessionController(): EpicSessionController {
     const deadline = startDeadline();
     run.cleanup = () => {
       window.clearTimeout(deadline);
-      if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
+      detachWatchdog?.();
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
-      cancelAutomaticRetry?.();
       stopReadinessWatch?.();
       unsubscribe();
       unsubscribeRegistry();
@@ -3786,6 +3721,7 @@ function createEpicSessionController(): EpicSessionController {
       disposePending();
       finishReturnLog("cancelled");
     };
+    detachWatchdog = attachReturnWatchdog();
     commitReplacement();
     observeAutomaticReturn();
   }

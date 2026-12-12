@@ -230,6 +230,53 @@ describe("bounded automatic return retries", () => {
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
 
+  it("keeps a pending 30 second redial delay across a selection flap", async () => {
+    vi.useFakeTimers();
+    const { rig, candidate: first } = await automaticReturn(
+      "return-selection-flap-preserves-thirty-second-delay",
+    );
+    await act(async () => {
+      transitionCandidate(first, "reconnecting");
+      transitionCandidate(first, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const second = rig.candidateAt(3);
+    await act(async () => {
+      transitionCandidate(second, "reconnecting");
+      transitionCandidate(second, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await advance(5_000);
+    const third = rig.candidateAt(4);
+    await act(async () => {
+      transitionCandidate(third, "reconnecting");
+      transitionCandidate(third, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await advance(15_000);
+    const fourth = rig.candidateAt(5);
+    await act(async () => {
+      transitionCandidate(fourth, "reconnecting");
+      transitionCandidate(fourth, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.spy.sessions).toHaveLength(6);
+
+    rig.computerGoesAway();
+    rig.republishSelection();
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    rig.computerComesBack();
+    expect(rig.spy.sessions).toHaveLength(6);
+
+    await advance(29_999);
+    expect(rig.spy.sessions).toHaveLength(6);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(7);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+
   it("retries a candidate that never publishes a snapshot after 15 seconds", async () => {
     vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");

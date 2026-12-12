@@ -108,4 +108,77 @@ describe("automatic return progress deadlines", () => {
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
+
+  it("retries on time when another editor advances an already caught-up document", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-caught-up-position-does-not-extend-budget",
+      2,
+    );
+    const [caughtUp, stalled] = rig.documents.map(
+      (document) => document.artifactId,
+    );
+    for (const artifactId of [caughtUp, stalled]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const artifactId of [caughtUp, stalled])
+      await rig.computerSeedsAndWait(candidate, artifactId);
+    for (const artifactId of [caughtUp, stalled])
+      await rig.poolAnswersAndWait(artifactId);
+    await rig.computerTakesPoolSaveAndWait(candidate, caughtUp);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await advance(60_000);
+    await rig.computerTakesPoolSaveAtAndWait(candidate, caughtUp, 12);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await advance(29_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    await advance(0);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+
+  it("does not recount the same snapshot when a return resumes after a selection flap", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-resumed-snapshot-is-not-progress",
+      1,
+    );
+    const first = await rig.triggerReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    rig.candidatePublishesRecords(first);
+    await advance(80_000);
+    expect(rig.spy.sessions).toHaveLength(3);
+
+    rig.computerGoesAway();
+    rig.republishSelection();
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    rig.computerComesBack();
+    expect(rig.spy.sessions).toHaveLength(4);
+    const resumed = rig.candidateAt(3);
+    rig.candidatePublishesRecords(resumed);
+
+    await advance(9_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    await advance(0);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
 });
