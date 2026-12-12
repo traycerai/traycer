@@ -155,8 +155,9 @@ export function TaskOrganizationMenu(props: {
         {/* Kept to the room beside its menu, as the appearance panel is, down
             to less than a menu's usual least width: a menu opened near a
             phone's edge leaves little room on either side of it, and its rows
-            wrap there rather than run off the screen. */}
-        <MenuSubContent className="max-w-(--radix-popper-available-width) min-w-0">
+            wrap there, breaking a word that is wider than the room, rather
+            than run off the screen. */}
+        <MenuSubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
           <MenuItem
             disabled={!canEditOrganization}
             onSelect={() =>
