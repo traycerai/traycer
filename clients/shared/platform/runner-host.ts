@@ -7,6 +7,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "../host-client/task-environment-attachment";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "../host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type {
@@ -582,6 +586,16 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  /**
+   * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
+   * one call to the team's skill store. The shell checks `route` against the
+   * six it knows and never takes an address from the window. Never throws.
+   */
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,

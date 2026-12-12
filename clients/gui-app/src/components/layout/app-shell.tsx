@@ -3,7 +3,6 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { SoundtrackPageControlsScope } from "@/components/soundtrack/soundtrack-page-controls-scope";
 import { useState, type ReactNode } from "react";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
-import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { LayoutEditor } from "@/components/layout-editor/layout-editor";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
@@ -139,150 +138,144 @@ function AppShellBody(props: AppShellProps) {
 
   return (
     <PrimaryFocusCoordinatorProvider>
-      <DiffWorkerPoolProvider>
-        {/* A flex ROW, and the only structural change the editor asks of the
-          shell: a side dock is the inspector taking its share of this row, so
-          the app reflows beside it in one frame and is never scaled (L-02).
-          No new wrapper - `aria-hidden` and the firewall go on the column
-          below, which must never be an ancestor of the inspector. */}
-        <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">
-          <RootDndProvider>
-            <AppColumnFrame
-              columnRef={setAppColumn}
-              {...chrome}
-              header={<AppHeader variant="app" />}
-              strip={
-                stripEdge === null ? null : (
-                  <SideTabStrip
-                    edge={stripEdge}
-                    ownsTitleBar={
-                      mobileStripForm === null &&
-                      sideStripOwnsTitleBar(drawnInput)
-                    }
-                  />
-                )
-              }
-              banners={
-                <>
-                  {/* Above the session strip: a wrong clock is the CAUSE of
-                    the interruption the strip reports, so if both are showing
-                    the actionable one has to be read first. */}
-                  <ClockSkewBanner />
-                  <SignInStorageBanner />
-                  <SessionConnectivityStrip
-                    connectivity={sessionConnectivity}
-                  />
-                </>
-              }
-              surface={
-                <>
-                  <TopLevelSurfaceActivationProvider>
-                    <TopLevelTabHost />
-                  </TopLevelSurfaceActivationProvider>
-                  <div
-                    className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col [&>*]:pointer-events-auto"
-                    data-testid="route-adapter-layer"
-                  >
-                    {children}
-                  </div>
-                  {/* Single window-wide terminal mount: the gesture provider's
-                    state must survive draft/split focus changes, so it lives
-                    here rather than inside any one landing pane. The panel's
-                    DOM is portaled into the selected pane's anchor, which owns
-                    its layout and clipping. */}
-                  <HostScopeReady scope="default-host">
-                    <LandingTerminalHost />
-                  </HostScopeReady>
-                </>
-              }
-              mainTail={
-                <>
-                  <ReservedBrowserChordsBridge />
-                  <TileFindOwnerBridge />
-                  <TileSelectAllBridge />
-                </>
-              }
-              tail={
-                <>
-                  {/* After `</main>` so the strip spans the full window under
-                    the sidebar and the canvas alike (both live inside
-                    `TopLevelTabHost`), and stays visible on Settings so a
-                    change there previews live. NOT the last child: the swipe
-                    transition below must stay last, or the frozen screen it
-                    renders would slide under a strip it was copied with.
+      {/* A flex ROW, and the only structural change the editor asks of the
+        shell: a side dock is the inspector taking its share of this row, so
+        the app reflows beside it in one frame and is never scaled (L-02).
+        No new wrapper - `aria-hidden` and the firewall go on the column
+        below, which must never be an ancestor of the inspector. */}
+      <div className="flex min-h-safe-dvh bg-canvas text-canvas-foreground">
+        <RootDndProvider>
+          <AppColumnFrame
+            columnRef={setAppColumn}
+            {...chrome}
+            header={<AppHeader variant="app" />}
+            strip={
+              stripEdge === null ? null : (
+                <SideTabStrip
+                  edge={stripEdge}
+                  ownsTitleBar={
+                    mobileStripForm === null &&
+                    sideStripOwnsTitleBar(drawnInput)
+                  }
+                />
+              )
+            }
+            banners={
+              <>
+                {/* Above the session strip: a wrong clock is the CAUSE of
+                  the interruption the strip reports, so if both are showing
+                  the actionable one has to be read first. */}
+                <ClockSkewBanner />
+                <SignInStorageBanner />
+                <SessionConnectivityStrip connectivity={sessionConnectivity} />
+              </>
+            }
+            surface={
+              <>
+                <TopLevelSurfaceActivationProvider>
+                  <TopLevelTabHost />
+                </TopLevelSurfaceActivationProvider>
+                <div
+                  className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col [&>*]:pointer-events-auto"
+                  data-testid="route-adapter-layer"
+                >
+                  {children}
+                </div>
+                {/* Single window-wide terminal mount: the gesture provider's
+                  state must survive draft/split focus changes, so it lives
+                  here rather than inside any one landing pane. The panel's
+                  DOM is portaled into the selected pane's anchor, which owns
+                  its layout and clipping. */}
+                <HostScopeReady scope="default-host">
+                  <LandingTerminalHost />
+                </HostScopeReady>
+              </>
+            }
+            mainTail={
+              <>
+                <ReservedBrowserChordsBridge />
+                <TileFindOwnerBridge />
+                <TileSelectAllBridge />
+              </>
+            }
+            tail={
+              <>
+                {/* After `</main>` so the strip spans the full window under
+                  the sidebar and the canvas alike (both live inside
+                  `TopLevelTabHost`), and stays visible on Settings so a
+                  change there previews live. NOT the last child: the swipe
+                  transition below must stay last, or the frozen screen it
+                  renders would slide under a strip it was copied with.
 
-                    A React gate, never CSS hiding. The mobile header keeps its
-                    own gauge and resource controls, and the dynamic action
-                    registry is single-handler - a hidden second mount would
-                    take `app.rate-limits.open` from the header that is still
-                    on screen.
+                  A React gate, never CSS hiding. The mobile header keeps its
+                  own gauge and resource controls, and the dynamic action
+                  registry is single-handler - a hidden second mount would
+                  take `app.rate-limits.open` from the header that is still
+                  on screen.
 
-                    Mobile goes through `MobileAppStatusBar`, which owns the
-                    two further gates that only exist there (the software
-                    keyboard and the nav drawer) so their subscriptions stay
-                    out of this root. */}
-                  {showStatusBar && isMobile ? <MobileAppStatusBar /> : null}
-                  {showStatusBar && !isMobile ? <AppStatusBar /> : null}
-                  <OpenFolderDialog />
-                  <RemoteFolderPickerDialog />
-                  <QuitInterceptBridge />
-                  {/* Mounted unconditionally: the bridge itself reads the
-                    action's `desktopOnly` flag and registers nothing in the
-                    installed mobile app, the same fact the palette reads to
-                    drop its row. */}
-                  <StatusBarKeybindingBridge />
-                  {/* App-wide, beside the status-bar bridge: showing or hiding
-                    the task list has to exist whether or not the list is on
-                    screen. Mounted once. */}
-                  <TabStripKeybindingBridge />
-                  {/* App-wide: every New task control, and the window opening
-                    on a new task, start it the same way whether or not the
-                    task list is on screen. Mounted once. */}
-                  <NewTaskActionHost />
-                  <SoundtrackShortcutBridge />
-                  <MigrationRunController />
-                  <MigrationBlockingModalHost />
-                  {/* Keep a pending confirmation outside the drawer. */}
-                  <SignOutConfirmDialog />
-                  {/* The task list, where the phone's header has the menu
-                    button that opens it; the strip's forms keep the older
-                    drawer for the edge swipe. */}
-                  {mobileHeaderActive && mobileStripForm === null ? (
-                    <MobileTaskListDrawer />
-                  ) : null}
-                  {isMobile && mobileStripForm !== null && isMobileApp() ? (
-                    <MobileNavDrawer />
-                  ) : null}
-                  {/* Test-only probe: binds the active hostId to a hidden DOM
-                    attribute so the mobile-cardinality integration tests can
-                    assert the runner-host auto-bind machinery without
-                    depending on the now-removed host-status footer. Hidden
-                    from a11y and visual layout. */}
-                  <span
-                    aria-hidden
-                    data-testid="active-host-probe"
-                    data-bound-host-id={
-                      activeHostId === null ? "" : activeHostId
-                    }
-                    className="sr-only"
-                  />
-                  {/* Last child, so the frozen screens cover everything they
-                    were copied from. Inside the column rather than portalled,
-                    because they are this screen leaving rather than a layer
-                    over the app. */}
-                  {historySwipeTransition}
-                  <DesktopHistorySwipes />
-                </>
-              }
-            />
-          </RootDndProvider>
-          {/* The app column's SIBLING, so nothing the firewall does to the
-            column reaches the inspector. Mounted unconditionally: it renders
-            nothing until a session opens, and the canvas controllers it holds
-            need the column whether or not one is. */}
-          <LayoutEditor column={appColumn} />
-        </div>
-      </DiffWorkerPoolProvider>
+                  Mobile goes through `MobileAppStatusBar`, which owns the
+                  two further gates that only exist there (the software
+                  keyboard and the nav drawer) so their subscriptions stay
+                  out of this root. */}
+                {showStatusBar && isMobile ? <MobileAppStatusBar /> : null}
+                {showStatusBar && !isMobile ? <AppStatusBar /> : null}
+                <OpenFolderDialog />
+                <RemoteFolderPickerDialog />
+                <QuitInterceptBridge />
+                {/* Mounted unconditionally: the bridge itself reads the
+                  action's `desktopOnly` flag and registers nothing in the
+                  installed mobile app, the same fact the palette reads to
+                  drop its row. */}
+                <StatusBarKeybindingBridge />
+                {/* App-wide, beside the status-bar bridge: showing or hiding
+                  the task list has to exist whether or not the list is on
+                  screen. Mounted once. */}
+                <TabStripKeybindingBridge />
+                {/* App-wide: every New task control, and the window opening
+                  on a new task, start it the same way whether or not the
+                  task list is on screen. Mounted once. */}
+                <NewTaskActionHost />
+                <SoundtrackShortcutBridge />
+                <MigrationRunController />
+                <MigrationBlockingModalHost />
+                {/* Keep a pending confirmation outside the drawer. */}
+                <SignOutConfirmDialog />
+                {/* The task list, where the phone's header has the menu
+                  button that opens it; the strip's forms keep the older
+                  drawer for the edge swipe. */}
+                {mobileHeaderActive && mobileStripForm === null ? (
+                  <MobileTaskListDrawer />
+                ) : null}
+                {isMobile && mobileStripForm !== null && isMobileApp() ? (
+                  <MobileNavDrawer />
+                ) : null}
+                {/* Test-only probe: binds the active hostId to a hidden DOM
+                  attribute so the mobile-cardinality integration tests can
+                  assert the runner-host auto-bind machinery without
+                  depending on the now-removed host-status footer. Hidden
+                  from a11y and visual layout. */}
+                <span
+                  aria-hidden
+                  data-testid="active-host-probe"
+                  data-bound-host-id={activeHostId === null ? "" : activeHostId}
+                  className="sr-only"
+                />
+                {/* Last child, so the frozen screens cover everything they
+                  were copied from. Inside the column rather than portalled,
+                  because they are this screen leaving rather than a layer
+                  over the app. */}
+                {historySwipeTransition}
+                <DesktopHistorySwipes />
+              </>
+            }
+          />
+        </RootDndProvider>
+        {/* The app column's SIBLING, so nothing the firewall does to the
+          column reaches the inspector. Mounted unconditionally: it renders
+          nothing until a session opens, and the canvas controllers it holds
+          need the column whether or not one is. */}
+        <LayoutEditor column={appColumn} />
+      </div>
     </PrimaryFocusCoordinatorProvider>
   );
 }

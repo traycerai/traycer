@@ -1,0 +1,813 @@
+import "../../../../../__tests__/test-browser-apis";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import {
+  SkillStoreShell,
+  answered,
+  byPerson,
+  deletedSkill,
+  findListRow,
+  findNotice,
+  historyVersion,
+  listedSkill,
+  minutesAgo,
+  mountSkillsPage,
+  searchBoxText,
+  unmountSkillsPage,
+  noticeIsShown,
+  waitingChange,
+  type ListedSkill,
+  type ShellAnswer,
+  type WaitingChange,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(unmountSkillsPage);
+
+const TEN_MINUTES_AGO = minutesAgo(10);
+
+/** The attribution line: the author's slot and the age beside it, as one phrase. */
+function shownAttribution(list: HTMLElement, author: string): string {
+  return (
+    within(list)
+      .getByText(author)
+      .parentElement?.textContent.replace(/\s+/g, " ")
+      .trim() ?? ""
+  );
+}
+
+function notes(fields: Partial<ListedSkill>): ListedSkill {
+  return listedSkill({
+    skillId: "notes",
+    shared: "v1",
+    inUse: {
+      version: "v1",
+      name: "notes",
+      description: null,
+      places: [{ kind: "environment" }],
+      changedAt: TEN_MINUTES_AGO,
+      usedInstead: null,
+    },
+    ...fields,
+  });
+}
+
+function shellWith(skill: ListedSkill): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = [skill];
+  shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
+  for (const change of skill.waiting) {
+    shell.addVersion(
+      change.version,
+      { "SKILL.md": "new line\n" },
+      { name: change.name },
+    );
+  }
+  shell.histories.set("notes", [historyVersion({ version: "v1" })]);
+  return shell;
+}
+
+const CHANGE: WaitingChange = waitingChange({ version: "w1", name: "notes" });
+
+async function openSkill(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await findListRow("notes"));
+  return screen.findByRole("dialog");
+}
+
+async function openReview(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("button", { name: "Review" }));
+  const review = await screen.findByRole("dialog");
+  await waitFor(() => {
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+  return review;
+}
+
+async function confirmRemoval(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  await user.click(within(dialog).getByRole("button", { name: "More" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  const question = await screen.findByRole("dialog", { name: "Remove notes?" });
+  await user.click(within(question).getByRole("button", { name: "Remove" }));
+}
+
+describe("freezing", () => {
+  it("sends Frozen with its reason, says Frozen, and the lock appears on the row once the server has taken it", async () => {
+    const shell = shellWith(notes({ frozen: false }));
+    shell.onWrite = () => {
+      shell.skills = [notes({ frozen: true })];
+      return answered({ outcome: "frozen", skillId: "notes", held: [] });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+    await findNotice("Frozen");
+    expect(shell.writes()).toEqual([
+      { kind: "freeze", skillId: "notes", frozen: true, reason: "Frozen" },
+    ]);
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("switch", { name: "Frozen" })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+    });
+    expect(
+      within(await findListRow("notes")).getByLabelText("Frozen"),
+    ).toBeTruthy();
+  });
+
+  it("sends Unfrozen with its reason, and says Unfrozen", async () => {
+    const shell = shellWith(notes({ frozen: true }));
+    shell.onWrite = () => {
+      shell.skills = [notes({ frozen: false })];
+      return answered({
+        outcome: "unfrozen",
+        skillId: "notes",
+        released: [],
+        stillWaiting: 0,
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+    await findNotice("Unfrozen");
+    expect(shell.writes()).toEqual([
+      { kind: "freeze", skillId: "notes", frozen: false, reason: "Unfrozen" },
+    ]);
+  });
+
+  it.each([
+    { held: 1, notice: "Frozen. A change that was in use now waits." },
+    { held: 2, notice: "Frozen. 2 changes that were in use now wait." },
+  ])(
+    "says what freezing took out of use when $held change(s) were in use",
+    async ({ held, notice }) => {
+      const shell = shellWith(notes({ frozen: false, waiting: [CHANGE] }));
+      shell.onWrite = () =>
+        answered({
+          outcome: "frozen",
+          skillId: "notes",
+          held: Array.from({ length: held }, () => ({
+            environmentName: "Acme",
+          })),
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openSkill(user);
+
+      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+      await findNotice(notice);
+    },
+  );
+
+  it.each([
+    { released: 1, notice: "Unfrozen. The waiting change is now in use." },
+    { released: 3, notice: "Unfrozen. 3 waiting changes are now in use." },
+  ])(
+    "says what unfreezing put into use when $released change(s) were waiting",
+    async ({ released, notice }) => {
+      const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+      shell.onWrite = () =>
+        answered({
+          outcome: "unfrozen",
+          skillId: "notes",
+          released: Array.from({ length: released }, () => ({
+            environmentName: "Acme",
+          })),
+          stillWaiting: 0,
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openSkill(user);
+
+      await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+      await findNotice(notice);
+    },
+  );
+
+  it("leaves the switch where it was and says it could not freeze when the server refuses", async () => {
+    const shell = shellWith(notes({ frozen: false }));
+    shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+    await findNotice("Couldn't freeze notes.");
+    expect(
+      within(dialog)
+        .getByRole("switch", { name: "Frozen" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("says it could not unfreeze when the unfreeze fails", async () => {
+    const shell = shellWith(notes({ frozen: true }));
+    shell.onWrite = () => ({ status: 500, body: { code: "internal" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await user.click(within(dialog).getByRole("switch", { name: "Frozen" }));
+
+    await findNotice("Couldn't unfreeze notes.");
+    expect(
+      within(dialog)
+        .getByRole("switch", { name: "Frozen" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+});
+
+describe("removing and restoring", () => {
+  it("asks once, and Cancel changes nothing", async () => {
+    const shell = shellWith(notes({}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const question = await screen.findByRole("dialog", {
+      name: "Remove notes?",
+    });
+
+    expect(within(question).getByText("Remove notes?")).toBeTruthy();
+    expect(
+      within(question).getByText(
+        "Agents stop using it. Restore it from Deleted.",
+      ),
+    ).toBeTruthy();
+
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog", { name: "Remove notes?" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("removes the skill: the dialog closes, the row leaves, Skills goes down and Deleted up, and the app says Removed", async () => {
+    const shell = shellWith(notes({}));
+    shell.onWrite = () => {
+      shell.skills = [];
+      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+      return answered({ outcome: "live", skillId: "notes", version: "gone-1" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await waitFor(() => {
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+        "Skills1",
+        "Built-in",
+        "Deleted",
+      ]);
+    });
+    const dialog = await openSkill(user);
+
+    await confirmRemoval(user, dialog);
+
+    await findNotice("Removed");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "delete",
+        skillId: "notes",
+        base: "v1",
+        reason: "Removed",
+        requireReviewer: true,
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(await screen.findByText("No skills yet.")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+        "Skills",
+        "Built-in",
+        "Deleted1",
+      ]);
+    });
+    expect(
+      screen.queryByText("This changed while you were looking."),
+    ).toBeNull();
+  });
+
+  it("lists what was removed with who and when, and offers Restore exactly where the answer names a version", async () => {
+    const shell = new SkillStoreShell();
+    shell.deleted = [
+      deletedSkill({
+        skillId: "can-restore",
+        restore: "v1",
+        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
+      }),
+      deletedSkill({
+        skillId: "cannot-restore",
+        restore: null,
+        deleted: { version: "g2", by: byPerson("Eli"), at: minutesAgo(3 * 60) },
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    const list = await screen.findByLabelText("Deleted skills");
+
+    // The author and the age are separate slots, so a long name truncates
+    // before the age. The phrase is still the one line the row reads as.
+    expect(shownAttribution(list, "Dana")).toBe("Dana · 1h");
+    expect(shownAttribution(list, "Eli")).toBe("Eli · 3h");
+    expect(
+      within(list).getAllByRole("button", { name: "Restore" }),
+    ).toHaveLength(1);
+    expect(
+      within(list).getByText("can-restore").parentElement?.textContent,
+    ).toContain("Restore");
+    expect(
+      within(list).getByText("cannot-restore").parentElement?.textContent,
+    ).not.toContain("Restore");
+  });
+
+  it("says nothing is deleted when nothing is", async () => {
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+
+    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+  });
+
+  it("restores a deleted skill from the removed version, brings it back to the list, and says Restored", async () => {
+    const shell = new SkillStoreShell();
+    shell.deleted = [
+      deletedSkill({
+        skillId: "notes",
+        restore: "v1",
+        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
+      }),
+    ];
+    shell.onWrite = () => {
+      shell.skills = [notes({})];
+      shell.deleted = [];
+      return answered({ outcome: "live", skillId: "notes", version: "v3" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+
+    await user.click(await screen.findByRole("button", { name: "Restore" }));
+
+    await findNotice("Restored");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "notes",
+        base: "g1",
+        version: "v1",
+        reason: "Restored",
+        requireReviewer: true,
+      },
+    ]);
+    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+        "Skills1",
+        "Built-in",
+        "Deleted",
+      ]);
+    });
+  });
+});
+
+describe("every failure is said with what failed and why", () => {
+  // The notice's first line names the action; its second says why when the app knows.
+  const WHY: ReadonlyArray<{
+    readonly cause: string;
+    readonly answer: SkillsRequestResult | ShellAnswer;
+    readonly line: string | null;
+  }> = [
+    {
+      cause: "no answer",
+      answer: { kind: "no_response" },
+      line: "Couldn't reach Traycer. Try again in a moment.",
+    },
+    {
+      cause: "no sign-in held by the shell",
+      answer: { kind: "unauthorized" },
+      line: "Sign in again.",
+    },
+    {
+      cause: "a lapsed sign-in",
+      answer: { status: 401, body: { code: "unauthorized" } },
+      line: "Sign in again.",
+    },
+    {
+      cause: "no longer an admin",
+      answer: { status: 403, body: { code: "skill_reviewer_only" } },
+      line: "Only an admin can do this.",
+    },
+    {
+      cause: "no longer the person's own",
+      answer: { status: 403, body: { code: "skill_personal_reviewer_only" } },
+      line: "Only an admin can do this.",
+    },
+    {
+      cause: "a version that applies nowhere",
+      answer: { status: 400, body: { code: "skill_no_places" } },
+      line: "That version would apply nowhere.",
+    },
+    {
+      cause: "any other refusal",
+      answer: { status: 500, body: { code: "something_else" } },
+      line: null,
+    },
+    {
+      cause: "an answer that is none of the contract's",
+      answer: { status: 200, body: { surprise: true } },
+      line: null,
+    },
+  ];
+
+  function failWith(
+    shell: SkillStoreShell,
+    answer: SkillsRequestResult | ShellAnswer,
+  ): void {
+    if ("kind" in answer) shell.failing.set("write", answer);
+    else shell.onWrite = () => answer;
+  }
+
+  it.each(WHY)(
+    "Accept fails with $cause and leaves the review open",
+    async ({ answer, line }) => {
+      const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+      failWith(shell, answer);
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+
+      await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+      const notice = await findNotice("Couldn't accept the change.");
+      if (line === null) {
+        expect(notice.textContent).toBe("Couldn't accept the change.");
+      } else {
+        expect(within(notice).getByText(line)).toBeTruthy();
+      }
+      expect(noticeIsShown("Accepted")).toBe(false);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(
+        screen.getByRole("region", { name: "Needs approval", hidden: true }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("Decline names its own failure", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    failWith(shell, { status: 500, body: { code: "x" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+
+    await user.click(within(review).getByRole("button", { name: "Decline" }));
+
+    await findNotice("Couldn't decline the change.");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("Remove names its own failure and keeps the skill and its dialog", async () => {
+    const shell = shellWith(notes({}));
+    failWith(shell, { status: 403, body: { code: "skill_reviewer_only" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+
+    await confirmRemoval(user, dialog);
+
+    const notice = await findNotice("Couldn't remove notes.");
+    expect(within(notice).getByText("Only an admin can do this.")).toBeTruthy();
+    // The skill stays open behind the question, which hides it from assistive tech.
+    expect(
+      screen.getByRole("tab", { name: "History", hidden: true }),
+    ).toBeTruthy();
+    expect(noticeIsShown("Removed")).toBe(false);
+  });
+
+  it("Restore in Deleted names its own failure and keeps the skill deleted", async () => {
+    const shell = new SkillStoreShell();
+    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+    failWith(shell, { status: 400, body: { code: "skill_no_places" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+
+    await user.click(await screen.findByRole("button", { name: "Restore" }));
+
+    const notice = await findNotice("Couldn't restore notes.");
+    expect(
+      within(notice).getByText("That version would apply nowhere."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+  });
+
+  it("Restore this version names its own failure", async () => {
+    const shell = shellWith(
+      notes({
+        shared: "v2",
+        inUse: {
+          version: "v2",
+          name: "notes",
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: TEN_MINUTES_AGO,
+          usedInstead: null,
+        },
+      }),
+    );
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Second draft" }),
+    ]);
+    shell.addVersion("v2", { "SKILL.md": "second\n" }, {});
+    failWith(shell, { status: 400, body: { code: "skill_no_places" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    );
+
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+
+    const notice = await findNotice("Couldn't restore notes.");
+    expect(
+      within(notice).getByText("That version would apply nowhere."),
+    ).toBeTruthy();
+  });
+});
+
+describe("a click that comes too late", () => {
+  it("does nothing, says the skill changed, closes the review and shows the current state", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    // Another admin settled it first.
+    shell.skills = [notes({ frozen: true })];
+    shell.onWrite = () => ({
+      status: 409,
+      body: { outcome: "stale", skillId: "notes", version: "v1" },
+    });
+
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+    await findNotice("This changed while you were looking.");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull();
+    });
+    expect(noticeIsShown("Accepted")).toBe(false);
+  });
+});
+
+describe("while a write is on its way", () => {
+  it("keeps Accept and Decline off, with their labels unchanged, even when the review is closed and opened again", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    const release = shell.hold("write");
+
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const reopened = await screen.findByRole("dialog");
+
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(shell.writes()).toHaveLength(1);
+
+    release();
+    await findNotice("Accepted");
+  });
+
+  it("closes only the dialog that started the write, and says nothing of a change under the person", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    const other = listedSkill({ skillId: "other" });
+    shell.skills = [...shell.skills, other];
+    shell.addVersion("other-v1", { "SKILL.md": "other\n" }, {});
+    shell.histories.set("other", [historyVersion({ version: "other-v1" })]);
+    shell.onWrite = () => {
+      shell.skills = [notes({ frozen: true }), other];
+      return answered({ outcome: "live", skillId: "notes", version: "v1" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    const release = shell.hold("write");
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await user.click(await findListRow("other"));
+    await screen.findByRole("dialog", { name: "other" });
+
+    release();
+    await findNotice("Accepted");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Needs approval", hidden: true }),
+      ).toBeNull();
+    });
+
+    expect(screen.getByRole("dialog", { name: "other" })).toBeTruthy();
+    expect(noticeIsShown("This changed while you were looking.")).toBe(false);
+  });
+
+  it("keeps the Frozen switch off while a decision on the same skill is on its way", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    const release = shell.hold("write");
+    await user.click(within(review).getByRole("button", { name: "Decline" }));
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(
+      within(dialog)
+        .getByRole("switch", { name: "Frozen" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    release();
+    await findNotice("Declined");
+  });
+});
+
+describe("the page keeps itself true", () => {
+  function refocus(): void {
+    fireEvent(window, new Event("focus"));
+  }
+
+  it("closes an open skill that is gone when the list is read again, and says so", async () => {
+    const shell = shellWith(notes({}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openSkill(user);
+    // Another window removed it.
+    shell.skills = [];
+
+    refocus();
+
+    await findNotice("This changed while you were looking.");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("closes an open review whose change was settled elsewhere, and says so", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReview(user);
+    shell.skills = [notes({ frozen: true })];
+
+    refocus();
+
+    await findNotice("This changed while you were looking.");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  });
+
+  it("shows a change made elsewhere when the window regains focus, with no reload", async () => {
+    const shell = shellWith(notes({}));
+    mountSkillsPage(shell, "team", "admin");
+    await findListRow("notes");
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    shell.skills = [notes({ waiting: [CHANGE] })];
+
+    refocus();
+
+    expect(
+      await screen.findByRole("region", { name: "Needs approval" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the list, the search and the filter when a read fails with no network, and draws the read-failed line only when there is nothing to show", async () => {
+    const shell = shellWith(notes({}));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("notes");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search skills" }),
+      "not",
+    );
+    shell.failing.set("list", { kind: "no_response" });
+
+    refocus();
+    await waitFor(() => {
+      expect(shell.callsTo("list").length).toBeGreaterThan(1);
+    });
+
+    expect(await findListRow("notes")).toBeTruthy();
+    expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+    expect(searchBoxText()).toBe("not");
+  });
+
+  it("says it could not read the skills, with Retry, when there is nothing to show, and Retry reads them again", async () => {
+    const shell = shellWith(notes({}));
+    shell.failing.set("list", { kind: "no_response" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    shell.failing.delete("list");
+    await user.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+
+    expect(await findListRow("notes")).toBeTruthy();
+  });
+
+  it("leaves a failed action's dialog, search and filter as they were when there is no network", async () => {
+    const shell = shellWith(notes({ frozen: true, waiting: [CHANGE] }));
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.type(
+      await screen.findByRole("searchbox", { name: "Search skills" }),
+      "not",
+    );
+    await user.click(screen.getByRole("button", { name: /^Team/ }));
+    const review = await openReview(user);
+    shell.failing.set("write", { kind: "no_response" });
+    shell.failing.set("list", { kind: "no_response" });
+
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+    await findNotice("Couldn't accept the change.");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    // The open review hides the page behind it from assistive tech, not from the person.
+    expect(searchBoxText()).toBe("not");
+    expect(
+      screen
+        .getByRole("button", { name: /^Team/, hidden: true })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
+  });
+});

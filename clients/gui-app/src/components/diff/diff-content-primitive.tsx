@@ -1,5 +1,7 @@
 import { useThemeRevision } from "@/providers/use-theme-revision";
 import {
+  useEffect,
+  useEffectEvent,
   useMemo,
   type KeyboardEvent,
   type PointerEvent,
@@ -82,6 +84,12 @@ export interface DiffContentPrimitiveProps {
    * real `<FileDiff>` with the whole-file `<File>` editor.
    */
   readonly isEmptyFile: boolean;
+  /**
+   * Told once the diff is on screen: the first paint, held back until it can
+   * be highlighted, has been drawn. For a caller that offers a choice about
+   * the diff only after the person has seen it.
+   */
+  readonly onDrawn?: () => void;
 }
 
 export interface DiffContentFrameFileIdentity {
@@ -188,6 +196,10 @@ export function DiffContentPrimitive(
     theme: themeName,
     enabled: props.editSession === undefined,
   });
+  const reportDrawn = useEffectEvent(() => props.onDrawn?.());
+  useEffect(() => {
+    if (highlightReady) reportDrawn();
+  }, [highlightReady]);
   const editHighlightReady = useDiffsDiffEditHighlightReady({
     fileDiffs,
     theme: themeName,

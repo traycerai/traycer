@@ -12,6 +12,7 @@ import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
+import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { useDesktopMenuBarActive } from "@/components/layout/header/use-desktop-menu-bar-active";
@@ -185,26 +186,33 @@ export function RootComponent() {
             <ClaimedComputerNotifier />
             <ProviderProfileAddFlowHost />
           </HostScopeReady>
-          <RootSurface
-            showOnboarding={showOnboarding}
-            isStandalone={isStandalone}
-            admissionRefusal={admission.refusal}
-          />
-          {isStandalone ? null : (
-            <>
-              <SystemTabModalHost />
-              <ChatSearchDialogHost />
-              <SweepReviewDialogHost />
-              {/* The retrospective and move sheets. Here rather than in
-                  Settings: the retrospective sheet opens by itself once on
-                  the first launch after the update, whatever the window
-                  shows. */}
-              <EnvironmentSheetsHost />
-              {/* Mobile-only full-screen notifications surface (renders null on
-                desktop, where the header bell + popover are used instead). */}
-              <NotificationsMobileSheet />
-            </>
-          )}
+          {/* One diff worker pool for everything in the window that can draw
+              a diff: the shell, and the dialogs mounted beside it rather than
+              inside it, Settings among them. Its readiness is module state,
+              so a diff out of the provider's reach would see the pool ready
+              and never receive it. */}
+          <DiffWorkerPoolProvider>
+            <RootSurface
+              showOnboarding={showOnboarding}
+              isStandalone={isStandalone}
+              admissionRefusal={admission.refusal}
+            />
+            {isStandalone ? null : (
+              <>
+                <SystemTabModalHost />
+                <ChatSearchDialogHost />
+                <SweepReviewDialogHost />
+                {/* The retrospective and move sheets. Here rather than in
+                    Settings: the retrospective sheet opens by itself once on
+                    the first launch after the update, whatever the window
+                    shows. */}
+                <EnvironmentSheetsHost />
+                {/* Mobile-only full-screen notifications surface (renders null on
+                  desktop, where the header bell + popover are used instead). */}
+                <NotificationsMobileSheet />
+              </>
+            )}
+          </DiffWorkerPoolProvider>
         </OrganizationProvider>
       </HostReadyGate>
     </>

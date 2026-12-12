@@ -27,7 +27,7 @@ import { accountWideManifestFixtures } from "@traycer-clients/shared/test-fixtur
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentSkillV11 } from "@traycer/protocol/host/environment/configuration-contracts";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { EnvironmentBuiltInSkills } from "@/components/settings/environment/environment-skills";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   negotiateMethodsOn,
@@ -175,7 +175,7 @@ describe("The Skills page on a build with a server pool and no host running the 
       requireTeamHostClient().createRequesterForHostId(null);
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBeNull();
     expect(requireTeamHostClient().getActiveHostId()).toBeNull();
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("review")).toBeTruthy();
     expect(screen.queryByText(/Skills need a host/)).toBeNull();
@@ -215,7 +215,7 @@ describe("The Skills page on a build with a server pool and no host running the 
         reason: null,
       }),
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove" }),
@@ -246,7 +246,7 @@ describe("The Skills page on a build with a server pool and no host running the 
         deletedBundled: [],
       })),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText("Couldn't read Acme's skills."),
@@ -274,7 +274,7 @@ describe("The Skills page on a build with a server pool and no host running the 
         };
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText("Couldn't read Acme's skills."),
@@ -305,7 +305,7 @@ describe("The Skills page on a build with a server pool and no host running the 
         });
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText("Couldn't read Acme's skills."),
@@ -375,7 +375,7 @@ describe("The Skills page when a team computer serves the configuration", () => 
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "environment.list": () => teamEnvironments,
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("review")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();

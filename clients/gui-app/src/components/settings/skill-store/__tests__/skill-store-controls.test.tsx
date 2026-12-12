@@ -1,0 +1,306 @@
+import "../../../../../__tests__/test-browser-apis";
+import { screen, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  SkillStoreShell,
+  historyVersion,
+  listedSkill,
+  findListRow,
+  mountSkillsPage,
+  unmountSkillsPage,
+  waitingChange,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(unmountSkillsPage);
+
+/**
+ * A skill with two versions in its history, so a version other than the
+ * current one can be chosen. `waiting` puts a change on it.
+ */
+function shellWithOneSkill(options: {
+  readonly reviewer: boolean;
+  readonly frozen: boolean;
+  readonly waiting: boolean;
+}): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = [
+    listedSkill({
+      skillId: "release-notes",
+      reviewer: options.reviewer,
+      frozen: options.frozen,
+      shared: "v2",
+      inUse: {
+        version: "v2",
+        name: "release-notes",
+        description: "Writes the release notes.",
+        places: [{ kind: "environment" }],
+        changedAt: Date.now() - 600_000,
+        usedInstead: null,
+      },
+      waiting: options.waiting
+        ? [
+            waitingChange({
+              version: "w1",
+              by: { person: null, bot: { name: "Scribe" } },
+            }),
+          ]
+        : [],
+    }),
+  ];
+  shell.addVersion("v1", { "SKILL.md": "# Notes\nfirst\n" }, {});
+  shell.addVersion("v2", { "SKILL.md": "# Notes\nsecond\n" }, {});
+  shell.addVersion("w1", { "SKILL.md": "# Notes\nproposed\n" }, {});
+  shell.histories.set("release-notes", [
+    historyVersion({ version: "v1", reason: "First draft" }),
+    historyVersion({ version: "v2", reason: "Second draft" }),
+  ]);
+  return shell;
+}
+
+async function openSkill(user: UserEvent) {
+  await user.click(await findListRow("release-notes"));
+  return screen.findByRole("dialog");
+}
+
+async function chooseOlderVersion(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  await user.click(within(dialog).getByRole("tab", { name: "History" }));
+  await user.click(
+    await within(dialog).findByRole("button", { name: /First draft/ }),
+  );
+  // The chosen version's comparison carries Restore this version, so it is
+  // drawn, or not, only once the comparison is.
+  await within(dialog).findByText("This version");
+}
+
+describe("a skill's controls follow its reviewer flag alone", () => {
+  // An editor may change other settings and is still not a reviewer; a
+  // viewer's seat says nothing against a skill whose reviewer flag is set.
+  it.each([
+    { role: "editor", reviewer: false },
+    { role: "viewer", reviewer: true },
+    { role: "admin", reviewer: true },
+    { role: "admin", reviewer: false },
+  ] as const)(
+    "a $role seat on a skill with reviewer $reviewer",
+    async ({ role, reviewer }) => {
+      const shell = shellWithOneSkill({
+        reviewer,
+        frozen: true,
+        waiting: false,
+      });
+      mountSkillsPage(shell, "team", role);
+      const user = userEvent.setup();
+
+      const dialog = await openSkill(user);
+
+      expect(
+        within(dialog).queryByRole("switch", { name: "Frozen" }) !== null,
+      ).toBe(reviewer);
+      expect(
+        within(dialog).queryByRole("button", { name: "More" }) !== null,
+      ).toBe(reviewer);
+      // A person who may not decide still sees that the skill is frozen.
+      expect(
+        within(dialog).queryByRole("button", {
+          name: "Frozen. Agents' changes need an admin's approval.",
+        }) !== null,
+      ).toBe(!reviewer);
+
+      await chooseOlderVersion(user, dialog);
+      expect(
+        within(dialog).queryByRole("button", {
+          name: "Restore this version",
+        }) !== null,
+      ).toBe(reviewer);
+    },
+  );
+
+  it("offers Remove in the menu to the reviewer", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      frozen: false,
+      waiting: false,
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openSkill(user);
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Remove" }),
+    ).toBeTruthy();
+  });
+
+  it("has no Restore this version on the current version, even for the reviewer", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      frozen: false,
+      waiting: false,
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openSkill(user);
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+
+    expect(await within(dialog).findByText("Current")).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+
+  it("leaves a reviewer the Frozen switch and Review, and no menu or Restore, while a change waits", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      frozen: false,
+      waiting: true,
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openSkill(user);
+
+    expect(
+      within(dialog).getByText("Scribe wants to change this."),
+    ).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(within(dialog).getByRole("switch", { name: "Frozen" })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    await chooseOlderVersion(user, dialog);
+    expect(
+      within(dialog).queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+});
+
+describe("a waiting change on the Needs approval strip", () => {
+  it.each([{ reviewer: true }, { reviewer: false }])(
+    "ends in the right button for a skill with reviewer $reviewer",
+    async ({ reviewer }) => {
+      const shell = shellWithOneSkill({
+        reviewer,
+        frozen: true,
+        waiting: true,
+      });
+      mountSkillsPage(shell, "team", "editor");
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+
+      expect(
+        within(strip).queryByRole("button", { name: "Review" }) !== null,
+      ).toBe(reviewer);
+      expect(
+        within(strip).queryByRole("button", { name: "View" }) !== null,
+      ).toBe(!reviewer);
+      expect(within(strip).queryByText("Waiting for an admin") !== null).toBe(
+        !reviewer,
+      );
+      expect(
+        within(strip).queryByRole("button", {
+          name: "Any admin can decide.",
+        }) !== null,
+      ).toBe(reviewer);
+      expect(
+        within(strip).queryByRole("button", { name: "An admin decides." }) !==
+          null,
+      ).toBe(!reviewer);
+    },
+  );
+
+  it("has no mark saying who decides in a person's own environment", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      frozen: true,
+      waiting: true,
+    });
+    mountSkillsPage(shell, "personal", "owner");
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    expect(within(strip).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(within(strip).queryByRole("button", { name: /decide/ })).toBeNull();
+  });
+});
+
+describe("the review of a waiting change", () => {
+  it("gives the reviewer Decline and Accept, and leaves the change waiting on Close", async () => {
+    const shell = shellWithOneSkill({
+      reviewer: true,
+      frozen: true,
+      waiting: true,
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog");
+
+    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Decline" }),
+    ).toBeTruthy();
+
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(shell.writes()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+  });
+
+  it("shows anyone else the same change with no Accept or Decline and no notes about a decision", async () => {
+    // Not frozen, with a second change waiting: a reviewer would be told both.
+    const shell = shellWithOneSkill({
+      reviewer: false,
+      frozen: false,
+      waiting: true,
+    });
+    const skill = shell.skills[0];
+    shell.skills = [
+      {
+        ...skill,
+        waiting: [
+          ...skill.waiting,
+          waitingChange({ version: "w2", at: Date.now() - 5 * 60_000 }),
+        ],
+      },
+    ];
+    shell.addVersion("w2", { "SKILL.md": "# Notes\nanother\n" }, {});
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(strip).getAllByRole("button", { name: "View" })[0]);
+    const review = await screen.findByRole("dialog");
+
+    expect(
+      within(review).getByText("Change from Scribe", { exact: false }),
+    ).toBeTruthy();
+    expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
+    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Decline" }),
+    ).toBeNull();
+    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/Either choice drops/)).toBeNull();
+
+    const closes = within(review).getAllByRole("button", { name: "Close" });
+    await user.click(closes[closes.length - 1]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

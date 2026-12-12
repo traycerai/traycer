@@ -20,3 +20,11 @@ export type {
   TokenRotateResult,
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
+
+// Skills screen payloads crossing the preload boundary. Canonical definitions
+// live in the shared skills request; the preload bridge imports them from
+// here, the same way the other auth results above stay out of shared.
+export type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";

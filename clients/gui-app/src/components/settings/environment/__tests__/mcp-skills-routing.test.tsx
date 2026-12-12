@@ -14,7 +14,7 @@ import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { EnvironmentBuiltInSkills } from "@/components/settings/environment/environment-skills";
 import {
   declaredServer,
   negotiateMethodsOn,
@@ -172,7 +172,7 @@ describe("MCP servers and Skills on a build with a server pool", () => {
   it("reads and writes Skills through the pool", async () => {
     negotiateEverywhere();
     const harness = mountTeamPageOnPoolBuild(poolSource("editor"), handlers);
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove" }),

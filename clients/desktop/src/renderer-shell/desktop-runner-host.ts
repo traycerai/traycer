@@ -19,6 +19,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type {
   TeamChatAutoArchiveReadResult,
@@ -311,6 +315,11 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
@@ -1477,6 +1486,14 @@ export class DesktopRunnerHost implements IRunnerHost {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult> {
     return this.bridge.attachTaskEnvironment(bearerToken, request);
+  }
+
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return this.bridge.skillsRequest(bearerToken, route, body);
   }
 
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {

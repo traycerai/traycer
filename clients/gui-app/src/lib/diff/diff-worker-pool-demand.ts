@@ -31,7 +31,8 @@ import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
  * Module state rather than React state because the pool is a process-wide
  * singleton on the library side too (`getOrCreateWorkerPoolSingleton`), and
  * because the demand can arrive from any depth of the tree while the one
- * provider that knows how to build it sits at the app-shell root.
+ * provider that knows how to build it sits at the window's root, over the
+ * shell and the dialogs mounted beside it.
  *
  * LEASES, not a latch. The demand used to be a one-way `requested` flag, which
  * was enough while the pool's only exit was the provider unmounting - and on
