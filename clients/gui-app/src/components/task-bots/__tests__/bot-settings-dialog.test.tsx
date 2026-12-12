@@ -1138,6 +1138,78 @@ describe("a bot's Delete bot", () => {
       expect(useBotLeavingStore.getState().leaving).toEqual({});
     });
 
+    it("keeps a bot deleted under a worker recorded as leaving when the run stops at the worker, until the task drops it", async () => {
+      // A bot filed under a worker, which states itself a worker, and one
+      // other bot. The worker's nested delete takes the bot first.
+      const botUnderWorker = botChat({ parentId: WORKER_ID });
+      const worker = chatProjection(WORKER_ID, {
+        title: "Notes worker",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "agent",
+      });
+      const other = botChat({ id: SIBLING_ID, title: "Docs helper" });
+      const mounted = mountScenario(
+        scenarioOf([worker, botUnderWorker, other], {
+          refusedDeletes: [WORKER_ID],
+          alongside: (
+            <AgentDeleteConfirmDialog
+              nodeId={WORKER_ID}
+              open
+              onOpenChange={() => undefined}
+              title='Delete agent "Notes worker"?'
+              description="It is deleted for good."
+              cascadeSummary={null}
+              actionLabel="Delete"
+              isPending={false}
+              blockedReason={null}
+              onConfirm={() => undefined}
+            />
+          ),
+        }),
+      );
+      const confirm = await screen.findByRole("dialog", {
+        name: 'Delete agent "Notes worker"?',
+      });
+      fireEvent.click(
+        within(confirm).getByRole("checkbox", {
+          name: "Also delete all 1 nested agent",
+        }),
+      );
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
+      );
+
+      // The bot's delete went through; the worker's was refused.
+      expect(
+        await within(confirm).findByText(
+          /stopped at “Notes worker”: Deletion was refused\./,
+        ),
+      ).toBeTruthy();
+      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
+      expect(useBotLeavingStore.getState().leaving).toEqual({
+        [leavingKey]: "delete",
+      });
+
+      openSettingsOf(SIBLING_ID);
+      const note = await screen.findByText("A task needs at least one bot.");
+      for (const name of ["Delete bot", "Archive bot"]) {
+        const button = screen.getByRole("button", { name, hidden: true });
+        expect(button.hasAttribute("disabled")).toBe(true);
+        expect(button.getAttribute("aria-describedby")).toBe(note.id);
+        fireEvent.click(button);
+      }
+      expect(mounted.deletes).toEqual([BOT_ID, WORKER_ID]);
+      expect(mounted.archives).toEqual([]);
+
+      act(() => {
+        seedTask(mounted.store, [worker, other], []);
+      });
+
+      expect(useBotLeavingStore.getState().leaving).toEqual({});
+    });
+
     it("says the bot is being archived when its own settings are reopened", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       mounted.holdArchive(SIBLING_ID);
