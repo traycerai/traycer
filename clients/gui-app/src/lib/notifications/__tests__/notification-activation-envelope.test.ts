@@ -75,6 +75,7 @@ describe("notification activation envelope", () => {
   it("carries a sender through build and parse", () => {
     const sender = {
       chatKind: "thread",
+      hostId: "host-a",
       bot: { chatId: "bot-1", title: "Docs bot", appearance: null },
     } as const;
     const envelope = buildNotificationActivationEnvelope({

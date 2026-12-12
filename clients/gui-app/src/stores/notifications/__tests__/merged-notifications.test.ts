@@ -130,6 +130,7 @@ describe("merged notifications feed", () => {
   describe("a row's chat sender", () => {
     const sender = {
       chatKind: "thread",
+      hostId: "host-a",
       bot: { chatId: "bot-1", title: "Docs bot", appearance: null },
     };
 

@@ -287,6 +287,126 @@ describe("<NotificationRow /> chat mark", () => {
     expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
   });
 
+  describe("with a sender, in a task that is not open", () => {
+    const botSender = {
+      chatKind: "bot",
+      hostId: "host-a",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+    const markOf = (entry: HTMLElement) =>
+      within(entry).getByTestId("notification-chat-mark");
+
+    it("leads a bot's row with the sender's mascot and the badge", () => {
+      const entry = renderRow(buildRow({ chatSender: botSender }));
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("bot");
+      expect(
+        within(markOf(entry)).queryByTestId("bot-mascot-docs-bot"),
+      ).not.toBeNull();
+      expect(
+        within(markOf(entry)).queryByTestId("notification-mark-badge"),
+      ).not.toBeNull();
+    });
+
+    it("leads a thread's row with the thread mark", () => {
+      const entry = renderRow(
+        buildRow({ chatSender: { ...botSender, chatKind: "thread" } }),
+      );
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("thread");
+      expect(within(entry).queryByTestId("thread-mark")).not.toBeNull();
+    });
+
+    it("leads a worker's row with the worker mark", () => {
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "agent", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(markOf(entry).getAttribute("data-chat-mark")).toBe("agent");
+      expect(within(entry).queryByTestId("worker-mark")).not.toBeNull();
+    });
+
+    it("keeps the plain glyph for a bot sender with no bot to draw", () => {
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "bot", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
+  describe("with a sender, in an open task", () => {
+    const approvalOfBot = {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId: "bot",
+      approvalId: "approval-1",
+      sessionId: undefined,
+      artifactId: undefined,
+    } as const;
+
+    it("lets the live record win over a sender that disagrees on the kind", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          chatSender: { chatKind: "agent", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(
+        within(entry)
+          .getByTestId("notification-chat-mark")
+          .getAttribute("data-chat-mark"),
+      ).toBe("bot");
+      expect(within(entry).queryByTestId("worker-mark")).toBeNull();
+    });
+
+    it("lets the live record win when the sender names the chat's own host", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "thread", hostId: "host-a", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+    });
+
+    it("does not dress an approval of another host's chat in the open task's chat of that id", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "thread", hostId: "host-b", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-bot")).toBeNull();
+      expect(
+        within(entry)
+          .getByTestId("notification-chat-mark")
+          .getAttribute("data-chat-mark"),
+      ).toBe("thread");
+    });
+
+    it("falls back to the plain glyph when that sender draws no mark", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          payload: approvalOfBot,
+          chatSender: { chatKind: "bot", hostId: "host-b", bot: null },
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
   describe("when the task's session is replaced", () => {
     const handles: OpenedStoreForTest[] = [];
 
