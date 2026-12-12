@@ -39,7 +39,7 @@ import {
 import { InfoTip } from "./info-tip";
 import {
   FROZEN_SWITCH_TOOLTIP,
-  REMOVE_DESCRIPTION,
+  removeDescription,
   removeTitle,
   waitingLine,
 } from "./skill-dialog-words";
@@ -62,9 +62,8 @@ function focusPanelRatherThanPlaceChip(event: Event): void {
 }
 
 /**
- * One skill over the list: its files and its History, and for its reviewer
- * the Frozen switch and Remove. Every control follows the skill's `reviewer`
- * flag alone.
+ * One skill over the list: its files and its History, Remove for anyone
+ * admitted, and for its reviewer the Frozen switch.
  */
 export function SkillDialog(props: {
   readonly environmentId: string;
@@ -189,6 +188,7 @@ function SkillHeader(props: {
           <RemoveMenu
             environmentId={props.environmentId}
             skill={changeable}
+            description={removeDescription(props.skill)}
             onRemoved={props.onClose}
           />
         )}
@@ -236,6 +236,7 @@ function FrozenSwitch(props: {
 function RemoveMenu(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
+  readonly description: string;
   readonly onRemoved: () => void;
 }): ReactNode {
   const [confirming, setConfirming] = useState(false);
@@ -271,15 +272,16 @@ function RemoveMenu(props: {
         open={confirming}
         onOpenChange={setConfirming}
         title={removeTitle(props.skill.name)}
-        description={REMOVE_DESCRIPTION}
+        description={props.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={remove.isPending}
         blockedReason={null}
         onConfirm={() =>
           remove.mutate(undefined, {
-            // Removed, the skill leaves the list and the page lets it go; too
-            // late, only the question closes.
+            // Written, the skill closes: removed here, it leaves the list and
+            // the page lets it go; sent for approval, its line is in the
+            // strip. Too late, only the question closes.
             onSuccess: (result) => {
               if (result.kind === "written") props.onRemoved();
               else setConfirming(false);

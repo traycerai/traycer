@@ -29,6 +29,7 @@ import {
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   alreadyInUseLine,
+  alreadyRemovedLine,
   changeFrom,
   otherChangesLine,
 } from "./skill-dialog-words";
@@ -152,8 +153,9 @@ export function SkillChangeReviewDialog(props: {
 }
 
 /**
- * A change made where the skill is not frozen is already in use there, and a
- * decision settles every change waiting on the skill, not only this one.
+ * A change made where the skill is not frozen already took effect there, in
+ * use or removed, and a decision settles every change waiting on the skill,
+ * not only this one.
  * Accepting a live proposal of a skill that was removed brings it back.
  */
 function DecisionNotes(props: {
@@ -167,7 +169,9 @@ function DecisionNotes(props: {
     <>
       {props.skill.frozen ? null : (
         <p className="text-muted-foreground">
-          {alreadyInUseLine(props.change.environment)}
+          {props.change.gone
+            ? alreadyRemovedLine(props.change.environment)
+            : alreadyInUseLine(props.change.environment)}
         </p>
       )}
       {otherCount === 0 ? null : (

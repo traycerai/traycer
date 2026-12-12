@@ -84,7 +84,7 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-describe("a skill's controls follow its reviewer flag alone", () => {
+describe("a skill's Frozen switch follows its reviewer flag alone, and Remove and Restore are anyone's", () => {
   // An editor may change other settings and is still not a reviewer; a
   // viewer's seat says nothing against a skill whose reviewer flag is set.
   it.each([
@@ -108,9 +108,7 @@ describe("a skill's controls follow its reviewer flag alone", () => {
       expect(
         within(dialog).queryByRole("switch", { name: "Frozen" }) !== null,
       ).toBe(reviewer);
-      expect(
-        within(dialog).queryByRole("button", { name: "More" }) !== null,
-      ).toBe(reviewer);
+      expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
       // A person who may not decide still sees that the skill is frozen.
       expect(
         within(dialog).queryByRole("button", {
@@ -120,10 +118,8 @@ describe("a skill's controls follow its reviewer flag alone", () => {
 
       await chooseOlderVersion(user, dialog);
       expect(
-        within(dialog).queryByRole("button", {
-          name: "Restore this version",
-        }) !== null,
-      ).toBe(reviewer);
+        within(dialog).getByRole("button", { name: "Restore this version" }),
+      ).toBeTruthy();
     },
   );
 

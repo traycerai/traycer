@@ -165,7 +165,6 @@ describe("a second press in the same turn", () => {
         base: "v2",
         version: "v1",
         reason: "Restored",
-        requireReviewer: true,
       },
     ]);
     expect(noticeIsShown("Restored")).toBe(false);

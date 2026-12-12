@@ -43,12 +43,6 @@ interface SkillWrite {
 }
 
 /**
- * Sent only by Remove and Restore. The store checks the reviewer inside the
- * write, and refuses before it changes anything when this person no longer is.
- */
-const REQUIRE_REVIEWER = { requireReviewer: true } as const;
-
-/**
  * Every action on the page goes through here, so each says that it worked or
  * why it failed in the same notices, and none of the components that offer
  * one raises a notice of its own. A write stays pending until the list,
@@ -200,10 +194,12 @@ function unfrozenNotice(answer: SkillWritten): string | null {
 }
 
 /**
- * A skill its reviewer may change directly, by Remove or Restore this
- * version. Each moves only the shared copy, so it is offered only on a skill
- * that has one and has nothing waiting: the reviewer settles a waiting change
- * first, with Review (design ruling 9.1).
+ * A skill anyone admitted may change by Remove or Restore this version, as
+ * they could through an agent; the store decides whether the change waits.
+ * Both start from the shared copy, so neither is offered while a change this
+ * person can see waits: the reviewer settles it first with Review (design
+ * ruling 9.1), and a member has View. That also keeps the shared copy a
+ * member's base: a version their own computers hold always shows as waiting.
  */
 export interface ChangeableSkill {
   readonly skillId: string;
@@ -213,8 +209,7 @@ export interface ChangeableSkill {
 
 /** The skill as Remove and Restore this version take it, or null where neither is offered. */
 export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
-  if (!skill.reviewer || skill.shared === null || skill.waiting.length > 0)
-    return null;
+  if (skill.shared === null || skill.waiting.length > 0) return null;
   return {
     skillId: skill.skillId,
     name: skillName(skill),
@@ -222,7 +217,30 @@ export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
   };
 }
 
-/** Remove: the skill goes to Deleted. */
+/**
+ * Remove's and Restore's notice: what the store did with the change, which
+ * the confirmation could only expect. `live_here` took effect on these
+ * computers and waits for the others.
+ */
+function changedNotice(
+  done: "Removed" | "Restored",
+): (answer: SkillWritten) => string | null {
+  return (answer) => {
+    switch (answer.outcome) {
+      case "live":
+        return done;
+      case "live_here":
+        return `${done}. Sent for approval.`;
+      case "waiting":
+        return "Sent for approval";
+      case "frozen":
+      case "unfrozen":
+        return null;
+    }
+  };
+}
+
+/** Remove: agents here stop using the skill, at once or once an admin accepts. */
 export function useSkillRemove(
   environmentId: string,
   skill: ChangeableSkill,
@@ -237,10 +255,9 @@ export function useSkillRemove(
         skillId: skill.skillId,
         base: skill.shared,
         reason: "Removed",
-        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't remove ${skill.name}.`,
-      notice: madeNotice("Removed"),
+      notice: changedNotice("Removed"),
     }),
   );
 }
@@ -271,10 +288,9 @@ export function useSkillRestore(
         base: restore.base,
         version: restore.version,
         reason: "Restored",
-        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't restore ${skill.name}.`,
-      notice: madeNotice("Restored"),
+      notice: changedNotice("Restored"),
     }),
   );
 }

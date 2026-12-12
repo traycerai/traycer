@@ -1,4 +1,7 @@
-import type { WaitingChange } from "@/lib/skill-store/skill-store-answers";
+import type {
+  SkillWithCopy,
+  WaitingChange,
+} from "@/lib/skill-store/skill-store-answers";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -29,11 +32,24 @@ export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
-export const REMOVE_DESCRIPTION =
-  "Agents stop using it. Restore it from Deleted.";
-
 export function removeTitle(name: string): string {
   return `Remove ${name}?`;
+}
+
+/**
+ * What Remove will do, from the skill as the row shows it: a member's removal
+ * of a frozen skill waits whole, and one of an Everywhere skill stops here and
+ * waits for the rest. The notice afterwards says what the store did.
+ */
+export function removeDescription(skill: SkillWithCopy): string {
+  if (!skill.reviewer && skill.frozen)
+    return "Sends the removal to an admin for approval.";
+  if (
+    !skill.reviewer &&
+    skill.inUse.places.some((place) => place.kind === "all_users")
+  )
+    return "Stops on these computers. An admin decides for the rest.";
+  return "Agents stop using it. Restore it from Deleted.";
 }
 
 export function waitingLine(who: string, removes: boolean): string {
@@ -61,15 +77,22 @@ export function movesBetween(
 }
 
 /** Where a waiting change was made: a team's computers or a person's own. */
+function computersOf(madeIn: WaitingChange["environment"]): string {
+  if (madeIn.name === null) return "other computers";
+  return madeIn.kind === "team"
+    ? `${madeIn.name}'s computers`
+    : `${madeIn.name}'s own computers`;
+}
+
 export function alreadyInUseLine(madeIn: WaitingChange["environment"]): string {
-  if (madeIn.name === null) {
-    return "Already in use on other computers. Declining removes it there.";
-  }
-  const named =
-    madeIn.kind === "team"
-      ? `${madeIn.name}'s computers`
-      : `${madeIn.name}'s own computers`;
-  return `Already in use on ${named}. Declining removes it there.`;
+  return `Already in use on ${computersOf(madeIn)}. Declining removes it there.`;
+}
+
+/** A removal that already took effect where it was made, and waits for the rest. */
+export function alreadyRemovedLine(
+  madeIn: WaitingChange["environment"],
+): string {
+  return `Removed on ${computersOf(madeIn)}. Declining restores it there.`;
 }
 
 export const ACCEPTING_RESTORES = "Accepting restores this skill.";
