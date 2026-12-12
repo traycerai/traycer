@@ -21,7 +21,6 @@ import {
 } from "../credentials";
 import {
   commitMutation,
-  credentialAccountHash,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
@@ -34,8 +33,6 @@ import {
   type PendingRecord,
   type SidecarState,
 } from "../credentials-wal";
-
-import { reconcileRetirements } from "../credentials-retirements";
 
 const renameFault = vi.hoisted(() => {
   // The shared worker may already have loaded credentials-fs with a different rename.
@@ -101,78 +98,6 @@ describe("credentials WAL", () => {
 
   afterEach(() => {
     rmSync(workDir, { recursive: true, force: true });
-  });
-
-  async function history() {
-    const { receipts } = await reconcileRetirements(
-      paths,
-      await readSidecar(paths.metaPath),
-    );
-    return { receipts };
-  }
-
-  it("keeps token-free receipt hashes across a core-only writer", async () => {
-    const signedIn = committed(
-      await commitMutation({
-        paths,
-        op: "signIn",
-        target: { kind: "write", credentials: CREDS },
-        currentState: defaultSidecarState(0),
-      }),
-    ).state;
-    const accountHash = credentialAccountHash(CREDS.user.id);
-    const emailHash = credentialAccountHash(CREDS.user.email);
-    const signedOut = committed(
-      await commitMutation({
-        paths,
-        op: "signOut",
-        target: {
-          kind: "delete",
-          retirementAccountHash: accountHash,
-          retirementEmailHash: emailHash,
-        },
-        currentState: signedIn,
-      }),
-    ).state;
-    const expected = {
-      receipts: [
-        {
-          accountHash,
-          emailHash,
-          id: expect.stringMatching(/^[a-f0-9-]{36}$/),
-          epoch: signedOut.epoch,
-        },
-      ],
-    };
-    expect(await history()).toEqual(expected);
-    const core = readFileSync(paths.metaPath, "utf8");
-    expect(core).not.toContain("accountRetirements");
-    const journal = readFileSync(
-      `${paths.credentialsPath}.retirements.json`,
-      "utf8",
-    );
-    for (const value of [
-      CREDS.user.id,
-      CREDS.user.email,
-      CREDS.token,
-      CREDS.refreshToken,
-    ])
-      expect(journal).not.toContain(value);
-
-    await writeCredentialsFile(
-      paths.credentialsPath,
-      CREDS,
-      signedOut.mtimeFloorMs,
-    );
-    await writeSidecarState(paths.metaPath, {
-      ...signedOut,
-      epoch: signedOut.epoch + 1,
-      lastMutation: "signIn",
-    });
-    expect(await history()).toEqual(expected);
-    expect((await readCredentialsFile(paths.credentialsPath))?.user).toEqual(
-      CREDS.user,
-    );
   });
 
   describe("digestCredentials", () => {
@@ -608,7 +533,6 @@ describe("credentials WAL", () => {
         renameFault.failuresRemaining = Number.POSITIVE_INFINITY;
         renameFault.code = "EACCES";
         await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
-        const accountHash = credentialAccountHash(CREDS.user.id);
         const signedIn: SidecarState = {
           epoch: 1,
           lastMutation: "signIn",
@@ -622,10 +546,7 @@ describe("credentials WAL", () => {
                 await commitMutation({
                   paths,
                   op: "signOut",
-                  target: {
-                    kind: "delete",
-                    retirementAccountHash: accountHash,
-                  },
+                  target: { kind: "delete" },
                   currentState: signedIn,
                 }),
               ).state
@@ -647,11 +568,6 @@ describe("credentials WAL", () => {
           lastMutation: "signOut",
           pending: null,
         });
-        expect((await history()).receipts).toEqual(
-          transition === "a sign-out"
-            ? [expect.objectContaining({ accountHash, epoch: SIGN_OUT_RANGE })]
-            : [],
-        );
         expect(await readSidecar(paths.metaPath)).toEqual({
           kind: "present",
           state,

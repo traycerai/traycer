@@ -155,6 +155,7 @@ function rowTree(
           highlightRelocation={false}
           onActivate={onActivate}
           onAcknowledge={vi.fn()}
+          virtual={undefined}
         />
       </ul>
     </QueryClientProvider>

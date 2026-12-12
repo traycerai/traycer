@@ -1,6 +1,8 @@
 import { MessageSquare } from "lucide-react";
+import { CornerCountBadge } from "@/components/corner-count-badge";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 
 /**
  * The comments toggle where comments cannot be left right now, kept in its
@@ -23,8 +25,10 @@ export function FrameCommentsUnavailable(props: { readonly reason: string }) {
   );
 }
 
+/** The comments toggle, with a count of open threads on it; 0 shows none. */
 export function FrameCommentsToolbar(props: {
   readonly active: boolean;
+  readonly openCount: number;
   readonly onToggle: () => void;
 }) {
   return (
@@ -35,13 +39,21 @@ export function FrameCommentsToolbar(props: {
       align={undefined}
     >
       <Button
+        // Turning comments off asks an unsent comment its question itself.
+        {...(props.active ? COMMENT_OPENER : {})}
         size="icon-sm"
         variant={props.active ? "secondary" : "ghost"}
-        aria-label="Comments"
+        aria-label={
+          props.openCount > 0
+            ? `Comments, ${String(props.openCount)} open`
+            : "Comments"
+        }
         aria-pressed={props.active}
+        className="relative"
         onClick={props.onToggle}
       >
         <MessageSquare />
+        <CornerCountBadge count={props.openCount} />
       </Button>
     </TooltipWrapper>
   );

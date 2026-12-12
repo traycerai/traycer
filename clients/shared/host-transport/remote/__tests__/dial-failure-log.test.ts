@@ -7,8 +7,15 @@
  * Mirrors the host-side `UplinkFailureLog` suite - the two halves of the
  * tunnel log under the same contract.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DialFailureLog } from "../dial-failure-log";
+import {
+  EXPLICIT_OPEN_DIAL_NOTE_MS,
+  noteDialInitiator,
+  readDialInitiator,
+  resetDialInitiatorsForTests,
+  setDialInitiatorClockForTests,
+} from "../dial-initiator";
 
 interface Captured {
   readonly warns: string[];
@@ -50,6 +57,10 @@ function build(): {
 }
 
 describe("DialFailureLog", () => {
+  afterEach(() => {
+    resetDialInitiatorsForTests();
+  });
+
   it("logs the first failure with its cause and retry delay", () => {
     const { log, captured } = build();
     log.recordFailure({
@@ -207,6 +218,77 @@ describe("DialFailureLog", () => {
     expect(captured.infos).toHaveLength(0);
   });
 
+  it("appends initiator, directory verdict and session, redacts anything outside those allowlists, and still dedups on the cause", () => {
+    const warns: string[] = [];
+    let attribution = {
+      initiator: "explicit-open",
+      directoryVerdict: "offline-fuse",
+      sessionInstance: "a".repeat(16),
+    };
+    const log = new DialFailureLog({
+      label: "remote session (host h-1)",
+      now: () => 1_000,
+      repeatIntervalMs: REPEAT_MS,
+      warn: (message) => warns.push(message),
+      info: () => undefined,
+      attribution: () => attribution,
+    });
+    log.recordFailure({
+      cause: "the relay socket closed (code=1006)",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("initiator=explicit-open");
+    expect(warns[0]).toContain("verdict=offline-fuse");
+    expect(warns[0]).toContain(`session=${"a".repeat(16)}`);
+
+    // The cause string is the dedup key. A new initiator, verdict or session
+    // is not a new fault, and none of those fields carries an account id.
+    attribution = {
+      initiator: "other-origin-copy-delta",
+      directoryVerdict: "indeterminate",
+      sessionInstance: "b".repeat(16),
+    };
+    log.recordFailure({
+      cause: "the relay socket closed (code=1006)",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(1);
+
+    attribution = {
+      initiator: "user-user_123",
+      directoryVerdict: "acct-org_999",
+      sessionInstance: "user@example.com",
+    };
+    log.recordFailure({
+      cause: "mint failed",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(2);
+    expect(warns[1]).toContain("initiator=redacted");
+    expect(warns[1]).toContain("verdict=redacted");
+    expect(warns[1]).toContain("session=redacted");
+    expect(warns[1]).not.toContain("user_123");
+    expect(warns[1]).not.toContain("org_999");
+    expect(warns[1]).not.toContain("user@example.com");
+    expect(warns[1]).not.toContain("acct-");
+  });
+
+  it("still names initiator, verdict and session when the caller has not wired attribution", () => {
+    const { log, captured } = build();
+    log.recordFailure({ cause: "mint failed", context: "", retryInMs: 1000 });
+    // The fallback words are unspecified / unknown / unspecified. Initiator
+    // and verdict are on their allowlists. The session word is not a session
+    // instance token, so the same allowlist prints it redacted.
+    expect(captured.warns[0]).toContain("initiator=unspecified");
+    expect(captured.warns[0]).toContain("verdict=unknown");
+    expect(captured.warns[0]).toContain("session=redacted");
+    expect(captured.warns[0]).not.toContain("session=unspecified");
+  });
+
   it("treats a post-recovery failure as fresh news, not a continuation", () => {
     const { log, captured } = build();
     log.recordFailure({ cause: "mint failed", context: "", retryInMs: 1000 });
@@ -216,5 +298,45 @@ describe("DialFailureLog", () => {
     // repeat of the one that already ended.
     expect(captured.warns).toHaveLength(2);
     expect(captured.warns[1]).toContain("is down");
+  });
+
+  it("stops naming an explicit-open note once the dial it was written for could have settled", () => {
+    let now = 1_000;
+    setDialInitiatorClockForTests(() => now);
+    noteDialInitiator("h-1", "explicit-open");
+    const warns: string[] = [];
+    const log = new DialFailureLog({
+      label: "remote session (host h-1)",
+      now: () => now,
+      repeatIntervalMs: REPEAT_MS,
+      warn: (message) => {
+        warns.push(message);
+      },
+      info: () => undefined,
+      attribution: () => ({
+        initiator: readDialInitiator("h-1"),
+        directoryVerdict: "reachable",
+        sessionInstance: "a".repeat(16),
+      }),
+    });
+    log.recordFailure({
+      cause: "the relay socket closed (code=1006)",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("initiator=explicit-open");
+
+    // The note covers one full attempt. The next failure is a different dial.
+    now += EXPLICIT_OPEN_DIAL_NOTE_MS;
+    log.recordFailure({
+      cause: "could not mint an attach grant: authn answered HTTP 500",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(2);
+    expect(warns[1]).toContain("initiator=unspecified");
+    expect(warns[1]).not.toContain("explicit-open");
+    expect(warns[1]).not.toContain("initiator=redacted");
   });
 });

@@ -7,20 +7,28 @@
  * the thread data seam is faked.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { realBridge, quotedSelection } from "./canvas-edit-test-support";
+import {
+  canvasElement,
+  realBridge,
+  quotedSelection,
+} from "./canvas-edit-test-support";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   CanvasCommentAction,
   CanvasCommentIndex,
+  CanvasCommentPins,
   CanvasCommentPointPins,
+  CanvasCommentsControl,
 } from "@/components/canvas-artifact/canvas-comments";
 import {
   CanvasFrameRegistry,
@@ -33,6 +41,8 @@ import {
 } from "@/lib/comments/comment-editor-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createAppQueryClient } from "@/lib/query-client";
+import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
@@ -46,6 +56,12 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 }));
 vi.mock("@/lib/comments/open-frame-comment-draft", () => ({
   openFrameCommentDraft: vi.fn(() => Promise.resolve(null)),
+}));
+
+// Whether a board's pins are drawn is the gate under test; where each lands
+// needs real layout and is held by the browser spec.
+vi.mock("@/components/comments/frame-comment-pins", () => ({
+  FrameCommentPins: () => <div data-testid="board-pins" />,
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -82,9 +98,18 @@ function viewWith(
   revealBoard: (path: string) => boolean,
   commenting: boolean,
 ): CanvasCommentView {
+  return viewOf(revealBoard, commenting, {});
+}
+
+function viewOf(
+  revealBoard: (path: string) => boolean,
+  commenting: boolean,
+  extra: Partial<CanvasCommentView>,
+): CanvasCommentView {
   return {
     tool: "select",
     play: false,
+    playedBoard: null,
     commenting,
     setCommenting: () => undefined,
     order: [BOARD],
@@ -92,17 +117,22 @@ function viewWith(
     revealBoard,
     revealCanvasPoint: () => true,
     clearNodeSelection: () => undefined,
+    ...extra,
   };
 }
 
 let registry: CanvasFrameRegistry;
 
-function tree(frameRegistry: CanvasFrameRegistry) {
+function wrap(children: ReactNode) {
   return (
     <QueryClientProvider client={createAppQueryClient()}>
-      <CanvasCommentIndex scope={scope} registry={frameRegistry} />
+      {children}
     </QueryClientProvider>
   );
+}
+
+function tree(frameRegistry: CanvasFrameRegistry) {
+  return wrap(<CanvasCommentIndex scope={scope} registry={frameRegistry} />);
 }
 
 const wholePageThread: CommentThreadWire = {
@@ -212,9 +242,14 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
     const current = new CanvasFrameRegistry();
     mocks.threads = [wholePageThread];
     render(twoSurfaces(older, current));
-    const setCommenting = vi.fn<(commenting: boolean) => void>();
+    act(() => current.setView(viewWith(() => true, false)));
+    // The surface that answers a whole-page reveal lets go of the element it
+    // had selected: that is what the reader sees happen.
     act(() =>
-      current.setView({ ...viewWith(() => true, false), setCommenting }),
+      useCanvasSelectionStore.getState().select({
+        ...quotedSelection("Hi", 0, 2, { tid: "t" }),
+        artifactId: ARTIFACT_ID,
+      }),
     );
 
     act(() => {
@@ -222,7 +257,7 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
       requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
     });
 
-    expect(setCommenting).toHaveBeenCalledExactlyOnceWith(true);
+    expect(useCanvasSelectionStore.getState().selection).toBeNull();
   });
 
   it("publishes no anchor positions for the artifact until a view exists", () => {
@@ -258,17 +293,12 @@ describe("<CanvasCommentPointPins />", () => {
   function pinsTree(page: string) {
     return (
       <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentPointPins
-          scope={scope}
-          page={page}
-          viewport={VIEWPORT}
-          registry={registry}
-        />
+        <CanvasCommentPointPins scope={scope} page={page} viewport={VIEWPORT} />
       </QueryClientProvider>
     );
   }
 
-  it("pins only this page's canvas-point threads, once comment mode is on, at their viewport position", () => {
+  it("pins only this page's canvas-point threads, at their viewport position, whatever the mode", () => {
     mocks.threads = [
       POINT_THREAD,
       {
@@ -279,9 +309,6 @@ describe("<CanvasCommentPointPins />", () => {
       boardThread,
     ];
     render(pinsTree("flow"));
-    expect(document.querySelector("[data-comment-pin]")).toBeNull();
-
-    act(() => registry.setView(viewWith(() => true, true)));
 
     const pins = document.querySelectorAll<HTMLElement>("[data-comment-pin]");
     expect(pins).toHaveLength(1);
@@ -292,6 +319,255 @@ describe("<CanvasCommentPointPins />", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Open comment/ }));
     expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
       "point-1",
+    );
+  });
+});
+
+describe("<CanvasCommentPins /> comment mode", () => {
+  function boardPinsTree() {
+    return (
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CanvasCommentPins
+          scope={scope}
+          boardPath={BOARD}
+          registry={registry}
+        />
+      </QueryClientProvider>
+    );
+  }
+  const pinsDrawn = () => screen.queryByTestId("board-pins") !== null;
+
+  beforeEach(() => {
+    mocks.threads = [boardThread];
+  });
+
+  it("draws a board's pins with comment mode off", () => {
+    act(() => registry.setView(viewWith(() => true, false)));
+    render(boardPinsTree());
+
+    expect(pinsDrawn()).toBe(true);
+  });
+
+  it("hides the pins of the board being tried out until comment mode is on, and not another board's", () => {
+    act(() =>
+      registry.setView(viewOf(() => true, false, { playedBoard: BOARD })),
+    );
+    render(boardPinsTree());
+    expect(pinsDrawn()).toBe(false);
+
+    act(() =>
+      registry.setView(viewOf(() => true, true, { playedBoard: BOARD })),
+    );
+    expect(pinsDrawn()).toBe(true);
+
+    act(() =>
+      registry.setView(
+        viewOf(() => true, false, { playedBoard: "boards/other.html" }),
+      ),
+    );
+    expect(pinsDrawn()).toBe(true);
+  });
+
+  // An html page names the page being read as its played board, and reads as
+  // a played document.
+  it("keeps an html page's pins for comment mode", () => {
+    act(() =>
+      registry.setView(
+        viewOf(() => true, false, { play: true, playedBoard: BOARD }),
+      ),
+    );
+    render(boardPinsTree());
+
+    expect(pinsDrawn()).toBe(false);
+  });
+});
+
+describe("<CanvasCommentPins /> revealing an opened thread's element", () => {
+  const OTHER_BOARD = "boards/b.html";
+  const otherThread: CommentThreadWire = {
+    ...boardThread,
+    threadId: "thread-b",
+    data: { ...boardThread.data, artboard: OTHER_BOARD },
+  };
+
+  /** A board whose page answers, so a reveal is observable on its bridge. */
+  function answeringBoard(path: string) {
+    const bridge = realBridge();
+    const revealed = Promise.resolve(true);
+    const revealElement = vi
+      .spyOn(bridge, "revealElement")
+      .mockReturnValue(revealed);
+    const describeElement = vi
+      .spyOn(bridge, "describeElement")
+      .mockResolvedValue(canvasElement({ tid: "hero" }));
+    registry.update(path, {
+      bridge,
+      sha256: "sha-served",
+      frame: document.createElement("iframe"),
+    });
+    return { revealElement, describeElement, revealed };
+  }
+
+  function pinsFor(path: string) {
+    return (
+      <CanvasCommentPins scope={scope} boardPath={path} registry={registry} />
+    );
+  }
+
+  function openThread(threadId: string): void {
+    act(() =>
+      useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId),
+    );
+  }
+
+  beforeEach(() => {
+    mocks.threads = [boardThread, otherThread];
+    useCanvasSelectionStore.getState().clear();
+  });
+
+  afterEach(() => useCanvasSelectionStore.getState().clear());
+
+  it.each([
+    { why: "no board is being tried out", playedBoard: null },
+    { why: "another board is being tried out", playedBoard: OTHER_BOARD },
+  ])(
+    "brings the element into view without selecting it outside comment mode, when $why",
+    async ({ playedBoard }) => {
+      const board = answeringBoard(BOARD);
+      act(() => registry.setView(viewOf(() => true, false, { playedBoard })));
+      render(wrap(pinsFor(BOARD)));
+
+      openThread(THREAD_ID);
+
+      expect(board.revealElement).toHaveBeenCalledExactlyOnceWith({
+        tid: "hero",
+      });
+      await act(() => board.revealed);
+      expect(board.describeElement).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().selection).toBeNull();
+    },
+  );
+
+  it("in board full view shows and reveals only the played board's pins", async () => {
+    const played = answeringBoard(BOARD);
+    const behind = answeringBoard(OTHER_BOARD);
+    act(() =>
+      registry.setView(
+        viewOf(() => true, true, { play: true, playedBoard: BOARD }),
+      ),
+    );
+    render(
+      wrap(
+        <>
+          {pinsFor(BOARD)}
+          {pinsFor(OTHER_BOARD)}
+        </>,
+      ),
+    );
+    expect(screen.getAllByTestId("board-pins")).toHaveLength(1);
+
+    openThread("thread-b");
+    expect(behind.revealElement).not.toHaveBeenCalled();
+    expect(useCanvasSelectionStore.getState().selection).toBeNull();
+
+    openThread(THREAD_ID);
+    expect(played.revealElement).toHaveBeenCalledExactlyOnceWith({
+      tid: "hero",
+    });
+    await waitFor(() =>
+      expect(useCanvasSelectionStore.getState().selection?.boardPath).toBe(
+        BOARD,
+      ),
+    );
+    expect(behind.revealElement).not.toHaveBeenCalled();
+  });
+});
+
+describe("<CanvasCommentIndex /> opening a thread", () => {
+  function reveal(view: CanvasCommentView): boolean {
+    mocks.threads = [boardThread];
+    act(() => registry.setView(view));
+    render(tree(registry));
+    return revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+  }
+
+  it("leaves comment mode as it was in the canvas view", () => {
+    const setCommenting = vi.fn<(commenting: boolean) => void>();
+
+    expect(reveal(viewOf(() => true, false, { setCommenting }))).toBe(true);
+
+    expect(setCommenting).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { where: "in board full view", extra: { play: true } },
+    { where: "on the board playing in place", extra: { playedBoard: BOARD } },
+  ])("turns comment mode on $where, so its pin shows", ({ extra }) => {
+    const setCommenting = vi.fn<(commenting: boolean) => void>();
+
+    reveal(viewOf(() => true, false, { setCommenting, ...extra }));
+
+    expect(setCommenting).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("leaves the mode alone when another board is the one playing", () => {
+    const setCommenting = vi.fn<(commenting: boolean) => void>();
+
+    reveal(
+      viewOf(() => true, false, {
+        setCommenting,
+        playedBoard: "boards/other.html",
+      }),
+    );
+
+    expect(setCommenting).not.toHaveBeenCalled();
+  });
+});
+
+describe("<CanvasCommentsControl /> open count", () => {
+  function control(fullscreenBoard: string | null) {
+    return render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <TooltipProvider>
+          <CanvasCommentsControl
+            scope={scope}
+            registry={registry}
+            fullscreenBoard={fullscreenBoard}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    mocks.threads = [
+      boardThread,
+      { ...boardThread, threadId: "resolved", resolved: true },
+      {
+        ...boardThread,
+        threadId: "elsewhere",
+        data: { ...boardThread.data, artboard: "boards/b.html" },
+      },
+    ];
+  });
+
+  it("counts the open threads of the full screen board while comment mode is off", () => {
+    act(() => registry.setView(viewWith(() => true, false)));
+    control(BOARD);
+
+    const button = screen.getByRole("button", { name: "Comments, 1 open" });
+    expect(button.textContent).toBe("1");
+  });
+
+  it.each([
+    { why: "comment mode is on", commenting: true, board: BOARD },
+    { why: "it is not in board full view", commenting: false, board: null },
+  ])("shows no count when $why", ({ commenting, board }) => {
+    act(() => registry.setView(viewWith(() => true, commenting)));
+    control(board);
+
+    expect(screen.getByRole("button", { name: "Comments" }).textContent).toBe(
+      "",
     );
   });
 });

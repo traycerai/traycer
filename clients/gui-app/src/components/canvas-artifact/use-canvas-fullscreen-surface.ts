@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect } from "react";
+import { focusCanvasPageBox, listenForKeys } from "@/lib/canvas-page";
 import { isCanvasTextInput } from "./canvas-model";
 
 /**
@@ -36,8 +37,10 @@ export function useCanvasFullscreenSurface(
       event.metaKey ||
       event.altKey ||
       event.shiftKey ||
-      // A field, menu or dialog inside the surface keeps its own arrows.
-      isCanvasTextInput(event.target, element)
+      // A field, menu or dialog inside the surface keeps its own arrows. A
+      // key on the body has nothing focused, so it is the surface's own.
+      (event.target !== document.body &&
+        isCanvasTextInput(event.target, element))
     )
       return;
     event.preventDefault();
@@ -48,10 +51,20 @@ export function useCanvasFullscreenSurface(
     if (!active || element === null) return;
     const previous = document.activeElement;
     element.querySelector<HTMLButtonElement>("[data-canvas-exit]")?.focus();
-    const listener = (event: KeyboardEvent): void => onKey(element, event);
-    element.addEventListener("keydown", listener);
+    const stopListening = listenForKeys(element, (event) =>
+      onKey(element, event),
+    );
+    // A key that lands on the body has nothing focused: the board's frame
+    // that held the keyboard was replaced under it (its file rewritten while
+    // shown), and no focus event says so. Full view hears it as its own, so
+    // the arrows and Escape keep working without a click.
+    const onUnfocusedKey = (event: KeyboardEvent): void => {
+      if (event.target === document.body) onKey(element, event);
+    };
+    document.addEventListener("keydown", onUnfocusedKey);
     return () => {
-      element.removeEventListener("keydown", listener);
+      stopListening();
+      document.removeEventListener("keydown", onUnfocusedKey);
       if (
         previous instanceof HTMLElement &&
         previous.isConnected &&
@@ -66,10 +79,15 @@ export function useCanvasFullscreenSurface(
   // back in edit, where its page forwards no arrows, and every key would go
   // to it unheard. The surface takes the keyboard instead, so the next arrow
   // steps again; a press into the new board hands the keyboard to it.
+  // Drawn in a canvas page, the boards keep the keyboard in that page, which
+  // focus here does not reach. There it can be on the board just hidden, on
+  // a box of the canvas hidden with it, which drops it to that page's body,
+  // or, on opening, on whatever was pressed to open. Its box takes it.
   useLayoutEffect(() => {
     if (surface === null || fullscreenBoard === null) return;
     const focused = document.activeElement;
     if (focused instanceof HTMLIFrameElement && surface.contains(focused))
       surface.focus({ preventScroll: true });
+    focusCanvasPageBox(surface);
   }, [fullscreenBoard, surface]);
 }

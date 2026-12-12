@@ -86,6 +86,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type {
   HostUnavailability,
   RemoteHostDirectoryEntry,
+  RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -1071,14 +1072,30 @@ export function render(ui: ReactNode): RenderResult {
   });
 }
 
+/**
+ * A computer row whose key does not decode, as these canvas cases are built
+ * on: its own remote transport never builds, so a case sees only the pool's
+ * and the cover's reads.
+ */
+function canvasComputerRow(
+  hostId: string,
+  sandbox: RemoteHostSandboxFacts | null,
+): RemoteHostDirectoryEntry {
+  return {
+    ...remoteEntry(hostId, sandbox),
+    publicKey: `pubkey-${hostId}`,
+    pqPublicKey: null,
+  };
+}
+
 /** Rows the recovery cases dial: the serving host and the copy's owner. */
-const OWNER_BASE_ROW = remoteEntry("owner-host-1", null);
+const OWNER_BASE_ROW = canvasComputerRow("owner-host-1", null);
 
 const OWNER_HOST_ID = "host-origin";
 
 export const LEGACY_TEAM_SANDBOX_HOST_ID = "team-sandbox-legacy";
 
-const LEGACY_TEAM_SANDBOX_ROW = remoteEntry(
+const LEGACY_TEAM_SANDBOX_ROW = canvasComputerRow(
   LEGACY_TEAM_SANDBOX_HOST_ID,
   sandboxFacts("team-1"),
 );
@@ -1090,9 +1107,9 @@ export const OFFLINE_OWNER_ROW: RemoteHostDirectoryEntry = {
 };
 
 const HOST_ROWS: readonly HostDirectoryEntry[] = [
-  remoteEntry("host-1", null),
+  canvasComputerRow("host-1", null),
   OFFLINE_OWNER_ROW,
-  remoteEntry(OWNER_HOST_ID, null),
+  canvasComputerRow(OWNER_HOST_ID, null),
   LEGACY_TEAM_SANDBOX_ROW,
   mockRemoteHostEntry,
 ];
@@ -2080,7 +2097,8 @@ export function mountPublishedChatCanvas() {
       fixtureState.accountBinding.directory,
       "findById",
     ).mockImplementation((hostId) => {
-      if (hostId === OWNER_HOST_ID) return remoteEntry(OWNER_HOST_ID, null);
+      if (hostId === OWNER_HOST_ID)
+        return canvasComputerRow(OWNER_HOST_ID, null);
       if (hostId === LEGACY_TEAM_SANDBOX_HOST_ID) {
         return LEGACY_TEAM_SANDBOX_ROW;
       }

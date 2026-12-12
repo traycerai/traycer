@@ -158,6 +158,17 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Directory rows (registry), not a host answer",
     },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::cachedRemote":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
+    },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The first-sight pin write of one host id that is still in flight, shared by the reads that race it; removed as that write settles, and holds a write of this machine's own pin file, not a host answer",
+  },
   "desktop/src/electron-main/browser-view/browser-session.ts::sessionsByPartition":
     {
       class: "NOT-AN-ANSWER",
@@ -406,6 +417,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "Local sweep gating of this client",
   },
+  "shared/host-client/host-key-pin.ts::pqReadsInFlight": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The in-flight local read of this machine's own K pin for one host id and S, and the gate the dials wait on; the last reader removes it as it settles. It is a local read, not a host answer",
+  },
   "shared/host-client/host-connection-registry.ts::records": {
     class: "HOST-ID-LIFETIME",
     reason: "One connection record and reconnect engine per host id",
@@ -575,6 +591,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/dial-initiator.ts::noted": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Which part of this app asked for a computer's dial, one fixed token per host id for the dial-failure line; written by this client, never a host or mint answer",
   },
   "shared/host-transport/remote/pool-session-presence.ts::holds": {
     class: "HOST-ID-LIFETIME",

@@ -91,6 +91,21 @@ function pinPosition(
     : { x, y, width: 0, height: 0 };
 }
 
+function samePins(
+  previous: readonly { threadId: string; box: CanvasBox }[],
+  next: readonly { threadId: string; box: CanvasBox }[],
+): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every(
+      (pin, index) =>
+        pin.threadId === next[index].threadId &&
+        pin.box.x === next[index].box.x &&
+        pin.box.y === next[index].box.y,
+    )
+  );
+}
+
 export function FrameCommentPins(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -142,7 +157,9 @@ export function FrameCommentPins(props: {
             const position = pinPosition(frame, container, box);
             return position === null ? [] : [{ threadId, box: position }];
           });
-          setPins(next);
+          // Pins stay on the canvas whatever the mode, so most measurements
+          // find them where they were: those render nothing.
+          setPins((previous) => (samePins(previous, next) ? previous : next));
         })
         .catch(() => {
           // A replacement frame will start a new measurement cycle.

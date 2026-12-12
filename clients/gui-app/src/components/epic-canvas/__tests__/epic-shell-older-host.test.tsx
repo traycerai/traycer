@@ -401,25 +401,31 @@ vi.mock(
 vi.mock("@/hooks/agent/use-agent-activity-presence-degraded", () => ({
   useAgentActivityPresenceDegraded: () => null,
 }));
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", async () => {
-  const { useState: useLocalState } = await import("react");
-  return {
-    TileCanvas: () => {
-      const [draft, setDraft] = useLocalState("");
-      return (
-        <div data-testid="tile-canvas-stub">
-          {seams.showDraftPane ? (
-            <textarea
-              aria-label="Pane draft"
-              value={draft}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-            />
-          ) : null}
-        </div>
-      );
-    },
-  };
-});
+vi.mock(
+  "@/components/epic-canvas/canvas/tile-canvas",
+  async (importOriginal) => {
+    const { useState: useLocalState } = await import("react");
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/epic-canvas/canvas/tile-canvas")
+      >()),
+      TileCanvas: () => {
+        const [draft, setDraft] = useLocalState("");
+        return (
+          <div data-testid="tile-canvas-stub">
+            {seams.showDraftPane ? (
+              <textarea
+                aria-label="Pane draft"
+                value={draft}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+              />
+            ) : null}
+          </div>
+        );
+      },
+    };
+  },
+);
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,
 }));

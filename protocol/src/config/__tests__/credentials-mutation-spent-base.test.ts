@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -12,9 +13,15 @@ import { isCredentialsReserveComplete } from "../credentials-reserve";
 import {
   awaitCredentialReserve,
   awaitCredentialsLockRelease,
+  awaitReserveLockUnlinkRefusal,
   gateCredentialsReserveFill,
-} from "./credentials-retirement-fs.fixture";
-import { queryPidStartFingerprint } from "../credentials-lock";
+  resetReserveLockUnlinkRefusal,
+  reserveFault,
+} from "./credentials-reserve.fixture";
+import {
+  queryPidStartFingerprint,
+  withCredentialsLock,
+} from "../credentials-lock";
 import {
   createCredentialsMutationStore,
   CredentialsStoreUnavailableError,
@@ -757,5 +764,55 @@ describe("credentials mutation store", () => {
         expect(adopted.credentials?.token).toBe(`${CREDS.token}::r`);
       },
     );
+  });
+
+  it("sees a reserve completed after the last lock release", async () => {
+    // Another process can finish the fill after the final lock release, with no lock taken.
+    await awaitCredentialReserve(fixture, async () => {
+      const released = await withCredentialsLock(
+        {
+          lockPath: fixture.lockPath,
+          reason: "released writer",
+          waitMs: PRODUCTION_LOCK_WAIT_MS,
+          pollIntervalMs: 10,
+          signal: null,
+        },
+        async () => {},
+      );
+      expect(released.acquired).toBe(true);
+      for (let index = 0; index < 16; index += 1) {
+        writeFileSync(
+          `${fixture.credentialsPath}.reserve.${index}`,
+          Buffer.alloc(64 * 1024),
+        );
+      }
+    });
+
+    expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+      true,
+    );
+    expect(existsSync(fixture.lockPath)).toBe(false);
+  });
+
+  it("sees a reserve completed by a fill whose lock release is refused", async () => {
+    // A fill that cannot unlink its lock leaves the lock file behind but the reserve is whole.
+    reserveFault.lockUnlinkRefusals = 3;
+    try {
+      makeStore(async () => ({ kind: "network-error" }));
+      await awaitCredentialReserve(fixture, async () => {});
+      await awaitReserveLockUnlinkRefusal();
+
+      expect(reserveFault.lockUnlinkRefusals).toBe(0);
+      expect(existsSync(fixture.lockPath)).toBe(true);
+      expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
+        "credentials-reserve",
+      );
+      expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+        true,
+      );
+    } finally {
+      resetReserveLockUnlinkRefusal();
+      rmSync(fixture.lockPath, { force: true });
+    }
   });
 });

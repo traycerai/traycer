@@ -234,10 +234,6 @@ export const RunnerHostInvoke = {
   draftImagesCollect: "runnerHost:draftImages:collect",
   draftImagesAnswer: "runnerHost:draftImages:answer",
   authSessionGet: "runnerHost:windows:authSession:get",
-  authSessionReadAccountRetirements:
-    "runnerHost:authSession:readAccountRetirements",
-  authSessionAcknowledgeAccountRetirements:
-    "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",

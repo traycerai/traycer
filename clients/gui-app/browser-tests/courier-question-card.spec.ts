@@ -16,7 +16,7 @@ declare global {
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
-const CARD = '[data-testid="courier-question-list"]';
+const CARD = 'section[aria-label="Question from the agent"]';
 const SCROLL_BOX = `${CARD} [data-native-scrollbar="true"]`;
 
 async function openCard(page: Page, options: number): Promise<void> {
@@ -107,7 +107,7 @@ for (const [width, height] of [
 
       const last = page
         .locator(CARD)
-        .getByRole("button", { name: /Something else/u });
+        .getByRole("button", { name: /Option 8\b/u });
       await last.scrollIntoViewIfNeeded();
 
       await expect(last).toBeInViewport({ ratio: 1 });
@@ -129,7 +129,7 @@ test.describe("desktop", () => {
 
     const metrics = await scrollBoxMetrics(page);
     expect(metrics.scrollHeight).toBe(metrics.clientHeight);
-    // Measured with the old card, before its list gained the scroll box.
-    expect(Math.abs((await cardHeight(page)) - 386)).toBeLessThanOrEqual(2);
+    // Measured with the request card, which draws the same list in a scroll box.
+    expect(Math.abs((await cardHeight(page)) - 292)).toBeLessThanOrEqual(2);
   });
 });

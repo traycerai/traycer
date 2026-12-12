@@ -966,3 +966,50 @@ test("a comment on a script-built element opens its box beside that element, not
     })
     .toBeLessThanOrEqual(12);
 });
+
+// A comment far taller than the window must not push its own Comment button
+// out of reach: the long text scrolls inside the editor instead.
+const VERY_LONG_COMMENT = "review note ".repeat(500);
+
+async function openNewCommentWithLongText(page: Page): Promise<Locator> {
+  await open(page);
+  await setComments(page, true);
+  await hoverElement(page, "#counter");
+  await clickInPage(page, "#counter");
+  const dialog = page.getByRole("dialog", { name: "New comment" });
+  const editor = dialog.locator('[data-slot="comment-composer-editor"]');
+  await editor.click();
+  await page.keyboard.insertText(VERY_LONG_COMMENT);
+  return dialog;
+}
+
+test("a very long new comment keeps its Comment button inside the window", async ({
+  page,
+}) => {
+  const dialog = await openNewCommentWithLongText(page);
+
+  await expect(
+    dialog.getByRole("button", { name: "Comment", exact: true }),
+  ).toBeInViewport({ ratio: 1 });
+});
+
+test("a very long new comment scrolls inside the editor and follows the caret", async ({
+  page,
+}) => {
+  const dialog = await openNewCommentWithLongText(page);
+  const editor = dialog.locator('[data-slot="comment-composer-editor"]');
+
+  await page.keyboard.insertText(" the last words");
+
+  await expect
+    .poll(() =>
+      editor.evaluate((element) => ({
+        overflows: element.scrollHeight > element.clientHeight,
+        // Scrolled to the last line the caret is on: what is left below the
+        // visible area is less than one line (the editor's bottom padding).
+        atEnd:
+          element.scrollHeight - element.scrollTop - element.clientHeight < 16,
+      })),
+    )
+    .toEqual({ overflows: true, atEnd: true });
+});

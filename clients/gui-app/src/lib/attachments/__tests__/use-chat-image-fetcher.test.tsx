@@ -27,6 +27,11 @@ import type {
 } from "@traycer/protocol/host/epic/artifact-objects";
 import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 import {
+  createMemoryTranscriptImageBytesBackend,
+  installTranscriptImageBytesBackend,
+  readTranscriptImageBytes,
+} from "@/lib/attachments/transcript-image-bytes-store";
+import {
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
   useChatAttachmentByteReader,
@@ -190,8 +195,9 @@ function rpcError(code: "E_HOST_UNSUPPORTED" | "RPC_ERROR"): HostRpcError {
 
 function fetchOnce(
   scope: ChatAttachmentScopeValue | null,
+  persistBytes: boolean,
 ): Promise<ImageBytesResult> {
-  const { result } = renderHook(() => useChatImageFetcher(), {
+  const { result } = renderHook(() => useChatImageFetcher(persistBytes), {
     wrapper: wrapperFor(scope),
   });
   return result.current.fetch(HASH, new AbortController().signal);
@@ -201,7 +207,7 @@ function fetchOnce(
 async function bytesOnce(
   scope: ChatAttachmentScopeValue | null,
 ): Promise<Uint8Array> {
-  return (await fetchOnce(scope)).bytes;
+  return (await fetchOnce(scope, true)).bytes;
 }
 
 beforeEach(() => {
@@ -248,6 +254,42 @@ describe("useChatImageFetcher", () => {
     // The doc replica is not consulted at all on a chat-plane hit.
     expect(docMocks.hasAttachmentBytes).not.toHaveBeenCalled();
     expect(docMocks.readAttachmentBytes).not.toHaveBeenCalled();
+  });
+
+  it("delivers hash-only preview bytes without persistence, while transcript mode writes the cache", async () => {
+    const backend = createMemoryTranscriptImageBytesBackend();
+    const commit = vi.spyOn(backend, "commit");
+    installTranscriptImageBytesBackend(backend);
+    request.mockResolvedValue({
+      ok: true,
+      bytesBase64: CHAT_PLANE_BASE64,
+      mediaType: "image/png",
+    });
+
+    try {
+      await expect(
+        fetchOnce(scopeValue("host-1", true), false),
+      ).resolves.toEqual({ bytes: CHAT_PLANE_BYTES, mediaType: "image/png" });
+      // The renderer can paint the preview, but this composer-local fetch must
+      // not write its pre-verdict bytes into the persistent transcript cache.
+      await readTranscriptImageBytes("__drain__");
+      expect(commit).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await expect(
+        fetchOnce(scopeValue("host-1", true), true),
+      ).resolves.toEqual({ bytes: CHAT_PLANE_BYTES, mediaType: "image/png" });
+      // Ordinary transcript rendering retains the existing durable cache path.
+      await readTranscriptImageBytes("__drain__");
+      expect(commit).toHaveBeenCalledOnce();
+      const written = commit.mock.calls[0]?.[0].set?.value;
+      expect(written?.bytes).toEqual(CHAT_PLANE_BYTES);
+      expect(written?.mediaType).toBe("image/png");
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      await readTranscriptImageBytes("__drain__");
+      installTranscriptImageBytesBackend(null);
+    }
   });
 
   it("falls back to the doc replica when the host answers missing", async () => {
@@ -409,7 +451,7 @@ describe("useChatImageFetcher", () => {
       mediaType: "image/svg+xml",
     });
 
-    await expect(fetchOnce(scopeValue("host-1", true))).resolves.toEqual({
+    await expect(fetchOnce(scopeValue("host-1", true), true)).resolves.toEqual({
       bytes: CHAT_PLANE_BYTES,
       mediaType: "image/svg+xml",
     });
@@ -420,7 +462,7 @@ describe("useChatImageFetcher", () => {
     docMocks.hasAttachmentBytes.mockReturnValue(true);
     docMocks.readAttachmentBytes.mockResolvedValue(DOC_BYTES);
 
-    await expect(fetchOnce(scopeValue("host-1", true))).resolves.toEqual({
+    await expect(fetchOnce(scopeValue("host-1", true), true)).resolves.toEqual({
       bytes: DOC_BYTES,
       mediaType: null,
     });
