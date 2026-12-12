@@ -587,7 +587,7 @@ function removeDeletedSessionFromHistory(
   const localHome = durability === "local" || durability === "promoting";
   const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
   if (!cloudHome && !localHome) {
-    recordAmbiguousHistoryDelete(queryClient, userId, epicId);
+    recordAmbiguousHistoryDelete(queryClient, userId);
   }
   if (cloudHome || hostId !== null) {
     removeDeletedEpicsFromCloudTaskCaches(
@@ -603,6 +603,8 @@ function removeDeletedSessionFromHistory(
   }
 }
 
+const pendingHistoryRechecks = new WeakSet<Promise<unknown>>();
+
 function invalidateAmbiguousHistory(
   queryClient: QueryClient,
   userId: string,
@@ -617,14 +619,20 @@ function invalidateAmbiguousHistory(
     .findAll({ predicate: matchesHistory })) {
     const pending =
       query.state.fetchStatus === "fetching" ? query.promise : undefined;
-    if (pending !== undefined) {
+    if (pending !== undefined && !pendingHistoryRechecks.has(pending)) {
+      pendingHistoryRechecks.add(pending);
       void pending.then(
-        () =>
-          queryClient.invalidateQueries({
-            queryKey: query.queryKey,
-            exact: true,
-          }),
-        () => undefined,
+        () => {
+          pendingHistoryRechecks.delete(pending);
+          return queryClient.invalidateQueries(
+            {
+              queryKey: query.queryKey,
+              exact: true,
+            },
+            { cancelRefetch: false },
+          );
+        },
+        () => pendingHistoryRechecks.delete(pending),
       );
     }
   }

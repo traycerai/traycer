@@ -567,10 +567,13 @@ export function useCloudEpicTasksQueryForClient(
               },
             );
             if (historyReadCrossedDelete(variables.scope.userId, page)) {
-              void queryClient.invalidateQueries({
-                queryKey: variables.queryKey,
-                exact: true,
-              });
+              void queryClient.invalidateQueries(
+                {
+                  queryKey: variables.queryKey,
+                  exact: true,
+                },
+                { cancelRefetch: false },
+              );
             }
           },
           () => {

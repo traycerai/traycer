@@ -42,8 +42,7 @@ import {
 } from "@/stores/auth/auth-store";
 import { beginLocalFirstRevalidationEpisode } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
 import {
-  admitHistoryRead,
-  admitHistoryWrite,
+  trackHistoryRead,
   historyReadSequence,
 } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
@@ -311,17 +310,15 @@ export function fetchCloudEpicTasksFirstPageByHostId(
           throw poolResult.reason;
         }
         if (hostId === POOL_HOST_ID) return UNAVAILABLE_POOL_HISTORY_PAGE;
-        return admitHistoryRead(
+        return trackHistoryRead(
           options.queryClient,
-          userId,
           readSequence,
           admitCloudEpicTasksFirstPage(local, { hostId, userId }),
         );
       }
       const { response, answeringHostId } = poolResult.value;
-      const page = admitHistoryRead(
+      const page = trackHistoryRead(
         options.queryClient,
-        userId,
         readSequence,
         admitCloudEpicTasksFirstPage(response, {
           hostId,
@@ -345,9 +342,8 @@ export function fetchCloudEpicTasksFirstPageByHostId(
       // The pool key can stay current while the computer supplying local
       // History changes. Keep the account page independent of that computer.
       if (hostId === POOL_HOST_ID) return page;
-      return admitHistoryRead(
+      return trackHistoryRead(
         options.queryClient,
-        userId,
         readSequence,
         admitCloudEpicTasksFirstPage(
           composeHistoryPage({
@@ -702,7 +698,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       replaceEqualDeep(
         previous,
         isListTasksResponse(incoming)
-          ? admitCloudEpicTasksFirstPage(admitHistoryWrite(userId, incoming), {
+          ? admitCloudEpicTasksFirstPage(incoming, {
               hostId,
               userId,
             })

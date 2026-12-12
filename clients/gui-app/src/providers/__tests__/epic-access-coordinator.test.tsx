@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type InvalidateQueryFilters,
+} from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -47,6 +51,7 @@ import {
   cloudEpicTasksQueryKey,
 } from "@/lib/cloud-epic-tasks-query";
 import { DELETED_EPIC_NOTIFICATION_STORAGE_KEY } from "@/lib/epics/deleted-epic-events";
+import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
 import {
   deletedCloudEpicTasksPageEpicIdsForScope,
   cloudEpicTasksPageGeneration,
@@ -366,6 +371,198 @@ function observeCoordinatorClose(router: AnyRouter): {
   };
 }
 
+function observeEpicTabRemoval(tabId: string): {
+  readonly completed: Promise<void>;
+  dispose(): void;
+} {
+  const completed = Promise.withResolvers<void>();
+  let unsubscribe = (): void => {};
+  unsubscribe = useEpicCanvasStore.subscribe((state) => {
+    if (!Object.hasOwn(state.tabsById, tabId)) {
+      unsubscribe();
+      completed.resolve();
+    }
+  });
+  return { completed: completed.promise, dispose: () => unsubscribe() };
+}
+
+function observeLandingRoute(router: AnyRouter): {
+  readonly completed: Promise<void>;
+  dispose(): void;
+} {
+  const completed = Promise.withResolvers<void>();
+  let unsubscribe = (): void => {};
+  unsubscribe = router.subscribe("onResolved", () => {
+    if (router.state.location.pathname === "/") {
+      unsubscribe();
+      completed.resolve();
+    }
+  });
+  return { completed: completed.promise, dispose: () => unsubscribe() };
+}
+
+function historyEpicIds(tasks: CloudEpicTasksQueryResult["tasks"]): string[] {
+  return tasks
+    .map((task) => historyEpicId(task))
+    .filter((id) => id !== undefined);
+}
+
+function replicaEpicIds(tasks: ListTasksResponse["tasks"]): string[] {
+  return tasks
+    .map((task) => task.epic?.light?.id)
+    .filter((id) => id !== undefined);
+}
+
+function historyEpicId(
+  task: CloudEpicTasksQueryResult["tasks"][number],
+): string | undefined {
+  return task.epic?.light?.id;
+}
+
+function historyEpicTitle(
+  task: CloudEpicTasksQueryResult["tasks"][number] | undefined,
+): string | undefined {
+  return task?.epic?.light?.title;
+}
+
+function listTaskEpicTitle(
+  task: ListTaskLight | undefined,
+): string | undefined {
+  return task?.epic?.light?.title;
+}
+
+function findHistoryEpic(
+  tasks: CloudEpicTasksQueryResult["tasks"],
+  epicId: string,
+): CloudEpicTasksQueryResult["tasks"][number] | undefined {
+  return tasks.find((task) => task.epic?.light?.id === epicId);
+}
+
+function historyErrorText(history: CloudEpicTasksQueryResult): string {
+  return history.firstPageError?.message ?? "none";
+}
+
+function siblingHistoryShowsEpicOneTitle(
+  history: CloudEpicTasksQueryResult,
+  title: string,
+): boolean {
+  return historyEpicTitle(findHistoryEpic(history.tasks, "epic-1")) === title;
+}
+
+function taskContextEpicId(task: HistoryListedTask): string | undefined {
+  return task.epic?.light?.id;
+}
+
+function taskContextsShowFoundRows(contexts: EpicTaskContexts): boolean {
+  return (
+    !contexts.isPending &&
+    contexts.tasksById.has("epic-1") &&
+    contexts.tasksById.has("epic-2") &&
+    contexts.error === null
+  );
+}
+
+function taskContextsShowDeletionAndSibling(
+  contexts: EpicTaskContexts,
+): boolean {
+  return (
+    !contexts.isPending &&
+    contexts.resolutionsById.get("epic-1")?.status === "confirmed-absent" &&
+    contexts.tasksById.has("epic-2") &&
+    contexts.error === null
+  );
+}
+
+function requireTestValue<T>(value: T | null | undefined, message: string): T {
+  if (value === undefined || value === null) {
+    throw new Error(message);
+  }
+  return value;
+}
+
+function resolveTestSignalWhen(
+  condition: boolean,
+  signal: { resolve: () => void },
+): void {
+  if (condition) signal.resolve();
+}
+
+async function awaitTestPromiseWhen(
+  condition: boolean,
+  completion: Promise<unknown>,
+): Promise<void> {
+  if (condition) await completion;
+}
+
+async function awaitTestPromiseIfPresent(
+  completion: Promise<unknown> | undefined,
+): Promise<void> {
+  if (completion !== undefined) await completion;
+}
+
+function findSiblingHistoryHost(
+  requestedHostId: string,
+  siblingHostId: string,
+  siblingHostEntry: typeof mockLocalHostEntry,
+): typeof mockLocalHostEntry | null {
+  return requestedHostId === siblingHostId ? siblingHostEntry : null;
+}
+
+function isPredicateInvalidation(
+  filters: InvalidateQueryFilters | undefined,
+): boolean {
+  return filters?.predicate !== undefined;
+}
+
+function isExactQueryInvalidation(
+  filters: InvalidateQueryFilters | undefined,
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    filters?.exact === true &&
+    JSON.stringify(filters.queryKey) === JSON.stringify(queryKey)
+  );
+}
+
+function siblingHeldPageIsRendered(
+  history: CloudEpicTasksQueryResult,
+  released: boolean,
+): boolean {
+  return (
+    released &&
+    history.query.status === "success" &&
+    siblingHistoryShowsEpicOneTitle(history, "Epic One from held sibling read")
+  );
+}
+
+function siblingFreshPageIsRendered(
+  history: CloudEpicTasksQueryResult,
+  released: boolean,
+): boolean {
+  return (
+    released &&
+    history.query.status === "success" &&
+    !history.query.isFetching &&
+    siblingHistoryShowsEpicOneTitle(history, "Epic One after sibling refetch")
+  );
+}
+
+function taskContextBatchIsFetching(contexts: EpicTaskContexts): boolean {
+  return contexts.isFetching && taskContextsShowFoundRows(contexts);
+}
+
+function taskContextDeletionPatchIsFetching(
+  contexts: EpicTaskContexts,
+): boolean {
+  return contexts.isFetching && taskContextsShowDeletionAndSibling(contexts);
+}
+
+function taskContextDeletionPatchIsSettled(
+  contexts: EpicTaskContexts,
+): boolean {
+  return !contexts.isFetching && taskContextsShowDeletionAndSibling(contexts);
+}
+
 describe("EpicAccessCoordinator", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -641,12 +838,21 @@ describe("EpicAccessCoordinator", () => {
     },
   );
 
-  it("auto-refetches mounted History after a held ambiguous-delete read", async () => {
+  it("keeps sibling rows across two held ambiguous deletes with one refetch", async () => {
     signInTestUser();
     const handle = registerSession("epic-1");
+    const secondHandle = registerSession("epic-3");
     handleHostIds.set(handle, "host-local");
+    handleHostIds.set(secondHandle, "host-local");
     handle.store.setState({ durabilityStatus: null });
-    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    secondHandle.store.setState({ durabilityStatus: null });
+    seedTabs(
+      [
+        { tabId: "tab-1", epicId: "epic-1", name: "Epic One" },
+        { tabId: "tab-3", epicId: "epic-3", name: "Epic Three" },
+      ],
+      "tab-1",
+    );
 
     const siblingHostId = "host-history-delete-race";
     const siblingHostEntry = { ...mockLocalHostEntry, hostId: siblingHostId };
@@ -666,19 +872,47 @@ describe("EpicAccessCoordinator", () => {
     const firstPageResponse = Promise.withResolvers<ListTasksResponse>();
     const firstPageStarted = Promise.withResolvers<void>();
     const firstPageHandlerReturned = Promise.withResolvers<void>();
+    const freshPageResponse = Promise.withResolvers<ListTasksResponse>();
     const freshPageStarted = Promise.withResolvers<void>();
+    const freshPageHandlerReturned = Promise.withResolvers<void>();
     const freshHistoryRendered = Promise.withResolvers<void>();
-    let freshPageRequestStarted = false;
+    let firstPageResponseReleased = false;
+    let freshPageResponseReleased = false;
     let listDispatchCount = 0;
+    const cachedPage: ListTasksResponse = {
+      tasks: [
+        taskLight("epic-1", "Cached sibling task", "traycer/server"),
+        taskLight("epic-2", "Epic Two on sibling", "traycer/server"),
+        taskLight("epic-3", "Cached third sibling task", "traycer/server"),
+      ],
+      hasMore: false,
+    };
     const stalePage: ListTasksResponse = {
       tasks: [
-        taskLight("epic-1", "Epic One on sibling", "traycer/server"),
+        taskLight(
+          "epic-1",
+          "Epic One from held sibling read",
+          "traycer/server",
+        ),
         taskLight("epic-2", "Epic Two on sibling", "traycer/server"),
+        taskLight(
+          "epic-3",
+          "Epic Three from held sibling read",
+          "traycer/server",
+        ),
       ],
       hasMore: false,
     };
     const freshPage: ListTasksResponse = {
-      tasks: [taskLight("epic-2", "Epic Two on sibling", "traycer/server")],
+      tasks: [
+        taskLight("epic-1", "Epic One after sibling refetch", "traycer/server"),
+        taskLight("epic-2", "Epic Two on sibling", "traycer/server"),
+        taskLight(
+          "epic-3",
+          "Epic Three after sibling refetch",
+          "traycer/server",
+        ),
+      ],
       hasMore: false,
     };
     const replicaPage: ListTasksResponse = {
@@ -700,9 +934,11 @@ describe("EpicAccessCoordinator", () => {
               return page;
             });
           }
-          freshPageRequestStarted = true;
           freshPageStarted.resolve();
-          return freshPage;
+          return freshPageResponse.promise.then((page) => {
+            freshPageHandlerReturned.resolve();
+            return page;
+          });
         },
         "epic.localHistory.read": () => localHistory,
       },
@@ -713,7 +949,7 @@ describe("EpicAccessCoordinator", () => {
         invalidateHostScope: () => {},
       },
       findHostById: (hostId) =>
-        hostId === siblingHostId ? siblingHostEntry : null,
+        findSiblingHistoryHost(hostId, siblingHostId, siblingHostEntry),
       messenger,
     });
     client.setRequestContext(
@@ -727,6 +963,7 @@ describe("EpicAccessCoordinator", () => {
       }),
     );
     let mountedHistory: CloudEpicTasksQueryResult | undefined;
+    const heldSiblingPageRendered = Promise.withResolvers<void>();
     function MountedSiblingHistory(): ReactNode {
       const history = useCloudEpicTasksQueryForClient(
         client.createRequester(siblingHostEntry),
@@ -735,33 +972,26 @@ describe("EpicAccessCoordinator", () => {
       );
       mountedHistory = history;
       useEffect(() => {
-        const ids = history.tasks.map((task) => task.epic?.light?.id);
-        if (
-          freshPageRequestStarted &&
-          history.query.status === "success" &&
-          !history.query.isFetching &&
-          ids.length === 1 &&
-          ids[0] === "epic-2"
-        ) {
-          freshHistoryRendered.resolve();
-        }
-      }, [
-        history.query.data,
-        history.query.isError,
-        history.query.isFetching,
-        history.query.status,
-        history.tasks,
-      ]);
+        resolveTestSignalWhen(
+          siblingHeldPageIsRendered(history, firstPageResponseReleased),
+          heldSiblingPageRendered,
+        );
+        resolveTestSignalWhen(
+          siblingFreshPageIsRendered(history, freshPageResponseReleased),
+          freshHistoryRendered,
+        );
+      }, [history]);
       return (
         <>
           <div data-testid="sibling-history-error">
-            {history.firstPageError?.message ?? "none"}
+            {historyErrorText(history)}
           </div>
           <div data-testid="sibling-history-rows">
-            {history.tasks
-              .map((task) => task.epic?.light?.id)
-              .filter((id) => id !== undefined)
-              .join(",")}
+            {historyEpicIds(history.tasks).join(",")}
+          </div>
+          <div data-testid="sibling-history-epic-one-title">
+            {historyEpicTitle(findHistoryEpic(history.tasks, "epic-1")) ??
+              "missing"}
           </div>
         </>
       );
@@ -771,7 +1001,7 @@ describe("EpicAccessCoordinator", () => {
       "/epics/epic-1/tab-1",
       <MountedSiblingHistory />,
       (currentQueryClient) =>
-        currentQueryClient.setQueryData(siblingKey, freshPage),
+        currentQueryClient.setQueryData(siblingKey, cachedPage),
     );
     await act(async () => router.load());
     expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
@@ -781,11 +1011,10 @@ describe("EpicAccessCoordinator", () => {
       siblingHostId,
       LIST_CLOUD_TASKS_REQUEST,
     );
-    if (replicaAddress === null) {
-      throw new Error(
-        "Expected the unfiltered History page to have a replica address",
-      );
-    }
+    const requiredReplicaAddress = requireTestValue(
+      replicaAddress,
+      "Expected the unfiltered History page to have a replica address",
+    );
     rememberHistoryFirstPage({
       accountId: "user-1",
       hostId: siblingHostId,
@@ -794,22 +1023,32 @@ describe("EpicAccessCoordinator", () => {
       observedAt: Date.now(),
     });
     let initialRefresh: Promise<void> | undefined;
+    let stopWatchingTabs = (): void => {};
+    let stopWatchingRouter = (): void => {};
     try {
       act(() => {
-        const query = mountedHistory?.query;
-        if (query === undefined) {
-          throw new Error("Mounted sibling History query is not ready");
-        }
+        const query = requireTestValue(
+          requireTestValue(mountedHistory, "Mounted sibling History is missing")
+            .query,
+          "Mounted sibling History query is not ready",
+        );
         initialRefresh = query.refetch().then(() => undefined);
       });
-      if (initialRefresh === undefined) {
-        throw new Error("Expected the initial History refresh to start");
-      }
       await firstPageStarted.promise;
       expect(screen.getByTestId("sibling-history-rows").textContent).toBe(
-        "epic-2",
+        "epic-1,epic-2,epic-3",
       );
-      const closed = observeCoordinatorClose(router);
+      expect(
+        screen.getByTestId("sibling-history-epic-one-title").textContent,
+      ).toBe("Cached sibling task");
+      const firstTabClosed = observeEpicTabRemoval("tab-1");
+      const secondTabClosed = observeEpicTabRemoval("tab-3");
+      const landingResolved = observeLandingRoute(router);
+      stopWatchingTabs = () => {
+        firstTabClosed.dispose();
+        secondTabClosed.dispose();
+      };
+      stopWatchingRouter = () => landingResolved.dispose();
 
       act(() => {
         handle.store.setState({
@@ -819,45 +1058,360 @@ describe("EpicAccessCoordinator", () => {
           },
         });
       });
-      await closed.completed;
-      closed.dispose();
-      expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(true);
+      await Promise.all([firstTabClosed.completed, landingResolved.completed]);
+      act(() => {
+        secondHandle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await secondTabClosed.completed;
+      expect(
+        requireTestValue(
+          queryClient.getQueryState<ListTasksResponse>(siblingKey),
+          "Sibling History query state is missing",
+        ).isInvalidated,
+      ).toBe(true);
       expect(screen.getByTestId("sibling-history-rows").textContent).toBe(
-        "epic-2",
+        "epic-1,epic-2,epic-3",
       );
+      expect(
+        screen.getByTestId("sibling-history-epic-one-title").textContent,
+      ).toBe("Cached sibling task");
       expect(screen.getByTestId("sibling-history-error").textContent).toBe(
         "none",
       );
-      expect(mountedHistory?.query.isError).toBe(false);
+      expect(
+        requireTestValue(mountedHistory, "Mounted History query is missing")
+          .query.isError,
+      ).toBe(false);
 
-      firstPageResponse.resolve(stalePage);
-      await firstPageHandlerReturned.promise;
-      await initialRefresh;
+      firstPageResponseReleased = true;
+      await act(async () => {
+        firstPageResponse.resolve(stalePage);
+        await firstPageHandlerReturned.promise;
+        await initialRefresh;
+      });
+      expect(
+        replicaEpicIds(
+          requireTestValue(
+            queryClient.getQueryData<ListTasksResponse>(siblingKey),
+            "Sibling History cache entry is missing",
+          ).tasks,
+        ),
+      ).toEqual(["epic-1", "epic-2", "epic-3"]);
+      expect(
+        listTaskEpicTitle(
+          requireTestValue(
+            queryClient.getQueryData<ListTasksResponse>(siblingKey),
+            "Sibling History cache entry is missing",
+          ).tasks[0],
+        ),
+      ).toBe("Epic One from held sibling read");
+      await heldSiblingPageRendered.promise;
+      expect(screen.getByTestId("sibling-history-rows").textContent).toBe(
+        "epic-1,epic-2,epic-3",
+      );
+      expect(
+        screen.getByTestId("sibling-history-epic-one-title").textContent,
+      ).toBe("Epic One from held sibling read");
+      expect(
+        replicaEpicIds(
+          requireTestValue(
+            viewReplicaStore.read(
+              historyReplicaService,
+              requiredReplicaAddress,
+            ),
+            "Sibling History replica is missing",
+          ).page.tasks,
+        ),
+      ).toEqual(["epic-1", "epic-2", "epic-3"]);
       await freshPageStarted.promise;
+      expect(listDispatchCount).toBe(2);
+      const activeSiblingQuery = requireTestValue(
+        queryClient.getQueryState<ListTasksResponse>(siblingKey),
+        "Sibling History query state is missing",
+      );
+      expect(activeSiblingQuery.isInvalidated).toBe(true);
+      expect(activeSiblingQuery.fetchStatus).toBe("fetching");
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.listTasks")
+          .map((call) => call.authority.abortSignal.aborted),
+      ).toEqual([false, false]);
+      freshPageResponseReleased = true;
+      await act(async () => {
+        freshPageResponse.resolve(freshPage);
+        await freshPageHandlerReturned.promise;
+      });
       await freshHistoryRendered.promise;
 
-      const state = queryClient.getQueryState<ListTasksResponse>(siblingKey);
-      expect(state?.isInvalidated).toBe(false);
-      expect(state?.status).toBe("success");
-      expect(state?.error).toBeNull();
-      expect(state?.data?.tasks.map((task) => task.epic?.light?.id)).toEqual([
-        "epic-2",
-      ]);
+      const state = requireTestValue(
+        queryClient.getQueryState<ListTasksResponse>(siblingKey),
+        "Sibling History query state is missing",
+      );
+      expect(state.isInvalidated).toBe(false);
+      expect(state.status).toBe("success");
+      expect(state.error).toBeNull();
+      expect(
+        replicaEpicIds(
+          requireTestValue(state.data, "Sibling History query data is missing")
+            .tasks,
+        ),
+      ).toEqual(["epic-1", "epic-2", "epic-3"]);
       expect(screen.getByTestId("sibling-history-rows").textContent).toBe(
-        "epic-2",
+        "epic-1,epic-2,epic-3",
       );
       expect(screen.getByTestId("sibling-history-error").textContent).toBe(
         "none",
       );
-      expect(mountedHistory?.query.isError).toBe(false);
       expect(
-        viewReplicaStore
-          .read(historyReplicaService, replicaAddress)
-          ?.page.tasks.map((task) => task.epic?.light?.id),
-      ).toEqual(["epic-2"]);
+        screen.getByTestId("sibling-history-epic-one-title").textContent,
+      ).toBe("Epic One after sibling refetch");
+      expect(
+        requireTestValue(mountedHistory, "Mounted History query is missing")
+          .query.isError,
+      ).toBe(false);
+      expect(
+        replicaEpicIds(
+          requireTestValue(
+            viewReplicaStore.read(
+              historyReplicaService,
+              requiredReplicaAddress,
+            ),
+            "Sibling History replica is missing",
+          ).page.tasks,
+        ),
+      ).toEqual(["epic-1", "epic-2", "epic-3"]);
+      stopWatchingTabs();
+      stopWatchingRouter();
     } finally {
       firstPageResponse.resolve(stalePage);
+      freshPageResponse.resolve(freshPage);
       await firstPageHandlerReturned.promise;
+      await awaitTestPromiseWhen(
+        listDispatchCount > 1,
+        freshPageHandlerReturned.promise,
+      );
+      stopWatchingTabs();
+      stopWatchingRouter();
+      __resetCloudEpicTasksClientsForTests();
+    }
+  });
+
+  it("coalesces two ambiguous deletes while one automatic History refetch is held", async () => {
+    signInTestUser();
+    const firstHandle = registerSession("epic-1");
+    const secondHandle = registerSession("epic-3");
+    handleHostIds.set(firstHandle, "host-local");
+    handleHostIds.set(secondHandle, "host-local");
+    firstHandle.store.setState({ durabilityStatus: null });
+    secondHandle.store.setState({ durabilityStatus: null });
+    seedTabs(
+      [
+        { tabId: "tab-1", epicId: "epic-1", name: "Epic One" },
+        { tabId: "tab-3", epicId: "epic-3", name: "Epic Three" },
+      ],
+      "tab-1",
+    );
+
+    const hostId = "host-ambiguous-double-delete";
+    const hostEntry = { ...mockLocalHostEntry, hostId };
+    const queryKey = cloudEpicTasksQueryKey(
+      hostId,
+      "user-1",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const localHistory: LocalHistoryReadResponse = {
+      complete: true,
+      willComplete: true,
+      localHomeRows: [],
+      preservedRows: [],
+      tombstonedEpicIds: [],
+      localRows: "none",
+    };
+    const initialResponse = Promise.withResolvers<ListTasksResponse>();
+    const initialRequestStarted = Promise.withResolvers<void>();
+    const initialHandlerReturned = Promise.withResolvers<void>();
+    const automaticResponse = Promise.withResolvers<ListTasksResponse>();
+    const automaticRequestStarted = Promise.withResolvers<void>();
+    const automaticHandlerReturned = Promise.withResolvers<void>();
+    const page: ListTasksResponse = {
+      tasks: [taskLight("epic-2", "Unrelated sibling task", "traycer/server")],
+      hasMore: false,
+    };
+    let listDispatchCount = 0;
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epic-access-double-ambiguous-delete-refetch",
+      handlers: {
+        "epic.listTasks": () => {
+          listDispatchCount += 1;
+          if (listDispatchCount === 1) {
+            initialRequestStarted.resolve();
+            return initialResponse.promise.then((response) => {
+              initialHandlerReturned.resolve();
+              return response;
+            });
+          }
+          if (listDispatchCount === 2) {
+            automaticRequestStarted.resolve();
+            return automaticResponse.promise.then((response) => {
+              automaticHandlerReturned.resolve();
+              return response;
+            });
+          }
+          return page;
+        },
+        "epic.localHistory.read": () => localHistory,
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => {} },
+      findHostById: (requestedHostId) =>
+        requestedHostId === hostId ? hostEntry : null,
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        identity: {
+          userId: "user-1",
+          username: "user-1",
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+    let mountedHistory: CloudEpicTasksQueryResult | undefined;
+    function MountedHistory(): null {
+      mountedHistory = useCloudEpicTasksQueryForClient(
+        client.createRequester(hostEntry),
+        LIST_CLOUD_TASKS_REQUEST,
+        { enabled: true },
+      );
+      return null;
+    }
+
+    const { queryClient, router } = renderCoordinatorWithContent(
+      "/epics/epic-1/tab-1",
+      <MountedHistory />,
+      (currentQueryClient) => currentQueryClient.setQueryData(queryKey, page),
+    );
+    await act(async () => router.load());
+    const invalidateQueriesSpy = vi.spyOn(queryClient, "invalidateQueries");
+    let initialRefresh: Promise<void> | undefined;
+    let stopWatchingTabs = (): void => {};
+    let stopWatchingRouter = (): void => {};
+    try {
+      act(() => {
+        const query = requireTestValue(
+          mountedHistory?.query,
+          "Mounted History query is not ready",
+        );
+        initialRefresh = query.refetch().then(() => undefined);
+      });
+      const requiredInitialRefresh = requireTestValue(
+        initialRefresh,
+        "Expected the initial History refresh to start",
+      );
+      await initialRequestStarted.promise;
+
+      const firstTabClosed = observeEpicTabRemoval("tab-1");
+      const secondTabClosed = observeEpicTabRemoval("tab-3");
+      const landingResolved = observeLandingRoute(router);
+      stopWatchingTabs = () => {
+        firstTabClosed.dispose();
+        secondTabClosed.dispose();
+      };
+      stopWatchingRouter = () => landingResolved.dispose();
+      act(() => {
+        firstHandle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await Promise.all([firstTabClosed.completed, landingResolved.completed]);
+      expect(toastInfo).toHaveBeenCalledTimes(1);
+      expect(toastInfo).toHaveBeenCalledWith(
+        'Task "Epic One" was deleted by Alice',
+        { id: "epic-access:epic-1", cancel: null },
+      );
+      expect(
+        invalidateQueriesSpy.mock.calls.filter(([filters]) =>
+          isPredicateInvalidation(filters),
+        ),
+      ).toHaveLength(1);
+      act(() => {
+        secondHandle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await secondTabClosed.completed;
+      expect(toastInfo).toHaveBeenCalledTimes(2);
+      expect(toastInfo).toHaveBeenCalledWith(
+        'Task "Epic Three" was deleted by Alice',
+        { id: "epic-access:epic-3", cancel: null },
+      );
+      expect(
+        invalidateQueriesSpy.mock.calls.filter(([filters]) =>
+          isPredicateInvalidation(filters),
+        ),
+      ).toHaveLength(2);
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      const pendingHistoryRead = requireTestValue(
+        queryClient.getQueryCache().find({ queryKey, exact: true })?.promise,
+        "Expected the held History read to expose its promise",
+      );
+      // Register after both deletes so this continuation runs after every
+      // coordinator continuation already attached to the same held read.
+      const pendingHistoryReadSettledAfterRechecks = pendingHistoryRead.then(
+        () => undefined,
+      );
+
+      await act(async () => {
+        initialResponse.resolve(page);
+        await Promise.all([
+          initialHandlerReturned.promise,
+          requiredInitialRefresh,
+          pendingHistoryReadSettledAfterRechecks,
+        ]);
+      });
+      expect(
+        invalidateQueriesSpy.mock.calls.filter(([filters]) =>
+          isExactQueryInvalidation(filters, queryKey),
+        ),
+      ).toHaveLength(1);
+      await automaticRequestStarted.promise;
+      expect(listDispatchCount).toBe(2);
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.listTasks")
+          .map((call) => call.authority.abortSignal.aborted),
+      ).toEqual([false, false]);
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+    } finally {
+      initialResponse.resolve(page);
+      automaticResponse.resolve(page);
+      await awaitTestPromiseIfPresent(initialRefresh);
+      await awaitTestPromiseWhen(
+        listDispatchCount > 0,
+        initialHandlerReturned.promise,
+      );
+      await awaitTestPromiseWhen(
+        listDispatchCount > 1,
+        automaticHandlerReturned.promise,
+      );
+      stopWatchingTabs();
+      stopWatchingRouter();
       __resetCloudEpicTasksClientsForTests();
     }
   });
@@ -872,8 +1426,22 @@ describe("EpicAccessCoordinator", () => {
     const heldResponse = Promise.withResolvers<GetTaskContextsResponse>();
     const batchStarted = Promise.withResolvers<void>();
     const batchHandlerReturned = Promise.withResolvers<void>();
+    const taskContextBatchFetchingRendered = Promise.withResolvers<void>();
+    const deletionPatchRendered = Promise.withResolvers<void>();
+    const taskContextConsumerSettled = Promise.withResolvers<void>();
     let batchHandlerCompletion: Promise<void> | undefined;
     const localHostEntry = { ...mockLocalHostEntry, hostId: "host-local" };
+    const taskContextsKey = hostQueryKeys.epicTaskContexts(
+      "host-local",
+      "user-1",
+      ["epic-1", "epic-2"],
+    );
+    const cachedTaskContexts: GetTaskContextsResponse = {
+      tasks: {
+        "epic-1": { status: "found", task: listTaskLight("epic-1") },
+        "epic-2": { status: "found", task: listTaskLight("epic-2") },
+      },
+    };
     const messenger = new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "epic-access-task-context-delete-race",
@@ -906,7 +1474,6 @@ describe("EpicAccessCoordinator", () => {
     );
     const requester = client.createRequester(localHostEntry);
     let mountedContexts: EpicTaskContexts | undefined;
-    const taskContextConsumerSettled = Promise.withResolvers<void>();
     function MountedTaskContexts(): null {
       const contexts = useEpicGetTaskContextsForClient(
         requester,
@@ -916,15 +1483,18 @@ describe("EpicAccessCoordinator", () => {
       );
       mountedContexts = contexts;
       useEffect(() => {
-        if (
-          !contexts.isPending &&
-          contexts.resolutionsById.get("epic-1")?.status ===
-            "confirmed-absent" &&
-          contexts.tasksById.has("epic-2") &&
-          contexts.error === null
-        ) {
-          taskContextConsumerSettled.resolve();
-        }
+        resolveTestSignalWhen(
+          taskContextBatchIsFetching(contexts),
+          taskContextBatchFetchingRendered,
+        );
+        resolveTestSignalWhen(
+          taskContextDeletionPatchIsFetching(contexts),
+          deletionPatchRendered,
+        );
+        resolveTestSignalWhen(
+          taskContextDeletionPatchIsSettled(contexts),
+          taskContextConsumerSettled,
+        );
       }, [contexts]);
       return null;
     }
@@ -932,14 +1502,32 @@ describe("EpicAccessCoordinator", () => {
     let disposeCloseWatch = (): void => {};
 
     try {
-      const { router } = renderCoordinatorWithContent(
+      const { queryClient, router } = renderCoordinatorWithContent(
         "/epics/epic-1/tab-1",
         <MountedTaskContexts />,
-        undefined,
+        (currentQueryClient) =>
+          currentQueryClient.setQueryData(taskContextsKey, cachedTaskContexts),
       );
       await act(async () => router.load());
+      let batchRefresh: Promise<void> | undefined;
+      act(() => {
+        const batch = requireTestValue(
+          requireTestValue(mountedContexts, "Mounted task contexts are missing")
+            .refetchBatches[0],
+          "Mounted task-context batch is not ready",
+        );
+        batchRefresh = batch.refetch();
+      });
+      const requiredBatchRefresh = requireTestValue(
+        batchRefresh,
+        "Expected the mounted task-context batch to refresh",
+      );
       await batchStarted.promise;
-      expect(mountedContexts?.isFetching).toBe(true);
+      await taskContextBatchFetchingRendered.promise;
+      expect(
+        requireTestValue(mountedContexts, "Mounted task contexts are missing")
+          .isFetching,
+      ).toBe(true);
       const closed = observeCoordinatorClose(router);
       disposeCloseWatch = () => closed.dispose();
       act(() => {
@@ -953,6 +1541,40 @@ describe("EpicAccessCoordinator", () => {
       await closed.completed;
       closed.dispose();
       disposeCloseWatch = (): void => {};
+
+      const patchedCache = requireTestValue(
+        queryClient.getQueryData<GetTaskContextsResponse>(taskContextsKey),
+        "Task-context query cache entry is missing",
+      );
+      expect(patchedCache.tasks["epic-1"]).toEqual({
+        status: "confirmed-absent",
+      });
+      expect(patchedCache.tasks["epic-2"]).toEqual(
+        cachedTaskContexts.tasks["epic-2"],
+      );
+      expect(
+        requireTestValue(
+          queryClient.getQueryState<GetTaskContextsResponse>(taskContextsKey),
+          "Task-context query state is missing",
+        ).fetchStatus,
+      ).toBe("fetching");
+      await deletionPatchRendered.promise;
+      const patchedContexts = requireTestValue(
+        mountedContexts,
+        "Mounted task contexts are missing",
+      );
+      expect(
+        requireTestValue(
+          patchedContexts.resolutionsById.get("epic-1"),
+          "Deleted task resolution is missing",
+        ).status,
+      ).toBe("confirmed-absent");
+      const siblingTaskDuringFetch = requireTestValue(
+        patchedContexts.tasksById.get("epic-2"),
+        "Sibling task context is missing",
+      );
+      expect(taskContextEpicId(siblingTaskDuringFetch)).toBe("epic-2");
+      expect(patchedContexts.isFetching).toBe(true);
 
       await act(async () => {
         heldResponse.resolve({
@@ -969,17 +1591,36 @@ describe("EpicAccessCoordinator", () => {
         });
         await batchHandlerReturned.promise;
       });
+      await requiredBatchRefresh;
       await taskContextConsumerSettled.promise;
 
-      expect(mountedContexts?.tasksById.has("epic-1")).toBe(false);
-      expect(mountedContexts?.resolutionsById.get("epic-1")?.status).toBe(
-        "confirmed-absent",
+      const settledContexts = requireTestValue(
+        mountedContexts,
+        "Mounted task contexts are missing",
       );
-      expect(mountedContexts?.tasksById.get("epic-2")?.epic?.light?.id).toBe(
-        "epic-2",
+      expect(settledContexts.tasksById.has("epic-1")).toBe(false);
+      expect(
+        requireTestValue(
+          settledContexts.resolutionsById.get("epic-1"),
+          "Deleted task resolution is missing",
+        ).status,
+      ).toBe("confirmed-absent");
+      const settledSiblingTask = requireTestValue(
+        settledContexts.tasksById.get("epic-2"),
+        "Sibling task context is missing",
       );
-      expect(mountedContexts?.isPending).toBe(false);
-      expect(mountedContexts?.error).toBeNull();
+      expect(taskContextEpicId(settledSiblingTask)).toBe("epic-2");
+      expect(settledContexts.isPending).toBe(false);
+      expect(settledContexts.error).toBeNull();
+      expect(
+        requireTestValue(
+          queryClient.getQueryData<GetTaskContextsResponse>(taskContextsKey),
+          "Task-context query cache entry is missing",
+        ).tasks,
+      ).toEqual({
+        "epic-1": { status: "confirmed-absent" },
+        "epic-2": cachedTaskContexts.tasks["epic-2"],
+      });
     } finally {
       heldResponse.resolve({
         tasks: {
