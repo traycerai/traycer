@@ -111,6 +111,22 @@ function edgePressX(phone: Phone): number {
   return phone.width === 360 ? 71 : 86;
 }
 
+/** The Labels submenu is wholly on screen, and so is its Factory row where it has one. */
+async function expectLabelsSubmenuOnScreen(
+  page: Page,
+  phone: Phone,
+): Promise<void> {
+  await expectSubmenuOnScreen(page, phone);
+  const factory = page
+    .getByRole("menu")
+    .last()
+    .getByRole("menuitemcheckbox", { name: /Factory/ });
+  if ((await factory.count()) > 0) {
+    expectOnScreen(await factory.boundingBox(), phone);
+    expectOnScreen(await factory.locator("svg").first().boundingBox(), phone);
+  }
+}
+
 async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
   await expect(page.getByRole("menu")).toHaveCount(2);
   await nextFrames(page, 4);
@@ -139,6 +155,20 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
 
       await page.getByRole("menuitem", { name: "Add to group" }).hover();
       await expectSubmenuOnScreen(page, phone);
+    });
+  }
+
+  for (const dx of [100, edgePressX(phone)]) {
+    test(`a row's Labels submenu, opened from a press at x=${String(dx)}, is wholly on screen`, async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, dx);
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      await expect(page.getByRole("menu").first()).toBeVisible();
+
+      await page.getByRole("menuitem", { name: "Labels" }).hover();
+      await expectLabelsSubmenuOnScreen(page, phone);
     });
   }
 
@@ -173,6 +203,19 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await nextFrames(page, 10);
       await page.getByRole("menuitem", { name: "Add to group" }).tap();
       await expectSubmenuOnScreen(page, phone);
+    });
+
+    test("a menu held open near the left edge keeps its Labels submenu on screen", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
+      const finger = await holdFinger(page, point, 900);
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      await finger.lift();
+      await nextFrames(page, 10);
+      await page.getByRole("menuitem", { name: "Labels" }).tap();
+      await expectLabelsSubmenuOnScreen(page, phone);
     });
   });
 }

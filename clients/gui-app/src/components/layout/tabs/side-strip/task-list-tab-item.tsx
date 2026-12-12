@@ -13,11 +13,9 @@ import {
   useTopLevelStripPairPreview,
 } from "@/components/epic-canvas/dnd/dnd-store";
 import type { MergeSide } from "@/components/epic-canvas/dnd/strip-drag-model";
-import { ContextMenuItem } from "@/components/ui/context-menu";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
-import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
@@ -199,11 +197,7 @@ function TaskListTabItemRow(
       data-strip-lane={props.lane}
       className="relative flex flex-col"
     >
-      <StripTabContextMenu
-        item={item}
-        input={input}
-        leadingItems={tab.kind === "epic" ? taskMenuItems(row) : null}
-      >
+      <StripTabContextMenu item={item} input={input}>
         <div className="contents">
           <TaskListRow
             frame={{
@@ -308,18 +302,4 @@ function selectedSummaryOf(
     idleLine: <TaskSummaryIdleLine taskId={tab.epicId} fallbackAt={recentAt} />,
     agentCount: <TaskSummaryAgentCount taskId={tab.epicId} />,
   };
-}
-
-/**
- * What the list adds to a task's menu: making it a factory; `null` where the
- * task cannot become one.
- */
-function taskMenuItems(row: TaskListTabRow): ReactNode {
-  const makeFactory = makeTaskAFactoryAction(row);
-  if (makeFactory === null) return null;
-  return (
-    <ContextMenuItem onSelect={makeFactory}>
-      Make this task a factory
-    </ContextMenuItem>
-  );
 }

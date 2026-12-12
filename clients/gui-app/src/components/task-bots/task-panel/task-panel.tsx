@@ -50,10 +50,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
-import {
-  FactoryMenuItem,
-  useFactoryOfferShown,
-} from "@/components/task-bots/factory-offer-dialog";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { isLeftPanelId, type LeftPanelId } from "@/lib/left-panel-ids";
 import {
@@ -411,53 +407,12 @@ const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The desktop column's menu: the factory, offered while it applies. The
- * task's status, pending changes, Usage, cleanup and music are on the status
- * row above the canvas; archived bots are in the Bots filter.
- */
-export function TaskColumnMoreMenu(): ReactNode {
-  const placement = useColumnOverlayPlacement("top");
-  const factoryOffered = useFactoryOfferShown();
-  if (!factoryOffered) return null;
-  return (
-    <DropdownMenu>
-      <TooltipWrapper
-        label="More"
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="muted"
-            size="icon-sm"
-            aria-label="More"
-            data-testid="task-panel-more"
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent
-        side={placement?.side ?? "bottom"}
-        align={placement?.align ?? "end"}
-        sideOffset={8}
-        className="w-max max-w-64"
-      >
-        <FactoryMenuItem />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
  * The phone drawer's menu: the task's own upkeep, in the panel menu board's
  * order: how its changes are syncing, first and read rather than pressed, with
  * outstanding changes and the paused export under it while either applies;
- * then the Detailed view of the chat behind it; then the factory; then
- * Usage and worktree cleanup; then the music. A status that
- * wants a person to look marks the button too.
+ * then the Detailed view of the chat behind it; then Usage and worktree
+ * cleanup; then the music. A status that wants a person to look marks the
+ * button too.
  */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -495,7 +450,6 @@ function TaskPanelMoreMenuBody(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
-  const factoryOffered = useFactoryOfferShown();
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
     status.severity === "warning" || status.severity === "danger";
@@ -545,11 +499,9 @@ function TaskPanelMoreMenuBody(props: {
           {/* The chat in front's item heads its own group, and draws its
               separator only when it shows. */}
           {frontItems}
-          {/* Drawn only where something follows before the Usage group's own
-              separator: the factory item shows only for a task that can
-              become one. */}
-          {factoryOffered || !snapshotLoaded ? <DropdownMenuSeparator /> : null}
-          <FactoryMenuItem />
+          {/* The music's group, while the Usage group, which carries the
+              separator, is not drawn yet. */}
+          {snapshotLoaded ? null : <DropdownMenuSeparator />}
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />

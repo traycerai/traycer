@@ -20,31 +20,26 @@ import {
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { z } from "zod";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-} from "@/components/ui/dropdown-menu";
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import {
   groupInputFromTask,
   groupTaskList,
+  TASK_LIST_BADGE_COLORS,
   taskListEnvironments,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { HostLocalTasksProbes } from "@/components/layout/tabs/side-strip/host-local-tasks-probe";
 import {
-  taskListTabRows,
   useOpenTaskFacts,
   type OpenTaskFacts,
 } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { landFactory } from "@/components/task-bots/factory-landing";
-import {
-  FactoryMenuItem,
-  FactoryOfferDialogMount,
-} from "@/components/task-bots/factory-offer-dialog";
+import { FactoryLabelItem } from "@/components/task-bots/factory-label";
 import { useListedTask } from "@/components/task-bots/listed-task";
-import {
-  makeTaskAFactoryAction,
-  useFactoryOfferStore,
-} from "@/components/task-bots/new-conversation-actions";
+import { registerTaskListActions } from "@/components/task-bots/new-conversation-actions";
 import {
   useEpicGetTaskContexts,
   useEpicGetTaskContextsForClient,
@@ -107,8 +102,11 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({ epicId: openTask.epicId, hostId: HOST_ID }),
 }));
+/** Whether the task's computer advertises `epic.setTaskKind`. */
+const hostSupport = vi.hoisted(() => ({ setTaskKind: true }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: () => true,
+  useHostSupportsMethod: (_hostId: string | null, method: string) =>
+    method !== "epic.setTaskKind" || hostSupport.setTaskKind,
 }));
 vi.mock("@/components/epic-canvas/view-tab-context", () => ({
   useEpicViewTabId: () => TAB_ID,
@@ -159,6 +157,29 @@ function listTaskLight(id: string, title: string): ListTaskLight {
         specCount: 0,
         storyCount: 0,
         reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: USER_ID,
+        version: "1.0.0",
+      },
+      permission: null,
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+  };
+}
+
+function phaseTaskLight(id: string): ListTaskLight {
+  return {
+    phase: {
+      light: {
+        id,
+        title: id,
+        userQuery: "",
+        phaseLength: 0,
         status: "draft",
         createdAt: 0,
         updatedAt: 0,
@@ -610,6 +631,9 @@ describe("a task the list reads by id", () => {
   const UNSTATED_ID = "epic-unstated";
   const LOCAL_ID = "epic-local";
   const DENIED_ID = "epic-denied";
+  const PHASE_ID = "phase-1";
+  /** More than the longest a written kind is held busy awaiting its read-back. */
+  const KIND_READ_BACK_WINDOW_MS = 20_000;
   const FACTS: Readonly<Record<string, TaskKindFacts>> = {
     [FACTORY_ID]: {
       kind: "factory",
@@ -617,8 +641,13 @@ describe("a task the list reads by id", () => {
     },
     [TASK_ID]: { kind: "task" },
     [LOCAL_ID]: { kind: "task" },
+    [PHASE_ID]: { kind: "task" },
   };
-  const MAKE_FACTORY = "Make this task a factory";
+
+  /** The kinds the fake host has been told to hold, over `FACTS`. */
+  const writtenKinds = new Map<string, TaskKindFacts>();
+  /** While set, the host holds back every read of task contexts until it settles. */
+  let readGate: Promise<void> | null = null;
 
   /**
    * The host's answer: every id found with the kind its row names, except one
@@ -632,8 +661,13 @@ describe("a task the list reads by id", () => {
         tasks[id] = { status: "unknown", reason: "denied" };
         continue;
       }
-      tasks[id] = { status: "found", task: listTaskLight(id, id) };
-      if (Object.hasOwn(FACTS, id)) taskKindByTaskId[id] = FACTS[id];
+      tasks[id] = {
+        status: "found",
+        task: id === PHASE_ID ? phaseTaskLight(id) : listTaskLight(id, id),
+      };
+      const facts =
+        writtenKinds.get(id) ?? (Object.hasOwn(FACTS, id) ? FACTS[id] : null);
+      if (facts !== null) taskKindByTaskId[id] = facts;
     }
     return {
       tasks,
@@ -645,11 +679,28 @@ describe("a task the list reads by id", () => {
   function answerRequest(
     method: string,
     params: unknown,
-  ): Promise<GetTaskContextsResponse> {
+  ): Promise<GetTaskContextsResponse | object> {
+    if (method === "epic.setTaskKind") {
+      const write = params as {
+        epicId: string;
+        kind: "task" | "factory";
+        appearance: { color: string; mascot: null } | null;
+      };
+      writtenKinds.set(
+        write.epicId,
+        write.kind === "factory" && write.appearance !== null
+          ? { kind: "factory", appearance: write.appearance }
+          : { kind: "task" },
+      );
+      return Promise.resolve({});
+    }
     if (method !== "epic.getTaskContexts") {
       return Promise.reject(new Error(`unexpected method: ${method}`));
     }
-    return Promise.resolve(answer((params as { taskIds: string[] }).taskIds));
+    const taskIds = (params as { taskIds: string[] }).taskIds;
+    return readGate === null
+      ? Promise.resolve(answer(taskIds))
+      : readGate.then(() => answer(taskIds));
   }
 
   function refused(
@@ -698,23 +749,55 @@ describe("a task the list reads by id", () => {
     );
   }
 
-  function renderPanelMenu(taskId: string): void {
+  /**
+   * The Factory label as a task tab's Labels menu draws it, opened. Resolves
+   * once the task's own read has answered, so a case asserts the settled row.
+   */
+  async function renderFactoryLabel(
+    taskId: string,
+    canEdit: boolean,
+    rightsUnknown: boolean,
+  ): Promise<HTMLElement> {
+    // The busy window after a write is a timer: fake, so each case ends it.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     openTask.epicId = taskId;
     render(
-      <DropdownMenu open>
-        <DropdownMenuContent>
+      <ContextMenu>
+        <ContextMenuTrigger>Open</ContextMenuTrigger>
+        <ContextMenuContent>
           <ReadKind taskId={taskId} />
-          <FactoryMenuItem />
-        </DropdownMenuContent>
-      </DropdownMenu>,
+          <FactoryLabelItem
+            taskId={taskId}
+            canEdit={canEdit}
+            rightsUnknown={rightsUnknown}
+          />
+        </ContextMenuContent>
+      </ContextMenu>,
       { wrapper },
     );
+    return openFactoryMenu();
   }
 
-  function renderOffer(taskId: string): void {
-    openTask.epicId = taskId;
-    useFactoryOfferStore.setState({ target: { taskId, tabId: TAB_ID } });
-    render(<FactoryOfferDialogMount epicId={taskId} />, { wrapper });
+  /** Opens the menu again, as a press on the row does, once its task's read has answered. */
+  async function openFactoryMenu(): Promise<HTMLElement> {
+    fireEvent.contextMenu(screen.getByText("Open"));
+    const item = await screen.findByRole("menuitemcheckbox", {
+      name: /Factory/,
+    });
+    await waitFor(() => {
+      expect(item.textContent).not.toContain("Checking this task…");
+    });
+    return item;
+  }
+
+  function kindWrite(): unknown {
+    return request.mock.calls.find(
+      ([method]) => method === "epic.setTaskKind",
+    )?.[1];
+  }
+
+  function isDisabled(item: HTMLElement): boolean {
+    return item.getAttribute("aria-disabled") === "true";
   }
 
   beforeEach(() => {
@@ -727,12 +810,17 @@ describe("a task the list reads by id", () => {
         [],
       );
     listPage.tasks = [];
-    useFactoryOfferStore.setState({ target: null });
+    hostSupport.setTaskKind = true;
+    writtenKinds.clear();
+    readGate = null;
     request.mockImplementation(answerRequest);
   });
 
   afterEach(() => {
     cleanup();
+    // A change of kind is held busy for a while after it is written: let it
+    // lapse, so no case leaves the next one's task busy.
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(KIND_READ_BACK_WINDOW_MS);
     vi.restoreAllMocks();
     vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
@@ -809,7 +897,7 @@ describe("a task the list reads by id", () => {
     expect(facts()?.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
   });
 
-  it("reads a task's kind for its panel through the host serving its session, never the app's", async () => {
+  it("reads a task's kind for its Factory label through the host serving its session, never the app's", async () => {
     sessionHosts.set(TASK_ID, HOST_A);
     // Host A has it as a factory; the app's host has a task of that id.
     requestA.mockImplementation(() =>
@@ -824,173 +912,348 @@ describe("a task the list reads by id", () => {
         localHomedTaskIds: [],
       }),
     );
-    renderPanelMenu(TASK_ID);
+    const item = await renderFactoryLabel(TASK_ID, true, false);
 
     await waitFor(() => {
       expect(screen.getByTestId("read-kind").textContent).toBe("factory:false");
     });
-    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+    expect(item.getAttribute("aria-checked")).toBe("true");
     expect(
       request.mock.calls
         .filter(([method]) => method === "epic.getTaskContexts")
         .flatMap((call) => (call[1] as { taskIds: string[] }).taskIds),
     ).not.toContain(TASK_ID);
-  });
 
-  it("offers no conversion on a tab no read has answered yet", () => {
-    const tab = {
-      kind: "epic",
-      id: "tab-unread",
-      epicId: "epic-unread",
-      hostId: null,
-      route: "/epics/epic-unread",
-      name: "Unread",
-      icon: null,
-      canClose: true,
-      canDuplicate: true,
-      canOpenInNewWindow: true,
-    } as const;
-    const rows = taskListTabRows({
-      stripRows: [
-        {
-          itemId: "item-unread",
-          stripIndex: 0,
-          memberOffset: 0,
-          groupStart: null,
-          group: null,
-          hidden: false,
-        },
-      ],
-      items: [{ kind: "tab", id: "item-unread", tab }],
-      facts: new Map(),
-      localHostById: new Map(),
-      introDrafts: [],
-      activeItemId: null,
-      environments: taskListEnvironments([], []),
-      tickedIds: new Set(),
-      viewerId: USER_ID,
-    });
-    expect(rows.map((row) => [row.id, makeTaskAFactoryAction(row)])).toEqual([
-      ["epic-unread", null],
-    ]);
-  });
-
-  it("offers no conversion on a factory a loaded page lists without its kind", async () => {
-    listPage.tasks = [listTaskLight(FACTORY_ID, FACTORY_ID)];
-    renderPanelMenu(FACTORY_ID);
+    fireEvent.click(item);
     await waitFor(() => {
-      expect(screen.getByTestId("read-kind").textContent).toBe("factory:false");
+      expect(requestA).toHaveBeenCalledWith("epic.setTaskKind", {
+        epicId: TASK_ID,
+        kind: "task",
+        appearance: null,
+      });
     });
-    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+    expect(kindWrite()).toBeUndefined();
   });
 
-  it("offers no conversion while a task's kind is only an absence", async () => {
-    renderPanelMenu(UNSTATED_ID);
+  it("ticks a task into a factory in the first colour no listed factory has, and closes the menu", async () => {
+    const item = await renderFactoryLabel(TASK_ID, true, false);
+    expect(item.getAttribute("aria-checked")).toBe("false");
+    expect(isDisabled(item)).toBe(false);
+
+    fireEvent.click(item);
+
     await waitFor(() => {
-      expect(screen.getByTestId("read-kind").textContent).toBe(
-        "unstated:false",
-      );
+      expect(kindWrite()).toEqual({
+        epicId: TASK_ID,
+        kind: "factory",
+        appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+      });
     });
-    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
-  });
-
-  it("offers no conversion on a task kept only on this computer", async () => {
-    renderPanelMenu(LOCAL_ID);
     await waitFor(() => {
-      expect(screen.getByTestId("read-kind").textContent).toBe("task:true");
+      expect(screen.queryByRole("menu")).toBeNull();
     });
-    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
   });
 
-  it("offers no conversion on a listed task its read finds kept only on this computer", async () => {
-    listPage.tasks = [listTaskLight(LOCAL_ID, LOCAL_ID)];
-    renderPanelMenu(LOCAL_ID);
+  it("takes the next colour when a listed factory already has the first", async () => {
+    listPage.tasks = [
+      {
+        ...listTaskLight("epic-other", "epic-other"),
+        kind: "factory",
+        appearance: { color: TASK_LIST_BADGE_COLORS[0], mascot: null },
+      },
+    ];
+    const item = await renderFactoryLabel(TASK_ID, true, false);
+
+    fireEvent.click(item);
+
     await waitFor(() => {
-      expect(screen.getByTestId("read-kind").textContent).toBe("task:true");
+      expect(kindWrite()).toEqual({
+        epicId: TASK_ID,
+        kind: "factory",
+        appearance: { color: TASK_LIST_BADGE_COLORS[1], mascot: null },
+      });
     });
-    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
   });
 
-  it("offers conversion on a task whose read names it a task", async () => {
-    renderPanelMenu(TASK_ID);
+  it("takes the colour its environment's list gives a new factory over the global next one", async () => {
+    const unregister = registerTaskListActions({
+      startNewFactory: () => undefined,
+      openTask: () => undefined,
+      factoryBadgeColor: () => "pink",
+      taskEnvironmentId: () => "environment-1",
+    });
+    try {
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+
+      fireEvent.click(item);
+
+      await waitFor(() => {
+        expect(kindWrite()).toEqual({
+          epicId: TASK_ID,
+          kind: "factory",
+          appearance: { color: "pink", mascot: null },
+        });
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it("shows a factory ticked in its own colour, and unticking makes it a task without one and closes the menu", async () => {
+    const item = await renderFactoryLabel(FACTORY_ID, true, false);
+
+    expect(item.getAttribute("aria-checked")).toBe("true");
+    expect(item.querySelector("rect")?.getAttribute("fill")).toBe("#3fa66a");
+    fireEvent.click(item);
+
     await waitFor(() => {
-      expect(screen.getByTestId("read-kind").textContent).toBe("task:false");
+      expect(kindWrite()).toEqual({
+        epicId: FACTORY_ID,
+        kind: "task",
+        appearance: null,
+      });
     });
-    expect(screen.getByRole("menuitem", { name: MAKE_FACTORY })).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
   });
 
-  it("keeps an open offer from converting a task that reads as a factory", async () => {
-    let answerRead: (response: GetTaskContextsResponse) => void = () =>
-      undefined;
-    request.mockImplementation((method: string) =>
-      method === "epic.getTaskContexts"
-        ? new Promise<GetTaskContextsResponse>((resolve) => {
-            answerRead = resolve;
-          })
-        : Promise.reject(new Error(`unexpected method: ${method}`)),
+  it.each([
+    [
+      "a task kept only on this computer",
+      LOCAL_ID,
+      true,
+      "A task kept only on this computer can't be a factory.",
+    ],
+    [
+      "a task whose read answered nothing",
+      DENIED_ID,
+      true,
+      "This task couldn't be read.",
+    ],
+    [
+      "a listed task whose kind its read leaves unknown",
+      UNSTATED_ID,
+      true,
+      "This task couldn't be read.",
+    ],
+    ["a phase", PHASE_ID, true, "Only a task can be a factory."],
+    [
+      "a task the person may not edit",
+      TASK_ID,
+      false,
+      "You can't edit this task.",
+    ],
+  ] as const)(
+    "is disabled with its reason for %s, and sends nothing when pressed",
+    async (_title, taskId, canEdit, reason) => {
+      const item = await renderFactoryLabel(taskId, canEdit, false);
+
+      expect(isDisabled(item)).toBe(true);
+      expect(item.textContent).toContain(reason);
+      fireEvent.click(item);
+      expect(setTaskKindCalls()).toBe(0);
+    },
+  );
+
+  it("is disabled, saying it is checking, while the task's kind is on its way", async () => {
+    request.mockImplementation(
+      () => new Promise<GetTaskContextsResponse>(() => undefined),
     );
-    renderOffer(FACTORY_ID);
-    const confirm = await screen.findByRole("button", {
-      name: "Make it a factory",
-    });
-    expect(confirm.hasAttribute("disabled")).toBe(true);
+    openTask.epicId = TASK_ID;
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger>Open</ContextMenuTrigger>
+        <ContextMenuContent>
+          <FactoryLabelItem taskId={TASK_ID} canEdit rightsUnknown={false} />
+        </ContextMenuContent>
+      </ContextMenu>,
+      { wrapper },
+    );
+    fireEvent.contextMenu(screen.getByText("Open"));
 
-    act(() => {
-      answerRead(answer([FACTORY_ID]));
+    const item = await screen.findByRole("menuitemcheckbox", {
+      name: /Factory/,
     });
-    await screen.findByText("This task is already a factory.");
-    expect(confirm.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(confirm);
+    await waitFor(() => {
+      expect(item.textContent).toContain("Checking this task…");
+    });
+    expect(isDisabled(item)).toBe(true);
+    fireEvent.click(item);
     expect(setTaskKindCalls()).toBe(0);
   });
 
-  it("says a task whose read answered nothing could not be read, and still closes", async () => {
-    renderOffer(DENIED_ID);
-    await screen.findByText("This task couldn't be read.");
-    expect(
-      screen
-        .getByRole("button", { name: "Make it a factory" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
-    expect(useFactoryOfferStore.getState().target).toBeNull();
-  });
+  it("is disabled when the task's computer cannot make factories yet", async () => {
+    hostSupport.setTaskKind = false;
+    const item = await renderFactoryLabel(TASK_ID, true, false);
 
-  it("says a listed task whose kind its read leaves unknown could not be read", async () => {
-    listPage.tasks = [listTaskLight(UNSTATED_ID, UNSTATED_ID)];
-    renderOffer(UNSTATED_ID);
-    await screen.findByText("This task couldn't be read.");
-    expect(
-      screen
-        .getByRole("button", { name: "Make it a factory" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-  });
-
-  it("closes the offer with a plain message when the conversion is refused", async () => {
-    const toastError = vi.spyOn(toast, "error");
-    request.mockImplementation((method: string, params: unknown) =>
-      method === "epic.setTaskKind"
-        ? Promise.reject(refused("FORBIDDEN"))
-        : answerRequest(method, params),
+    expect(isDisabled(item)).toBe(true);
+    expect(item.textContent).toContain(
+      "This task's computer can't make factories yet.",
     );
-    renderOffer(TASK_ID);
-    const confirm = await screen.findByRole("button", {
-      name: "Make it a factory",
-    });
-    await waitFor(() => {
-      expect(confirm.hasAttribute("disabled")).toBe(false);
-    });
-    fireEvent.click(confirm);
-
-    await waitFor(() => {
-      expect(useFactoryOfferStore.getState().target).toBeNull();
-    });
-    expect(toastError.mock.calls).toEqual([
-      ["Couldn't make this task a factory."],
-    ]);
-    expect(setTaskKindCalls()).toBe(1);
+    fireEvent.click(item);
+    expect(setTaskKindCalls()).toBe(0);
   });
+
+  it("says it could not check the person's rights when the task's details failed to load, and sends nothing", async () => {
+    const item = await renderFactoryLabel(TASK_ID, true, true);
+
+    expect(isDisabled(item)).toBe(true);
+    expect(item.textContent).toContain(
+      "Couldn't check whether you can change this task.",
+    );
+    fireEvent.click(item);
+    expect(setTaskKindCalls()).toBe(0);
+  });
+
+  describe("pressed, until the new kind is read back", () => {
+    it("stays disabled while the read-back is held after a successful write, and a second press sends nothing", async () => {
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+      readGate = new Promise<void>(() => undefined);
+
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(writtenKinds.get(TASK_ID)?.kind).toBe("factory");
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      const reopened = await openFactoryMenu();
+
+      expect(isDisabled(reopened)).toBe(true);
+      fireEvent.click(reopened);
+      expect(setTaskKindCalls()).toBe(1);
+    });
+
+    it("stays disabled when the menu is closed and reopened while the write is still pending", async () => {
+      let failWrite: () => void = () => undefined;
+      request.mockImplementation((method: string, params: unknown) =>
+        method === "epic.setTaskKind"
+          ? new Promise<unknown>((_resolve, reject) => {
+              failWrite = () => {
+                reject(refused("RPC_ERROR"));
+              };
+            })
+          : answerRequest(method, params),
+      );
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      const reopened = await openFactoryMenu();
+
+      expect(isDisabled(reopened)).toBe(true);
+      fireEvent.click(reopened);
+      expect(setTaskKindCalls()).toBe(1);
+      // Ends the write, so the task is not left busy for the next case.
+      failWrite();
+      await waitFor(() => {
+        expect(isDisabled(reopened)).toBe(false);
+      });
+    });
+
+    it("is pressable again, with the new tick, once the read-back answers", async () => {
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+      let release: () => void = () => undefined;
+      readGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      release();
+      const reopened = await openFactoryMenu();
+
+      await waitFor(() => {
+        expect(reopened.getAttribute("aria-checked")).toBe("true");
+      });
+      expect(isDisabled(reopened)).toBe(false);
+    });
+
+    it("is pressable again at once when the write fails", async () => {
+      request.mockImplementation((method: string, params: unknown) =>
+        method === "epic.setTaskKind"
+          ? Promise.reject(refused("FORBIDDEN"))
+          : answerRequest(method, params),
+      );
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      const reopened = await openFactoryMenu();
+
+      expect(isDisabled(reopened)).toBe(false);
+      expect(reopened.getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("is pressable again after 15 seconds with no read-back", async () => {
+      const item = await renderFactoryLabel(TASK_ID, true, false);
+      readGate = new Promise<void>(() => undefined);
+
+      fireEvent.click(item);
+      await waitFor(() => {
+        expect(writtenKinds.get(TASK_ID)?.kind).toBe("factory");
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      act(() => {
+        vi.advanceTimersByTime(14_000);
+      });
+      expect(isDisabled(await openFactoryMenu())).toBe(true);
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(1_500);
+      });
+
+      expect(isDisabled(await openFactoryMenu())).toBe(false);
+    });
+  });
+
+  it.each([
+    ["FORBIDDEN", TASK_ID, "Couldn't make this task a factory."],
+    [
+      "E_WRITE_NOT_APPLIED",
+      TASK_ID,
+      "Couldn't make this task a factory. Try again.",
+    ],
+    ["FORBIDDEN", FACTORY_ID, "Couldn't make this factory a task."],
+    [
+      "E_WRITE_NOT_APPLIED",
+      FACTORY_ID,
+      "Couldn't make this factory a task. Try again.",
+    ],
+  ] as const)(
+    "says a refused write (%s) on %s plainly: %s",
+    async (code, taskId, message) => {
+      const toastError = vi.spyOn(toast, "error");
+      request.mockImplementation((method: string, params: unknown) =>
+        method === "epic.setTaskKind"
+          ? Promise.reject(refused(code))
+          : answerRequest(method, params),
+      );
+      const item = await renderFactoryLabel(taskId, true, false);
+
+      fireEvent.click(item);
+
+      await waitFor(() => {
+        expect(toastError.mock.calls).toEqual([[message]]);
+      });
+      expect(setTaskKindCalls()).toBe(1);
+    },
+  );
 
   it("never sends a refused new factory's kind again, and offers no Try again", async () => {
     vi.useFakeTimers();

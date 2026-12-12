@@ -192,7 +192,6 @@ function renderPinMenu(
         onSplitCommand={() => undefined}
         onEditTitle={() => undefined}
         onSetTaskPinned={onSetTaskPinned}
-        leadingItems={null}
       />
     </ContextMenu>,
   );
@@ -272,7 +271,6 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
           onSplitCommand={() => undefined}
           onEditTitle={() => undefined}
           onSetTaskPinned={() => undefined}
-          leadingItems={null}
         />
       </ContextMenu>,
     );
@@ -307,7 +305,6 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
           onSplitCommand={() => undefined}
           onEditTitle={() => undefined}
           onSetTaskPinned={() => undefined}
-          leadingItems={null}
         />
       </ContextMenu>,
     );
@@ -555,7 +552,6 @@ describe("the Close Tab item", () => {
           onSplitCommand={() => undefined}
           onEditTitle={() => undefined}
           onSetTaskPinned={() => undefined}
-          leadingItems={null}
         />
       </ContextMenu>,
     );
@@ -634,7 +630,6 @@ describe("the Close Tabs After item", () => {
           onSplitCommand={() => undefined}
           onEditTitle={() => undefined}
           onSetTaskPinned={() => undefined}
-          leadingItems={null}
         />
       </ContextMenu>,
     );
@@ -792,7 +787,6 @@ describe("the Tabs placement radio group", () => {
             onSplitCommand={() => undefined}
             onEditTitle={() => undefined}
             onSetTaskPinned={() => undefined}
-            leadingItems={null}
           />
         </ContextMenu>
         <HomeTabContextMenu>
