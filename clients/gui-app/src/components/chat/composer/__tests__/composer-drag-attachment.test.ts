@@ -447,17 +447,6 @@ describe("mentionAttachmentFromDragSource", () => {
     expect(mentionAttachmentFromDragSource(simulatorSource, TARGET)).toBeNull();
   });
 
-  it("does not attach draggable canvas tabs themselves", () => {
-    const tabSource: EpicCanvasDragSourceData = {
-      kind: ARTIFACT_TAB_DND_TYPE,
-      ...SCOPE,
-      sourceGroupId: "group-1",
-      tabId: "tab-1",
-      isPreview: false,
-    };
-    expect(mentionAttachmentFromDragSource(tabSource, TARGET)).toBeNull();
-  });
-
   it("rejects host-local paths from a different host", () => {
     const fileSource: EpicCanvasDragSourceData = {
       kind: WORKSPACE_FILE_DND_TYPE,

@@ -35,6 +35,8 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -99,6 +101,7 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
     const { handleRef, source, target } = await renderHarness(
       FILE_SOURCE,
       null,
+      ON_SCREEN,
     );
 
     await dragToTarget(source, target, true);
@@ -122,6 +125,7 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
     const { handleRef, source, target } = await renderHarness(
       TERMINAL_SOURCE,
       null,
+      ON_SCREEN,
     );
 
     await dragToTarget(source, target, false);
@@ -137,6 +141,8 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
         ref: { ...FILE_SOURCE.ref, hostId: "host-2" },
       },
       null,
+      ON_SCREEN,
+      ON_SCREEN,
     );
 
     await dragToTarget(source, target, false);
@@ -144,6 +150,14 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
     expect(handleRef.current?.isEmpty()).toBe(true);
   });
 });
+
+/** Whether the box's tab is the front one of its pane, and its pane is on screen. */
+interface BoxVisibility {
+  readonly tabSelected: boolean;
+  readonly paneVisible: boolean;
+}
+
+const ON_SCREEN: BoxVisibility = { tabSelected: true, paneVisible: true };
 
 const PANE_ID = "pane-1";
 const FILE_TAB_ID = "tab-file";
@@ -228,6 +242,7 @@ describe("a canvas tab dropped on a message box", () => {
     const { handleRef, source, target } = await renderHarness(
       tabSource(FILE_TAB_ID, true),
       OWN_CHAT_ID,
+      ON_SCREEN,
     );
 
     await dragToTarget(source, target, true);
@@ -250,6 +265,7 @@ describe("a canvas tab dropped on a message box", () => {
     const { handleRef, source, target } = await renderHarness(
       tabSource(OWN_CHAT_TAB_ID, true),
       OWN_CHAT_ID,
+      ON_SCREEN,
     );
 
     await dragToTarget(source, target, false);
@@ -262,9 +278,47 @@ describe("a canvas tab dropped on a message box", () => {
   });
 });
 
+describe("a box whose chat is not on screen", () => {
+  it.each([
+    [
+      "is not the front tab of its pane",
+      { tabSelected: false, paneVisible: true },
+    ],
+    [
+      "sits in a pane that is not on screen",
+      { tabSelected: true, paneVisible: false },
+    ],
+  ])("takes no drop while its tab %s", async (_case, visibility) => {
+    const { handleRef, source, target } = await renderHarness(
+      FILE_SOURCE,
+      null,
+      visibility,
+    );
+
+    await dragToTarget(source, target, false);
+
+    expect(handleRef.current?.isEmpty()).toBe(true);
+  });
+
+  it("takes the same drop once its tab is in front", async () => {
+    const { handleRef, source, target } = await renderHarness(
+      FILE_SOURCE,
+      null,
+      ON_SCREEN,
+    );
+
+    await dragToTarget(source, target, true);
+
+    await waitFor(() => {
+      expect(handleRef.current?.isEmpty()).toBe(false);
+    });
+  });
+});
+
 async function renderHarness(
   sourceData: EpicCanvasDragSourceData,
   chatId: string | null,
+  visibility: BoxVisibility,
 ): Promise<{
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
   readonly source: HTMLElement;
@@ -275,7 +329,12 @@ async function renderHarness(
   };
   const rootRoute = createRootRoute({
     component: () => (
-      <Harness source={sourceData} handleRef={handleRef} chatId={chatId} />
+      <Harness
+        source={sourceData}
+        handleRef={handleRef}
+        chatId={chatId}
+        visibility={visibility}
+      />
     ),
   });
   const router = createRouter({
@@ -302,13 +361,18 @@ const queryClient = new QueryClient();
 function Harness(props: {
   readonly source: EpicCanvasDragSourceData;
   readonly chatId: string | null;
+  readonly visibility: BoxVisibility;
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
 }): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <RootDndProvider>
         <DragSource source={props.source} />
-        <EditorDropTarget handleRef={props.handleRef} chatId={props.chatId} />
+        <EditorDropTarget
+          handleRef={props.handleRef}
+          chatId={props.chatId}
+          visibility={props.visibility}
+        />
       </RootDndProvider>
     </QueryClientProvider>
   );
@@ -331,9 +395,11 @@ function DragSource(props: {
 function EditorDropTarget({
   handleRef,
   chatId,
+  visibility,
 }: {
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
   readonly chatId: string | null;
+  readonly visibility: BoxVisibility;
 }): ReactNode {
   const [pickerStore] = useState<ComposerPickerStore>(() =>
     createComposerPickerStore(),
@@ -342,39 +408,48 @@ function EditorDropTarget({
     handleRef.current = handle;
   };
   return (
-    <ComposerAttachmentDropZone
-      viewTabId={VIEW_TAB_ID}
-      hostId={TARGET_HOST_ID}
-      chatId={chatId}
-      editorRef={handleRef}
-    >
-      <div data-testid="drop-target">
-        <ComposerPromptEditor
-          ref={setHandle}
-          initialContent={emptyContent()}
-          initialSelection={null}
-          pickerStore={pickerStore}
-          placeholder="test"
-          editorClassName={undefined}
-          isActive={false}
-          disabled={false}
-          slashProviderId="claude"
-          hasPastedImageBytes={null}
-          ingestPastedComposerImages={null}
-          stabilizeImageAttachmentCaret={false}
-          onDocumentChange={() => undefined}
-          onSelectionChange={() => undefined}
-          onSubmit={() => undefined}
-          onPaste={() => undefined}
-          onDragOver={() => undefined}
-          onDrop={() => undefined}
-          onKeyDown={undefined}
-          onFocus={() => undefined}
-          onBlur={() => undefined}
-          onEditorReady={null}
-        />
-      </div>
-    </ComposerAttachmentDropZone>
+    <TabBodySelectedContext value={visibility.tabSelected}>
+      <PaneVisibilityContext value={visibility.paneVisible}>
+        <ComposerAttachmentDropZone
+          viewTabId={VIEW_TAB_ID}
+          hostId={TARGET_HOST_ID}
+          chatId={chatId}
+          editorRef={handleRef}
+        >
+          {/* The editor itself stays on screen; only the box's drop zone is asked. */}
+          <TabBodySelectedContext value>
+            <PaneVisibilityContext value>
+              <div data-testid="drop-target">
+                <ComposerPromptEditor
+                  ref={setHandle}
+                  initialContent={emptyContent()}
+                  initialSelection={null}
+                  pickerStore={pickerStore}
+                  placeholder="test"
+                  editorClassName={undefined}
+                  isActive={false}
+                  disabled={false}
+                  slashProviderId="claude"
+                  hasPastedImageBytes={null}
+                  ingestPastedComposerImages={null}
+                  stabilizeImageAttachmentCaret={false}
+                  onDocumentChange={() => undefined}
+                  onSelectionChange={() => undefined}
+                  onSubmit={() => undefined}
+                  onPaste={() => undefined}
+                  onDragOver={() => undefined}
+                  onDrop={() => undefined}
+                  onKeyDown={undefined}
+                  onFocus={() => undefined}
+                  onBlur={() => undefined}
+                  onEditorReady={null}
+                />
+              </div>
+            </PaneVisibilityContext>
+          </TabBodySelectedContext>
+        </ComposerAttachmentDropZone>
+      </PaneVisibilityContext>
+    </TabBodySelectedContext>
   );
 }
 

@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from "react";
 import { useStore } from "zustand";
+import { cn } from "@/lib/utils";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
@@ -30,7 +32,10 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -83,6 +88,10 @@ interface TaskDragProbe {
   readonly mentions: () => ReadonlyArray<string>;
   /** Every chip in the draft: what it mentions, whatever its kind. */
   readonly chips: () => ReadonlyArray<ChipSummary>;
+  /** The chips in one chat's own draft. */
+  readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  /** Brings a chat's tab to the front of the one pane that holds both. */
+  readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
   /** Whether a drag is in flight in the root provider. */
@@ -477,9 +486,29 @@ function paneTabNames(): ReadonlyArray<ReadonlyArray<string>> {
   );
 }
 
+function selectTab(chatId: string): void {
+  const layer = CHAT_LAYERS.find((entry) => entry.chatId === chatId);
+  if (layer === undefined) throw new Error(`no tab for ${chatId}`);
+  useEpicCanvasStore.setState((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    if (canvas === undefined || canvas.root === null) return state;
+    if (canvas.root.kind !== "pane") return state;
+    return {
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [VIEW_TAB_ID]: {
+          ...canvas,
+          root: { ...canvas.root, activeTabId: layer.tileId },
+        },
+      },
+    };
+  });
+}
+
 // A bot made before this device first ran opens in Detailed view; the person's
 // own choice of the conversation is what makes this one a conversation.
 setCourierDetailedView(BOT_ID, false);
+setCourierDetailedView(OTHER_BOT_ID, false);
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -492,29 +521,71 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-let streamCallbacks: ChatStreamCallbacks | null = null;
-const handle = createChatSessionStore({
-  environment: CHAT_STORE_TEST_ENVIRONMENT,
-  hostId: HOST_ID,
-  epicId: EPIC_ID,
-  chatId: BOT_ID,
-  userId: OWNER_ID,
-  onAuthError: null,
-  onProviderAuthError: null,
-  wakeTransport: null,
-  streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-  streamClientFactory: (_epicId, _chatId, next) => {
-    streamCallbacks = next;
-    return {
-      sendAction: () => undefined,
-      sameTurnSteeringProtocolSupported: () => true,
-      draftBlobBridgeSupported: () => false,
-      requestTranscriptRange: () => undefined,
-      requestResnapshot: () => undefined,
-      close: () => undefined,
-    };
-  },
-});
+interface ChatSession {
+  readonly handle: ReturnType<typeof createChatSessionStore>;
+  readonly open: () => void;
+}
+
+/** One bot's chat session, over a stream the fixture answers itself. */
+function makeChatSession(chatId: string, title: string): ChatSession {
+  let streamCallbacks: ChatStreamCallbacks | null = null;
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    chatId,
+    userId: OWNER_ID,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, next) => {
+      streamCallbacks = next;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    },
+  });
+  return {
+    handle,
+    open: () => {
+      if (streamCallbacks === null) {
+        throw new Error("the store has no stream yet");
+      }
+      streamCallbacks.onConnectionStatus("open", null, null, null);
+      streamCallbacks.onSnapshot({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId,
+        snapshot: {
+          chat: chatRecord(chatId, title),
+          access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+          queue: { status: "idle", items: [] },
+          runStatus: "idle",
+          turnInProgress: false,
+          sendWouldQueue: false,
+          activeTurn: null,
+          pendingApprovals: [],
+          pendingInterviews: [],
+          pendingRequests: [],
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+          pendingFileEditApprovals: [],
+          accumulatedFileChanges: [],
+          managedCommands: [],
+          heldUpdates: [],
+          portForwards: [],
+        },
+      });
+    },
+  };
+}
 
 function promptContent(text: string): JsonContent {
   return {
@@ -523,13 +594,13 @@ function promptContent(text: string): JsonContent {
   };
 }
 
-function chatRecord(): Chat {
+function chatRecord(chatId: string, title: string): Chat {
   return {
-    id: BOT_ID,
+    id: chatId,
     parentId: null,
     userId: OWNER_ID,
     hostId: HOST_ID,
-    title: "Release helper",
+    title,
     createdAt: 1,
     updatedAt: 1,
     isTitleEditedByUser: false,
@@ -555,34 +626,14 @@ function chatRecord(): Chat {
   };
 }
 
-function openSnapshot(): void {
-  if (streamCallbacks === null) throw new Error("the store has no stream yet");
-  streamCallbacks.onConnectionStatus("open", null, null, null);
-  streamCallbacks.onSnapshot({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: BOT_ID,
-    snapshot: {
-      chat: chatRecord(),
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      turnInProgress: false,
-      sendWouldQueue: false,
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
-    },
-  });
+const SESSIONS: Readonly<Record<string, ChatSession>> = {
+  [BOT_ID]: makeChatSession(BOT_ID, "Release helper"),
+  [OTHER_BOT_ID]: makeChatSession(OTHER_BOT_ID, OTHER_BOT_NAME),
+};
+
+function sessionOf(chatId: string): ChatSession {
+  if (!Object.hasOwn(SESSIONS, chatId)) throw new Error(`no chat ${chatId}`);
+  return SESSIONS[chatId];
 }
 
 const RESTORE: ChatRestoreContextValue = {
@@ -592,7 +643,7 @@ const RESTORE: ChatRestoreContextValue = {
 };
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
-function draftChips(): ReadonlyArray<ChipSummary> {
+function draftChips(chatId: string | null): ReadonlyArray<ChipSummary> {
   const chips: ChipSummary[] = [];
   const visit = (node: JsonContent): void => {
     if (node.type === "mention") {
@@ -609,7 +660,13 @@ function draftChips(): ReadonlyArray<ChipSummary> {
     }
     for (const child of node.content ?? []) visit(child);
   };
-  for (const draft of Object.values(useComposerDraftStore.getState().drafts)) {
+  const drafts = useComposerDraftStore.getState().drafts;
+  if (chatId === null) {
+    for (const draft of Object.values(drafts)) {
+      if (draft !== undefined) visit(draft.content);
+    }
+  } else {
+    const draft = selectComposerDraft(drafts, { epicId: EPIC_ID, chatId });
     if (draft !== undefined) visit(draft.content);
   }
   return chips;
@@ -639,7 +696,9 @@ function CourierSkinMirror(): ReactNode {
   return null;
 }
 
-export function Pane(): ReactNode {
+export function ChatPane(props: { readonly chatId: string }): ReactNode {
+  const chatId = props.chatId;
+  const { handle } = sessionOf(chatId);
   const state = useStore(handle.store);
   const drillIn = useSubagentDrillIn(state.snapshotLoaded);
   const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
@@ -667,7 +726,7 @@ export function Pane(): ReactNode {
       runStatus: composerStatus ?? "idle",
       chatWorking: state.runStatus !== "idle",
       epicId: EPIC_ID,
-      ownerId: BOT_ID,
+      ownerId: chatId,
       ownerKind: "chat",
       viewTabId: VIEW_TAB_ID,
     },
@@ -703,7 +762,11 @@ export function Pane(): ReactNode {
           onRetry={sampleNoop}
           preContent={null}
           restoreContext={RESTORE}
-          node={{ id: BOT_ID, instanceId: "task-drag-instance", name: "Chat" }}
+          node={{
+            id: chatId,
+            instanceId: `task-drag-instance-${chatId}`,
+            name: "Chat",
+          }}
           taskTitle="Task"
           epicId={EPIC_ID}
           viewTabId={VIEW_TAB_ID}
@@ -726,7 +789,7 @@ export function Pane(): ReactNode {
           nextStepActions={{ canSend: false, onSend: () => false }}
           planActions={{
             epicId: EPIC_ID,
-            chatId: BOT_ID,
+            chatId,
             canSend: false,
             pending: false,
             onImplement: () => false,
@@ -742,7 +805,7 @@ export function Pane(): ReactNode {
           >
             <div className="pointer-events-none">
               <ChatComposer
-                taskId={BOT_ID}
+                taskId={chatId}
                 isActive
                 sendDisabled={false}
                 sendDisabledHint={null}
@@ -780,6 +843,41 @@ export function Pane(): ReactNode {
         ) : null}
       </>
     </ComposerDropPane>
+  );
+}
+
+const CHAT_LAYERS: ReadonlyArray<{
+  readonly chatId: string;
+  readonly tileId: string;
+}> = [
+  { chatId: OTHER_BOT_ID, tileId: RUNNER_TILE_ID },
+  { chatId: BOT_ID, tileId: RELEASE_TILE_ID },
+];
+
+/**
+ * A chat's conversation in a pane's body. A chat that is not the pane's
+ * selected tab stays mounted at its full size under the front one, hidden but
+ * not collapsed, as the stable surface host keeps a retained body.
+ */
+function ChatLayer(props: {
+  readonly chatId: string;
+  readonly selected: boolean;
+}): ReactNode {
+  return (
+    <div
+      data-testid="chat-layer"
+      data-chat-id={props.chatId}
+      data-selected={props.selected ? "true" : "false"}
+      aria-hidden={props.selected ? undefined : true}
+      className={cn(
+        "absolute inset-0 flex min-h-0 flex-col",
+        !props.selected && "pointer-events-none invisible",
+      )}
+    >
+      <TabBodySelectedContext value={props.selected}>
+        <ChatPane chatId={props.chatId} />
+      </TabBodySelectedContext>
+    </div>
   );
 }
 
@@ -832,7 +930,19 @@ export function CanvasPanes(): ReactNode {
             }}
           />
           <div className="relative flex min-h-0 flex-1 flex-col">
-            {pane.tabInstanceIds.includes(RELEASE_TILE_ID) ? <Pane /> : null}
+            {/* Build runner is mounted first, so it would win a tie with Release helper. */}
+            {CHAT_LAYERS.map((layer) =>
+              pane.tabInstanceIds.includes(layer.tileId) ? (
+                <ChatLayer
+                  key={layer.chatId}
+                  chatId={layer.chatId}
+                  selected={
+                    pane.tabInstanceIds.length === 1 ||
+                    pane.activeTabId === layer.tileId
+                  }
+                />
+              ) : null,
+            )}
             <PaneDropZone
               paneId={pane.id}
               viewTabId={VIEW_TAB_ID}
@@ -847,18 +957,22 @@ export function CanvasPanes(): ReactNode {
 
 export function Column(): ReactNode {
   useEffect(() => {
-    openSnapshot();
+    for (const session of Object.values(SESSIONS)) session.open();
     window.__taskDragProbe = {
       ready: true,
       mentions: mentionedChatIds,
-      chips: draftChips,
+      chips: () => draftChips(null),
+      chipsOf: (chatId) => draftChips(chatId),
+      select: selectTab,
       panes: paneTabNames,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
       courierSkin: () => courierSkinNow,
       reset: () => {
-        useComposerDraftStore
-          .getState()
-          .clearDraft({ epicId: EPIC_ID, chatId: BOT_ID });
+        for (const chatId of [BOT_ID, OTHER_BOT_ID]) {
+          useComposerDraftStore
+            .getState()
+            .clearDraft({ epicId: EPIC_ID, chatId });
+        }
         seedCanvas();
       },
     };

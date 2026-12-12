@@ -47,6 +47,8 @@ interface ChipSummary {
 interface TaskDragProbe {
   readonly mentions: () => ReadonlyArray<string>;
   readonly chips: () => ReadonlyArray<ChipSummary>;
+  readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  readonly select: (chatId: string) => void;
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
   readonly dragging: () => boolean;
   readonly courierSkin: () => boolean;
@@ -130,6 +132,17 @@ function treeRow(page: Page, nodeId: string): Locator {
 
 function chips(page: Page): Promise<ReadonlyArray<ChipSummary>> {
   return page.evaluate(() => window.__taskDragProbe?.chips() ?? []);
+}
+
+/** The chips in one chat's own draft, not pooled with the other chat's. */
+function chipsOf(
+  page: Page,
+  chatId: string,
+): Promise<ReadonlyArray<ChipSummary>> {
+  return page.evaluate(
+    (id) => window.__taskDragProbe?.chipsOf(id) ?? [],
+    chatId,
+  );
 }
 
 function panes(page: Page): Promise<ReadonlyArray<ReadonlyArray<string>>> {
@@ -321,4 +334,91 @@ test("an artifact row of the Artifacts tree dragged onto the box mentions the ar
     ]);
   await expect(composerField(page)).toContainText("Fix checkout");
   await picture(page, testInfo, "artifact-row-dropped");
+});
+
+// Both bots' conversations sit in the one pane: "Release helper" is the front
+// tab, "Build runner" stays mounted behind it at the same size (mounted first,
+// so it would win a tie). Only the box on screen takes a drop, and each draft
+// is read on its own.
+test.describe("a chat kept open behind the front tab", () => {
+  test("takes no drop: the Build runner tab lands in the visible box only", async () => {
+    const testInfo = test.info();
+    const page = getPage();
+    const end = await centreOf(composerField(page));
+    await dragTo(page, {
+      from: tab(page, "runner"),
+      to: end,
+      over: async () => {
+        await expect(page.getByText("Drop to attach")).toBeVisible();
+        await picture(page, testInfo, "hidden-box-tab-over-visible-box");
+      },
+    });
+    await expect
+      .poll(() => chipsOf(page, BOT_ID))
+      .toMatchObject([{ contextType: "chat", key: OTHER_BOT_ID }]);
+    expect(await chipsOf(page, OTHER_BOT_ID)).toEqual([]);
+    await picture(page, testInfo, "hidden-box-tab-dropped");
+  });
+
+  test("the front chat's own tab is taken and ignored: neither draft changes", async () => {
+    const testInfo = test.info();
+    const page = getPage();
+    const end = await centreOf(composerField(page));
+    await dragTo(page, {
+      from: tab(page, "release"),
+      to: end,
+      over: async () => {
+        await expect(page.getByText("Drop to attach")).toHaveCount(0);
+        await picture(page, testInfo, "hidden-box-own-tab-over-box");
+      },
+    });
+    await nextFrames(page, 2);
+    expect(await chipsOf(page, BOT_ID)).toEqual([]);
+    expect(await chipsOf(page, OTHER_BOT_ID)).toEqual([]);
+    expect(await panes(page)).toEqual([[BOT_NAME, OTHER_BOT_NAME]]);
+  });
+
+  test("the front chat's own row in the Bots panel changes neither draft", async () => {
+    const page = getPage();
+    const end = await centreOf(composerField(page));
+    await dragTo(page, {
+      from: botRow(page, BOT_ID),
+      to: end,
+      over: async () => {
+        await expect(page.getByText("Drop to attach")).toHaveCount(0);
+      },
+    });
+    await nextFrames(page, 2);
+    expect(await chipsOf(page, BOT_ID)).toEqual([]);
+    expect(await chipsOf(page, OTHER_BOT_ID)).toEqual([]);
+  });
+
+  test("once it is the front tab, it takes the drop and the other chat's draft stays as it was", async () => {
+    const testInfo = test.info();
+    const page = getPage();
+    await page.evaluate(
+      (id) => window.__taskDragProbe?.select(id),
+      OTHER_BOT_ID,
+    );
+    await expect(
+      page.locator(
+        `[data-testid="chat-layer"][data-chat-id="${OTHER_BOT_ID}"]`,
+      ),
+    ).toHaveAttribute("data-selected", "true");
+    await expect(composerField(page)).toBeVisible();
+    const end = await centreOf(composerField(page));
+    await dragTo(page, {
+      from: botRow(page, BOT_ID),
+      to: end,
+      over: async () => {
+        await expect(page.getByText("Drop to attach")).toBeVisible();
+        await picture(page, testInfo, "hidden-box-row-over-second-front-box");
+      },
+    });
+    await expect
+      .poll(() => chipsOf(page, OTHER_BOT_ID))
+      .toMatchObject([{ contextType: "chat", key: BOT_ID }]);
+    expect(await chipsOf(page, BOT_ID)).toEqual([]);
+    await picture(page, testInfo, "hidden-box-row-dropped-second-front-box");
+  });
 });
