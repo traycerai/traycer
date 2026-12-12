@@ -1,4 +1,5 @@
 import {
+  NOTIFICATION_BATCH_REPLACE_KEY,
   NotificationDeliveryReceipts,
   projectNotificationFeedDisplay,
   type NotificationFeedDisplay,
@@ -163,9 +164,11 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
+  // A relay without occurrences says it is a batch only by its key.
   const single =
-    eligible.feedOccurrences === undefined ||
-    eligible.feedOccurrences.length === 1;
+    eligible.feedOccurrences === undefined
+      ? eligible.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+      : eligible.feedOccurrences.length === 1;
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
@@ -882,7 +885,7 @@ function buildNotificationToastContent(
     row: first,
     payload: first.payload,
     single: false,
-    replaceKey: "notification-batch",
+    replaceKey: NOTIFICATION_BATCH_REPLACE_KEY,
     chimeEventType,
   };
 }
