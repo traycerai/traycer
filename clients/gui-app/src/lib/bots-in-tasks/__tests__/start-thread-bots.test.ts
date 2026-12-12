@@ -196,7 +196,7 @@ describe("createTaskBot (Add a bot)", () => {
   it("a new bot left waiting in a closed task is reused when the task is reopened, and is kept when its tab is closed unused", async () => {
     const app = await boot("held");
     app.openBotsPaneTab("chat-bot-a");
-    app.createTaskBot();
+    expect(app.createTaskBot()).toBe(false);
     await settle();
     const newBotId = app.createChatRequests[0].chatId;
     app.closeTask();
@@ -211,7 +211,7 @@ describe("createTaskBot (Add a bot)", () => {
     session.loadEmpty();
     await settle();
 
-    app.createTaskBot();
+    expect(app.createTaskBot()).toBe(true);
     await settle();
     expect(app.createChatRequests).toHaveLength(1);
     expect(app.botsPaneFrontChatId()).toBe(newBotId);
@@ -222,7 +222,7 @@ describe("createTaskBot (Add a bot)", () => {
     expect(app.archiveRequests).toEqual([]);
     expect(app.isLiveChat(newBotId)).toBe(true);
 
-    app.createTaskBot();
+    expect(app.createTaskBot()).toBe(false);
     await settle();
     expect(app.createChatRequests).toHaveLength(2);
   });
