@@ -15,7 +15,6 @@ import {
   type PersonalMarkTarget,
 } from "@/components/settings/personal/personal-entry-mark";
 import {
-  PERSONAL_ENTRY_LOCKED_TEXT,
   SKILL_EDIT_REVOKED_TEXT,
   personalRemoveText,
   usePersonalEntryApplied,
@@ -574,16 +573,12 @@ function ProviderSkillsTabBody({
             removePending={removePending}
             removeDisabled={isMutating}
             actionError={detailError}
-            lockedNote={openSkillPersonal ? PERSONAL_ENTRY_LOCKED_TEXT : null}
             canEdit={openSkillEditable}
-            // A draft held while editing was taken away says why Save is
-            // off: the dashboard owns a Personal entry, and a role or scope
-            // change takes the rest. Shown only while the editor is locked.
-            editRevokedNote={
-              openSkillPersonal
-                ? PERSONAL_ENTRY_LOCKED_TEXT
-                : SKILL_EDIT_REVOKED_TEXT
-            }
+            // A draft held while a role or scope change took Edit away says
+            // why Save is off. A skill applied from Personal's old settings
+            // has nowhere left to change it, so its draft says nothing.
+            // Shown only while the editor is locked.
+            editRevokedNote={openSkillPersonal ? null : SKILL_EDIT_REVOKED_TEXT}
             canUpdate={openSkillUpdatable}
             origin={skillOriginDisplay(openSkill)}
             updatePending={updatePending}
@@ -1187,9 +1182,9 @@ description: Reviews a   # what the agent matches on
 ...instructions the agent follows...`;
 
 /**
- * What the open skill's dialog offers. A skill that is one of the person's
- * settings is changed in Settings ▸ Personal: the host forwards only Remove for it,
- * so edit and update are held off.
+ * What the open skill's dialog offers. A skill applied from Personal's old
+ * settings keeps only Remove: the host forwards only Remove for it, so edit
+ * and update are held off.
  */
 function useOpenSkillActions({
   providerId,
