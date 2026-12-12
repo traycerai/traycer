@@ -53,6 +53,7 @@ import {
   useLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
   useNeedsYouPrompts,
@@ -466,9 +467,17 @@ function TaskListSectionNew(props: {
   readonly buttonClassName: string;
 }): ReactNode {
   const { section } = props;
+  const inDrawer = useTaskListInDrawer();
   if (section.bucket === "shared") return null;
+  // In the phone's drawer the draft it opens is the next thing to see, also
+  // when it is the draft already shown, which no change of surface closes
+  // the drawer for.
+  const leaveDrawer = (): void => {
+    if (inDrawer) useMobileNavStore.getState().setOpen(false);
+  };
   const startTask = (): void => {
     startNewTask({ replace: false, environmentId: section.key });
+    leaveDrawer();
   };
   const button = (label: string, onClick: (() => void) | undefined) => (
     <button
@@ -511,6 +520,7 @@ function TaskListSectionNew(props: {
         <DropdownMenuItem
           onSelect={() => {
             startNewFactory(section.key);
+            leaveDrawer();
           }}
         >
           New factory
