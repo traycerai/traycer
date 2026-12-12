@@ -6,8 +6,10 @@ import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notifi
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
   deriveHostNotificationStoppedReason,
+  parseHostNotificationChatSender,
   parseHostOperationCommonPayload,
   parseKnownHostNotificationPayloadForKind,
+  type HostNotificationChatSender,
   type HostNotificationKnownPayload,
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
@@ -46,10 +48,18 @@ export function formatHostNotificationPresentation(
     entry.kind,
     entry.payload,
   );
-  const { agentName, title, agentContext } = knownPresentationContext(known);
+  // A terminal agent's row is not a chat's: its host writes no sender.
+  const sender =
+    known === null || known.kind === "epic"
+      ? null
+      : parseHostNotificationChatSender(entry.payload);
+  const { agentName, title, agentContext } = knownPresentationContext(
+    known,
+    sender,
+  );
   switch (entry.kind) {
     case "agent.stopped": {
-      const context = notificationContext(agentName, title);
+      const context = chatContext(sender, agentName, title);
       const reason = known === null ? null : knownStoppedReason(known);
       const providerId = known === null ? null : knownProviderId(known);
       const pending = known === null ? "none" : knownAgentStoppedPending(known);
@@ -69,7 +79,7 @@ export function formatHostNotificationPresentation(
     case "agent.stalled":
       return {
         title,
-        body: `${notificationContext(agentName, title)} • ${agentStalledStatus(known)}`,
+        body: `${chatContext(sender, agentName, title)} • ${agentStalledStatus(known)}`,
       };
     case "workspace.operation.failed":
       return {
@@ -932,7 +942,10 @@ function agentRequestStatus(
   );
 }
 
-function knownPresentationContext(known: HostNotificationKnownPayload | null) {
+function knownPresentationContext(
+  known: HostNotificationKnownPayload | null,
+  sender: HostNotificationChatSender | null,
+) {
   const agentName =
     known === null ? null : nonEmptyTitle(knownAgentName(known));
   const chatTitle =
@@ -943,8 +956,7 @@ function knownPresentationContext(known: HostNotificationKnownPayload | null) {
   return {
     agentName,
     title,
-    agentContext:
-      chatTitle !== null && chatTitle !== title ? chatTitle : "Agent",
+    agentContext: chatContext(sender, chatTitle, title),
   };
 }
 
@@ -1514,9 +1526,64 @@ function workspaceOperationFailedStatus(
   return "Workspace operation failed";
 }
 
-function notificationContext(agentName: string | null, title: string): string {
-  if (agentName !== null && agentName !== title) return agentName;
+/**
+ * How a chat-scoped row's body names its chat: from the row's sender when it
+ * has one, otherwise the chat's name, or "Agent" when that is missing or only
+ * repeats the row's title.
+ */
+function chatContext(
+  sender: HostNotificationChatSender | null,
+  chatName: string | null,
+  title: string,
+): string {
+  if (sender !== null) {
+    return hostNotificationSenderContext(sender, chatName, title);
+  }
+  if (chatName !== null && chatName !== title) return chatName;
   return "Agent";
+}
+
+/**
+ * How a row's body names the chat it is from, given who sent it:
+ *
+ * - a bot: its name, or "Bot";
+ * - a thread: its name, or "Thread", then " · " and its bot's name when known;
+ * - a worker: its name, or "Worker".
+ *
+ * `chatName` is the chat's own name as the row reads it; `title` is the row's
+ * title (its task). A name that is missing, a host's placeholder for an
+ * untitled chat, or the same as `title` counts as no name.
+ */
+export function hostNotificationSenderContext(
+  sender: HostNotificationChatSender,
+  chatName: string | null,
+  title: string,
+): string {
+  const own = chatNameOf(chatName, title);
+  switch (sender.chatKind) {
+    case "bot":
+      return own ?? chatNameOf(sender.bot?.title ?? null, title) ?? "Bot";
+    case "agent":
+      return own ?? "Worker";
+    case "thread": {
+      const botName = chatNameOf(sender.bot?.title ?? null, null);
+      const thread = own ?? "Thread";
+      return botName === null ? thread : `${thread} · ${botName}`;
+    }
+  }
+}
+
+/** The placeholders hosts write for a chat with no name. */
+const UNTITLED_CHAT_NAMES: ReadonlySet<string> = new Set([
+  "New agent",
+  "Untitled agent",
+  "Untitled chat",
+]);
+
+function chatNameOf(name: string | null, title: string | null): string | null {
+  const trimmed = name?.trim() ?? "";
+  if (trimmed.length === 0 || UNTITLED_CHAT_NAMES.has(trimmed)) return null;
+  return trimmed === title ? null : trimmed;
 }
 
 function nonEmptyTitle(value: string | null): string | null {
