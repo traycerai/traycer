@@ -1,0 +1,34 @@
+/**
+ * The dock-row fixture page's probe (`window.__lowerDock`), declared once for
+ * every spec that drives that page.
+ */
+export type WorkingState = "none" | "plain" | "agents" | "waiting";
+export type ChipsState = "none" | "one" | "many";
+export type ViewState = "bots" | "detailed";
+
+export interface DockState {
+  readonly working: WorkingState;
+  readonly agents: number;
+  readonly background: number;
+  readonly failed: number;
+  readonly list: "none" | "working" | "failed";
+  readonly doing: string;
+  readonly chips: ChipsState;
+  readonly view: ViewState;
+  readonly question: boolean;
+  readonly queue: boolean;
+  readonly tintTranscript: boolean;
+}
+
+export interface LowerDockProbe {
+  readonly ready: boolean;
+  readonly set: (patch: Partial<DockState>) => void;
+  readonly state: () => DockState;
+  readonly scrollTo: (end: "top" | "bottom") => void;
+}
+
+declare global {
+  interface Window {
+    __lowerDock?: LowerDockProbe;
+  }
+}

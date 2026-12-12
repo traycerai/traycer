@@ -1,22 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import type { DockState } from "./support/lower-dock-probe.d.ts";
 
 // A bot's worker chips above its message box, in the dark theme, at the two
 // widths that matter: 1280 wide and a phone's 390. Each case saves a picture
 // (`testInfo.outputPath`) and claims what the picture shows: the chips' names,
 // that nothing overflows sideways, that no chip overlaps another chip or the
 // line, and what each list row says.
-
-interface LowerDockProbe {
-  readonly ready: boolean;
-}
-
-declare global {
-  interface Window {
-    __lowerDock?: LowerDockProbe;
-  }
-}
 
 const WORKING_LINE = '[data-testid="courier-working-line"]';
 const WORKING_STATUS = '[data-testid="courier-working-status"]';
@@ -33,11 +24,11 @@ const WIDTHS = [
 
 interface Start {
   /** The bot's turn runs (`agents`) or nothing does (`none`). */
-  readonly working: "agents" | "none";
+  readonly working: DockState["working"] & ("agents" | "none");
   readonly agents: number;
   readonly background: number;
   readonly failed: number;
-  readonly list: "none" | "working" | "failed";
+  readonly list: DockState["list"];
 }
 
 const SIX_WORKING_TWO_FAILED: Start = {

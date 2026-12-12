@@ -26,36 +26,11 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
-type WorkingState = "none" | "plain" | "agents" | "waiting";
-type ChipsState = "none" | "one" | "many";
-type ViewState = "bots" | "detailed";
-
-interface DockState {
-  readonly working: WorkingState;
-  readonly agents: number;
-  readonly background: number;
-  readonly failed: number;
-  readonly list: "none" | "working" | "failed";
-  readonly doing: string;
-  readonly chips: ChipsState;
-  readonly view: ViewState;
-  readonly question: boolean;
-  readonly queue: boolean;
-  readonly tintTranscript: boolean;
-}
-
-interface LowerDockProbe {
-  readonly ready: boolean;
-  readonly set: (patch: Partial<DockState>) => void;
-  readonly state: () => DockState;
-  readonly scrollTo: (end: "top" | "bottom") => void;
-}
-
-declare global {
-  interface Window {
-    __lowerDock?: LowerDockProbe;
-  }
-}
+import type {
+  ChipsState,
+  ViewState,
+  WorkingState,
+} from "./support/lower-dock-probe.d.ts";
 
 test.use({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
 
