@@ -137,6 +137,7 @@ export interface UseHostQueryWithResponseMapOptions<
    * omitted keeps the ordinary transport response deadline.
    */
   readonly responseTimeoutMs?: number;
+  readonly copyReadRetryId?: string | undefined;
   /**
    * The wire payload for THIS dispatch, derived from `params` at the moment
    * the request goes out. Omitted (the default) sends `params` itself.
@@ -529,9 +530,13 @@ export function useHostQueryWithResponseMap<
         }
         const responseTimeoutMs = args.responseTimeoutMs;
         let response: ResponseOfMethod<Registry, Method>;
-        if (responseTimeoutMs !== undefined) {
+        if (
+          responseTimeoutMs !== undefined ||
+          args.copyReadRetryId !== undefined
+        ) {
           response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs,
+            responseTimeoutMs: responseTimeoutMs ?? null,
+            copyReadRetryId: args.copyReadRetryId,
             idempotencyKey: null,
             requiredHostMethodVersion: requirement,
             signal,

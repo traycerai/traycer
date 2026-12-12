@@ -8,7 +8,13 @@ import {
   fixtureState,
 } from "./published-chat-tile-test-support";
 
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   assistantMessage,
@@ -607,6 +613,26 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
   });
 
+  it("retries a stalled copy without abandoning a sibling waiting for the same head", async () => {
+    const pending = await startDeferredPoolCopyRead("shared-copy");
+    const sibling = within(renderCanvas().container);
+    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+    const buttons = screen.getAllByRole("button", { name: "Try again" });
+    expect(buttons).toHaveLength(2);
+    expect(cloudResolverRequests).toHaveLength(1);
+    fixtureState.cloudResolverDeferred = null;
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(cloudResolverRequests).toHaveLength(2));
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(sibling.getByRole("button", { name: "Try again" })).not.toBeNull();
+    const fixture = fixtureState.cloudResolverFixture;
+    if (fixture === null)
+      throw new Error("expected the published chat fixture");
+    act(() => pending.deferred.resolve(servingBehaviour(fixture).resolve()));
+    expect(await sibling.findByText("here is the change")).not.toBeNull();
+    expect(cloudResolverRequests).toHaveLength(2);
+  });
+
   it("retries a stalled copy on the serving pool and renders the fresh reply in place", async () => {
     const pending = await startDeferredPoolCopyRead(
       "retry-stalled-published-copy",
@@ -952,6 +978,230 @@ describe("TabGroupView with the live and published chat renderers", () => {
       expect(screen.queryByTestId("published-chat-notice-state")).toBeNull();
     },
   );
+
+  it("retries a failed owner upgrade from the held pool copy without replaying the send", async () => {
+    const { poolWindowSnapshot, poolWindowSkeleton } =
+      await import("./published-chat-tile-test-support");
+    const { __setChatStreamClientFactoryForTests } =
+      await import("@/lib/registries/chat-session-registry");
+    const { requireTeamHostBinding } =
+      await import("@/components/settings/environment/__tests__/team-configuration-test-support");
+    const { publishTestSelectionAuthority } =
+      await import("@/lib/host/test-support/selection-authority-fixture");
+    const { directory } = requireTeamHostBinding();
+    const directoryMock = vi.mocked(directory);
+    const readDirectory = directoryMock.findById.getMockImplementation();
+    if (readDirectory === undefined) {
+      throw new Error("expected the test directory");
+    }
+    let ownerVersion = "2.0.0";
+    directoryMock.findById.mockImplementation((hostId) => {
+      const entry = readDirectory(hostId);
+      return hostId === OWNER_NODE.hostId && entry !== null
+        ? { ...entry, version: ownerVersion }
+        : entry;
+    });
+    onTestFinished(() => {
+      directoryMock.findById.mockImplementation(readDirectory);
+    });
+
+    type ClientFrame =
+      import("@traycer/protocol/host/agent/gui/subscribe").ChatSubscribeClientFrame;
+    const sent: ClientFrame[] = [];
+    __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+      canvas.canvasStreamCallbacks.push(callbacks);
+      return {
+        sendAction: (frame) => {
+          sent.push(frame);
+        },
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    });
+    const latestStream = () => {
+      const callbacks = canvas.canvasStreamCallbacks.at(-1);
+      if (callbacks === undefined) {
+        throw new Error("expected a canvas chat stream");
+      }
+      return callbacks;
+    };
+    const authority = createCanvasAuthority("ready");
+    await clearChatPartCache(undefined);
+    const node = {
+      ...OWNER_NODE,
+      instanceId: "failed-owner-upgrade-pool-copy",
+    };
+    openCanvasChat(node);
+    renderCanvas();
+    const owner = await waitForCanvasHandle(node, "owner");
+    const initialStream = latestStream();
+    const initial = poolWindowSnapshot(
+      "u-1",
+      "Before owner outage",
+      node.hostId,
+    );
+    act(() => {
+      initialStream.onConnectionStatus("open", null, null, null);
+      initialStream.onWindowedSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          access: { ...initial.snapshot.access, canAct: true },
+        },
+      });
+      initialStream.onSkeletonChunk(poolWindowSkeleton(initial));
+    });
+    const content = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Send awaiting an acknowledgement" }],
+        },
+      ],
+    };
+    act(() => {
+      owner.store.getState().sendMessage({
+        content,
+        sender: { type: "user", userId: "u-1" },
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-live",
+          permissionMode: "full_access",
+          reasoningEffort: "low",
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+      });
+    });
+    const originalSend = sent.find((frame) => frame.kind === "send");
+    if (originalSend === undefined) throw new Error("expected the owner send");
+    act(() => {
+      initialStream.onConnectionStatus("reconnecting", null, null, null);
+      markCanvasOwnerDead(authority);
+      publishTestSelectionAuthority(authority.authority.engine);
+    });
+    const pool = await waitForCanvasHandle(node, "pool");
+    const poolStream = latestStream();
+    const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
+    if (poolHandshake === null || poolHandshake === undefined) {
+      throw new Error("expected the ready pool handshake for the refusal");
+    }
+    act(() => {
+      poolStream.onPoolStreamHandshake?.(poolHandshake);
+      poolStream.onConnectionStatus("open", null, null, null);
+      poolStream.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(pool.store.getState().poolCopyRefusal).not.toBeNull();
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    act(() => restoreCanvasOwner(authority));
+    expect(await waitForCanvasHandle(node, "owner")).toBe(owner);
+    act(() => {
+      initialStream.onConnectionStatus(
+        "closed",
+        FATAL_OWNER_STORE_REFUSAL,
+        null,
+        null,
+      );
+    });
+    expect(owner.store.getState().fatalClose?.code).toBe(
+      "HOST_OLDER_THAN_DATA",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Retry original computer" }),
+    ).toBeNull();
+    const beforeUpgrade = canvas.canvasStreamCallbacks.length;
+    act(() => {
+      ownerVersion = "2.1.0";
+      canvas.setPoolDirectoryEntryForTest?.(currentPoolDirectoryEntry());
+    });
+    await waitFor(() =>
+      expect(canvas.canvasStreamCallbacks).toHaveLength(beforeUpgrade + 1),
+    );
+    act(() => {
+      latestStream().onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(owner.store.getState().fatalClose?.code).toBe(
+      "CHAT_INDEX_UNAVAILABLE",
+    );
+    expect(screen.getByText("here is the change")).not.toBeNull();
+    const beforeRetry = canvas.canvasStreamCallbacks.length;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry original computer" }),
+    );
+    await waitFor(() =>
+      expect(canvas.canvasStreamCallbacks).toHaveLength(beforeRetry + 1),
+    );
+    expect(screen.getByText("here is the change")).not.toBeNull();
+    expect(owner.store.getState().pendingUserMessages).toHaveLength(1);
+
+    const proofText = "Owner proof after manual retry";
+    const proof = poolWindowSnapshot("u-1", proofText, node.hostId);
+    const recovered = {
+      ...proof,
+      snapshot: {
+        ...proof.snapshot,
+        transcriptEpoch: 2,
+        rowCount: 2,
+        tail: {
+          ...proof.snapshot.tail,
+          messages: [
+            ...proof.snapshot.tail.messages,
+            {
+              role: "user" as const,
+              messageId: originalSend.messageId,
+              sender: originalSend.sender,
+              message: {
+                kind: "user" as const,
+                content: originalSend.content,
+                browserAnnotations: originalSend.browserAnnotations,
+              },
+              timestamp: 2,
+              sessionAnchor: null,
+            },
+          ],
+        },
+      },
+    };
+    const retryStream = latestStream();
+    const skeleton = poolWindowSkeleton(recovered);
+    act(() => {
+      retryStream.onConnectionStatus("open", null, null, null);
+      retryStream.onWindowedSnapshot(recovered);
+      retryStream.onSkeletonChunk({
+        ...skeleton,
+        chunk: { ...skeleton.chunk, epoch: 2 },
+      });
+    });
+    expect(await screen.findByText(proofText)).not.toBeNull();
+    expect(screen.queryByText("here is the change")).toBeNull();
+    const state = owner.store.getState();
+    expect(state.transcriptBaselineEpoch).toBe(state.connectionEpoch);
+    expect(state.pendingUserMessages).toHaveLength(0);
+    expect(sent.filter((frame) => frame.kind === "send")).toEqual([
+      originalSend,
+    ]);
+    expect(canvas.canvasStreamCallbacks).toHaveLength(beforeRetry + 1);
+  });
 
   it("does not report a computer owner probe failure before the copy is adopted", async () => {
     const pending = await startDeferredPoolCopyRead(

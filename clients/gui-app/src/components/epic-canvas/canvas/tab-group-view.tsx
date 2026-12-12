@@ -1652,8 +1652,15 @@ function CopyOwnerRecovery({
   readonly probe: boolean;
   readonly retry: (() => void) | null;
 }): ReactNode {
-  if (probe)
-    return <PoolCopyOwnerProbe node={node} occurrenceId={occurrenceId} />;
+  if (probe) {
+    return (
+      <PoolCopyOwnerProbe
+        node={node}
+        occurrenceId={occurrenceId}
+        retryRefusedOwner={retry}
+      />
+    );
+  }
   if (retry === null) return null;
   return <RetryUpgradedOwner node={node} retry={retry} />;
 }
@@ -1688,8 +1695,10 @@ function RetryUpgradedOwner({
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
+  readonly retryRefusedOwner: (() => void) | null;
 }): ReactNode {
-  const { node } = props;
+  const { node, retryRefusedOwner } = props;
+  const directory = useHostBinding()?.directory ?? null;
   const ownerLease = useHostLease(node.ownerHostId);
   const [ownerProbeRequest, setOwnerProbeRequest] = useState(0);
   const available = useCopyOwnerAvailable(node);
@@ -1709,10 +1718,19 @@ function PoolCopyOwnerProbe(props: {
     },
     node.ownerUserId,
     available
-      ? () =>
+      ? () => {
+          if (retryRefusedOwner !== null) {
+            if (
+              readChatOwnerPoolState(node.ownerHostId, directory) === "ready"
+            ) {
+              retryRefusedOwner();
+            }
+            return;
+          }
           retryUnresolvedChatOwnerProbe(handle, node.ownerUserId, () => {
             setOwnerProbeRequest((prior) => prior + 1);
-          })
+          });
+        }
       : null,
   );
   return <ChatOriginalComputerRetryRow action={retry} />;

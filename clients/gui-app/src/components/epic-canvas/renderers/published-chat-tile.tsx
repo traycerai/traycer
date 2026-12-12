@@ -435,11 +435,11 @@ function cloudCopyIdentityMismatch(
 }
 
 function useQualifiedCloudCopy(
-  node: PublishedChatTileRef,
-  epicId: string,
+  props: CopyReaderProps,
   client: HostClient<HostRpcRegistry> | null,
   qualified: boolean,
 ) {
+  const { node, epicId, retryId } = props;
   const identity = useMemo(
     () => ({
       taskId: node.taskId,
@@ -459,6 +459,7 @@ function useQualifiedCloudCopy(
   );
   const state = useCloudChatTranscript({
     client,
+    retryId,
     identity,
     expectedOwnerHostId: qualified ? node.ownerHostId : undefined,
     enabled: true,
@@ -515,11 +516,16 @@ function useQualifiedReplicaCopy(
   node: PublishedChatTileRef,
   epicId: string,
   client: HostClient<HostRpcRegistry> | null,
-  read: { readonly cloudUnpublished: boolean; readonly qualified: boolean },
+  read: {
+    readonly cloudUnpublished: boolean;
+    readonly qualified: boolean;
+    readonly retryId: string | undefined;
+  },
 ) {
   const { cloudUnpublished, qualified } = read;
   const replicaQuery = useChatReplicaRead({
     client,
+    retryId: read.retryId,
     epicId: epicId,
     chatId: node.chatId,
     enabled: cloudUnpublished,
@@ -585,7 +591,7 @@ function useQualifiedReplicaCopy(
  */
 export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   const setAside = usePublishedChatSetAside(props.node);
-  const [attempt, setAttempt] = useState(0);
+  const [retryId, setRetryId] = useState<string>();
   if (setAside) {
     return (
       <div className="flex h-full min-h-0 flex-col">
@@ -600,9 +606,10 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   // signals, so another tile sharing a read keeps its own subscription.
   return (
     <PublishedChatCopyTile
-      key={attempt}
+      key={retryId}
       {...props}
-      restartRead={() => setAttempt((value) => value + 1)}
+      retryId={retryId}
+      restartRead={() => setRetryId(crypto.randomUUID())}
     />
   );
 }
@@ -660,6 +667,7 @@ function usePublishedCopyLoad(
 }
 
 type CopyReaderProps = PublishedChatTileProps & {
+  readonly retryId: string | undefined;
   readonly restartRead: () => void;
 };
 
@@ -682,7 +690,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     applied,
     handle,
     cloudUnpublished,
-  } = useQualifiedCloudCopy(node, props.epicId, client, qualified);
+  } = useQualifiedCloudCopy(props, client, qualified);
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
   const publishedSource = useMemo(
     () => ({ identity, client }),
@@ -719,6 +727,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     useQualifiedReplicaCopy(node, props.epicId, client, {
       cloudUnpublished,
       qualified,
+      retryId: props.retryId,
     });
 
   // At the surface the catalog names: this tile's reads go through
