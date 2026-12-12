@@ -143,3 +143,15 @@ test("the bot's own front tab keeps its mascot", async ({ page }, testInfo) => {
   await expect(front.getByTestId("thread-tab-mark")).toHaveCount(0);
   await picture(page, testInfo, "thread-mark-front-bot");
 });
+
+test("the phone header draws only the task panel button, no ⋯ menu", async ({
+  page,
+}) => {
+  await open(page);
+  await expect(page.getByRole("button", { name: "More" })).toHaveCount(0);
+  const actions = page.getByTestId("phone-header-actions");
+  await expect(actions.getByRole("button")).toHaveCount(1);
+  await expect(
+    actions.getByRole("button", { name: "Show what is in this task" }),
+  ).toBeVisible();
+});
