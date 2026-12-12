@@ -10,10 +10,10 @@ import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-metho
  *   unfiltered list would render as a filtered one with no error anywhere.
  * - `unknown` - no handshake with this host has completed yet.
  *
- * `epic.listTasks` is a RELEASED-FLOOR method, so `useHostSupportsMethod` is
- * the wrong question - every host advertises it. Only the negotiated MINOR
- * distinguishes a host that will honor the filter from one that will discard
- * it.
+ * `useHostSupportsMethod` is the wrong question: a host that advertises
+ * `epic.listTasks` below that minor still discards the filter. Only the
+ * negotiated MINOR distinguishes a host that will honor it from one that will
+ * not.
  */
 export type ChatHostFilterSupport = "supported" | "unsupported" | "unknown";
 

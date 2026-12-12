@@ -333,8 +333,9 @@ export function useComposerPendingImageIngest(args: {
    * none of them is a landing draft the user could close to free capacity.
    */
   readonly draftId: string | null;
+  readonly memoryOnly?: boolean;
 }): ComposerPendingImageIngest {
-  const { editorRef, runPendingImageJob, draftId } = args;
+  const { editorRef, runPendingImageJob, draftId, memoryOnly = false } = args;
   /**
    * Node ids this MOUNT has started a job for. The guard that makes re-ingest
    * safe to call on every content change.
@@ -415,7 +416,7 @@ export function useComposerPendingImageIngest(args: {
       // with no budget toast, and said once below.
       let rootsUnreadable = false;
       for (const [index, plan] of plans.entries()) {
-        if (plan.bytes === null || !plan.storable) continue;
+        if (memoryOnly || plan.bytes === null || !plan.storable) continue;
         let reservation: LandingImageBudgetReservation | null;
         try {
           reservation = reserveLandingImageBudget(draftId, [
@@ -455,6 +456,7 @@ export function useComposerPendingImageIngest(args: {
         //
         // Recorded all the same, so the on-change scan does not re-decode it
         // on every keystroke only to skip it again at the format check.
+        if (memoryOnly) return { kind: "accepted", id: uuidv4() };
         if (!plan.storable) {
           const inlineId = uuidv4();
           startedNodeIdsRef.current.add(inlineId);
@@ -481,11 +483,12 @@ export function useComposerPendingImageIngest(args: {
       if (rootsUnreadable) showImageNotAttachedToast();
       return outcomes;
     },
-    [draftId, startPendingImageIngest],
+    [draftId, memoryOnly, startPendingImageIngest],
   );
 
   const noteContentImages = useCallback(
     (content: JsonContent) => {
+      if (memoryOnly) return;
       const handle = editorRef.current;
       if (handle === null || !handle.isReady()) return;
       const started = startedNodeIdsRef.current;
@@ -528,7 +531,7 @@ export function useComposerPendingImageIngest(args: {
       }
       if (corruptedCount > 0) showPastedImageToast(corruptedCount);
     },
-    [editorRef, startPendingImageIngest],
+    [editorRef, memoryOnly, startPendingImageIngest],
   );
 
   /**

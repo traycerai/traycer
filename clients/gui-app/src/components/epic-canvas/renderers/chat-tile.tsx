@@ -112,6 +112,7 @@ import {
   ChatOpencodeLineHeldContext,
 } from "@/hooks/harnesses/chat-opencode-line-context";
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
+import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
 import { isOldHistoryRow, oldHistoryCut } from "@/lib/chat/old-history-cut";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
@@ -1941,12 +1942,18 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     props.handle.store,
     (s) => s.opencodeLineHeld ?? null,
   );
+  const retirementHeld = useStore(
+    props.handle.store,
+    (s) => s.retirementHold?.kind === "previous_run",
+  );
   return (
     <ChatOpencodeLineContext.Provider value={opencodeLine}>
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
-        <ChatTitleKindContext value={tileChatKind}>
-          <ChatTileSessionViewBody {...props} />
-        </ChatTitleKindContext>
+        <ChatRetirementHoldContext value={retirementHeld}>
+          <ChatTitleKindContext value={tileChatKind}>
+            <ChatTileSessionViewBody {...props} />
+          </ChatTitleKindContext>
+        </ChatRetirementHoldContext>
       </ChatOpencodeLineHeldContext.Provider>
     </ChatOpencodeLineContext.Provider>
   );

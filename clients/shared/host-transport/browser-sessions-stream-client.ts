@@ -8,6 +8,7 @@ import {
   projectBrowserSessionsClientFrameToV24,
   projectBrowserSessionsClientFrameToV25,
   projectBrowserSessionsClientFrameToV26,
+  projectBrowserSessionsClientFrameToV27,
   type BrowserForgetRemotePartitionCookies,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemotePartitionCookiesSnapshot,
@@ -235,6 +236,10 @@ export class BrowserSessionsStreamClient {
     );
   }
 
+  supportsHybridIdentity(): boolean {
+    return this.supportsV2Minor(8);
+  }
+
   sendClientFrame(frame: BrowserSessionsClientFrame): void {
     if (this.closed) return;
     if (
@@ -306,17 +311,19 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(7)
+      const wire = this.servesV2Minor(8)
         ? frame
-        : this.servesV2Minor(6)
-          ? projectBrowserSessionsClientFrameToV26(frame)
-          : this.servesV2Minor(5)
-            ? projectBrowserSessionsClientFrameToV25(frame)
-            : this.servesV2Minor(4)
-              ? projectBrowserSessionsClientFrameToV24(frame)
-              : this.servesV2Minor(3)
-                ? projectBrowserSessionsClientFrameToV23(frame)
-                : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(7)
+          ? projectBrowserSessionsClientFrameToV27(frame)
+          : this.servesV2Minor(6)
+            ? projectBrowserSessionsClientFrameToV26(frame)
+            : this.servesV2Minor(5)
+              ? projectBrowserSessionsClientFrameToV25(frame)
+              : this.servesV2Minor(4)
+                ? projectBrowserSessionsClientFrameToV24(frame)
+                : this.servesV2Minor(3)
+                  ? projectBrowserSessionsClientFrameToV23(frame)
+                  : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -391,6 +398,13 @@ export class BrowserSessionsStreamClient {
         this.warnMalformedFrame(envelope, parsed.error.issues);
         return;
       }
+      if (
+        (parsed.data.kind === "desktopIdentityHybridChallenge" &&
+          !this.servesV2Minor(8)) ||
+        (parsed.data.kind === "desktopIdentityChallenge" &&
+          this.servesV2Minor(8))
+      )
+        return;
       this.callbacks.onServerFrame(parsed.data);
       return;
     }

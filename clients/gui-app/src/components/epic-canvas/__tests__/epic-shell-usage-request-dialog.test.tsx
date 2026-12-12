@@ -104,27 +104,33 @@ vi.mock("@/providers/resources-stream-mount", () => ({
 }));
 
 // One box per pane of the task's canvas.
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", async () => {
-  const { useEpicCanvasStore: store } =
-    await import("@/stores/epics/canvas/store");
-  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
-  return {
-    TileCanvas: (props: { readonly tabId: string }) => {
-      const canvas = store((state) => state.canvasByTabId[props.tabId]);
-      const panes =
-        canvas === undefined || canvas.root === null
-          ? []
-          : collectPanes(canvas.root);
-      return (
-        <div data-testid="tile-canvas-stub">
-          {panes.map((pane) => (
-            <div key={pane.id} data-testid="pane-stub" />
-          ))}
-        </div>
-      );
-    },
-  };
-});
+vi.mock(
+  "@/components/epic-canvas/canvas/tile-canvas",
+  async (importOriginal) => {
+    const { useEpicCanvasStore: store } =
+      await import("@/stores/epics/canvas/store");
+    const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/epic-canvas/canvas/tile-canvas")
+      >()),
+      TileCanvas: (props: { readonly tabId: string }) => {
+        const canvas = store((state) => state.canvasByTabId[props.tabId]);
+        const panes =
+          canvas === undefined || canvas.root === null
+            ? []
+            : collectPanes(canvas.root);
+        return (
+          <div data-testid="tile-canvas-stub">
+            {panes.map((pane) => (
+              <div key={pane.id} data-testid="pane-stub" />
+            ))}
+          </div>
+        );
+      },
+    };
+  },
+);
 
 // What the live sandbox status row reads besides the open task.
 vi.mock("@/providers/use-runner-host", () => ({

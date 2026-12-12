@@ -47,6 +47,7 @@ import {
   chatSubscribeV152,
   chatSubscribeV153,
   chatSubscribeV154,
+  chatSubscribeV155,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1198,6 +1199,7 @@ import {
   browserSessionsV25,
   browserSessionsV26,
   browserSessionsV27,
+  browserSessionsV28,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -8457,6 +8459,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "host.getRuntimeCapabilities": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -8766,6 +8769,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
 
   "comments.listThreads": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 3,
       versions: {
@@ -8797,6 +8801,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "comments.setThreadStatus": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -8809,6 +8814,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "snapshots.getLocalStorageSize": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -8821,6 +8827,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "snapshots.readSnapshotDiff": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -8833,6 +8840,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "snapshots.clearLocalSnapshots": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9035,6 +9043,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.gui.listModels": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -9055,6 +9064,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.gui.listCommands": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -9075,6 +9085,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.gui.getPlan": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9087,6 +9098,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.create": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9134,6 +9146,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.selectionGuide": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9146,6 +9159,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.selectionGuide.getGlobal": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9158,6 +9172,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.selectionGuide.getGlobalOnboardingDraft": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9170,6 +9185,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.selectionGuide.setGlobal": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9182,6 +9198,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.selectionGuide.resetGlobalToDefault": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9194,6 +9211,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.listHarnessModels": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9261,6 +9279,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.sendMessage": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -9285,6 +9304,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.getTranscript": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9353,6 +9373,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "agent.inbox.read": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9375,6 +9396,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "agent.stop": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9425,6 +9447,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "phase.migrateToEpic": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9437,6 +9460,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.listTasks": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 11,
       versions: {
@@ -9599,6 +9623,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // its frozen response enum is the reason the new kind could not be added in
   // place: an unknown `kind` fails that peer's whole response parse.
   "epic.create": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 5,
       versions: {
@@ -9647,6 +9672,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   // tombstone the way the deletion was actually scoped. Added optional KEY,
   // not value growth, so a `@1.0` peer's frozen row strips it at parse time.
   "epic.batchDelete": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -9663,6 +9689,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.prepareFolders": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 4,
       versions: {
@@ -9693,6 +9720,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.listFileTree": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9705,6 +9733,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.listDirectory": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9740,6 +9769,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.readFile": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9786,6 +9816,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionFiles": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9798,6 +9829,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionFolders": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9810,6 +9842,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionWorktrees": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9822,6 +9855,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionGitRoot": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9834,6 +9868,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionGitBranches": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9846,6 +9881,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.mentionGitCommits": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9858,6 +9894,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "workspace.resolvePathsByRepoIdentifiers": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9870,6 +9907,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.removeRepo": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9882,6 +9920,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.mentionEpics": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9894,6 +9933,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.mentionSpecs": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9906,6 +9946,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.mentionTickets": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9918,6 +9959,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.mentionStories": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9930,6 +9972,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.mentionReviews": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -9957,6 +10000,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.listCollaborators": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -9973,6 +10017,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.createArtifact": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -9990,6 +10035,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.deleteArtifact": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10002,6 +10048,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.updateArtifactStatus": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10014,6 +10061,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.renameArtifact": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10026,6 +10074,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.reparentArtifact": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10054,6 +10103,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "epic.createChat": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 6,
       versions: {
@@ -10110,6 +10160,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "epic.renameChat": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10350,6 +10401,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.deleteChat": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -10370,6 +10422,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.reparentChat": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10548,6 +10601,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "epic.updateTitle": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -10560,6 +10614,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.grantAccess": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10576,6 +10631,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.batchUpdateRoles": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10592,6 +10648,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.revokeCollaborator": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10608,6 +10665,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.createCommentThread": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 3,
       versions: {
@@ -10635,6 +10693,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.replyToCommentThread": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10652,6 +10711,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.editComment": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10669,6 +10729,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.deleteComment": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10686,6 +10747,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.setCommentThreadResolved": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10704,6 +10766,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.deleteCommentThread": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -10721,6 +10784,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.listCommentThreads": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 3,
       versions: {
@@ -10750,6 +10814,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "epic.resolveArtifactByPath": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -11623,6 +11688,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   "editor.openPaths": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 3,
       versions: {
@@ -11647,6 +11713,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "git.listChangedFiles": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -11666,6 +11733,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // request changes (working-tree files diff stage-based against the submodule
   // repo root), so there is no v1.1 for these methods.
   "git.getFileDiff": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -11678,6 +11746,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "git.getFileDiffs": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -11690,6 +11759,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "git.getCapabilities": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -11702,6 +11772,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "terminal.create": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -11728,6 +11799,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "terminal.kill": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12299,6 +12371,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "terminal.list": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12350,6 +12423,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "terminal.rename": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12510,6 +12584,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.listByWorkspacePaths": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 4,
       versions: {
@@ -12542,6 +12617,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.listBranches": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12554,6 +12630,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.create": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -12570,6 +12647,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.createPaths": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -12586,6 +12664,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.import": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12598,6 +12677,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.setEntryMode": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12610,6 +12690,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "workspaceBinding.removeEntry": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12622,6 +12703,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.retrySetup": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12634,6 +12716,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.delete": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -12671,6 +12754,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.listAllForHost": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 7,
       versions: {
@@ -12711,6 +12795,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.setRepoScripts": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12739,6 +12824,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.getBinding": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12751,6 +12837,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "worktree.listBindingsForEpic": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 3,
       versions: {
@@ -12782,6 +12869,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // unary methods only manage the recognizer's model files. Schemas live in
   // `protocol/host/speech/`.
   "speech.getModelStatus": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -12794,6 +12882,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
   },
   "speech.ensureModel": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13301,6 +13390,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
  */
 const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.setSelection": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13341,6 +13431,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.addCustomPath": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13373,6 +13464,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.removeCustomPath": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13405,6 +13497,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.detectVersion": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 1,
       versions: {
@@ -13421,6 +13514,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.startLogin": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 8,
       versions: {
@@ -13465,6 +13559,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.awaitLogin": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13518,6 +13613,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.cancelLogin": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -13919,6 +14015,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.setApiKey": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -13947,6 +14044,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.clearApiKey": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -14128,6 +14226,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.setEnvOverride": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -14160,6 +14259,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.deleteEnvOverride": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -14188,6 +14288,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
     },
   },
   "providers.setEnabled": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -14372,6 +14473,7 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
  */
 const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
   "agent.gui.listHarnesses": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -14567,6 +14669,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     },
   },
   "agent.list": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -15206,6 +15309,7 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
  */
 const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
   "providers.list": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
@@ -15366,6 +15470,7 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
  */
 const HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION = {
   "host.getRateLimitUsage": {
+    degrade: { kind: "unsupported" },
     1: {
       latestMinor: 2,
       versions: {
@@ -16530,6 +16635,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: { 0: { contract: sandboxEgressSubscribeV10 } },
     },
   },
+} as const;
+
+// Keep the browser session contracts in their own literal so declaration
+// emission can retain each version's precise type without hitting TS7056.
+const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
   "browser.sessions": {
     1: {
       latestMinor: 0,
@@ -16540,7 +16650,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16584,9 +16694,15 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: {
           contract: browserSessionsV27,
         },
+        8: {
+          contract: browserSessionsV28,
+        },
       },
     },
   },
+} as const;
+
+const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   "browser.screencast": {
     1: {
       latestMinor: 0,
@@ -17243,10 +17359,34 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
 } as const;
 
 // Keep declaration inference below TypeScript's serialization limit without
-// widening any method contract. Each half has its own named inferred type.
+// widening any method contract. Each part has its own named inferred type.
 const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION &
-  typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
+  typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION &
+  Record<
+    AssertNever<
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+    >,
+    never
+  > = {
   ...HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION,
 };
 
@@ -17257,7 +17397,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 54,
+      latestMinor: 55,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17503,6 +17643,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.54: requests an agent raises for a person (stamp and events
         // stripped below; an open permission shows as an approval card).
         54: { contract: chatSubscribeV154 },
+        // @1.55: the previous-run retirement hold on snapshots and turn state.
+        55: { contract: chatSubscribeV155 },
       },
     },
   },

@@ -23,7 +23,7 @@ function noSessionObjectUrl(_hash: string): string | null {
 function SentAnnotationCards(props: {
   readonly annotations: ReadonlyArray<BrowserAnnotationRecord>;
 }) {
-  const fetcher = useChatImageFetcher();
+  const fetcher = useChatImageFetcher(true);
   return (
     <div className="flex w-full min-w-0 flex-col gap-1.5">
       {props.annotations.map((annotation) => (

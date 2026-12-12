@@ -20,7 +20,7 @@ describe("traycer cli identity", () => {
     { build: "bakes an", keys: [makeMldsaKey().publicKeyText], required: true },
     { build: "bakes no", keys: [], required: false },
   ])(
-    "returns the epoch-4 identity with hostUpdateRequiresMldsa65 $required when the build $build ML-DSA-65 key",
+    "returns the epoch-5 identity with hostUpdateRequiresMldsa65 $required when the build $build ML-DSA-65 key",
     async ({ keys, required }) => {
       config.hostTrustedMldsaPubkeys = keys;
 
@@ -28,13 +28,13 @@ describe("traycer cli identity", () => {
         exitCode: 0,
         data: {
           kind: "cli",
-          compatibilityEpoch: 4,
+          compatibilityEpoch: 5,
           appVersion: CLI_CLIENT_IDENTITY.appVersion,
           hostUpdateRequiresMldsa65: required,
         },
         human:
           "kind: cli\n" +
-          "compatibility epoch: 4\n" +
+          "compatibility epoch: 5\n" +
           `version: ${CLI_CLIENT_IDENTITY.appVersion ?? "unknown"}`,
       });
     },
