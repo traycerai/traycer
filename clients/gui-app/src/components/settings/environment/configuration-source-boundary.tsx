@@ -8,6 +8,7 @@ import {
   configurationRoleOf,
   mayChangeConfiguration,
   personalReadOnlyOnTeamComputer,
+  useConfigurationSource,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
@@ -213,26 +214,37 @@ export function ConfigurationSourceBoundary(props: {
 }
 
 /**
- * The line above a page whose configuration the person may not change. A
- * team role that a failed re-read made unknown is the read failure with its
- * Retry, not a claim that the person can only see: writes stay fenced until
- * the role is read again.
+ * What a page says about a configuration the person may not change. A team
+ * role that a failed re-read made unknown is the read failure with its Retry,
+ * not a claim that the person can only see: writes stay fenced until the role
+ * is read again.
  */
+function authorityLineOf(
+  source: ConfigurationSource,
+  section: SettingsSectionId | null,
+  /** The configuration list's last re-read failed. */
+  readFailed: boolean,
+): "read_failed" | "read_only" | null {
+  if (source.kind !== "pool") return null;
+  if (section === "providers" && canManageTeamProviderAccounts(source))
+    return null;
+  if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
+    return null;
+  return readFailed && source.configuration === "team"
+    ? "read_failed"
+    : "read_only";
+}
+
+/** The line above a page whose configuration the person may not change. */
 function ConfigurationAuthorityLine(props: {
   readonly source: ConfigurationSource;
   readonly section: SettingsSectionId | null;
   readonly label: string;
-  /** The configuration list's last re-read failed. */
   readonly readFailed: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
-  const { source } = props;
-  if (source.kind !== "pool") return null;
-  if (props.section === "providers" && canManageTeamProviderAccounts(source))
-    return null;
-  if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
-    return null;
-  if (props.readFailed && source.configuration === "team") {
+  const line = authorityLineOf(props.source, props.section, props.readFailed);
+  if (line === "read_failed") {
     return (
       <div className="px-5 pt-5">
         <TeamReadFailed
@@ -242,9 +254,35 @@ function ConfigurationAuthorityLine(props: {
       </div>
     );
   }
+  // Skills draws it under Built-in alone ({@link BuiltInReadOnlyLine}).
+  if (line === null || props.section === "skills") return null;
   return (
     <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
       {seeButNotChangeLine(props.label)}
+    </p>
+  );
+}
+
+/**
+ * The Skills page's read-only line, in its Built-in tab. Only Built-in's
+ * controls follow the configuration role; Skills and Deleted offer what the
+ * skill store lets the person do, which a Viewer's role does not decide.
+ */
+export function BuiltInReadOnlyLine(): ReactNode {
+  const source = useConfigurationSource();
+  const list = useEnvironmentListQuery(true);
+  if (
+    source.kind !== "pool" ||
+    authorityLineOf(source, "skills", list.isError) !== "read_only"
+  )
+    return null;
+  const descriptor = list.data?.environments.find(
+    (entry) => entry.environmentId === source.environmentId,
+  );
+  if (descriptor === undefined) return null;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {seeButNotChangeLine(descriptor.label)}
     </p>
   );
 }

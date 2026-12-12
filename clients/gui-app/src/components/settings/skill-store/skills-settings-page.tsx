@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { BuiltInReadOnlyLine } from "@/components/settings/environment/configuration-source-boundary";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -14,7 +15,8 @@ import type { LevelFilter } from "./skill-list-model";
 /**
  * The Skills page where settings are open for an environment: the team's
  * skill store in Skills and Deleted, which need no computer, and the list a
- * computer serves under Built-in, as it was before the store had a page.
+ * computer serves under Built-in, as it was before the store had a page,
+ * with the read-only line that only Built-in's controls follow.
  */
 export function SkillsSettingsPage(props: {
   readonly environmentId: string;
@@ -65,6 +67,7 @@ export function SkillsSettingsPage(props: {
           />
         </TabsContent>
         <TabsContent value="built-in" className="flex flex-col gap-3">
+          <BuiltInReadOnlyLine />
           {props.builtIn}
         </TabsContent>
         <TabsContent value="deleted">
