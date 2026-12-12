@@ -60,7 +60,7 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
 });
 
 // The bot's name is the one the chat's scope gives; once the turn takes the
-// message (the host stores it and its queue drops it) the line is gone.
+// message (its queue drops it, then the host stores it) the line is gone.
 test("a waiting message names its bot, and loses the line when the turn takes it", async ({
   page,
 }, testInfo) => {
@@ -74,9 +74,8 @@ test("a waiting message names its bot, and loses the line when the turn takes it
   await expect(line).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("waiting-desktop.png") });
 
-  await deliverOnHost(page, messageId);
+  await deliverOnHost(page, messageId, "Sent · waiting for Deploy bot");
   await expect(page.getByText("take this next")).toHaveCount(1);
-  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
   await expect(page.getByText(/Sending/u)).toHaveCount(0);
 });
 
@@ -114,8 +113,7 @@ test("at 390 px a long bot name keeps the waiting line to one line", async ({
     ),
   ).toBe(true);
 
-  await deliverOnHost(page, messageId);
-  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
+  await deliverOnHost(page, messageId, `Sent · waiting for ${name}`);
 });
 
 /** The line under a bubble, not the row's hidden announcement of it. */
@@ -154,10 +152,36 @@ async function queueOnHost(page: Page, messageId: string): Promise<void> {
   }, messageId);
 }
 
-/** The turn takes the message: the host stores it and its queue lets go. */
-async function deliverOnHost(page: Page, messageId: string): Promise<void> {
+/** The host's queue lets go of the message, as a next turn takes it. */
+async function dropFromHostQueue(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__followDriver?.host.queueRemoved();
+  });
+}
+
+/** The host stores the message, after its queue let go. */
+async function storeOnHost(page: Page, messageId: string): Promise<void> {
   await page.evaluate((id) => {
     window.__followDriver?.host.accept(id);
-    window.__followDriver?.host.queueRemoved();
   }, messageId);
+}
+
+/**
+ * The turn takes the message in the host's order: its queue lets go first and
+ * the stored message follows. Between the two the bubble stays one row, still
+ * waiting for the bot, and never goes back to "Sending".
+ */
+async function deliverOnHost(
+  page: Page,
+  messageId: string,
+  waitingText: string,
+): Promise<void> {
+  await dropFromHostQueue(page);
+  await expect(page.locator(`[data-message-id="${messageId}"]`)).toHaveCount(1);
+  await expect(waitingLine(page, waitingText)).toBeVisible();
+  await expect(page.getByText(/Sending/u)).toHaveCount(0);
+
+  await storeOnHost(page, messageId);
+  await expect(page.locator(`[data-message-id="${messageId}"]`)).toHaveCount(1);
+  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
 }

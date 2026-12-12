@@ -1,0 +1,148 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { nextHandoffTransition } from "@/lib/chats/next-handoff-transition";
+import {
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  HOST_ID,
+  OWNER_ID,
+  createWaitingSendHarness,
+  plainContent,
+  type WaitingSendHarness,
+} from "./waiting-send-harness";
+
+/*
+ * A person's send into a bot's chat through the real session store and the
+ * rows the bot's conversation draws for it: what each row reads from the send
+ * to the host's answer to the stored message.
+ */
+
+function idsOf(
+  harness: WaitingSendHarness,
+  messageId: string,
+): ReadonlyArray<string> {
+  return harness
+    .rows()
+    .filter((row) => row.id === messageId)
+    .map((row) => row.id);
+}
+
+describe("this device's queue echo of a send made while a turn runs", () => {
+  let harness: WaitingSendHarness;
+  beforeEach(() => {
+    harness = createWaitingSendHarness();
+    harness.open(true);
+  });
+
+  it("reads Sending while its action is pending, Sent after the accepted ack, and Sent still once the accepted record is consumed", () => {
+    const sent = harness.send("while it works");
+    expect(harness.statusOf(sent.messageId)).toBe("Sending");
+
+    harness.ack(sent.clientActionId, "accepted");
+    expect(harness.statusOf(sent.messageId)).toBe("Sent");
+
+    harness.state().ackAcceptedAction(sent.clientActionId);
+    expect(
+      Object.hasOwn(harness.state().acceptedActions, sent.clientActionId),
+    ).toBe(false);
+    expect(harness.statusOf(sent.messageId)).toBe("Sent");
+    expect(idsOf(harness, sent.messageId)).toHaveLength(1);
+  });
+
+  it("is gone when the host rejects the send", () => {
+    const sent = harness.send("while it works");
+    expect(harness.statusOf(sent.messageId)).toBe("Sending");
+
+    harness.ack(sent.clientActionId, "rejected");
+    expect(idsOf(harness, sent.messageId)).toHaveLength(0);
+  });
+});
+
+describe("an opening the client sends itself, through the handoff's consumption", () => {
+  const SCOPE: InitialChatHandoffScope = {
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    epicId: EPIC_ID,
+  };
+  const IDS = {
+    messageId: "message-opening",
+    clientActionId: "action-opening",
+  };
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+  afterEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+
+  it("reads Sending, then Sent, stays Sent through the consume step, and ends as one stored row with no status", () => {
+    const harness = createWaitingSendHarness();
+    harness.open(false);
+
+    const handoffs = useInitialChatHandoffStore.getState();
+    handoffs.register({
+      ...SCOPE,
+      chatId: CHAT_ID,
+      content: plainContent("Deploy it"),
+      settings: {
+        ultracode: false,
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: false,
+      messageId: IDS.messageId,
+      clientActionId: IDS.clientActionId,
+      createdAt: 1000,
+    });
+    handoffs.markChatCreated(SCOPE, CHAT_ID);
+    handoffs.markWaitingChat(SCOPE);
+
+    // The driver's send: the seeded opening, then the handoff is `sending`.
+    harness.sendSeeded("Deploy it", IDS);
+    handoffs.markSending(SCOPE, CHAT_ID, IDS.clientActionId, IDS.messageId);
+    expect(harness.statusOf(IDS.messageId)).toBe("Sending");
+
+    harness.ack(IDS.clientActionId, "accepted");
+    expect(harness.statusOf(IDS.messageId)).toBe("Sent");
+
+    // The driver's next step reads the accepted record and consumes it.
+    const state = harness.state();
+    const step = nextHandoffTransition(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE),
+      {
+        nodeId: CHAT_ID,
+        snapshotLoaded: true,
+        canAct: true,
+        acceptedActions: state.acceptedActions,
+        messages: state.messages,
+        failedSendRestoration: state.failedSendRestoration,
+        deliveryMessageId: null,
+      },
+    );
+    expect(step).toEqual({
+      kind: "consume",
+      clientActionId: IDS.clientActionId,
+    });
+    useInitialChatHandoffStore.getState().consume(SCOPE);
+    state.ackAcceptedAction(IDS.clientActionId);
+
+    expect(idsOf(harness, IDS.messageId)).toHaveLength(1);
+    expect(harness.statusOf(IDS.messageId)).toBe("Sent");
+
+    harness.accept(IDS.messageId, 4000);
+    expect(idsOf(harness, IDS.messageId)).toHaveLength(1);
+    expect(harness.statusOf(IDS.messageId) ?? null).toBeNull();
+  });
+});
