@@ -3,7 +3,6 @@ import {
   deletedSkillsSchema,
   skillListSchema,
   skillName,
-  type ListedSkill,
 } from "../skill-store-answers";
 
 const AUTHOR = { person: "Dana", bot: null };
@@ -47,9 +46,9 @@ const IN_USE = {
   usedInstead: null,
 };
 
-function onlySkill(skill: Record<string, unknown>): ListedSkill {
+function nameOfOnly(skill: Record<string, unknown>): string {
   const [listed] = skillListSchema.parse({ skills: [skill] }).skills;
-  return listed;
+  return skillName(listed);
 }
 
 describe("the list answer's built-in fields", () => {
@@ -96,19 +95,19 @@ describe("the list answer's built-in fields", () => {
 });
 
 describe("the deleted answer's built-in flag", () => {
-  const removed = (
-    fields: Record<string, unknown>,
-  ): Record<string, unknown> => ({
+  const removed = {
     skillId: "d1",
     name: "gone",
     deleted: { version: "v2", by: AUTHOR, at: 1 },
     restore: "v1",
-    ...fields,
-  });
+  };
 
   it("keeps a removed built-in's flag, and reads it as false when the server leaves it out", () => {
     const parsed = deletedSkillsSchema.parse({
-      skills: [removed({ builtIn: true }), removed({})],
+      skills: [
+        { ...removed, skillId: "d2", name: "bundled", builtIn: true },
+        removed,
+      ],
     });
 
     expect(parsed.skills.map((skill) => skill.builtIn)).toEqual([true, false]);
@@ -117,15 +116,13 @@ describe("the deleted answer's built-in flag", () => {
 
 describe("skillName", () => {
   it("is the copy in use's name when one is in use", () => {
-    expect(skillName(onlySkill(wireSkill({ inUse: IN_USE })))).toBe(
-      "in-use-name",
-    );
+    expect(nameOfOnly(wireSkill({ inUse: IN_USE }))).toBe("in-use-name");
   });
 
   it("is the built-in's name for its copy with nothing in use", () => {
     const builtIn = { name: "built-in-name", settled: "app-1" };
 
-    expect(skillName(onlySkill(wireSkill({ builtIn })))).toBe("built-in-name");
+    expect(nameOfOnly(wireSkill({ builtIn }))).toBe("built-in-name");
   });
 
   it("is the first waiting change's name for a new skill that only waits", () => {
@@ -136,6 +133,6 @@ describe("skillName", () => {
       ],
     });
 
-    expect(skillName(onlySkill(skill))).toBe("oldest");
+    expect(nameOfOnly(skill)).toBe("oldest");
   });
 });
