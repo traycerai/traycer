@@ -23,7 +23,7 @@ import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import {
   setWorkerListOpen,
