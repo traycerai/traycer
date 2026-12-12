@@ -8,7 +8,6 @@ import type {
   ConnectorBotAudience,
   ConnectorBotAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
-import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
   ConnectorBindingRead,
   ConnectorBotKey,
@@ -30,9 +29,9 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotPictureRoutesContext,
-  botPictureUpload,
   connectPicture,
-  type BotPictureUpload,
+  publishSavedLook,
+  type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
@@ -54,7 +53,6 @@ import {
   triggersOfSelection,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
-import type { MascotLook } from "@/lib/task-bots/mascot-mark";
 
 /** One field's write on the bot settings Save; answers whether it landed. */
 export interface BotSettingsFieldWrite {
@@ -150,15 +148,19 @@ export interface BotChannelsForm {
    */
   readonly saveBlocked: boolean;
   /**
-   * The picture a Save sends once the host has saved the bot's look as
-   * `look`, while the bot is on Slack or has a picture; null when the Save
-   * sends none. It is made against the picture read as the Save is pressed.
+   * The picture step of a Save, run once the host holds the look as `saved`:
+   * while the bot is live on Slack, it sends the saved look's picture when
+   * the stored one does not show it, against the picture read as the Save
+   * is pressed. Null while the bot is not live: a Save then sends or clears
+   * no picture.
    */
-  readonly pictureUpload: (look: MascotLook) => BotPictureUpload | null;
+  readonly pictureStep: (
+    saved: SavedBotLook,
+  ) => (() => Promise<boolean>) | null;
   /**
    * What a Connect runs before Slack is turned on: it reads the bot's
-   * picture afresh and sends one while none is stored. Null while the server
-   * serves no picture routes.
+   * picture afresh and sends the saved look's when the stored one does not
+   * show it. Null while the server serves no picture routes.
    */
   readonly connectPicture: (() => Promise<boolean>) | null;
 }
@@ -189,8 +191,8 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
-  /** The bot's mascot as saved, which a Connect sends when it has no picture. */
-  readonly look: MascotLook;
+  /** The bot's look as saved, whose picture a Connect sends when needed. */
+  readonly saved: SavedBotLook;
   readonly canEdit: boolean;
 }): BotChannelsForm {
   const { bot } = args;
@@ -206,7 +208,7 @@ export function useBotChannelsForm(args: {
   const audience = useBotAudienceQuery(bot, offered);
   const pictures = useBotPictures({
     bot,
-    look: args.look,
+    saved: args.saved,
     viewer,
     canEdit,
     slack,
@@ -325,59 +327,36 @@ export function useBotChannelsForm(args: {
 /** The pictures a Save and a Connect send, while the server serves them. */
 function useBotPictures(args: {
   readonly bot: ConnectorBotKey;
-  readonly look: MascotLook;
+  readonly saved: SavedBotLook;
   readonly viewer: BotConnectorViewer;
   readonly canEdit: boolean;
   readonly slack: SlackConnectedChannel | null;
   /** The server offers the bot a chat platform. */
   readonly offered: boolean;
-}): Pick<BotChannelsForm, "pictureUpload" | "connectPicture"> {
+}): Pick<BotChannelsForm, "pictureStep" | "connectPicture"> {
   const { bot, viewer } = args;
   const queryClient = useQueryClient();
   const routes = useContext(BotPictureRoutesContext);
   const picture = useBotPictureQuery(bot, routes && args.offered);
+  const live = args.slack !== null && args.slack.enabled;
   return {
-    pictureUpload: (look) =>
-      savePicture({
-        sends: routes && args.canEdit,
-        live: args.slack !== null && args.slack.enabled,
-        picture,
-        upload: (read) =>
-          botPictureUpload({ queryClient, viewer, bot, look, read }),
-      }),
+    pictureStep: (saved) => {
+      if (!routes || !args.canEdit || !live) return null;
+      // An unread picture is not a known one: the step fails, and the next
+      // Save reads it again.
+      if (!picture.isSuccess) {
+        return () => {
+          void picture.refetch();
+          return Promise.resolve(false);
+        };
+      }
+      const read = picture.data;
+      return () => publishSavedLook({ queryClient, viewer, bot, saved, read });
+    },
     connectPicture: routes
-      ? () => connectPicture({ queryClient, viewer, bot, look: args.look })
+      ? () => connectPicture({ queryClient, viewer, bot, saved: args.saved })
       : null,
   };
-}
-
-/**
- * A Save's picture. While the bot is live on Slack, a Save that changes its
- * look cannot leave the old picture there: with the picture unread, it fails
- * (and the picture is read again). An idle bot with no picture sends none;
- * its Connect does.
- */
-function savePicture(args: {
-  readonly sends: boolean;
-  readonly live: boolean;
-  readonly picture: UseQueryResult<ConnectorBotPictureResponse>;
-  readonly upload: (read: ConnectorBotPictureResponse) => BotPictureUpload;
-}): BotPictureUpload | null {
-  const { picture } = args;
-  if (!args.sends) return null;
-  if (!picture.isSuccess) {
-    return args.live
-      ? {
-          stage: () => {
-            void picture.refetch();
-            return Promise.resolve(false);
-          },
-          commit: () => Promise.resolve(false),
-        }
-      : null;
-  }
-  if (!args.live && picture.data.pictureId === null) return null;
-  return args.upload(picture.data);
 }
 
 /**

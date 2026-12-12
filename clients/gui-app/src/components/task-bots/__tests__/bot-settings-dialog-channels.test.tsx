@@ -12,6 +12,7 @@ import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   chatProjection,
@@ -20,9 +21,11 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
+  DISABLED_SLACK,
   ENABLED_SLACK,
   STAMP,
   binding,
+  storedPicture,
   checkboxes,
   createServer,
   nth,
@@ -67,6 +70,8 @@ import {
 const host = vi.hoisted(() => ({
   methods: new Set<string>(),
   appearanceUpdated: true,
+  /** The host applies the look, then its answer is lost. */
+  appearanceAnswerLost: false,
   /** How many appearance writes the host was asked for. */
   appearanceWrites: 0,
   /** Runs as an appearance write is asked for, with the look it names. */
@@ -137,6 +142,9 @@ vi.mock(
       mutateAsync: (input: { readonly appearance: ChatAppearance }) => {
         host.appearanceWrites += 1;
         host.onAppearanceWrite(input.appearance);
+        if (host.appearanceAnswerLost) {
+          return Promise.reject(new Error("the host connection dropped"));
+        }
         return Promise.resolve({ updated: host.appearanceUpdated });
       },
     }),
@@ -195,6 +203,9 @@ const STORED: ConnectorBindingWrite = {
 
 let queryClient: QueryClient;
 
+/** The appearance the bot's record holds when the dialog opens; null: none saved. */
+let storedAppearance: ChatAppearance | null = null;
+
 function warmTask(ownerId: string | null): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, {
@@ -202,6 +213,7 @@ function warmTask(ownerId: string | null): void {
       userId: ownerId,
       hostId: HOST_ID,
       chatKind: "bot",
+      appearance: storedAppearance ?? undefined,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -286,6 +298,8 @@ afterEach(() => {
   host.methods.clear();
   host.appearanceUpdated = true;
   host.appearanceWrites = 0;
+  host.appearanceAnswerLost = false;
+  storedAppearance = null;
   host.onAppearanceWrite = () => undefined;
   vi.useRealTimers();
   signOut();
@@ -486,19 +500,36 @@ describe("the picture a Save of a changed look sends", () => {
     return other;
   }
 
-  /** The look the dialog saves once `otherSwatch` is picked. */
-  function pickedPicture(): string {
-    return encodeBase64(
-      mascotPng(
-        chatMascot(BOT_ID, {
-          ...savedChatAppearance(BOT_ID, null),
-          color: otherSwatch().hex,
-        }),
-      ),
-    );
+  /** The appearance the dialog saves once `otherSwatch` is picked. */
+  function pickedAppearance(): ChatAppearance {
+    return { ...savedChatAppearance(BOT_ID, null), color: otherSwatch().hex };
   }
 
-  /** The dialog with its channels read, and the picture read when the routes are on. */
+  /** The upload the dialog sends for the picked look, against `expectedUpdatedAt`. */
+  async function pickedUpload(expectedUpdatedAt: string): Promise<{
+    readonly op: "picture.stage";
+    readonly upload: {
+      readonly taskId: string;
+      readonly botOwnerKey: string;
+      readonly botChatId: string;
+      readonly pngBase64: string;
+      readonly expectedUpdatedAt: string;
+      readonly source: string;
+    };
+  }> {
+    const appearance = pickedAppearance();
+    return {
+      op: "picture.stage",
+      upload: {
+        ...KEY,
+        pngBase64: encodeBase64(mascotPng(chatMascot(BOT_ID, appearance))),
+        expectedUpdatedAt,
+        source: await botPictureSourceOf(appearance),
+      },
+    };
+  }
+
+  /** The dialog with its reads answered, the picture read included when the routes are on. */
   async function openReady(
     server: Server,
     pictureRoutes: boolean,
@@ -507,13 +538,16 @@ describe("the picture a Save of a changed look sends", () => {
     hostSavesTheLook(server);
     openDialog(server, OWNER_ID, pictureRoutes);
     const dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("general");
-    if (pictureRoutes) {
-      await waitFor(() => {
-        expect(opsOf(server, "picture.get")).toHaveLength(1);
-        expect(queryClient.isFetching()).toBe(0);
-      });
+    await within(dialog).findByRole("region", { name: "Channels" });
+    if (server.state.bindings.length > 0) {
+      await within(dialog).findByText("general");
     }
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      if (pictureRoutes) {
+        expect(opsOf(server, "picture.get")).toHaveLength(1);
+      }
+    });
     return dialog;
   }
 
@@ -549,7 +583,13 @@ describe("the picture a Save of a changed look sends", () => {
       .filter((op) => op === "picture.stage" || op === "picture.update");
   }
 
-  it("writes the appearance first, then stages the new look against the picture read's version and names it under that version, and closes", async () => {
+  async function closed(): Promise<void> {
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+  }
+
+  it("writes the appearance first, then stages the new look with its source against the picture read's version and names it under that version, and closes", async () => {
     const server = newServer({});
     const user = userEvent.setup();
     const dialog = await openReady(server, true);
@@ -557,25 +597,14 @@ describe("the picture a Save of a changed look sends", () => {
     await pickOtherMascot(user, dialog);
     await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await closed();
     expect(host.appearanceWrites).toBe(1);
     expect(
       sentAtAppearance.filter(
         (op) => op !== "picture.get" && op.startsWith("picture."),
       ),
     ).toEqual([]);
-    expect(opsOf(server, "picture.stage")).toEqual([
-      {
-        op: "picture.stage",
-        upload: {
-          ...KEY,
-          pngBase64: pickedPicture(),
-          expectedUpdatedAt: STAMP,
-        },
-      },
-    ]);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(opsOf(server, "picture.update")).toEqual([
       {
         op: "picture.update",
@@ -602,7 +631,116 @@ describe("the picture a Save of a changed look sends", () => {
     });
   });
 
-  it("keeps the dialog open and the picture owed when the upload fails after the host saved the look; Save again sends the look and then the picture", async () => {
+  it("publishes on the next Save, without writing the look again, when the host applied it and its answer was lost", async () => {
+    host.appearanceAnswerLost = true;
+    const server = newServer({});
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await within(dialog).findByText(MASCOT_FAILED);
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
+  it("sends no picture when the stored one was drawn from the saved look, and closes", async () => {
+    storedAppearance = savedChatAppearance(BOT_ID, null);
+    const server = newServer({
+      picture: storedPicture(await botPictureSourceOf(storedAppearance)),
+    });
+    const user = userEvent.setup();
+    await openReady(server, true);
+
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(0);
+    expect(pictureWrites(server)).toEqual([]);
+  });
+
+  it("publishes the saved look, without writing it again, when the stored picture has no source", async () => {
+    storedAppearance = savedChatAppearance(BOT_ID, null);
+    const server = newServer({ picture: storedPicture(null) });
+    const user = userEvent.setup();
+    await openReady(server, true);
+
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(0);
+    expect(pictureWrites(server)).toEqual(["picture.stage", "picture.update"]);
+    expect(opsOf(server, "picture.stage")[0]).toMatchObject({
+      upload: { source: await botPictureSourceOf(storedAppearance) },
+    });
+  });
+
+  it("writes the changed look and leaves the stored picture alone while Slack is off", async () => {
+    const stored = storedPicture("an-earlier-look");
+    const server = newServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      picture: stored,
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
+    expect(server.state.picture).toEqual(stored);
+  });
+
+  it("fails the Save on Mascot, with no stage, while the picture read has failed; once it recovers, Save again publishes without writing the look again", async () => {
+    const server = newServer({ pictureFailure: { kind: "unavailable" } });
+    host.methods.add("epic.setChatAppearance");
+    hostSavesTheLook(server);
+    openDialog(server, OWNER_ID, true);
+    const user = userEvent.setup();
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("general");
+    await waitFor(() => {
+      expect(opsOf(server, "picture.get").length).toBeGreaterThan(0);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await within(dialog).findByText(MASCOT_FAILED);
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
+    server.state.pictureFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "picture"],
+      });
+    });
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
+  it("keeps the dialog open when the upload fails after the host saved the look; Save again sends the picture without writing the look again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = newServer({ pictureStageFailure: { kind: "unavailable" } });
     const user = newUser();
@@ -624,22 +762,19 @@ describe("the picture a Save of a changed look sends", () => {
     });
     await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(host.appearanceWrites).toBe(2);
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
     expect(pictureWrites(server)).toEqual([
       "picture.stage",
       "picture.stage",
       "picture.update",
     ]);
-    expect(opsOf(server, "picture.stage")[1]).toEqual({
-      op: "picture.stage",
-      upload: { ...KEY, pngBase64: pickedPicture(), expectedUpdatedAt: STAMP },
-    });
+    expect(opsOf(server, "picture.stage")[1]).toEqual(
+      await pickedUpload(STAMP),
+    );
   });
 
-  it("sends the naming once, never again, when it lost to newer settings; Save again writes the look, then stages against the fresh version", async () => {
+  it("sends the naming once, never again, when it lost to newer settings; Save again stages against the fresh version without writing the look again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = newServer({});
     server.state.onPictureStaged = () => {
@@ -668,14 +803,11 @@ describe("the picture a Save of a changed look sends", () => {
     });
     await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
-    expect(host.appearanceWrites).toBe(2);
-    expect(opsOf(server, "picture.stage")[1]).toEqual({
-      op: "picture.stage",
-      upload: { ...KEY, pngBase64: pickedPicture(), expectedUpdatedAt: MOVED },
-    });
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(opsOf(server, "picture.stage")[1]).toEqual(
+      await pickedUpload(MOVED),
+    );
     expect(opsOf(server, "picture.update")[1]).toEqual({
       op: "picture.update",
       write: { ...KEY, pictureId: "picture-2", expectedUpdatedAt: MOVED },
@@ -690,9 +822,7 @@ describe("the picture a Save of a changed look sends", () => {
     await pickOtherMascot(user, dialog);
     await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await closed();
     expect(opsOf(server, "picture.update")).toHaveLength(1);
     expect(server.state.picture.pictureId).toBe("picture-1");
     expect(host.appearanceWrites).toBe(1);
@@ -706,9 +836,7 @@ describe("the picture a Save of a changed look sends", () => {
     await pickOtherMascot(user, dialog);
     await user.click(saveButton());
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    await closed();
     expect(
       server.requests.filter((request) => request.op.startsWith("picture.")),
     ).toEqual([]);

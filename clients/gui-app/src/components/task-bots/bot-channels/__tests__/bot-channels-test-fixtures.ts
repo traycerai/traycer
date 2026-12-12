@@ -82,6 +82,18 @@ export const BUSY = binding("b2", "channel:C9", [
   { kind: "future_kind", parameters: { depth: 3 } },
 ]);
 
+/** A picture the bot's settings already name, drawn from the saved look `source` names. */
+export function storedPicture(
+  source: string | null,
+): ConnectorBotPictureResponse {
+  return {
+    pictureId: "picture-stored",
+    pictureUrl: "https://pictures.example.test/picture-stored",
+    source,
+    updatedAt: STAMP,
+  };
+}
+
 interface ServerState {
   channels: SlackBotChannel[];
   bindings: ConnectorBindingWrite[];
@@ -334,6 +346,8 @@ function pictureAnswers(
 ): (request: PictureRequest) => BotConnectorSettingsResult {
   let stagedPictures = 0;
   let pictureWrites = 0;
+  // What each staged picture was drawn from, as the upload named it.
+  const sources = new Map<string, string>();
   return (request) => {
     switch (request.op) {
       case "picture.get":
@@ -348,13 +362,15 @@ function pictureAnswers(
           return state.pictureStageFailure;
         }
         stagedPictures += 1;
+        const stagedId = `picture-${String(stagedPictures)}`;
+        sources.set(stagedId, request.upload.source);
         // The server binds exactly the version the upload named.
         const staged: BotConnectorSettingsResult = {
           kind: "ok",
           answer: {
             op: "picture.stage",
             pending: {
-              pictureId: `picture-${String(stagedPictures)}`,
+              pictureId: stagedId,
               expectedUpdatedAt: request.upload.expectedUpdatedAt,
             },
           },
@@ -377,6 +393,8 @@ function pictureAnswers(
           state.picture = {
             pictureId,
             pictureUrl: `https://pictures.example.test/${String(pictureId)}`,
+            source:
+              pictureId === null ? null : (sources.get(pictureId) ?? null),
             updatedAt,
           };
           state.audience = { ...state.audience, updatedAt };
@@ -415,7 +433,12 @@ export function createServer(init: Partial<ServerState>): Server {
     onBindingUpdateFailure: null,
     removeGate: null,
     removalAnsweredAt: null,
-    picture: { pictureId: null, pictureUrl: null, updatedAt: STAMP },
+    picture: {
+      pictureId: null,
+      pictureUrl: null,
+      source: null,
+      updatedAt: STAMP,
+    },
     pictureFailure: null,
     pictureGates: [],
     onPictureRead: null,

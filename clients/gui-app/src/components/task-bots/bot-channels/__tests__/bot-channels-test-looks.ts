@@ -1,17 +1,12 @@
-import {
-  chatMascot,
-  savedChatAppearance,
-  type MascotLook,
-} from "@/lib/task-bots/mascot-mark";
+import type { SavedBotLook } from "@/hooks/bot-connectors/bot-picture-upload";
+import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 
 const BOT_CHAT_ID = "avatar-test-bot";
 
-function lookOfColor(hex: string): MascotLook {
-  return chatMascot(BOT_CHAT_ID, {
-    ...savedChatAppearance(BOT_CHAT_ID, null),
-    color: hex,
-  });
+function savedOfColor(hex: string): SavedBotLook {
+  const appearance = { ...savedChatAppearance(BOT_CHAT_ID, null), color: hex };
+  return { appearance, look: chatMascot(BOT_CHAT_ID, appearance) };
 }
 
-/** The mascot a bot is saved with. */
-export const BLUE_LOOK = lookOfColor("#6aa7f5");
+/** The look a bot is saved with: the host's appearance, and its drawing. */
+export const BLUE_SAVED = savedOfColor("#6aa7f5");

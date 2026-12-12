@@ -11,7 +11,7 @@ import {
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
-import { BLUE_LOOK } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -36,7 +36,7 @@ function Harness(props: HarnessOptions): ReactNode {
   const form = useBotChannelsForm({
     bot: props.bot,
     botName: props.botName,
-    look: BLUE_LOOK,
+    saved: BLUE_SAVED,
     canEdit: props.canEdit,
   });
   const read = readOf(form.channels);

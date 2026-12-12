@@ -3,6 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   BOT,
@@ -13,6 +14,7 @@ import {
   MENTION_ONLY,
   BUSY,
   STAMP,
+  storedPicture,
   createServer,
   opsOf,
   mount,
@@ -29,7 +31,7 @@ import {
   signOut,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { BLUE_LOOK } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
 const navigateMock = vi.hoisted(() => vi.fn());
@@ -705,8 +707,9 @@ describe("the picture a Connect sends", () => {
         op: "picture.stage",
         upload: {
           ...BOT,
-          pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
+          pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
           expectedUpdatedAt: STAMP,
+          source: await botPictureSourceOf(BLUE_SAVED.appearance),
         },
       },
     ]);
@@ -718,14 +721,10 @@ describe("the picture a Connect sends", () => {
     ]);
   });
 
-  it("sends no picture when the bot already has one", async () => {
+  it("sends no picture when the stored one was drawn from the saved look", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
-      picture: {
-        pictureId: "picture-stored",
-        pictureUrl: "https://pictures.example.test/picture-stored",
-        updatedAt: STAMP,
-      },
+      picture: storedPicture(await botPictureSourceOf(BLUE_SAVED.appearance)),
     });
     const user = userEvent.setup();
     await mountSettled(server);
@@ -737,6 +736,46 @@ describe("the picture a Connect sends", () => {
     expect(opsOf(server, "picture.update")).toEqual([]);
     expect(opsOf(server, "channels.update")).toHaveLength(1);
   });
+
+  it.each([
+    ["another saved look", "other-saved-look"],
+    ["no source at all", null],
+  ])(
+    "sends the saved look's picture, then enables the channel, when the stored one was drawn from %s",
+    async (_name, source) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        picture: storedPicture(source),
+      });
+      const user = userEvent.setup();
+      await mountSettled(server);
+
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText("Connected");
+      expect(
+        server.requests
+          .map((request) => request.op)
+          .filter(
+            (op) =>
+              op === "picture.stage" ||
+              op === "picture.update" ||
+              op === "channels.update",
+          ),
+      ).toEqual(["picture.stage", "picture.update", "channels.update"]);
+      expect(opsOf(server, "picture.stage")).toEqual([
+        {
+          op: "picture.stage",
+          upload: {
+            ...BOT,
+            pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
+            expectedUpdatedAt: STAMP,
+            source: await botPictureSourceOf(BLUE_SAVED.appearance),
+          },
+        },
+      ]);
+    },
+  );
 
   it("says the connect failed, and enables nothing, when the picture does not upload", async () => {
     const server = createServer({
@@ -901,8 +940,9 @@ describe("the picture a Connect sends", () => {
         op: "picture.stage",
         upload: {
           ...BOT,
-          pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
+          pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
           expectedUpdatedAt: moved,
+          source: await botPictureSourceOf(BLUE_SAVED.appearance),
         },
       });
       expect(opsOf(server, "picture.update")[1]).toEqual({
