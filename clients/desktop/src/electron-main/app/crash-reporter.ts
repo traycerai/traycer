@@ -1,5 +1,4 @@
 import { app, BrowserWindow, crashReporter } from "electron";
-import { deferReloadWhileRefused } from "../menu/window-reload-controller";
 import * as SentryElectron from "@sentry/electron/main";
 import { config } from "../../config";
 import { log } from "./logger";
@@ -307,12 +306,6 @@ function recoverCrashedRenderer(
     reason,
     attempt: recent.length,
   });
-  if (
-    deferReloadWhileRefused(() => {
-      if (!window.isDestroyed()) window.reload();
-    })
-  )
-    return;
   window.reload();
 }
 

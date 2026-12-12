@@ -6574,84 +6574,26 @@ exit 1
       },
       {
         label:
-          "a window that registers while a dialog is open abandons the quit without that dialog being answered",
+          "a window that registers while the system box is open is still caught after Quit anyway",
         run: async () => {
           const rig = await openRig(["window-a"]);
-          const a = rig.get("window-a");
-          a.onQuestion = () => undefined;
-          const quit = rig.quit();
-          await vi.advanceTimersByTimeAsync(10);
-          rig.addWindow("window-c", 301);
-          await vi.advanceTimersByTimeAsync(10);
-          await expect(quit).resolves.toBeUndefined();
-          expect(a.questions).toBe(1);
-          expect(dialog.showMessageBox).not.toHaveBeenCalled();
-          rig.bridge.dispose();
-        },
-      },
-      {
-        label:
-          "a window that registers and disappears during the review still abandons it",
-        run: async () => {
-          const rig = await openRig(["window-a"]);
-          const a = rig.get("window-a");
-          const held: OrderingQuestion[] = [];
-          a.onQuestion = (question) => held.push(question);
-          const quit = rig.quit();
-          await vi.advanceTimersByTimeAsync(10);
-          rig.addWindow("window-c", 301);
-          await rig.bridge.windowRegistry.closeById("window-c");
-          held[0]?.respond("userConfirmedDiscard");
-          await vi.advanceTimersByTimeAsync(2_000);
-          await expect(quit).resolves.toBeUndefined();
-          expect(dialog.showMessageBox).not.toHaveBeenCalled();
-          rig.bridge.dispose();
-        },
-      },
-      {
-        label:
-          "admission closes at the verdict: after a clean final read and after Quit anyway, never on Cancel",
-        run: async () => {
-          const rig = await openRig(["window-a"]);
-          const closed: boolean[] = [];
-          rig.bridge.closeExitAdmission = (value) => closed.push(value);
-          const quit = rig.quit();
-          await vi.advanceTimersByTimeAsync(2_000);
-          await expect(quit).resolves.toBe("quit");
-          expect(closed).toEqual([true]);
-          rig.bridge.dispose();
-
-          const cancelled = await openRig(["window-a"]);
-          const cancelledCalls: boolean[] = [];
-          cancelled.bridge.closeExitAdmission = (value) =>
-            cancelledCalls.push(value);
-          cancelled.get("window-a").fenced = false;
-          const cancelledQuit = cancelled.quit();
-          await vi.advanceTimersByTimeAsync(2_000);
-          await expect(cancelledQuit).resolves.toBeUndefined();
-          expect(cancelledCalls).toEqual([]);
-          cancelled.bridge.dispose();
-        },
-      },
-      {
-        label:
-          "with a stale window and a responsive one, Quit anyway closes admission before the quit proceeds",
-        run: async () => {
-          const rig = await openRig(["window-a", "window-b"]);
-          vi.mocked(dialog.showMessageBox).mockResolvedValue({
-            response: 0,
-            checkboxChecked: false,
-          });
-          rig.get("window-a").responsive = false;
-          const closed: boolean[] = [];
-          rig.bridge.closeExitAdmission = (value) => closed.push(value);
-          const quit = rig.bridge.unsyncedExitGate.run(
-            { kind: "quit", timeoutMs: 250 },
-            () => [...closed],
+          vi.mocked(dialog.showMessageBox).mockImplementation(
+            () =>
+              new Promise((resolve) => {
+                rig.addWindow("window-c", 301);
+                resolve({ response: 0, checkboxChecked: false });
+              }),
           );
+          rig.get("window-a").fenced = false;
+          const attempt = rig.bridge.unsyncedExitGate.createAttempt({
+            kind: "quit",
+            timeoutMs: 250,
+          });
+          const reviewed = attempt.run(() => true);
           await vi.advanceTimersByTimeAsync(2_000);
-          await expect(quit).resolves.toEqual([true]);
-          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          await expect(reviewed).resolves.toBe(true);
+          await expect(attempt.seal()).resolves.toEqual(expect.anything());
+          expect(attempt.windowJoined()).toBe(true);
           rig.bridge.dispose();
         },
       },

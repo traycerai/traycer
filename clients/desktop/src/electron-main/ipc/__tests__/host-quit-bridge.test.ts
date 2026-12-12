@@ -480,7 +480,6 @@ function transactionsOver(fixture: Fixture): {
       seal: async () => () => undefined,
       restorePresentation: () => undefined,
       windowJoined: () => false,
-      setExitAuthorized: () => undefined,
     }),
     runUpdateInstallSequence: async () => undefined,
     authorizeQuitAfterFlush: async (commit) => {

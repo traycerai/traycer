@@ -6,7 +6,6 @@ import {
 } from "electron";
 import { isHeldGuestFocused } from "../app/held-guest-focus";
 import { log } from "../app/logger";
-import { windowReloadsRefused } from "./window-reload-controller";
 
 type MenuModality = "mouse" | "keyboard";
 type MenuTarget = {
@@ -149,7 +148,7 @@ export function reloadMenuPage(
       webContents
         .getAllWebContents()
         .find((contents) => contents.devToolsWebContents === target) ?? target;
-    if (page.isDestroyed() || windowReloadsRefused()) return;
+    if (page.isDestroyed()) return;
     if (requestWindowReload !== undefined) {
       // A detached DevTools window can own focus while inspecting a separate
       // app renderer. Guests have no BrowserWindow whose root is that page.

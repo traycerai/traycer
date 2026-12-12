@@ -198,8 +198,6 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
-import { handleAppActivate } from "./app-activate";
-import { refuseWindowReloads } from "../menu/window-reload-controller";
 import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
 import { planActivateWithoutLiveWindow } from "./activate-window-plan";
@@ -1959,14 +1957,10 @@ function wireAppLifecycle(
   });
 
   app.on("activate", () => {
-    handleAppActivate({
-      focusMru: () => services.windowRegistry.focusMru(),
-      isRefusingNewWindows: () =>
-        services.windowRegistry.isRefusingNewWindows(),
-      openWindowWithoutLiveWindow: () => {
-        openWindowWithoutLiveWindow(services);
-      },
-    });
+    if (services.windowRegistry.focusMru()) {
+      return;
+    }
+    openWindowWithoutLiveWindow(services);
   });
 
   // Once the gate has let the quit through, later `before-quit` passes
@@ -2100,10 +2094,6 @@ function wireAppLifecycle(
     },
     revealDelayMs: QUIT_STOPPING_REVEAL_DELAY_MS,
     createUnsyncedEditsGate: () => {
-      services.bridge.closeExitAdmission = (closed) => {
-        services.windowRegistry.refuseNewWindows(closed);
-        refuseWindowReloads(closed);
-      };
       const attempt = services.bridge.unsyncedExitGate.createAttempt({
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
@@ -2113,9 +2103,6 @@ function wireAppLifecycle(
         seal: async () => (await attempt.seal())?.release,
         restorePresentation: attempt.restorePresentation,
         windowJoined: attempt.windowJoined,
-        setExitAuthorized: (authorized) => {
-          services.bridge.closeExitAdmission(authorized);
-        },
       };
     },
     // Never START a new host mutation this late - only drain whatever

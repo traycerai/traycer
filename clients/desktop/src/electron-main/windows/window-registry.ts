@@ -84,7 +84,6 @@ export class WindowRegistry<
     WindowRegistryRecord<TWindow>
   >();
   private readonly windowIdByWebContentsId = new Map<number, string>();
-  private newWindowsRefused = false;
   private readonly disposersByWindowId = new Map<string, () => void>();
 
   constructor(options: WindowRegistryOptions<TWindow>) {
@@ -93,19 +92,7 @@ export class WindowRegistry<
     this.beforeForceClose = options.beforeForceClose;
   }
 
-  /** True while an authorized exit is under way: nothing may join it. */
-  refuseNewWindows(refused: boolean): void {
-    this.newWindowsRefused = refused;
-  }
-
-  isRefusingNewWindows(): boolean {
-    return this.newWindowsRefused;
-  }
-
   async create(options: WindowRegistryCreateOptions): Promise<string> {
-    if (this.newWindowsRefused) {
-      throw new Error("no new window while the app is quitting");
-    }
     const windowId = randomUUID();
     this.createWithId({
       windowId,
@@ -118,9 +105,6 @@ export class WindowRegistry<
   }
 
   createWithId(options: WindowRegistryCreateWithIdOptions): string {
-    if (this.newWindowsRefused) {
-      throw new Error("no new window while the app is quitting");
-    }
     if (this.recordsByWindowId.has(options.windowId)) {
       throw new Error(`windowId is already registered: ${options.windowId}`);
     }

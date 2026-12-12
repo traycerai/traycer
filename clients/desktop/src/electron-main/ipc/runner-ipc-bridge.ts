@@ -1526,9 +1526,6 @@ export class RunnerIpcBridge {
     return this.rendererEpochs.get(windowId) ?? 0;
   }
 
-  /** Closes or reopens every route that admits a window or replaces a renderer. */
-  closeExitAdmission: (closed: boolean) => void = () => undefined;
-
   markRendererUnavailable(windowId: string): void {
     this.rendererEpochs.set(windowId, this.rendererEpoch(windowId) + 1);
     this.sandboxArtifacts.dropWindow(windowId);

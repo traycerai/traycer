@@ -75,32 +75,8 @@ export function setWindowReloadDialogAvailable(
   }
 }
 
-let reloadsRefused = false;
-const reloadsDeferredWhileRefused: (() => void)[] = [];
-
-/**
- * True while an authorized exit is under way: no renderer may be replaced. A
- * recovery reload deferred meanwhile runs once the exit is abandoned.
- */
-export function refuseWindowReloads(refused: boolean): void {
-  reloadsRefused = refused;
-  if (refused) return;
-  for (const resume of reloadsDeferredWhileRefused.splice(0)) resume();
-}
-
-/** Holds a recovery reload back while reloads are refused; false if they are not. */
-export function deferReloadWhileRefused(resume: () => void): boolean {
-  if (!reloadsRefused) return false;
-  reloadsDeferredWhileRefused.push(resume);
-  return true;
-}
-
-export function windowReloadsRefused(): boolean {
-  return reloadsRefused;
-}
-
 function reload(contents: WebContents, ignoreCache: boolean): void {
-  if (reloadsRefused || contents.isDestroyed()) return;
+  if (contents.isDestroyed()) return;
   if (ignoreCache) contents.reloadIgnoringCache();
   else contents.reload();
 }

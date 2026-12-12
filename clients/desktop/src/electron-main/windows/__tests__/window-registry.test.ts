@@ -107,31 +107,6 @@ class FakeWindow implements RegistryManagedWindow {
 }
 
 describe("WindowRegistry", () => {
-  it("refuses a new window while an authorized exit is under way, and allows one again once it is lifted", async () => {
-    const registry = new WindowRegistry<FakeWindow>({
-      createWindow: () => new FakeWindow(10),
-      loadWindow: async () => undefined,
-    });
-    registry.refuseNewWindows(true);
-    await expect(
-      registry.create({ initialRoute: "/", beforeLoad: null }),
-    ).rejects.toThrow("no new window while the app is quitting");
-    expect(registry.records()).toEqual([]);
-    expect(registry.isRefusingNewWindows()).toBe(true);
-    expect(() =>
-      registry.createWithId({
-        windowId: "restored",
-        initialRoute: null,
-        beforeLoad: null,
-      }),
-    ).toThrow("no new window while the app is quitting");
-    registry.refuseNewWindows(false);
-    expect(registry.isRefusingNewWindows()).toBe(false);
-    await expect(
-      registry.create({ initialRoute: "/", beforeLoad: null }),
-    ).resolves.toEqual(expect.any(String));
-  });
-
   it("tracks windows, webContents ids, MRU focus, and close removal", async () => {
     let nextWebContentsId = 10;
     const created: FakeWindow[] = [];
