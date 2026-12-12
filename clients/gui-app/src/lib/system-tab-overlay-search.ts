@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hrefPathname } from "@/lib/routes";
 
 /**
  * Root-level search-param schema that drives the system-tab modal
@@ -38,6 +39,29 @@ export const SYSTEM_OVERLAY_PARAM_KEYS: ReadonlyArray<SystemOverlayParamKey> = [
   "settingsOverlay",
   "historyOverlay",
 ];
+
+/** Whether the entry behind an overlay is safe to reveal with Back. */
+export function canPopOverlayHref(
+  currentHref: string,
+  previousHref: string | undefined,
+): boolean {
+  if (
+    previousHref === undefined ||
+    hrefPathname(currentHref) !== hrefPathname(previousHref)
+  ) {
+    return false;
+  }
+  const queryStart = previousHref.indexOf("?");
+  if (queryStart === -1) return true;
+  const hashStart = previousHref.indexOf("#");
+  const params = new URLSearchParams(
+    previousHref.slice(
+      queryStart + 1,
+      hashStart === -1 ? undefined : hashStart,
+    ),
+  );
+  return !SYSTEM_OVERLAY_PARAM_KEYS.some((key) => params.has(key));
+}
 
 type OverlayCleared<TPrev> = Omit<TPrev, SystemOverlayParamKey>;
 

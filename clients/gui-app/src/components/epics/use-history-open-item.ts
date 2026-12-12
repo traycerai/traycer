@@ -1,17 +1,21 @@
 import { useCallback } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { openEpicFromList as openEpicFromCommand } from "@/lib/commands/actions/open-epic-from-list";
 import {
   activateTabIntent,
   openPhaseMigrationIntent,
+  type TabNavigationOptions,
 } from "@/lib/tab-navigation";
+import { getHistoryController } from "@/lib/persistent-history";
+import type { AppRouter } from "@/router";
+import { canPopOverlayEntry } from "@/stores/tabs/use-system-tab-modal";
 
 export interface HistoryOpenItemArgs {
   /**
-   * Called immediately before normal row navigation. The system-tab modal uses
-   * this to close its overlay in the same interaction.
+   * The History modal's standalone close for entries that cannot be dismissed
+   * by the destination's history write.
    */
   readonly onSelectEpic: ((epicId: string) => void) | null;
   /**
@@ -41,6 +45,8 @@ export function useHistoryOpenItem(
 ): (item: HistoryItem) => void {
   const { onSelectEpic, onOpenItem } = args;
   const navigate = useNavigate();
+  const router = useRouter({ warn: false }) as AppRouter | null;
+  const history = router?.history;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isEpicDeleteInFlight = useEpicDeleteInFlightReader();
   return useCallback(
@@ -50,8 +56,8 @@ export function useHistoryOpenItem(
         onOpenItem(item);
         return;
       }
-      onSelectEpic?.(item.epicId);
       if (item.taskType === "phase") {
+        onSelectEpic?.(item.epicId);
         activateTabIntent(
           navigate,
           openPhaseMigrationIntent({
@@ -69,11 +75,53 @@ export function useHistoryOpenItem(
         );
         return;
       }
+      const historyController =
+        history !== undefined &&
+        onSelectEpic !== null &&
+        new URLSearchParams(history.location.search).get("historyOverlay") ===
+          "true" &&
+        canPopOverlayEntry(history)
+          ? getHistoryController(history)
+          : null;
+      const historyOverlayBack =
+        historyController?.captureOverlayBack() ?? null;
+      let navigation: TabNavigationOptions | undefined;
+      if (historyOverlayBack === null) {
+        onSelectEpic?.(item.epicId);
+      } else {
+        const overlayStillCurrent = (): boolean =>
+          history?.location.state.__TSR_key === historyOverlayBack.overlayKey;
+        const closeCurrentOverlay = (): void => {
+          if (overlayStillCurrent()) onSelectEpic?.(item.epicId);
+        };
+        navigation = {
+          prepareHistoryOverlayBack: () => {
+            if (!overlayStillCurrent()) return undefined;
+            // A queued click can outlive the no-blockers proof.
+            // Close before the tab activation so a new blocker sees
+            // the backing route as the source of its navigation.
+            if ((historyController?.captureOverlayBack() ?? null) === null) {
+              closeCurrentOverlay();
+              return undefined;
+            }
+            return historyOverlayBack;
+          },
+          onRejected: closeCurrentOverlay,
+        };
+      }
       openEpicFromCommand(navigate, item.epicId, pathname, {
         title: item.title,
         source: "direct_ui",
+        ...(navigation === undefined ? {} : { navigation }),
       });
     },
-    [isEpicDeleteInFlight, navigate, onOpenItem, onSelectEpic, pathname],
+    [
+      history,
+      isEpicDeleteInFlight,
+      navigate,
+      onOpenItem,
+      onSelectEpic,
+      pathname,
+    ],
   );
 }

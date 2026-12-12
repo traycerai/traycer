@@ -67,6 +67,10 @@ import type { TabRef } from "@/stores/tabs/types";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  HISTORY_OVERLAY_BACK,
+  type HistoryOverlayBack,
+} from "@/lib/persistent-history";
 
 export {
   completeEpicMigrationIntent,
@@ -121,7 +125,9 @@ export type TabNavigationOptions = Pick<
   NavigateOptions,
   "replace" | "search"
 > & {
-  /** Rejected before navigate runs, including a superseded hydration queue entry. */
+  /** Check the History dismissal proof when the activation can run. */
+  readonly prepareHistoryOverlayBack?: () => HistoryOverlayBack | undefined;
+  /** Rejected before navigate runs, or before a combined overlay Back commits. */
   readonly onRejected?: (error: Error) => void;
 };
 
@@ -553,12 +559,16 @@ function currentBackingMatches(destination: TabNavigationDestination): boolean {
 function applyEnvelope(
   options: NavigateOptions,
   envelope: TabNavigationEnvelope,
+  historyOverlayBack: HistoryOverlayBack | undefined,
 ): NavigateOptions {
   return {
     ...options,
     state: (previous) => ({
       ...previous,
       [HISTORY_ENVELOPE_KEY]: envelope,
+      ...(historyOverlayBack === undefined
+        ? {}
+        : { [HISTORY_OVERLAY_BACK]: historyOverlayBack }),
     }),
   };
 }
@@ -717,7 +727,7 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(navigate, pending, undefined, undefined);
     return true;
   }
 
@@ -940,11 +950,16 @@ export class TabNavigationController {
     requestedIntent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
   ): boolean {
+    const historyOverlayBack = options?.prepareHistoryOverlayBack?.();
     const layoutBefore = currentLayout();
     if (requestedIntent.kind === "open-epic") {
       const prepared = this.prepareDraftSwap(requestedIntent, layoutBefore);
       if (prepared !== null) {
-        this.issuePreparedSwap(navigate, requestedIntent, prepared, options);
+        this.issuePreparedSwap(navigate, requestedIntent, prepared, {
+          search: options?.search,
+          historyOverlayBack,
+          onRejected: options?.onRejected,
+        });
         return true;
       }
     }
@@ -999,7 +1014,12 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(
+      navigate,
+      pending,
+      historyOverlayBack,
+      options?.onRejected,
+    );
     return true;
   }
 
@@ -1180,7 +1200,11 @@ export class TabNavigationController {
     navigate: NavigateFn,
     requested: Extract<TabActivationIntent, { kind: "open-epic" }>,
     swap: PreparedDraftSwap,
-    options: TabNavigationOptions | undefined,
+    options: {
+      readonly search: TabNavigationOptions["search"];
+      readonly historyOverlayBack: HistoryOverlayBack | undefined;
+      readonly onRejected: TabNavigationOptions["onRejected"];
+    },
   ): void {
     const intent = existingEpicTabIntent({
       epicId: swap.epicId,
@@ -1195,7 +1219,7 @@ export class TabNavigationController {
     );
     const routeOptions = {
       ...tabRouteOptions(intent),
-      ...(options?.search === undefined ? {} : { search: options.search }),
+      ...(options.search === undefined ? {} : { search: options.search }),
       replace: true,
     } satisfies NavigateOptions;
     const pending: PendingNavigation = {
@@ -1212,21 +1236,35 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: false,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(
+      navigate,
+      pending,
+      options.historyOverlayBack,
+      options.onRejected,
+    );
   }
 
   private issueUserNavigation(
     navigate: NavigateFn,
     pending: PendingNavigation,
+    historyOverlayBack: HistoryOverlayBack | undefined,
+    onRejected: TabNavigationOptions["onRejected"],
   ): void {
-    this.pending.set(pending.envelope.token, pending);
+    const { envelope } = pending;
+    const reject = (): void => {
+      if (!this.pending.has(envelope.token)) return;
+      this.cancelUserNavigation(envelope.token, navigate);
+      if (historyOverlayBack !== undefined) {
+        onRejected?.(new Error("The task could not be opened. Try again."));
+      }
+    };
+    this.pending.set(envelope.token, pending);
     try {
-      void navigate(applyEnvelope(pending.routeOptions, pending.envelope)).then(
-        () => this.settle(pending.envelope.token, navigate),
-        () => this.cancelUserNavigation(pending.envelope.token, navigate),
-      );
+      void navigate(
+        applyEnvelope(pending.routeOptions, envelope, historyOverlayBack),
+      ).then(() => this.settle(envelope.token, navigate), reject);
     } catch {
-      this.cancelUserNavigation(pending.envelope.token, navigate);
+      reject();
     }
   }
 
@@ -1517,7 +1555,7 @@ export class TabNavigationController {
     this.pending.set(envelope.token, pending);
     if (kind === "repair-replace") this.repairCount += 1;
     try {
-      void navigate(applyEnvelope(routeOptions, envelope)).then(
+      void navigate(applyEnvelope(routeOptions, envelope, undefined)).then(
         () => this.settle(envelope.token, navigate),
         () => this.handleCorrectionFailure(pending, navigate),
       );

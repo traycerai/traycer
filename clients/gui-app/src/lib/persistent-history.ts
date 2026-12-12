@@ -1,10 +1,24 @@
 import {
   createHistory,
+  defaultParseSearch,
+  defaultStringifySearch,
   type HistoryLocation,
   type HistoryState,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  canPopOverlayHref,
+  withOverlayCleared,
+} from "@/lib/system-tab-overlay-search";
+
+export const HISTORY_OVERLAY_BACK = "__traycerHistoryOverlayBack";
+
+/** The two entry identities that make an overlay dismissal a safe Back. */
+export interface HistoryOverlayBack {
+  readonly overlayKey: string;
+  readonly underlyingKey: string;
+}
 
 /**
  * `ParsedHistoryState` is not exported from `@tanstack/react-router`, so we
@@ -18,6 +32,7 @@ type ParsedHistoryState = HistoryState & {
   readonly key?: string;
   readonly __TSR_key?: string;
   readonly __TSR_index: number;
+  readonly [HISTORY_OVERLAY_BACK]?: HistoryOverlayBack;
 };
 
 /**
@@ -51,6 +66,7 @@ export interface PersistentHistoryController {
    */
   getEntryKeys(): ReadonlyArray<string | null>;
   getIndex(): number;
+  captureOverlayBack(): HistoryOverlayBack | null;
   canGoBack(): boolean; // index > 0 over the live stack
   canGoForward(): boolean; // index < entries.length - 1
   /**
@@ -92,6 +108,7 @@ function isPersistentHistoryController(
     typeof value.getEntries === "function" &&
     typeof value.getEntryKeys === "function" &&
     typeof value.getIndex === "function" &&
+    typeof value.captureOverlayBack === "function" &&
     typeof value.canGoBack === "function" &&
     typeof value.canGoForward === "function" &&
     typeof value.prune === "function" &&
@@ -322,6 +339,13 @@ function makeInitialState(index: number): LocationState {
   };
 }
 
+function entryKey(state: LocationState | undefined): string | null {
+  const routerKey = state?.__TSR_key;
+  if (typeof routerKey === "string") return routerKey;
+  const key = state?.key;
+  return typeof key === "string" ? key : null;
+}
+
 function computePathnameEnd(
   href: string,
   searchIndex: number,
@@ -538,6 +562,46 @@ export function createPersistentMemoryHistory(
     controllerSubscribers.forEach((cb) => cb());
   };
 
+  const replaceCurrentEntry = (path: string, state: LocationState): void => {
+    entries[index] = path;
+    states[index] = state;
+    // A replace can create a byte-identical entry on either side. Drop the
+    // neighbour and keep the replaced entry, including its new state.
+    if (index > 0 && entries[index - 1] === path) {
+      entries.splice(index - 1, 1);
+      states.splice(index - 1, 1);
+      index -= 1;
+    }
+    if (index < entries.length - 1 && entries[index + 1] === path) {
+      entries.splice(index + 1, 1);
+      states.splice(index + 1, 1);
+    }
+  };
+
+  const applyOverlayBack = (state: ParsedHistoryState): LocationState => {
+    const back = state[HISTORY_OVERLAY_BACK];
+    if (back === undefined) return state;
+    const { [HISTORY_OVERLAY_BACK]: _consumed, ...entryState } = state;
+    if (back.overlayKey !== entryKey(states[index])) return entryState;
+    if (
+      back.underlyingKey === entryKey(states[index - 1]) ||
+      canPopOverlayHref(entries[index], entries[index - 1])
+    ) {
+      index -= 1;
+    } else {
+      // A load-free prune can remove the backing entry while the overlay
+      // stays current. Apply the standalone close's replace in the same
+      // write so Back cannot reopen that overlay after the destination push.
+      const { pathname, search } = parseHref(entries[index], states[index]);
+      const cleared = withOverlayCleared(defaultParseSearch(search));
+      replaceCurrentEntry(
+        pathname + defaultStringifySearch(cleared),
+        makeInitialState(index),
+      );
+    }
+    return entryState;
+  };
+
   persistState(windowId, entries, index);
 
   const history = createHistory({
@@ -548,6 +612,7 @@ export function createPersistentMemoryHistory(
       ),
     getLength: () => entries.length,
     pushState: (path: string, state: ParsedHistoryState) => {
+      const entryState = applyOverlayBack(state);
       if (index < entries.length - 1) {
         entries.splice(index + 1);
         states.splice(index + 1);
@@ -559,14 +624,14 @@ export function createPersistentMemoryHistory(
       // manufacturing a duplicate - general adjacent-duplicate guard, mirrors
       // the collapse in `replaceState`.
       if (entries[index] === path) {
-        states[index] = state;
+        states[index] = entryState;
         restampIndices(states);
         persistState(windowId, entries, index);
         notifyController();
         return;
       }
       entries.push(path);
-      states.push(state);
+      states.push(entryState);
       index = entries.length - 1;
       // Cap at the point of growth: the cursor is the tail here, so the
       // front-drop can never remove the current entry.
@@ -580,35 +645,8 @@ export function createPersistentMemoryHistory(
       notifyController();
     },
     replaceState: (path: string, state: ParsedHistoryState) => {
-      entries[index] = path;
-      states[index] = state;
-      // Collapse an adjacent byte-identical entry created by an in-place
-      // replace, on EITHER side of the current entry. Two identical adjacent
-      // entries are always a dead back/forward step (`go(-1)`/`go(1)` moves
-      // the cursor but not the rendered href), so dropping the redundant
-      // neighbour is correct for ANY replace - this is a general
-      // adjacent-duplicate guard, not overlay-specific. The BEHIND case's
-      // common producer is the settings/history overlay, whose entry is
-      // pushed onto the same path and differs only by a search-param flag
-      // that this `replace` then clears. The AHEAD case's producer is a
-      // cold-load redirect replacing a current overlay entry when the route
-      // it redirects to already sits one step ahead in a restored stack
-      // (`use-system-tab-modal.ts`'s focus-tab-first branches) - left
-      // uncollapsed, `canGoForward()` would stay true over a byte-identical
-      // dead forward step.
-      // Either collapse drops the NEIGHBOUR and keeps the just-replaced entry,
-      // so the state passed to THIS replace survives - the stack stays in
-      // agreement with the location TanStack caches after a replace, instead
-      // of diverging until the next real navigation.
-      if (index > 0 && entries[index - 1] === path) {
-        entries.splice(index - 1, 1);
-        states.splice(index - 1, 1);
-        index -= 1;
-      }
-      if (index < entries.length - 1 && entries[index + 1] === path) {
-        entries.splice(index + 1, 1);
-        states.splice(index + 1, 1);
-      }
+      const entryState = applyOverlayBack(state);
+      replaceCurrentEntry(path, entryState);
       // Unconditionally, not only after a collapse: the replaced state arrives
       // carrying TanStack's CACHED `__TSR_index`, which a prior load-free
       // `prune` (it never calls `history.notify()`) may have left stale - the
@@ -643,14 +681,18 @@ export function createPersistentMemoryHistory(
 
   const controller: PersistentHistoryController = {
     getEntries: () => [...entries],
-    getEntryKeys: () =>
-      states.map((entryState) => {
-        if (typeof entryState.__TSR_key === "string") {
-          return entryState.__TSR_key;
-        }
-        return typeof entryState.key === "string" ? entryState.key : null;
-      }),
+    getEntryKeys: () => states.map(entryKey),
     getIndex: () => index,
+    captureOverlayBack: () => {
+      // A blocker must evaluate the destination from the underlying page, as
+      // it would after a separate Back.
+      if (blockers.length !== 0) return null;
+      const overlayKey = entryKey(states[index]);
+      const underlyingKey = entryKey(states[index - 1]);
+      return overlayKey === null || underlyingKey === null
+        ? null
+        : { overlayKey, underlyingKey };
+    },
     canGoBack: () => index > 0,
     canGoForward: () => index < entries.length - 1,
     prune: (isDead) => {

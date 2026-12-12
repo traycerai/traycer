@@ -32,6 +32,7 @@ import {
   openEpicFromListIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { HISTORY_OVERLAY_BACK } from "@/lib/persistent-history";
 import { epicPathname } from "@/lib/routes";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -284,9 +285,14 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
     return { draftId, draftRef, companion, splitId };
   }
 
-  it("a REJECTED swap leaves the draft open and the split intact (the destructive close is deferred to ACK)", async () => {
+  it("a rejected History-open swap replaces the empty draft only after ACK and rolls placement back", async () => {
     const { draftId, draftRef, companion, splitId } = seedDraftCompanionSplit();
     const nav = makeDeferredNavigate();
+    const historyOverlayBack = {
+      overlayKey: "history-overlay-key",
+      underlyingKey: "underlying-route-key",
+    };
+    const onRejected = vi.fn();
 
     activateTabIntent(
       nav.asNavigate,
@@ -296,8 +302,25 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
         name: "Swapped Epic",
         replaceEmptyDraftId: draftId,
       }),
-      undefined,
+      { prepareHistoryOverlayBack: () => historyOverlayBack, onRejected },
     );
+
+    expect(nav.calls[0]?.replace).toBe(true);
+    const stateUpdater = nav.calls[0]?.state;
+    expect(typeof stateUpdater).toBe("function");
+    if (typeof stateUpdater !== "function") {
+      throw new Error("expected the admitted navigate state updater");
+    }
+    const stampedState = stateUpdater({
+      key: undefined,
+      __TSR_key: undefined,
+      __TSR_index: 0,
+    });
+    expect(isRecord(stampedState)).toBe(true);
+    if (!isRecord(stampedState)) {
+      throw new Error("expected the admitted navigate state");
+    }
+    expect(stampedState[HISTORY_OVERLAY_BACK]).toEqual(historyOverlayBack);
 
     // The new epic activates immediately (ordinary, non-destructive
     // activation) - only the draft close + reposition are deferred.
@@ -313,6 +336,7 @@ describe("F2: destructive empty-draft -> epic swap in a split", () => {
     });
 
     await nav.reject(0);
+    expect(onRejected).toHaveBeenCalledTimes(1);
 
     // Rejection never ran the deferred swap: the draft is still open and the
     // split is exactly as it was before - the pre-swap layout is fully

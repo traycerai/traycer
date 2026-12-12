@@ -5,6 +5,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPersistentMemoryHistory,
+  HISTORY_OVERLAY_BACK,
   getHistoryController,
   type PersistentHistoryController,
 } from "../persistent-history";
@@ -80,6 +81,180 @@ beforeEach(() => {
 });
 
 describe("createPersistentMemoryHistory", () => {
+  it.each([
+    {
+      navigation: "overlay push to another task",
+      marker: true,
+      operation: "push",
+      destination: "/epics/epic-b/tab-b",
+      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      index: 1,
+      forward: false,
+    },
+    {
+      navigation: "same-route overlay replace",
+      marker: true,
+      operation: "replace",
+      destination: "/epics/epic-a/tab-a",
+      entries: [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/future/tab-future",
+      ],
+      index: 0,
+      forward: true,
+    },
+    {
+      navigation: "ordinary task push",
+      marker: false,
+      operation: "push",
+      destination: "/epics/epic-b/tab-b",
+      entries: [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/epic-b/tab-b",
+      ],
+      index: 2,
+      forward: false,
+    },
+  ] as const)(
+    "$navigation emits one destination notification",
+    ({ marker, operation, destination, entries, index, forward }) => {
+      const history = seedStack("window-a", [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/future/tab-future",
+      ]);
+      history.back();
+      const controller = controllerOf(history);
+      const back = marker ? controller.captureOverlayBack() : null;
+      if (marker) expect(back).not.toBeNull();
+      else expect(back).toBeNull();
+      const onNavigate = vi.fn();
+      history.subscribe(onNavigate);
+      const state =
+        back === null ? undefined : { [HISTORY_OVERLAY_BACK]: back };
+
+      if (operation === "push") history.push(destination, state);
+      else history.replace(destination, state);
+
+      expect(controller.getEntries()).toEqual(entries);
+      expect(controller.getIndex()).toBe(index);
+      expect(controller.canGoForward()).toBe(forward);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(HISTORY_OVERLAY_BACK in history.location.state).toBe(false);
+      expect(readPersisted("window-a")).toEqual({ entries, index });
+    },
+  );
+
+  it.each([
+    {
+      operation: "push",
+      destination: "/epics/epic-b/tab-b?tab=chat&focusPaneId=pane-b",
+      expectedEntries: [
+        "/epics/epic-a/tab-a?tab=chat&filter=recent",
+        "/epics/epic-b/tab-b?tab=chat&focusPaneId=pane-b",
+      ],
+      expectedIndex: 1,
+      expectedForward: false,
+    },
+    {
+      operation: "replace",
+      destination: "/epics/epic-b/tab-b?tab=chat&focusPaneId=pane-b",
+      expectedEntries: [
+        "/epics/epic-b/tab-b?tab=chat&focusPaneId=pane-b",
+        "/epics/future/tab-future?tab=chat",
+      ],
+      expectedIndex: 0,
+      expectedForward: true,
+    },
+  ] as const)(
+    "matches legacy close-then-$operation when the backing entry was pruned",
+    ({
+      operation,
+      destination,
+      expectedEntries,
+      expectedIndex,
+      expectedForward,
+    }) => {
+      const backingHref = "/epics/epic-a/tab-a?tab=chat&filter=recent";
+      const overlayHref =
+        "/epics/epic-a/tab-a?tab=chat&filter=recent&historyOverlay=true";
+      const clearedHref = "/epics/epic-a/tab-a?tab=chat&filter=recent";
+      const futureHref = "/epics/future/tab-future?tab=chat";
+      const seed = [backingHref, overlayHref, futureHref];
+
+      const marked = seedStack(`marked-${operation}`, seed);
+      marked.back();
+      const markedController = controllerOf(marked);
+      const marker = markedController.captureOverlayBack();
+      if (marker === null) throw new Error("expected adjacent overlay keys");
+      expect(markedController.getEntryKeys()[1]).toBe(marker.overlayKey);
+      expect(markedController.getEntryKeys()[0]).toBe(marker.underlyingKey);
+      expect(markedController.prune((href) => href === backingHref)).toBe(true);
+      expect(marked.location.pathname).toBe("/epics/epic-a/tab-a");
+      expect(marked.location.search).toBe(
+        "?tab=chat&filter=recent&historyOverlay=true",
+      );
+      const markedNotification = vi.fn();
+      marked.subscribe(markedNotification);
+
+      if (operation === "push")
+        marked.push(destination, { [HISTORY_OVERLAY_BACK]: marker });
+      else marked.replace(destination, { [HISTORY_OVERLAY_BACK]: marker });
+
+      const legacy = seedStack(`legacy-${operation}`, seed);
+      legacy.back();
+      const legacyController = controllerOf(legacy);
+      expect(legacyController.prune((href) => href === backingHref)).toBe(true);
+      legacy.replace(clearedHref);
+      if (operation === "push") legacy.push(destination);
+      else legacy.replace(destination);
+
+      expect(markedController.getEntries()).toEqual(expectedEntries);
+      expect(markedController.getEntries()).toEqual(
+        legacyController.getEntries(),
+      );
+      expect(markedController.getIndex()).toBe(expectedIndex);
+      expect(markedController.canGoForward()).toBe(expectedForward);
+      expect(markedNotification).toHaveBeenCalledTimes(1);
+      expect(readPersisted(`marked-${operation}`)).toEqual({
+        entries: expectedEntries,
+        index: expectedIndex,
+      });
+    },
+  );
+
+  it("does not consume an older captured overlay key from a newer overlay", () => {
+    const backingHref = "/epics/epic-a/tab-a?filter=recent";
+    const oldOverlayHref =
+      "/epics/epic-a/tab-a?filter=recent&historyOverlay=true";
+    const newOverlayHref =
+      "/epics/epic-a/tab-a?filter=unread&historyOverlay=true";
+    const destinationHref = "/epics/epic-b/tab-b?tab=chat";
+    const history = seedStack("window-stale-overlay", [
+      backingHref,
+      oldOverlayHref,
+    ]);
+    const controller = controllerOf(history);
+    const oldMarker = controller.captureOverlayBack();
+    if (oldMarker === null) throw new Error("expected adjacent overlay keys");
+
+    history.push(newOverlayHref);
+    const notification = vi.fn();
+    history.subscribe(notification);
+    history.push(destinationHref, { [HISTORY_OVERLAY_BACK]: oldMarker });
+
+    expect(controller.getEntries()).toEqual([
+      backingHref,
+      oldOverlayHref,
+      newOverlayHref,
+      destinationHref,
+    ]);
+    expect(controller.getIndex()).toBe(3);
+    expect(notification).toHaveBeenCalledTimes(1);
+  });
+
   it("treats bare landing as an explicit shell override", () => {
     window.localStorage.setItem(
       storageKey("window-a"),
