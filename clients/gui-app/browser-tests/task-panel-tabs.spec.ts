@@ -9,7 +9,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // named by a tooltip, in a row that does not scroll. Sizes and scrolling are
 // the claims, so a real browser; which icon a tab draws and when the view's
 // name shows at the row's end are DOM facts, pinned in
-// the task panel tests.
+// `task-panel-tab-row.test.tsx`.
 
 declare global {
   interface Window {
