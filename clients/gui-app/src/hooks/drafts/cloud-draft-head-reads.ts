@@ -11,8 +11,10 @@ interface HeadRead {
   readonly run: (focused: boolean) => Promise<void>;
 }
 
-// Desktop head jobs share this bound through draft apply. The transport
-// turn inside each job is shared with images and released before apply.
+// The desktop eight-job limit includes waits for a shared transport turn
+// and time spent applying a draft. Keeping the rest of the inventory here
+// lets a newly focused draft move ahead of deferred reads. The ingest hook
+// releases the transport turn before apply so image recovery can use it.
 const pending = new Set<HeadRead>();
 let running = 0;
 let scheduled = false;
