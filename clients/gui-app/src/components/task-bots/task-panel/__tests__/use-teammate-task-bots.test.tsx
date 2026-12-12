@@ -17,7 +17,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   chatProjection,
@@ -45,17 +48,32 @@ type CloudChatListResult = UseQueryResult<
   HostRpcError
 >;
 
+/** The clock the suite holds still: the moment the computer's manifest is first read. */
+const NOW = 1_000_000;
+
+const refetch = vi.fn<(options: { readonly cancelRefetch: boolean }) => void>();
+
 /**
  * Only what the hook reads of the query: its data, whether it failed, and
- * when the rows were fetched, which is now: after the computer's manifest.
+ * when the rows were fetched.
  */
-function listAnswers(
+function listAnswersAt(
   answer: Pick<CloudChatListResult, "data" | "isError">,
+  fetchedAt: number,
 ): void {
   vi.mocked(useCloudChatList).mockReturnValue({
     ...answer,
-    dataUpdatedAt: Date.now(),
-  } as CloudChatListResult);
+    dataUpdatedAt: fetchedAt,
+    isFetching: false,
+    refetch,
+  } as unknown as CloudChatListResult);
+}
+
+/** The rows were fetched after the manifest was read: they state their kinds. */
+function listAnswers(
+  answer: Pick<CloudChatListResult, "data" | "isError">,
+): void {
+  listAnswersAt(answer, NOW + 1);
 }
 
 const EPIC_ID = "task-1";
@@ -124,12 +142,16 @@ function chat(
 }
 
 beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
   openTask(STATES_KINDS, []);
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  // The computer is forgotten, so the next test reads it for the first time.
+  resetNegotiatedManifests();
+  vi.mocked(Date.now).mockRestore();
   vi.resetAllMocks();
 });
 
@@ -226,6 +248,16 @@ describe("useTeammateTaskBots", () => {
     expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
       "under-purged",
     ]);
+  });
+
+  it("lists nothing by position from rows fetched before the computer's manifest was read, and fetches the list again", () => {
+    listAnswersAt({ data: { chats: [chat("top", {})] }, isError: false }, NOW);
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current).toEqual([]);
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledWith({ cancelRefetch: false });
   });
 
   it("keeps an unlabelled row whose parent is one of the task's artifacts out of the list", () => {

@@ -22,6 +22,7 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -185,6 +186,9 @@ function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
   );
 }
 
+/** Whether the row's tooltips are off, as on a surface with no hover. */
+let tooltipsSuppressed = false;
+
 function renderTab(
   tab: "bots" | "threads",
   teammates: ReadonlyArray<CloudChatSummaryV13>,
@@ -204,20 +208,22 @@ function renderTabIn(
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <EpicSessionContext
-          value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
-        >
-          <TeammateTaskBotsContext
-            value={teammateTaskBots(teammates, {
-              statesKinds: true,
-              artifactIds: [],
-            })}
+        <TooltipsSuppressedProvider value={tooltipsSuppressed}>
+          <EpicSessionContext
+            value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
-            <TaskPanelDrawerContext value={inDrawer}>
-              <Tabs tab={tab} />
-            </TaskPanelDrawerContext>
-          </TeammateTaskBotsContext>
-        </EpicSessionContext>
+            <TeammateTaskBotsContext
+              value={teammateTaskBots(teammates, {
+                statesKinds: true,
+                artifactIds: [],
+              })}
+            >
+              <TaskPanelDrawerContext value={inDrawer}>
+                <Tabs tab={tab} />
+              </TaskPanelDrawerContext>
+            </TeammateTaskBotsContext>
+          </EpicSessionContext>
+        </TooltipsSuppressedProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -227,6 +233,7 @@ const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
+  tooltipsSuppressed = false;
   opened.inBotsPane = [];
   opened.inSidePane = [];
   opened.poolRef = null;
@@ -318,7 +325,7 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
   const NOTICE =
     "This chat is Dana's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.";
 
-  it("shows the mark and, for a screen reader, the notice with the collaborator's name", () => {
+  it("shows the mark alone in the row on desktop, and says the notice once, as the tooltip on focus", async () => {
     renderTab("bots", [UNLABELLED]);
 
     const row = screen.getByTestId("task-panel-teammate-bot-row");
@@ -326,8 +333,22 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
     expect(within(row).getByTestId("task-panel-not-updated").textContent).toBe(
       "Not updated yet",
     );
-    expect(within(row).getByText(NOTICE).className).toContain("sr-only");
+    expect(within(row).queryByText(NOTICE)).toBeNull();
     expect(within(row).queryByText(LOCK_LINE)).toBeNull();
+    act(() => {
+      row.focus();
+    });
+    expect((await screen.findByRole("tooltip")).textContent).toContain(NOTICE);
+    expect(screen.getAllByText(NOTICE, { exact: false })).toHaveLength(1);
+  });
+
+  it("keeps the notice for a screen reader in the row where tooltips are off", () => {
+    tooltipsSuppressed = true;
+    renderTab("bots", [UNLABELLED]);
+
+    const row = screen.getByTestId("task-panel-teammate-bot-row");
+
+    expect(within(row).getByText(NOTICE).className).toContain("sr-only");
   });
 
   it("shows the notice in a tooltip when the row takes keyboard focus", async () => {
