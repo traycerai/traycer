@@ -196,7 +196,17 @@ function oldMessages(): Chat["messages"] {
   ]);
 }
 
-let transcript: Chat["messages"] = oldMessages();
+function sendRows(text: string): Chat["messages"] {
+  return [
+    userMessage(NEW_MESSAGE_ID, text, NEW_AT),
+    assistantMessage("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
+  ];
+}
+
+let transcript: Chat["messages"] = [
+  ...oldMessages(),
+  ...(HISTORY === "folded" ? sendRows("Now add a tag to it") : []),
+];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
 
@@ -500,11 +510,7 @@ createRoot(container).render(<RouterProvider router={router} />);
 window.__eyeProbe = {
   ready: true,
   hostRecordsSend: (text) => {
-    transcript = [
-      ...transcript,
-      userMessage(NEW_MESSAGE_ID, text, NEW_AT),
-      assistantMessage("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
-    ];
+    transcript = [...transcript, ...sendRows(text)];
     listChat("folded", 2);
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
   },

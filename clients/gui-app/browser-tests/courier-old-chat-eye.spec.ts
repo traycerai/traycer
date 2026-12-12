@@ -28,7 +28,12 @@ async function openOldChat(
   history: "unfolded" | "folded" | "none",
 ): Promise<void> {
   await page.goto(`${fixture("courier-old-chat-eye")}?history=${history}`);
-  await expect(page.getByText("How do I rename a branch?")).toBeVisible();
+  await expect(page.getByTestId("chat-tile")).toBeVisible();
+  await expect(
+    page.getByText(
+      history === "folded" ? "Now add a tag to it" : "Summarise what we did",
+    ),
+  ).toBeVisible();
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
 }
 
