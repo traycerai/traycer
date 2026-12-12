@@ -52,7 +52,8 @@ import { SkillPlaceChip } from "./skill-place-chip";
  * version is read, after its read fails, or where the server offers no
  * widening, it is the plain chip. A question already asked stays open
  * whatever the chip becomes, and its Widen meets the store's stale answer if
- * the skill moved on.
+ * the skill moved on. Its Widen is off once a version read succeeds without
+ * offering the choice, as after a refusal for a task served elsewhere now.
  */
 export function SkillHeaderPlaceChip(props: {
   readonly environmentId: string;
@@ -63,6 +64,9 @@ export function SkillHeaderPlaceChip(props: {
   const [chosen, setChosen] = useState<ChosenWidening | null>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const wider = props.version.isError ? [] : (props.version.data?.wider ?? []);
+  // The last answer the read gave, kept through a reread on its way or one
+  // that fails, so only an answer without the choice retires it.
+  const lastOffered = props.version.data?.wider;
   const base = widenBase(props.skill);
   return (
     <>
@@ -86,6 +90,7 @@ export function SkillHeaderPlaceChip(props: {
           environmentId={props.environmentId}
           skillId={props.skill.skillId}
           chosen={chosen}
+          offered={lastOffered === undefined || offers(lastOffered, chosen.to)}
           chip={chipRef}
           onRefused={() => void props.version.refetch()}
           onClose={() => setChosen(null)}
@@ -104,6 +109,15 @@ interface ChosenWidening extends SkillWidenWrite {
   /** The destination's name, in the question's title. */
   readonly destination: string;
   readonly description: string;
+}
+
+/** Whether `wider` still lists `to`: the same level, and for a task the same task. */
+function offers(wider: readonly SkillWidening[], to: SkillWidening): boolean {
+  return wider.some((each) =>
+    each.kind === "factory" && to.kind === "factory"
+      ? each.taskId === to.taskId
+      : each.kind === to.kind,
+  );
 }
 
 /** A widening's name and its hint in the menu. */
@@ -184,6 +198,8 @@ function WidenQuestion(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly chosen: ChosenWidening;
+  /** The version read still offers the choice; Widen sends it, with the base taken when it was chosen. */
+  readonly offered: boolean;
   readonly chip: RefObject<HTMLButtonElement | null>;
   /** The write failed, as one to a task served elsewhere now does: the menu reads its choices again. */
   readonly onRefused: () => void;
@@ -235,7 +251,7 @@ function WidenQuestion(props: {
           <Button
             type="button"
             className="pointer-coarse:min-h-11"
-            disabled={widen.isPending}
+            disabled={widen.isPending || !props.offered}
             onClick={() =>
               widen.mutate(
                 { to: chosen.to, base: chosen.base },

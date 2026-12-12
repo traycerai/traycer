@@ -40,7 +40,10 @@ const WIDER = [
   { kind: "all_users" as const },
 ];
 
-function page(wider?: readonly (typeof WIDER)[number][]): SkillStoreShell {
+/** `wider` undefined: a version answer from before the field. */
+function page(
+  wider: readonly (typeof WIDER)[number][] | undefined,
+): SkillStoreShell {
   const shell = new SkillStoreShell();
   shell.skills = [
     listedSkill({
@@ -49,7 +52,11 @@ function page(wider?: readonly (typeof WIDER)[number][]): SkillStoreShell {
       inUse: IN_USE,
     }),
   ];
-  shell.addVersion("v1", { "SKILL.md": SKILL_MD }, wider ? { wider } : {});
+  shell.addVersion(
+    "v1",
+    { "SKILL.md": SKILL_MD },
+    wider === undefined ? {} : { wider },
+  );
   shell.histories.set("notes", []);
   mountSkillsPage(shell, "team", "admin");
   return shell;
@@ -67,7 +74,7 @@ async function openNotes(): Promise<HTMLElement> {
 
 describe("the place chip and a version's choices", () => {
   it("stays a plain chip when the version answer has no wider places", async () => {
-    page();
+    page(undefined);
     const dialog = await openNotes();
 
     expect(within(dialog).getByText("Team")).toBeTruthy();
@@ -166,5 +173,77 @@ describe("the place chip and a version's choices", () => {
     });
     expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(noticeIsShown("Widened")).toBe(false);
+  });
+
+  describe("after the store refuses a task served elsewhere now", () => {
+    const TASK_WIDENING = {
+      kind: "place",
+      skillId: "notes",
+      base: "v1",
+      to: { kind: "factory", taskId: "task-1" },
+      reason: "Widened",
+    };
+
+    /** Asks to widen to the task, and presses Widen once against a refusal; resolves once the version is read again. */
+    async function refusedOnce(
+      shell: SkillStoreShell,
+      wider: readonly (typeof WIDER)[number][],
+    ): Promise<HTMLElement> {
+      const user = userEvent.setup();
+      const dialog = await openNotes();
+      await user.click(within(dialog).getByRole("button", { name: "Team" }));
+      const [task] = await screen.findAllByRole("menuitem");
+      await user.click(task);
+      const question = await screen.findByRole("dialog", {
+        name: "Widen notes to Release plan?",
+      });
+      shell.addVersion("v1", { "SKILL.md": SKILL_MD }, { wider });
+      shell.onWrite = () => ({
+        status: 400,
+        body: { code: "skill_place_refused" },
+      });
+      const versionReads = shell.callsTo("version").length;
+
+      await user.click(within(question).getByRole("button", { name: "Widen" }));
+      await waitFor(() => {
+        expect(shell.callsTo("version").length).toBe(versionReads + 1);
+      });
+      return question;
+    }
+
+    it("turns Widen off once the version read no longer offers the task", async () => {
+      const shell = page(WIDER);
+      const question = await refusedOnce(shell, WIDER.slice(1));
+      const widen = within(question).getByRole("button", { name: "Widen" });
+
+      await waitFor(() => {
+        expect(widen).toHaveProperty("disabled", true);
+      });
+      await userEvent.setup().click(widen);
+
+      expect(shell.writes()).toEqual([TASK_WIDENING]);
+      expect(
+        within(question).getByRole("button", { name: "Cancel" }),
+      ).toHaveProperty("disabled", false);
+    });
+
+    it("keeps Widen for a retry with the same base while the version read still offers the task", async () => {
+      const shell = page(WIDER);
+      const question = await refusedOnce(shell, WIDER);
+      shell.onWrite = () => ({
+        status: 200,
+        body: { outcome: "live", skillId: "notes", version: "v2" },
+      });
+      const widen = within(question).getByRole("button", { name: "Widen" });
+
+      await waitFor(() => {
+        expect(widen).toHaveProperty("disabled", false);
+      });
+      await userEvent.setup().click(widen);
+
+      await waitFor(() => {
+        expect(shell.writes()).toEqual([TASK_WIDENING, TASK_WIDENING]);
+      });
+    });
   });
 });
