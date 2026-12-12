@@ -1,0 +1,828 @@
+import { act, cleanup, renderHook, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  COURIER_PERSON_RECIPIENT,
+  botGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatLoadRangeRequest,
+  ChatTranscriptDerived,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import {
+  useRenderedMessages,
+  type RenderedMessagesDisplayContext,
+} from "@/stores/chats/rendered-messages";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { hydratedRecords } from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  BOT,
+  EPIC_ID,
+  cleanUpOldHistoryEnvironment,
+  installOldHistoryEnvironment,
+  mount,
+  scene,
+  settle,
+} from "./chat-messages-old-history-helpers";
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => [],
+}));
+
+vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
+  isEpicCanvasTileInstanceLive: () => true,
+}));
+
+beforeEach(installOldHistoryEnvironment);
+
+afterEach(() => {
+  cleanup();
+  cleanUpOldHistoryEnvironment();
+});
+
+/**
+ * The bots view over the REAL session store, with its real rows: the list's viewport report goes
+ * to the store, the store plans and asks for what the list shows, and the
+ * host's answers come back through the store's own range handling. The claim
+ * in each case is what the store is asked to load, and what then is drawn.
+ */
+
+const CHAT_ID = BOT;
+const OWNER_ID = "owner-bots";
+const HOST_ID = "host-bots";
+
+const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
+  resolveUserSenderLabel: () => "You",
+  resolveUserSenderAvatarUrl: () => null,
+  resolveAgentSenderDisplay: () => ({
+    senderLabel: "Bot",
+    providerLabel: "Claude",
+    modelLabel: null,
+  }),
+  resolveAgentReasoningLabel: () => null,
+  resolveAgentServiceTierLabel: () => null,
+  contentBlocksPreview: () => "",
+};
+
+function doc(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function person(messageId: string, timestamp: number): Message {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "user",
+      content: doc(messageId),
+      browserAnnotations: [],
+    },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+const SEND = {
+  receiverAgentId: COURIER_PERSON_RECIPIENT,
+  message: "All done.",
+  responseId: null,
+  expectReply: false,
+};
+
+/** A finished bot turn whose one tool call sends the person a message. */
+function sendTurn(turnId: string, timestamp: number): Message {
+  return {
+    role: "assistant",
+    messageId: `m-${turnId}`,
+    turnId,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "bot",
+      displayName: "Bot",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: `send-${turnId}`,
+        status: "completed",
+        timestamp,
+        parentBlockId: null,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        inputSummary: null,
+        inputDetail: null,
+        taskTodoItems: null,
+        error: null,
+        agentMessageSend: SEND,
+        agentMessageReceipt: null,
+        agentMessageDelivery: null,
+        botSendReceipt: null,
+        managedCommand: null,
+        sandbox: null,
+        artifact: null,
+        mcpApp: null,
+        feedbackDraft: null,
+        progress: null,
+        backgroundOutput: null,
+        startedAt: timestamp,
+        endedAt: timestamp + 1,
+        backgroundTask: null,
+        stopped: false,
+        imageResults: [],
+        request: null,
+      },
+    ],
+    startedAt: timestamp,
+    timestamp,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+/** A finished bot turn that only wrote to itself, which the bots view hides. */
+function silentTurn(turnId: string, timestamp: number): Message {
+  const base = sendTurn(turnId, timestamp);
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  return {
+    ...base,
+    blocks: [
+      {
+        type: "text",
+        blockId: `text-${turnId}`,
+        status: "completed",
+        timestamp,
+        text: "Thinking it over.",
+        providerNotice: null,
+      },
+    ],
+  };
+}
+
+function personEntry(
+  rowId: string,
+  createdAt: number,
+  extra: Partial<RowSkeletonEntry>,
+): RowSkeletonEntry {
+  return {
+    rowId,
+    createdAt,
+    role: "user",
+    byteLength: 64,
+    bodyDigest: `d-${rowId}`,
+    preview: rowId,
+    ...extra,
+  };
+}
+
+function turnEntry(
+  turnId: string,
+  createdAt: number,
+  bodyDigest: string,
+): RowSkeletonEntry {
+  return {
+    rowId: `assistant:${turnId}`,
+    createdAt,
+    role: "assistant",
+    byteLength: 64,
+    bodyDigest,
+  };
+}
+
+interface Opened {
+  readonly handle: ChatSessionStoreHandle;
+  readonly requests: ChatLoadRangeRequest[];
+  callbacks(): ChatStreamCallbacks;
+}
+
+function openStore(): Opened {
+  const requests: ChatLoadRangeRequest[] = [];
+  let callbacks: ChatStreamCallbacks | null = null;
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: OWNER_ID,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, next) => {
+      callbacks = next;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: (request) => {
+          requests.push(request);
+        },
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    },
+  });
+  return {
+    handle,
+    requests,
+    callbacks: () => {
+      if (callbacks === null) throw new Error("no stream callbacks");
+      return callbacks;
+    },
+  };
+}
+
+const DERIVED: ChatTranscriptDerived = {
+  latestAssistantUsage: null,
+  pinnedTodo: null,
+  pinnedTaskTodoItems: [],
+  latestForkableAssistantMessageId: null,
+  restorableSetupInterruption: null,
+  interviewAnswerability: [],
+  latestAssistantAuthFailureTurnKey: null,
+  setupCardWindows: [],
+};
+
+function snapshot(input: {
+  readonly rowCount: number;
+  readonly tailFromOrdinal: number;
+  readonly tail: readonly Message[];
+}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      chat: {
+        id: CHAT_ID,
+        parentId: null,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        title: "Bot",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        archivedAt: null,
+        lastDeliveredRolesDigest: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        pinnedUserProviderHandle: null,
+      },
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      pendingRequests: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+      transcriptEpoch: 1,
+      rowCount: input.rowCount,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: input.tailFromOrdinal,
+        rowIds: input.tail.map((record) =>
+          record.role === "assistant"
+            ? `assistant:${record.turnId ?? record.messageId}`
+            : record.messageId,
+        ),
+        messages: [...input.tail],
+        events: [],
+      },
+      derived: DERIVED,
+    },
+  };
+}
+
+function skeletonChunk(
+  entries: readonly RowSkeletonEntry[],
+): Parameters<ChatStreamCallbacks["onSkeletonChunk"]>[0] {
+  return {
+    kind: "skeletonChunk",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    chunk: { epoch: 1, fromOrdinal: 0, entries: [...entries], isFinal: true },
+  };
+}
+
+/** The bots view over the store: the list reports to it and is fed from it. */
+function mountOverStore(opened: Opened): () => Promise<void> {
+  const store = opened.handle.store;
+  const rendered = (): readonly ChatMessage[] => {
+    const state = store.getState();
+    const { messages, events, rowContext } = hydratedRecords(
+      state.transcriptWindow,
+    );
+    return renderHook(() =>
+      useRenderedMessages(
+        {
+          epicId: EPIC_ID,
+          ownerId: CHAT_ID,
+          ownerKind: "chat",
+          viewTabId: "tab-1",
+          messages,
+          events,
+          rowContext,
+          pendingUserMessages: [],
+          withdrawnMessageId: null,
+          liveAssistantMessage: state.liveAssistantMessage,
+          activeTurn: null,
+          runStatus: "idle",
+          setupCardWindows: [],
+        },
+        DISPLAY_CONTEXT,
+      ),
+    ).result.current;
+  };
+  const view = mount({
+    ...scene(null, rendered()),
+    transcriptWindow: store.getState().transcriptWindow,
+    onVisibleOrdinalRangeChange: (range) =>
+      store.getState().reportVisibleTranscriptRange(range),
+  });
+  // The store changes while the list renders (its viewport report); the list
+  // is fed again after, never from inside that render.
+  let stale = false;
+  store.subscribe(() => {
+    stale = true;
+  });
+  return async () => {
+    for (let round = 0; round < 10 && stale; round += 1) {
+      stale = false;
+      const messages = rendered();
+      act(() => {
+        view.update({
+          messages,
+          transcriptWindow: store.getState().transcriptWindow,
+        });
+      });
+      await settle();
+    }
+  };
+}
+
+function answer(
+  opened: Opened,
+  request: ChatLoadRangeRequest,
+  rowIds: readonly string[],
+  messages: readonly Message[],
+): void {
+  act(() => {
+    opened.callbacks().onRange({
+      kind: "range",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      range: {
+        requestId: request.requestId,
+        epoch: 1,
+        fromOrdinal: request.fromOrdinal,
+        rowIds: [...rowIds],
+        incompleteRowIds: [],
+        messages: [...messages],
+        events: [],
+        rowContext: {},
+        reachedStart: request.fromOrdinal === 0,
+        reachedEnd: false,
+      },
+    });
+  });
+}
+
+/** The requests the store sent from `since` on. */
+function requestsSince(
+  opened: Opened,
+  since: number,
+): readonly ChatLoadRangeRequest[] {
+  return opened.requests.slice(since);
+}
+
+function asksFor(opened: Opened, since: number, ordinal: number): boolean {
+  return requestsSince(opened, since).some(
+    (request) => request.fromOrdinal <= ordinal && ordinal <= request.toOrdinal,
+  );
+}
+
+describe("the bots view over the session store", () => {
+  it("asks for a send to the person that a turn's transient live copy missed, and draws it once loaded", async () => {
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      snapshot({
+        rowCount: 3,
+        tailFromOrdinal: 0,
+        tail: [person("p-0", 1), person("p-1", 2)],
+      }),
+    );
+    // A turn runs, writes a text and starts a send whose completion never
+    // arrives, then ends: the store keeps its live copy, which is silent.
+    callbacks.onTurnStateChanged({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      runStatus: "running",
+      activeTurn: {
+        agentMode: "regular",
+        sameTurnSteeringSupported: false,
+        turnId: "first-send",
+        status: "running",
+        harnessId: "claude",
+        model: "m",
+        profileId: null,
+        userMessageId: "p-1",
+        startedAt: 5,
+        updatedAt: 5,
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+      turnInProgress: true,
+      sendWouldQueue: false,
+    });
+    callbacks.onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      event: {
+        type: "text.delta",
+        blockId: "live-text",
+        timestamp: 6,
+        delta: "Thinking.",
+      },
+    });
+    callbacks.onTurnStateChanged({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      runStatus: "idle",
+      activeTurn: null,
+      turnInProgress: false,
+      sendWouldQueue: false,
+    });
+    callbacks.onSkeletonChunk(
+      skeletonChunk([
+        personEntry("p-0", 1, {}),
+        personEntry("p-1", 2, {}),
+        turnEntry("first-send", 5, "d-first-send-live"),
+      ]),
+    );
+    expect(
+      opened.handle.store
+        .getState()
+        .transcriptWindow.liveMessages.map((message) => message.messageId),
+    ).toEqual(["transient-live-assistant:first-send"]);
+    const refresh = mountOverStore(opened);
+
+    // A bounded snapshot serves only the silent turn that follows, and a
+    // non-echo update advertises the finished send at ordinal 2.
+    const mark = opened.requests.length;
+    act(() => {
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 4,
+          tailFromOrdinal: 3,
+          tail: [silentTurn("silent", 8)],
+        }),
+      );
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: 4,
+        indexRevision: 1,
+        changes: [
+          { type: "appended", entries: [turnEntry("silent", 8, "d-silent")] },
+          {
+            type: "updated",
+            entries: [
+              { ordinal: 2, entry: turnEntry("first-send", 5, "d-first-send") },
+            ],
+          },
+        ],
+      });
+    });
+    await refresh();
+
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
+      (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+    );
+    if (request === undefined) throw new Error("no request for ordinal 2");
+    // The host serves what was asked for, of the first three rows.
+    const stored: ReadonlyArray<readonly [string, Message]> = [
+      ["p-0", person("p-0", 1)],
+      ["p-1", person("p-1", 2)],
+      ["assistant:first-send", sendTurn("first-send", 5)],
+    ];
+    const served = stored.slice(
+      request.fromOrdinal,
+      Math.min(request.toOrdinal, 2) + 1,
+    );
+    answer(
+      opened,
+      request,
+      served.map(([rowId]) => rowId),
+      served.map(([, record]) => record),
+    );
+    await refresh();
+
+    expect(screen.queryByText("All done.")).not.toBeNull();
+    opened.handle.dispose();
+  });
+
+  it("asks for a person's reaction that is not loaded, and draws it once loaded", async () => {
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      snapshot({
+        rowCount: 2,
+        tailFromOrdinal: 0,
+        tail: [person("p-0", 1), sendTurn("send-1", 3)],
+      }),
+    );
+    callbacks.onSkeletonChunk(
+      skeletonChunk([personEntry("p-0", 1, {}), turnEntry("send-1", 3, "d-s")]),
+    );
+    const refresh = mountOverStore(opened);
+
+    // The person reacts to the bot's send; a silent turn follows. Only the
+    // silent turn is served, so the reaction at ordinal 2 is not loaded.
+    const reaction: Message = {
+      role: "user",
+      messageId: "m-react",
+      sender: { type: "user", userId: OWNER_ID },
+      message: {
+        kind: "user",
+        content: personReactionContent({
+          emoji: "👍",
+          onMessageId: "m-send-1",
+          onBlockId: "send-send-1",
+        }),
+        browserAnnotations: [],
+      },
+      timestamp: 4,
+      sessionAnchor: null,
+    };
+    const mark = opened.requests.length;
+    act(() => {
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 4,
+          tailFromOrdinal: 3,
+          tail: [silentTurn("silent", 8)],
+        }),
+      );
+      callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        epoch: 1,
+        rowCount: 4,
+        indexRevision: 1,
+        changes: [
+          {
+            type: "appended",
+            entries: [
+              personEntry("m-react", 4, { personReaction: true }),
+              turnEntry("silent", 8, "d-silent"),
+            ],
+          },
+        ],
+      });
+    });
+    await refresh();
+
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
+      (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+    );
+    if (request === undefined) throw new Error("no request for ordinal 2");
+    answer(opened, request, ["m-react"], [reaction]);
+    await refresh();
+
+    expect(
+      document.querySelector('[data-message-id="m-react"]'),
+    ).not.toBeNull();
+    opened.handle.dispose();
+  });
+});
+
+describe("a new bot's greeting, then a peer's message the bots view hides, then a failed reply", () => {
+  const GREETING_ID = botGreetingMessageId(CHAT_ID);
+
+  /** A message an agent sent into the chat. */
+  function agentUserMessage(input: {
+    readonly messageId: string;
+    readonly agentId: string;
+    readonly text: string;
+    readonly timestamp: number;
+  }): Message {
+    return {
+      role: "user",
+      messageId: input.messageId,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: input.agentId,
+        displayName: input.agentId,
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "agent",
+        content: doc(input.text),
+        fromAgentId: input.agentId,
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp: input.timestamp,
+      sessionAnchor: null,
+    };
+  }
+
+  function greetingInstruction(): Message {
+    return agentUserMessage({
+      messageId: GREETING_ID,
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      text: "Greet the person.",
+      timestamp: 1,
+    });
+  }
+
+  function peerMessage(): Message {
+    return agentUserMessage({
+      messageId: "peer-msg",
+      agentId: "peer-agent",
+      text: "A peer's message",
+      timestamp: 4,
+    });
+  }
+
+  /** A bot turn with internal prose that ended on a failure. */
+  function failedTurn(): Message {
+    const base = silentTurn("failed", 6);
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    return {
+      ...base,
+      blocks: [
+        ...base.blocks,
+        {
+          type: "error",
+          blockId: "error-failed",
+          status: "completed",
+          timestamp: 7,
+          message: "provider blew up",
+          recoverable: false,
+          code: null,
+          failure: null,
+        },
+      ],
+    };
+  }
+
+  function agentEntry(rowId: string, createdAt: number): RowSkeletonEntry {
+    return personEntry(rowId, createdAt, { sentByAgent: true });
+  }
+
+  /** The greeting and its successful turn are loaded and drawn. */
+  function openGreeted(): { opened: Opened; refresh: () => Promise<void> } {
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      snapshot({
+        rowCount: 2,
+        tailFromOrdinal: 0,
+        tail: [greetingInstruction(), sendTurn("greeted", 3)],
+      }),
+    );
+    callbacks.onSkeletonChunk(
+      skeletonChunk([
+        agentEntry(GREETING_ID, 1),
+        turnEntry("greeted", 3, "d-greeted"),
+      ]),
+    );
+    return { opened, refresh: mountOverStore(opened) };
+  }
+
+  /** A same-epoch snapshot whose tail holds only the failed turn at ordinal
+   *  3, and the whole index: ordinal 2, the peer's message, stays cold. */
+  function refreshWithOnlyTheFailedTurn(opened: Opened): void {
+    const callbacks = opened.callbacks();
+    act(() => {
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 4,
+          tailFromOrdinal: 3,
+          tail: [failedTurn()],
+        }),
+      );
+      callbacks.onSkeletonChunk(
+        skeletonChunk([
+          agentEntry(GREETING_ID, 1),
+          turnEntry("greeted", 3, "d-greeted"),
+          agentEntry("peer-msg", 4),
+          turnEntry("failed", 6, "d-failed"),
+        ]),
+      );
+    });
+  }
+
+  async function expectPeerRowLoadsAndErrorShows(
+    opened: Opened,
+    refresh: () => Promise<void>,
+    mark: number,
+  ): Promise<void> {
+    await refresh();
+    // Until the peer's message loads, the failure reads as the greeting's.
+    expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
+      (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+    );
+    if (request === undefined) throw new Error("no request for ordinal 2");
+    const stored: ReadonlyArray<readonly [string, Message]> = [
+      [GREETING_ID, greetingInstruction()],
+      ["assistant:greeted", sendTurn("greeted", 3)],
+      ["peer-msg", peerMessage()],
+    ];
+    const served = stored.slice(
+      request.fromOrdinal,
+      Math.min(request.toOrdinal, 2) + 1,
+    );
+    answer(
+      opened,
+      request,
+      served.map(([rowId]) => rowId),
+      served.map(([, record]) => record),
+    );
+    await refresh();
+
+    // The error is the failed turn's own, not the greeting's: it shows, and
+    // the peer's message that told the two apart is not drawn itself.
+    expect(screen.queryByText("The bot couldn't reply.")).not.toBeNull();
+    expect(document.querySelector('[data-message-id="peer-msg"]')).toBeNull();
+  }
+
+  it("asks for the peer's message after a plain refresh, so the failed reply shows", async () => {
+    const { opened, refresh } = openGreeted();
+    const mark = opened.requests.length;
+
+    refreshWithOnlyTheFailedTurn(opened);
+
+    await expectPeerRowLoadsAndErrorShows(opened, refresh, mark);
+    opened.handle.dispose();
+  });
+
+  it("asks for it after the stream drops and resumes, so the failed reply shows", async () => {
+    const { opened, refresh } = openGreeted();
+    const mark = opened.requests.length;
+
+    act(() => {
+      opened.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    });
+    act(() => {
+      opened.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    refreshWithOnlyTheFailedTurn(opened);
+
+    await expectPeerRowLoadsAndErrorShows(opened, refresh, mark);
+    opened.handle.dispose();
+  });
+});

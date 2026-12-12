@@ -281,8 +281,8 @@ vi.mock(
         instance.settleFileAttachment(id, settlement),
       insertImageAttachments: (attrs, at) =>
         instance.insertImageAttachments(attrs, at),
-      insertMentionAttachment: (mention) =>
-        instance.insertMentionAttachment(mention),
+      insertMentionAttachment: (mention, where) =>
+        instance.insertMentionAttachment(mention, where),
       beginPathInsertion: () => instance.beginPathInsertion(),
       removeImageAttachmentById: (id) => instance.removeImageAttachmentById(id),
       rewriteImageAttachmentHashById: (id, rewrite) => {

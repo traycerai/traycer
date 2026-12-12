@@ -44,7 +44,7 @@ export function ComposerAttachmentDropZone(props: {
         if (source.viewTabId !== viewTabId) return;
         const mention = mentionAttachmentFromDragSource(source, box);
         if (mention === null) return;
-        props.editorRef.current?.insertMentionAttachment(mention);
+        props.editorRef.current?.insertMentionAttachment(mention, "caret");
       },
     };
   }, [

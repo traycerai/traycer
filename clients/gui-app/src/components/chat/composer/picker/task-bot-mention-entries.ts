@@ -169,7 +169,7 @@ export function taskChatMentionEntry(input: {
  * for an agent the bot (or thread's bot) it was started under. `null` for a
  * chat in no bot, or whose rows are not all loaded.
  */
-function owningBotId(
+export function owningBotId(
   chats: Readonly<Record<string, ChatProjection>>,
   chatId: string,
   census: TaskChatCensus,

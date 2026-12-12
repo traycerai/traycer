@@ -2100,6 +2100,449 @@ describe("external record metadata across a viewer switch", () => {
     }
   });
 
+  it("keeps B's early stream fact hidden until B's first compatible old-shape list", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    try {
+      const aExternal = {
+        provider: "slack",
+        conversationId: "conversation-a",
+        title: "A external fact",
+        url: "https://app.slack.com/archives/A/p1",
+      } as const;
+      const bExternal = {
+        provider: "slack",
+        conversationId: "conversation-b",
+        title: "B external fact",
+        url: "https://app.slack.com/archives/B/p2",
+      } as const;
+      const aRow = currentListRecord({
+        chatId: "environment-thread",
+        ownerUserId: ENV,
+        originHostId: HOST,
+        origin: "own",
+        revision: 4,
+        parentChatId: "bot-chat",
+        threadOf: "bot-chat",
+        chatKind: "thread",
+        visibility: "task",
+        external: aExternal,
+      });
+      handle.store.getState().applyChatRecords([aRow], null);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"].external,
+      ).toEqual(aExternal);
+
+      signedInAs("user-b");
+      const bUpsert = currentStreamRecord(
+        currentListRecord({
+          ...aRow,
+          revision: 5,
+          external: bExternal,
+        }),
+        { title: "B stream update" },
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: bUpsert,
+      });
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toBeUndefined();
+
+      const oldShapeB = currentListRecord({
+        ...aRow,
+        revision: 4,
+        external: undefined,
+      });
+      const afterUpsertFence = handle.store.getState().peekChatIngestSeq();
+      handle.store.getState().applyChatRecords([oldShapeB], afterUpsertFence);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toBeUndefined();
+
+      // r4 is older than the held B r5 row, so a sequence-fresh legacy list
+      // still cannot confirm its metadata. An equal-r5 compatible list can.
+      const compatibleB5 = currentListRecord({
+        ...aRow,
+        revision: 5,
+        title: "B legacy confirmation",
+        external: undefined,
+      });
+      const afterCompatibleDispatch = handle.store
+        .getState()
+        .peekChatIngestSeq();
+      handle.store
+        .getState()
+        .applyChatRecords([compatibleB5], afterCompatibleDispatch);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toEqual(bExternal);
+
+      const incompatibleOldShape = currentListRecord({
+        ...oldShapeB,
+        revision: 6,
+        parentChatId: "different-parent",
+        threadOf: "different-parent",
+        external: undefined,
+      });
+      handle.store
+        .getState()
+        .applyChatRecords([oldShapeB, incompatibleOldShape], null);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps a current B upsert when its first held list returns an older incompatible identity", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    try {
+      const aExternal = {
+        provider: "slack",
+        conversationId: "conversation-a",
+        title: "A external fact",
+        url: "https://app.slack.com/archives/A/p1",
+      } as const;
+      const bExternal = {
+        provider: "slack",
+        conversationId: "conversation-b",
+        title: "B external fact",
+        url: "https://app.slack.com/archives/B/p2",
+      } as const;
+      const h1 = currentListRecord({
+        chatId: "environment-thread",
+        ownerUserId: ENV,
+        originHostId: HOST,
+        origin: "own",
+        revision: 5,
+        parentChatId: "bot-chat",
+        threadOf: "bot-chat",
+        chatKind: "thread",
+        visibility: "task",
+        title: "Current H1",
+        external: bExternal,
+      });
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [currentListRecord({ ...h1, revision: 4, external: aExternal })],
+          null,
+        );
+      signedInAs("user-b");
+      const listDispatchFence = handle.store.getState().peekChatIngestSeq();
+      const h1Delta = currentStreamRecord(h1, { title: "Current H1 upsert" });
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: h1Delta,
+      });
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toBeUndefined();
+
+      const staleH2 = currentListRecord({
+        ...h1,
+        revision: 4,
+        parentChatId: "stale-parent",
+        threadOf: "stale-parent",
+        title: "Stale H2 list row",
+        external: undefined,
+      });
+      handle.store.getState().applyChatRecords([staleH2], listDispatchFence);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "Current H1 upsert",
+        parentId: "bot-chat",
+        external: undefined,
+      });
+
+      const freshListFence = handle.store.getState().peekChatIngestSeq();
+      handle.store.getState().applyChatRecords(
+        [
+          currentListRecord({
+            ...h1,
+            title: "Current H1 listed",
+            external: undefined,
+          }),
+        ],
+        freshListFence,
+      );
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "Current H1 upsert",
+        parentId: "bot-chat",
+        external: bExternal,
+      });
+
+      const h2External = {
+        ...bExternal,
+        conversationId: "conversation-b2",
+        title: "Current B H2 fact",
+        url: "https://app.slack.com/archives/B/p3",
+      } as const;
+      const h2 = currentStreamRecord(
+        currentListRecord({
+          ...h1,
+          revision: 6,
+          parentChatId: "next-parent",
+          threadOf: "next-parent",
+          title: "Current H2",
+          external: h2External,
+        }),
+        { title: "Current H2 upsert" },
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: h2,
+      });
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "Current H2 upsert",
+        parentId: "next-parent",
+        external: h2External,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps compatible H1 metadata when a sequence-fresh list repeats a confirmed different-host H2 tombstone", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    try {
+      const aExternal = {
+        provider: "slack",
+        conversationId: "conversation-a",
+        title: "A external fact",
+        url: "https://app.slack.com/archives/A/p1",
+      } as const;
+      const bH1External = {
+        provider: "slack",
+        conversationId: "conversation-b1",
+        title: "B H1 external fact",
+        url: "https://app.slack.com/archives/B/p1",
+      } as const;
+      const aH1 = currentListRecord({
+        chatId: "environment-thread",
+        ownerUserId: ENV,
+        originHostId: HOST,
+        origin: "own",
+        revision: 4,
+        parentChatId: "parent-h1",
+        threadOf: "parent-h1",
+        chatKind: "thread",
+        visibility: "task",
+        title: "A H1",
+        external: aExternal,
+      });
+      handle.store.getState().applyChatRecords([aH1], null);
+      signedInAs("user-b");
+      const bH1 = currentStreamRecord(
+        currentListRecord({
+          ...aH1,
+          revision: 5,
+          title: "B H1",
+          external: bH1External,
+        }),
+        { title: "B H1 current" },
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: bH1,
+      });
+
+      const h2Host = "host-other";
+      const h2Tombstone = currentListRecord({
+        ...aH1,
+        originHostId: h2Host,
+        revision: 6,
+        parentChatId: "parent-h2",
+        threadOf: "parent-h2",
+        title: "H2 from deleted host",
+        external: undefined,
+      });
+      handle.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: ENV,
+        originHostId: h2Host,
+        chatId: "environment-thread",
+      });
+
+      // This list was issued after B's H1 delta. H2's confirmed removal is
+      // scoped to its different origin host and cannot mask compatible H1.
+      const freshFence = handle.store.getState().peekChatIngestSeq();
+      const h1Legacy = currentListRecord({
+        ...aH1,
+        revision: 5,
+        title: "B H1 legacy row",
+        external: undefined,
+      });
+      handle.store
+        .getState()
+        .applyChatRecords([h1Legacy, h2Tombstone], freshFence);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "B H1 current",
+        hostId: HOST,
+        parentId: "parent-h1",
+        external: bH1External,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps a synthetic B H1 external fact masked when the first B list contains only a confirmed H2 tombstone", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    try {
+      const aExternal = {
+        provider: "slack",
+        conversationId: "conversation-a",
+        title: "A external fact",
+        url: "https://app.slack.com/archives/A/p1",
+      } as const;
+      const bExternal = {
+        provider: "slack",
+        conversationId: "conversation-b",
+        title: "B H1 external fact",
+        url: "https://app.slack.com/archives/B/p1",
+      } as const;
+      const aH1 = currentListRecord({
+        chatId: "environment-thread",
+        ownerUserId: ENV,
+        originHostId: HOST,
+        origin: "own",
+        revision: 4,
+        parentChatId: "parent-h1",
+        threadOf: "parent-h1",
+        chatKind: "thread",
+        visibility: "task",
+        title: "A H1",
+        external: aExternal,
+      });
+      handle.store.getState().applyChatRecords([aH1], null);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"]?.external,
+      ).toEqual(aExternal);
+
+      signedInAs("user-b");
+      const bH1 = currentStreamRecord(
+        currentListRecord({
+          ...aH1,
+          revision: 5,
+          title: "B H1 stream",
+          external: bExternal,
+        }),
+        { title: "B H1 stream" },
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: bH1,
+      });
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toBeUndefined();
+
+      const h2Host = "host-other";
+      const h2Tombstone = currentListRecord({
+        ...aH1,
+        originHostId: h2Host,
+        revision: 6,
+        parentChatId: "parent-h2",
+        threadOf: "parent-h2",
+        title: "H2 from deleted host",
+        external: undefined,
+      });
+      handle.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: ENV,
+        originHostId: h2Host,
+        chatId: "environment-thread",
+      });
+
+      const firstBListSeq = handle.store.getState().peekChatIngestSeq();
+      handle.store.getState().applyChatRecords([h2Tombstone], firstBListSeq);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "B H1 stream",
+        hostId: HOST,
+        parentId: "parent-h1",
+        external: undefined,
+      });
+
+      const compatibleH1 = currentListRecord({
+        ...aH1,
+        revision: 5,
+        title: "B H1 legacy confirmation",
+        external: undefined,
+      });
+      const confirmationSeq = handle.store.getState().peekChatIngestSeq();
+      handle.store.getState().applyChatRecords([compatibleH1], confirmationSeq);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toMatchObject({
+        title: "B H1 stream",
+        hostId: HOST,
+        parentId: "parent-h1",
+        external: bExternal,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("does not project a list containing only a confirmed different-host H2 tombstone", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const h2Host = "host-other";
+      const h2Tombstone = currentListRecord({
+        chatId: "environment-thread",
+        ownerUserId: ENV,
+        originHostId: h2Host,
+        origin: "own",
+        revision: 6,
+        parentChatId: "parent-h2",
+        threadOf: "parent-h2",
+        chatKind: "thread",
+        visibility: "task",
+        title: "H2 from deleted host",
+        external: {
+          provider: "slack",
+          conversationId: "conversation-b2",
+          title: "Tombstoned H2 external fact",
+          url: "https://app.slack.com/archives/B/p2",
+        },
+      });
+      handle.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: ENV,
+        originHostId: h2Host,
+        chatId: "environment-thread",
+      });
+      handle.store.getState().applyChatRecords([h2Tombstone], null);
+      expect(
+        handle.store.getState().chats.byId["environment-thread"],
+      ).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it("creates a B store inside the A→B auth notification with B's initial viewer generation", () => {
     signedInAs("user-a");
     const previous = newSession();

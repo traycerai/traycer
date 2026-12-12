@@ -1,4 +1,6 @@
 import { toast } from "sonner";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
@@ -2712,6 +2714,48 @@ function nextStepsAssistantMessage(): Message {
     serviceTier: null,
     envCredentialVar: null,
     imageResolutions: [],
+  };
+}
+
+/**
+ * A finished turn whose one tool call sends the person a message, which the
+ * bot's view draws (and announces when the turn ends).
+ */
+function sendToPersonAssistantMessage(): Message {
+  const base = nextStepsAssistantMessage();
+  if (base.role !== "assistant") throw new Error("expected an assistant row");
+  const send = {
+    receiverAgentId: COURIER_PERSON_RECIPIENT,
+    message: "All done.",
+    responseId: null,
+    expectReply: false,
+  };
+  const blocks = accumulateEvent(
+    accumulateEvent([], {
+      type: "tool_call.started" as const,
+      blockId: "send-to-person-block",
+      timestamp: 2,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      input: {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: "All done.",
+      },
+      agentMessageSend: send,
+    }),
+    {
+      type: "tool_call.completed" as const,
+      blockId: "send-to-person-block",
+      timestamp: 3,
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend: send,
+      imageResults: [],
+    },
+  );
+  return {
+    ...base,
+    messageId: "send-to-person-msg",
+    blocks,
+    turnId: "turn-send-to-person",
   };
 }
 
@@ -16656,6 +16700,8 @@ describe("<ChatTile />", () => {
       readonly liveTitle: string;
       readonly stateTitle: string;
       readonly namesake: boolean;
+      /** The turn that completes: one the bot's view draws, or not. */
+      readonly turn: Message;
     }): Promise<string> {
       harness.teardown();
       chatHarness.teardown();
@@ -16720,7 +16766,7 @@ describe("<ChatTile />", () => {
           });
         },
       };
-      const assistant = nextStepsAssistantMessage();
+      const assistant = input.turn;
       act(() => {
         emitChatSnapshotWithMessages({
           callbacks: withStateTitle,
@@ -16743,6 +16789,7 @@ describe("<ChatTile />", () => {
         liveTitle: "Real Title",
         stateTitle: "State Title",
         namesake: false,
+        turn: sendToPersonAssistantMessage(),
       });
       expect(text).toBe("Real Title finished responding.");
     });
@@ -16752,6 +16799,7 @@ describe("<ChatTile />", () => {
         liveTitle: "",
         stateTitle: "State Title",
         namesake: false,
+        turn: sendToPersonAssistantMessage(),
       });
       expect(text).toBe("State Title finished responding.");
     });
@@ -16761,6 +16809,7 @@ describe("<ChatTile />", () => {
         liveTitle: "",
         stateTitle: "",
         namesake: false,
+        turn: sendToPersonAssistantMessage(),
       });
       expect(text).toBe("Untitled agent finished responding.");
     });
@@ -16770,8 +16819,28 @@ describe("<ChatTile />", () => {
           liveTitle: "Namesake title",
           stateTitle: "Authorized session title",
           namesake: true,
+          turn: sendToPersonAssistantMessage(),
         }),
       ).toBe("Authorized session title finished responding.");
+    });
+    it("announces nothing when a turn the bot's view hides finishes", async () => {
+      const text = await announcedAfterCompletedTurn({
+        liveTitle: "Real Title",
+        stateTitle: "State Title",
+        namesake: false,
+        turn: nextStepsAssistantMessage(),
+      });
+      expect(text).toBe("");
+    });
+
+    it("announces a finishing turn that sends the person a message, as the control", async () => {
+      const text = await announcedAfterCompletedTurn({
+        liveTitle: "Real Title",
+        stateTitle: "State Title",
+        namesake: false,
+        turn: sendToPersonAssistantMessage(),
+      });
+      expect(text).toBe("Real Title finished responding.");
     });
   });
 

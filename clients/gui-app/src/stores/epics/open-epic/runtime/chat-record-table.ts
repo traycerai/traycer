@@ -618,6 +618,8 @@ export function createChatRecordTable(
   let answeredForViewer: string | null = null;
   let publishedForViewer = getCurrentUserId();
   let viewerSnapshotRequired = true;
+  const pendingExternalConfirmation = new Map<string, string>();
+  let pendingSnapshotIncompleteSeq = 0;
   let applyingViewerChange = false;
   /** While a new viewer's answer lands, a same-revision row whose origin moved replaces the held one. */
   const viewerChangeReplacesHeld = (
@@ -768,8 +770,8 @@ export function createChatRecordTable(
         upsertReplacesHeld(candidate, held) ||
         fillsMissingKind(candidate, held) ||
         fillsMissingExternal(candidate, held),
-      landedRow: (candidate, held, rule) =>
-        landedChatRow(
+      landedRow: (candidate, held, rule) => {
+        const landed = landedChatRow(
           candidate,
           held,
           rule === "snapshot"
@@ -777,7 +779,17 @@ export function createChatRecordTable(
                 viewerChangeReplacesHeld(row, heldRow) ||
                 snapshotReplacesHeld(row, heldRow)
             : upsertReplacesHeld,
-        ),
+        );
+        const key = recordKey(candidate.ownerUserId, candidate.chatId);
+        if (
+          held !== undefined &&
+          pendingExternalConfirmation.has(key) &&
+          !canCarryExternal(landed, held)
+        ) {
+          pendingExternalConfirmation.delete(key);
+        }
+        return landed;
+      },
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.
@@ -805,7 +817,13 @@ export function createChatRecordTable(
        */
       buildSlice: (visibleRows, currentUserId) => {
         const records = chatRecordsSlice(
-          visibleRows,
+          visibleRows.map((row) =>
+            pendingExternalConfirmation.has(
+              recordKey(row.ownerUserId, row.chatId),
+            )
+              ? { ...row, external: undefined }
+              : row,
+          ),
           currentUserId,
           answeredForViewer,
         );
@@ -858,6 +876,111 @@ export function createChatRecordTable(
       },
     },
   );
+
+  // Invalidate on the first operation observing a new viewer, before it can
+  // retain that viewer's facts. The snapshot still controls publication.
+  function observeViewer(): void {
+    const viewer = getCurrentUserId();
+    if (viewer === publishedForViewer) return;
+    pendingExternalConfirmation.clear();
+    table.mapRetainedRows((row) => ({
+      ...row,
+      external: undefined,
+      origin:
+        row.origin === "own" && row.ownerUserId !== viewer
+          ? "foreign"
+          : row.origin,
+    }));
+    provisional.retire();
+    publishedForViewer = viewer;
+    viewerSnapshotRequired = true;
+  }
+
+  function fillFencedExternal(
+    row: HeldChatRecordRow,
+    candidate: HeldChatRecordRow | undefined,
+    issuedAtSeq: number | null,
+    firstViewerSnapshot: boolean,
+  ): HeldChatRecordRow {
+    if (
+      firstViewerSnapshot &&
+      candidate !== undefined &&
+      !table.snapshotMayObserve(
+        recordKey(row.ownerUserId, row.chatId),
+        issuedAtSeq,
+      ) &&
+      fillsMissingExternal(candidate, row)
+    ) {
+      return {
+        ...row,
+        external: candidate.external,
+        threadOf: candidate.threadOf,
+      };
+    }
+    return row;
+  }
+
+  function reconcileExternalSnapshot(
+    records: readonly CompatibleChatRecordSummary[],
+    issuedAtSeq: number | null,
+    firstViewerSnapshot: boolean,
+  ): void {
+    if (firstViewerSnapshot || pendingExternalConfirmation.size > 0) {
+      const identities = new Map<string, HeldChatRecordRow>();
+      for (const record of records) {
+        if (
+          confirmedDeletions.has(identityKey(record)) ||
+          table.isRetracted(record.chatId)
+        )
+          continue;
+        identities.set(recordKey(record.ownerUserId, record.chatId), record);
+      }
+      table.mapRetainedRows((row) => {
+        const key = recordKey(row.ownerUserId, row.chatId);
+        if (!firstViewerSnapshot && !pendingExternalConfirmation.has(key))
+          return row;
+        const candidate = identities.get(key);
+        if (row.external === null || row.external === undefined) {
+          pendingExternalConfirmation.delete(key);
+          return fillFencedExternal(
+            row,
+            candidate,
+            issuedAtSeq,
+            firstViewerSnapshot,
+          );
+        }
+        if (!table.snapshotMayObserve(key, issuedAtSeq)) {
+          pendingExternalConfirmation.set(key, row.chatId);
+          return row;
+        }
+        if (candidate === undefined) {
+          pendingExternalConfirmation.set(key, row.chatId);
+          return row;
+        }
+        if (
+          candidate.revision < row.revision &&
+          !viewerChangeReplacesHeld(candidate, row) &&
+          !chatRowSupersedesOnSnapshot(candidate, row)
+        ) {
+          pendingExternalConfirmation.set(key, row.chatId);
+          return row;
+        }
+        if (canCarryExternal(candidate, row)) {
+          pendingExternalConfirmation.delete(key);
+          return row;
+        }
+        if (
+          !viewerChangeReplacesHeld(candidate, row) &&
+          !chatRowSupersedesOnSnapshot(candidate, row)
+        ) {
+          pendingExternalConfirmation.set(key, row.chatId);
+          return row;
+        }
+        pendingExternalConfirmation.delete(key);
+        return { ...row, external: undefined };
+      });
+    }
+  }
 
   function published(
     publication: {
@@ -917,29 +1040,24 @@ export function createChatRecordTable(
     retainedRowSize: () => table.retainedRowSize(),
     current: () => table.current(),
     ingestSeq: () => table.ingestSeq(),
-    snapshotIncompleteSeq: () => table.snapshotIncompleteSeq(),
+    snapshotIncompleteSeq: () =>
+      table.snapshotIncompleteSeq() + pendingSnapshotIncompleteSeq,
     deltaIncompleteSeq: () => table.deltaIncompleteSeq(),
 
     // The list states the home for every row it carries, so the answer is
     // authoritative and the held row takes it verbatim.
     applyRecords: (records, issuedAtSeq) => {
+      observeViewer();
       const nextViewer = getCurrentUserId();
       applyingViewerChange = answeredForViewer !== nextViewer;
-      if (applyingViewerChange) {
-        table.mapRetainedRows((row) => ({
-          ...row,
-          external: undefined,
-          origin:
-            row.origin === "own" && row.ownerUserId !== nextViewer
-              ? "foreign"
-              : row.origin,
-        }));
-      }
+      const firstViewerSnapshot =
+        viewerSnapshotRequired || applyingViewerChange;
       answeredForViewer = nextViewer;
       publishedForViewer = nextViewer;
       viewerSnapshotRequired = nextViewer === null;
       // The answer the provisional rows stood in for.
       provisional.retire();
+      reconcileExternalSnapshot(records, issuedAtSeq, firstViewerSnapshot);
       const snapshotRows = new Map<string, HeldChatRecordRow>();
       const snapshotObservations = new Map<string, HeldChatRecordRow>();
       for (const record of records) {
@@ -968,22 +1086,34 @@ export function createChatRecordTable(
       const result = published(
         table.applySnapshot([...snapshotRows.values()], issuedAtSeq),
       );
+      for (const key of pendingExternalConfirmation.keys()) {
+        if (table.retainedRow(key) === null)
+          pendingExternalConfirmation.delete(key);
+      }
+      // A held stamp could otherwise turn every later poll into `unchanged`,
+      // leaving an unconfirmed fact masked without another full answer.
+      if (pendingExternalConfirmation.size > 0)
+        pendingSnapshotIncompleteSeq += 1;
       applyingViewerChange = false;
       return result;
     },
 
     applyTouches: (patches) => {
+      observeViewer();
       stampIfUnanswered();
       return published(table.applyTouches(patches));
     },
 
     applyConfirmedMutation: (mutation) => {
+      observeViewer();
       if (mutation.kind === "upsert") {
         if (confirmedDeletions.has(identityKey(mutation.record))) return null;
         stampIfUnanswered();
-        const held = table.retainedRow(
-          recordKey(mutation.record.ownerUserId, mutation.record.chatId),
+        const key = recordKey(
+          mutation.record.ownerUserId,
+          mutation.record.chatId,
         );
+        const held = table.retainedRow(key);
         if (held !== null) {
           if (held.originHostId !== mutation.record.originHostId) return null;
           if (mutation.record.revision < held.revision) {
@@ -1018,13 +1148,18 @@ export function createChatRecordTable(
       }
       const held = table.retainedRow(key);
       if (held !== null && held.originHostId === mutation.originHostId) {
+        pendingExternalConfirmation.delete(key);
         return published(table.removeRow(key));
       }
       return published(table.republish());
     },
 
     applyDelta: (delta) => {
+      observeViewer();
       if (delta.kind === "remove") {
+        for (const [key, chatId] of pendingExternalConfirmation) {
+          if (chatId === delta.chatId) pendingExternalConfirmation.delete(key);
+        }
         return published(table.applyRemoval(delta.chatId, delta.reason));
       }
       if (confirmedDeletions.has(identityKey(delta.record))) return null;
@@ -1052,9 +1187,8 @@ export function createChatRecordTable(
       // that stranger's home. The consequences run both ways: a doc-resident
       // chat gets a registry RPC enabled on it, or a valid write is disabled
       // until some later full list answer corrects it.
-      const held = table.retainedRow(
-        recordKey(delta.record.ownerUserId, delta.record.chatId),
-      );
+      const key = recordKey(delta.record.ownerUserId, delta.record.chatId);
+      const held = table.retainedRow(key);
       const heldHome = held === null ? null : held.docResident;
       return published(
         table.applyUpsert(
@@ -1173,13 +1307,7 @@ export function createChatRecordTable(
     },
 
     republishForCurrentUser: () => {
-      const viewer = getCurrentUserId();
-      if (viewer !== publishedForViewer) {
-        table.mapRetainedRows((row) => ({ ...row, external: undefined }));
-        provisional.retire();
-        publishedForViewer = viewer;
-        viewerSnapshotRequired = true;
-      }
+      observeViewer();
       return published(table.republish());
     },
 

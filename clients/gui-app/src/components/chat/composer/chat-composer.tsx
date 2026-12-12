@@ -946,6 +946,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     hasPendingEdit,
     editorRef,
     editorReadyTick,
+    takesMention: composerTakesMention(focused, restoredDraft, sendDisabled),
     chatTitle,
     epicTitle,
   });
@@ -1706,6 +1707,19 @@ function composerFrame(
     gutter: "px-4",
     block: COMPOSER_TOP_PADDING[topSpacing],
   };
+}
+
+/**
+ * Whether the box takes a chip another chat left for it: shown in front, and
+ * live and open to the person's message - not a restored draft waiting for
+ * its chat, and not a box whose send is closed.
+ */
+function composerTakesMention(
+  focused: boolean,
+  restoredDraft: RestoredChatDraft | undefined,
+  sendDisabled: boolean | undefined,
+): boolean {
+  return focused && restoredDraft === undefined && sendDisabled !== true;
 }
 
 /**

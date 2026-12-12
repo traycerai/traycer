@@ -17,7 +17,10 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type {
+  OrdinalRange,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
@@ -49,6 +52,8 @@ export interface SceneProps {
   readonly getMessageActions:
     | ((message: ChatMessage) => ChatMessageActions | null)
     | null;
+  /** The viewport report the list makes, as the tile hands it to the session store. */
+  readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
 }
 
 function noMessageActions(): null {
@@ -86,7 +91,7 @@ function Scene(props: SceneProps): ReactElement {
                 payerHostId={windowed ? null : props.hostId}
                 messages={props.messages}
                 transcriptWindow={props.transcriptWindow}
-                onVisibleOrdinalRangeChange={() => undefined}
+                onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
                 onFindReadOrdinalChange={() => undefined}
                 baselineEpoch={0}
                 hydrationSequence={0}

@@ -41,7 +41,12 @@ import type {
   RecordListRecencyPatch,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  chatRecordSummaryStreamV110Schema,
+  chatRecordSummaryV111Schema,
+  type ChatRecordSummaryStreamV110,
+  type ChatRecordSummaryV18,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
@@ -942,6 +947,193 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
 
     view.unmount();
     newHandle.store.getState().dispose();
+  });
+});
+
+describe("external metadata waits for a revision-confirmable B list", () => {
+  it("keeps B's r6 stream fact masked across a sequence-fresh r5 list and requests a full confirmation", async () => {
+    const stampA: RecordListStamp = {
+      epoch: "E",
+      revision: 4,
+      touchRevision: 1,
+    };
+    const stampBFirst: RecordListStamp = {
+      epoch: "E",
+      revision: 5,
+      touchRevision: 1,
+    };
+    const externalA = {
+      provider: "slack",
+      conversationId: "conversation-a",
+      title: "A's external fact",
+      url: "https://app.slack.com/archives/A/p1",
+    } as const;
+    const externalB = {
+      provider: "slack",
+      conversationId: "conversation-b",
+      title: "B's current external fact",
+      url: "https://app.slack.com/archives/B/p2",
+    } as const;
+    const h1A = chatRecordSummaryV111Schema.parse({
+      ...chatRow({
+        chatId: "chat-seed",
+        ownerUserId: "env_team",
+        originHostId: HOST_ID,
+        origin: "own",
+        visibility: "task",
+        revision: 4,
+        parentChatId: "bot-chat",
+        title: "A's H1",
+      }),
+      threadOf: "bot-chat",
+      chatKind: "thread",
+      external: externalA,
+    });
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: stampA,
+      chats: [h1A],
+    });
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.listChatRecords": { major: 1, minor: 11 },
+    });
+
+    const store = fixture.handle.store;
+    const bList = Promise.withResolvers<ChatListResponse>();
+    const bDispatchSeq = { value: -1 };
+    const h1B = chatRecordSummaryV111Schema.parse({
+      ...h1A,
+      revision: 6,
+      title: "B H1 r6 stream",
+      external: externalB,
+    });
+    const { docResident: _home, evicted: _evicted, ...streamFields } = h1B;
+    const bH1Delta: ChatRecordSummaryStreamV110 =
+      chatRecordSummaryStreamV110Schema.parse({
+        ...streamFields,
+        head: null,
+      });
+    const streamSeq = { value: -1 };
+    const beforeBDeltaSeq = { value: -1 };
+    const bDeltaFired = { value: false };
+    const useHookWithBDelta = (): void => {
+      useEpicSyncChatRecords(EPIC_ID);
+      const viewerId = useAuthStore((state) => state.profile?.userId);
+      useLayoutEffect(() => {
+        if (viewerId !== "viewer-b" || bDeltaFired.value) return;
+        bDeltaFired.value = true;
+        beforeBDeltaSeq.value = store.getState().peekChatIngestSeq();
+        store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: bH1Delta,
+        });
+        streamSeq.value = store.getState().peekChatIngestSeq();
+      }, [viewerId]);
+    };
+    const view = renderHook(useHookWithBDelta, {
+      wrapper: fixture.Wrapper,
+    });
+
+    try {
+      await waitForRecordEvent(() => {
+        expect(store.getState().chats.byId["chat-seed"]?.external).toEqual(
+          externalA,
+        );
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      });
+
+      // The same live store moves A→B. Deliver B's current r6 fact inside the
+      // auth transition, before React can dispatch B's first list request.
+      fixture.chatHandler.impl = () => {
+        bDispatchSeq.value = store.getState().peekChatIngestSeq();
+        return bList.promise;
+      };
+      act(() => {
+        useAuthStore.setState({
+          contextMetadata: { userId: "viewer-b", username: "viewer-b" },
+          profile: {
+            userId: "viewer-b",
+            userName: "viewer-b",
+            email: "viewer-b@example.com",
+          },
+        });
+      });
+
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      });
+      expect(bDeltaFired.value).toBe(true);
+      expect(streamSeq.value).toBeGreaterThan(beforeBDeltaSeq.value);
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+      expect(bDispatchSeq.value).toBe(streamSeq.value);
+      // An environment-owned own row is not visible to B until B's first full
+      // list answers; its stream fact cannot bypass answeredForViewer.
+      expect(store.getState().chats.byId["chat-seed"]).toBeUndefined();
+
+      // B's first GET is sequence-fresh, but its compatible legacy H1/r5 row
+      // is rejected by the registry revision guard because the store holds r6.
+      const h1B5Legacy = chatRecordSummaryV111Schema.parse({
+        ...h1B,
+        revision: 5,
+        title: "B H1 r5 legacy list",
+        external: undefined,
+      });
+      bList.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: stampBFirst,
+        chats: [h1B5Legacy],
+      });
+      await waitForRecordEvent(() => {
+        expect(store.getState().chatSnapshotIncompleteSeq).toBe(1);
+        expect(store.getState().chats.byId["chat-seed"]).toMatchObject({
+          title: "B H1 r6 stream",
+          hostId: HOST_ID,
+          parentId: "bot-chat",
+          external: undefined,
+        });
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+      // A push stamp arriving after the incomplete list cannot launder its
+      // rejected row. The next actual B poll must still request a full list.
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+      expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
+        chats: [
+          chatRecordSummaryV111Schema.parse({
+            ...h1B,
+            title: "B H1 r6 stream",
+          }),
+        ],
+      });
+      repollChatRecords(fixture.queryClient);
+      await waitForRecordEvent(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(3);
+      });
+      expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
+      await waitForRecordEvent(() => {
+        expect(store.getState().chats.byId["chat-seed"]).toMatchObject({
+          title: "B H1 r6 stream",
+          hostId: HOST_ID,
+          parentId: "bot-chat",
+          external: externalB,
+        });
+      });
+    } finally {
+      view.unmount();
+      bList.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      });
+    }
   });
 });
 
@@ -4208,22 +4400,25 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
       builtFor: "viewer-2",
       taken: false,
       sent: STAMP,
+      opens: true,
     },
     {
       client: "whose builder recorded no viewer",
       builtFor: null,
       taken: false,
       sent: STAMP,
+      opens: false,
     },
     {
       client: "built for the signed-in viewer",
       builtFor: VIEWER_ID,
       taken: true,
       sent: { ...STAMP, revision: 4 },
+      opens: true,
     },
   ])(
     "after a frame from a client $client, the next dispatch carries revision $sent.revision",
-    async ({ builtFor, taken, sent }) => {
+    async ({ builtFor, taken, sent, opens }) => {
       fixture.chatHandler.impl = () => ({
         kind: "snapshot",
         publicationRedirectRevision: null,
@@ -4246,7 +4441,18 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
       });
 
       const deliver = recordStream.deliver;
-      if (deliver === null) throw new Error("no record stream opened");
+      if (!opens) {
+        expect(deliver).toBeNull();
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+        repollChatRecords(fixture.queryClient);
+        await waitForRecordEvent(() => {
+          expect(chatCalls(fixture.messenger)).toHaveLength(2);
+        });
+        expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(STAMP);
+        view.unmount();
+        return;
+      }
+      if (deliver === null) throw new Error("registered stream did not open");
       // A known row moving on, so the frame itself asks for no re-read.
       const { docResident: _home, ...streamRow } = chatRow({
         chatId: "chat-1",

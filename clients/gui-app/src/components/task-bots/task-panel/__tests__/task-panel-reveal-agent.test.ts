@@ -12,6 +12,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { taskPanelChatList } from "../../chat-rows";
 import {
   revealChatInTaskPanel,
@@ -201,6 +202,67 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     revealChatInTaskPanel(handleOf(), TAB, "thread-1");
 
     expect(activePanel()).toBe("chats");
+  });
+});
+
+describe("a reveal in the Workers tree shows every worker", () => {
+  function chosenView() {
+    return (
+      useChatTreeViewStore.getState().viewByTabId[TAB] ?? {
+        pick: null,
+        working: false,
+      }
+    );
+  }
+
+  beforeEach(() => {
+    useChatTreeViewStore.setState({
+      viewByTabId: { [TAB]: { pick: { bot: "bot-1" }, working: true } },
+    });
+  });
+
+  afterEach(() => {
+    useChatTreeViewStore.setState({ viewByTabId: {} });
+  });
+
+  it("picks All bots and switches Working off for an agent on the desktop column", () => {
+    revealChatInTaskPanel(handleOf(), TAB, "agent-1");
+
+    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
+  });
+
+  it("does the same for an agent in the phone's drawer", () => {
+    viewport.mobile = true;
+
+    revealChatInTaskPanel(handleOf(), TAB, "agent-1");
+
+    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
+  });
+
+  it("does so for a bot revealed in the chat tree because Bots is switched off", () => {
+    switchOff("railBots");
+
+    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+
+    expect(chosenView()).toEqual({ pick: { bot: null }, working: false });
+  });
+
+  it("leaves the filter alone for a bot, a thread and a skill, which other lists serve", () => {
+    addSkill();
+
+    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+    revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID);
+
+    expect(chosenView()).toEqual({ pick: { bot: "bot-1" }, working: true });
+  });
+
+  it("leaves the filter alone for a chat with no row on the phone", () => {
+    viewport.mobile = true;
+
+    revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
+
+    expect(chosenView()).toEqual({ pick: { bot: "bot-1" }, working: true });
   });
 });
 

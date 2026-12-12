@@ -33,6 +33,8 @@ export interface SeedChat {
   readonly updatedAt: number;
   /** The chat's owner; the shared owner host when absent. */
   readonly hostId?: string;
+  /** The user who owns the chat; none stated when absent. */
+  readonly userId?: string;
 }
 
 /** Chats `c0..c{count-1}`, all roots, newest first under the default sort. */
@@ -52,6 +54,7 @@ function chatEntry(chat: SeedChat): Y.Map<unknown> {
   entry.set("createdAt", 1);
   entry.set("updatedAt", chat.updatedAt);
   entry.set("hostId", chat.hostId ?? OWNER_HOST);
+  if (chat.userId !== undefined) entry.set("userId", chat.userId);
   entry.set("archivedAt", null);
   entry.set("messages", new Y.Array<unknown>());
   return entry;

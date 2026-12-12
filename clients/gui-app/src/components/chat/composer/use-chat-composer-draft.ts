@@ -31,6 +31,11 @@ import {
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
+import {
+  subscribeComposerMentions,
+  takeComposerMention,
+} from "@/lib/composer/composer-mention-request";
+
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
 interface UseChatComposerDraftArgs {
@@ -42,6 +47,12 @@ interface UseChatComposerDraftArgs {
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
+  /**
+   * Whether this box shows and can be written in now, so it takes a chip
+   * another chat left for it (`composer-mention-request.ts`). Absent: it
+   * takes none.
+   */
+  readonly takesMention?: boolean;
   /**
    * Display snapshots recorded on this chat's draft row so the drafts list
    * can name it once this composer is gone (the titles come from the
@@ -170,6 +181,12 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
+  useTakeComposerMention({
+    address,
+    editorRef,
+    editorReadyTick: args.editorReadyTick,
+    takesMention: args.takesMention === true,
+  });
 
   useEffect(() => {
     if (awaitingRestoredChat === true) return;
@@ -263,5 +280,48 @@ function shouldSyncDraft(
     draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
     !editor.hasFocus() ||
     replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
+  );
+}
+
+/**
+ * Takes a chip another chat left for this chat's message box
+ * (`composer-mention-request.ts`) while this box shows and can be written in
+ * (`takesMention`) and its editor is ready: adds it at the end of the draft
+ * as the person's own edit, keeping what is there, with the caret after it,
+ * and focuses the box unless the person is typing in another field. A box
+ * that cannot be written in never takes it; one whose editor is not ready
+ * yet takes it once it is.
+ */
+function useTakeComposerMention(args: {
+  readonly address: ChatDraftAddress;
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly editorReadyTick: number;
+  readonly takesMention: boolean;
+}): void {
+  const { address, editorRef, editorReadyTick, takesMention } = args;
+  useEffect(() => {
+    if (!takesMention) return;
+    const take = (): void => {
+      const editor = editorRef.current;
+      if (editor === null || !editor.isReady()) return;
+      const mention = takeComposerMention(address);
+      if (mention === null) return;
+      editor.insertMentionAttachment(mention, "end");
+      if (editor.hasFocus() || !typingElsewhere()) {
+        editor.focusAtEnd("reveal-caret");
+      }
+    };
+    take();
+    return subscribeComposerMentions(address, take);
+  }, [address, editorReadyTick, editorRef, takesMention]);
+}
+
+/** Whether the person's caret is in a field other than a message box's own. */
+function typingElsewhere(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLElement && active.isContentEditable)
   );
 }

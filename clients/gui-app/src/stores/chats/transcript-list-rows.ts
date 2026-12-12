@@ -83,7 +83,9 @@ const NO_PART_CUTS: readonly string[] = [];
  * live tail. Projected assistant rows are eligible only when their
  * `persistentMessageId` names a live record; that includes split slices from
  * the same delivered assistant record without treating projection alone as
- * proof that a body is held.
+ * proof that a body is held. A person's message whose own record the window
+ * holds seats the same way, because that record is its whole body
+ * ({@link holdsPersonRecord}).
  *
  * ## What lands after the last ordinal
  *
@@ -1119,6 +1121,26 @@ function preSplitSkeletonTurnRows(input: {
 }
 
 /**
+ * Whether the window holds this user row's own record whole.
+ *
+ * A person's message steered into a running turn is a row of its own, and
+ * every range serving another row of that turn carries its record too. That
+ * retires the live copy (a span now references the record) without any span
+ * drawing the message's row, so the row would fall back to a placeholder
+ * until a range serves it. Its body is the record itself, not a guess from a
+ * sibling's, so it seats like a live record.
+ */
+function holdsPersonRecord(
+  window: TranscriptWindow,
+  model: ChatMessageModel,
+): boolean {
+  return (
+    model.role === "user" &&
+    window.records.messages.get(model.id)?.record.role === "user"
+  );
+}
+
+/**
  * Seat the live records the index has started naming, in place.
  *
  * Extracted rather than inlined only because the merge below is already at the
@@ -1148,7 +1170,9 @@ function seatLiveRecords(input: {
   readonly heldPreSplitRows: ReadonlyMap<string, number>;
 }): void {
   for (const model of input.rendered) {
-    if (!input.isLiveBacked(model)) continue;
+    if (!input.isLiveBacked(model) && !holdsPersonRecord(input.window, model)) {
+      continue;
+    }
     if (input.placedRowIds.has(model.id)) continue;
     if (input.heldPreSplitRows.has(model.id)) continue;
     const ordinal = input.skeletonOrdinals.get(model.id);
@@ -1756,6 +1780,47 @@ function expandAssistantTurnParts(
     }
   }
   return expanded ?? rows;
+}
+
+/**
+ * A view that draws fewer rows than the transcript holds: the bot view of a
+ * bot's chat. The full transcript passes `null` to
+ * {@link transcriptRowsForView}.
+ */
+export interface TranscriptRowView {
+  /**
+   * Rows the renderer built that this view does not draw. Their bodies are
+   * held (a live record, a span or a stale span), so the view has already
+   * decided them and they take no placeholder.
+   */
+  readonly withheldRowIds: ReadonlySet<string>;
+  /**
+   * Whether the index entry alone says the view never draws the row as a row
+   * of its own, before its body loads. Every other unloaded row keeps its
+   * placeholder until its body decides.
+   */
+  readonly hidesUnloadedRow: (entry: RowSkeletonEntry) => boolean;
+}
+
+/**
+ * The list a view draws: {@link transcriptListRows} without the placeholders
+ * of rows the view is known not to draw - a row whose held body it withheld,
+ * or one its index entry already marks as never drawn. Only placeholders are
+ * removed, so nothing the view draws is ever left out, and what the window
+ * loads, keeps and evicts is unchanged.
+ */
+export function transcriptRowsForView(
+  rows: readonly TranscriptListRow[],
+  view: TranscriptRowView | null,
+): readonly TranscriptListRow[] {
+  if (view === null) return rows;
+  const drawsNothing = (row: TranscriptListRow): boolean =>
+    row.kind === "placeholder" &&
+    (view.withheldRowIds.has(row.key) ||
+      (row.entry !== null && view.hidesUnloadedRow(row.entry)));
+  return rows.some(drawsNothing)
+    ? rows.filter((row) => !drawsNothing(row))
+    : rows;
 }
 
 /**

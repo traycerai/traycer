@@ -5,9 +5,9 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A task whose only chats are a teammate's, none labelled yet by their
 // computer: one top-level chat and 46 under it, 44 of them archived. The
-// fixture is the real Bots and Agents tabs with no bot of the viewer's own.
-// The claims: the Bots heading counts the one chat, its row says "Not updated
-// yet", and the Agents tab lists the 2 unarchived chats under it.
+// fixture is the real Bots tab with no bot of the viewer's own.
+// The claims: the Bots heading counts the one chat, and its row says "Not
+// updated yet".
 
 interface TeammateUnlabelledProbe {
   readonly ready: true;
@@ -41,19 +41,4 @@ test("the Bots heading counts the one chat, and its row says Not updated yet", a
   await expect(row.getByTestId("task-panel-not-updated")).toHaveText(
     "Not updated yet",
   );
-});
-
-test("the Agents tab lists the 2 unarchived chats under it, and none of the archived", async () => {
-  const page = getPage();
-  const rows = page.getByTestId("task-panel-cloud-agent-row");
-
-  await expect(rows).toHaveCount(2);
-  await expect(rows.nth(0)).toContainText("Child 0");
-  await expect(rows.nth(1)).toContainText("Child 1");
-  await expect(page.getByTestId("task-panel-agents-group-heading")).toHaveCount(
-    1,
-  );
-  await expect(
-    page.getByTestId("task-panel-agents-group-heading"),
-  ).toContainText("Planning chat");
 });

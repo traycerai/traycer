@@ -65,6 +65,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
@@ -1059,6 +1060,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
+        // No tile is in front for the panel's follow rule to read.
+        canvasByTabId: {},
         closeCanvasTab: testState.closeCanvasTab,
         markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
         openTilePreviewInTab: vi.fn(),
@@ -1736,6 +1739,7 @@ function setActivityTiers(next: Map<string, "turn" | "background">): void {
 
 beforeEach(() => {
   queryClient.clear();
+  useChatTreeViewStore.setState({ viewByTabId: {} });
   useAuthStore.setState({ status: "signed-in" });
 });
 
@@ -5966,6 +5970,10 @@ describe("chat row archive", () => {
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
+    // The bot in front draws no row of its own; picking All bots keeps it.
+    act(() => {
+      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
+    });
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 
     expect(testState.archiveMutate).toHaveBeenCalled();
