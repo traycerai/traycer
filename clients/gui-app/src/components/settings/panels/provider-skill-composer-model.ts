@@ -144,18 +144,7 @@ export interface SkillDestination {
  * Who a new skill reaches: the shared folder (a host that still writes it),
  * this provider's own folder, or the environment.
  */
-export type SkillAudience = "shared" | "provider" | "environment";
-
-/**
- * The environment this host serves: the one whose views reach this host's
- * harnesses, so the one a skill written here has to land in. `name` is
- * "Personal" or the team's.
- */
-export interface ServedSkillEnvironment {
-  readonly environmentId: string;
-  readonly name: string;
-  readonly team: boolean;
-}
+export type SkillAudience = "shared" | "provider";
 
 /**
  * The audiences the composer offers, the default first.
@@ -168,19 +157,13 @@ export interface ServedSkillEnvironment {
  */
 export function skillAudiences(args: {
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentAvailable: boolean;
   readonly canProviderScope: boolean;
-  readonly effectiveScope: ProviderNativeScope;
 }): readonly SkillAudience[] {
   const provider: readonly SkillAudience[] = args.canProviderScope
     ? ["provider"]
     : [];
   if (args.hostRunsEnvironments === false) return ["shared", ...provider];
-  return args.hostRunsEnvironments === true &&
-    args.environmentAvailable &&
-    args.effectiveScope === "global"
-    ? [...provider, "environment"]
-    : provider;
+  return provider;
 }
 
 /**
@@ -198,14 +181,8 @@ export function isSharedFolderSkill(skill: ProviderSkill): boolean {
 export const HOST_NOT_KNOWN_REASON = "This host is still connecting.";
 
 /** Why a shared folder's skill offers no edit, update or remove. */
-export function sharedFolderReadOnlyReason(
-  environmentName: string | null,
-): string {
-  const manage =
-    "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there";
-  return environmentName === null
-    ? `${manage}.`
-    : `${manage}, or add it to ${environmentName}.`;
+export function sharedFolderReadOnlyReason(): string {
+  return "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there.";
 }
 
 /**
@@ -221,13 +198,9 @@ export function skillDestination(args: {
   readonly audience: SkillAudience;
   readonly providerLabel: string;
   readonly providerRoot: string | null;
-  readonly environmentName: string | null;
 }): SkillDestination {
   if (args.audience === "shared") {
     return { display: `~/${SHARED_SKILLS_RELATIVE}`, exact: true };
-  }
-  if (args.audience === "environment" && args.environmentName !== null) {
-    return { display: args.environmentName, exact: false };
   }
   if (args.providerRoot === null) {
     return {

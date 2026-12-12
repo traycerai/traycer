@@ -21,7 +21,6 @@ export const configMutationKeys = {
   envRename: () => ["config.env.rename"] as const,
   logLevelsSet: () => ["config.logLevels.set"] as const,
   browserSet: () => ["config.browser.set"] as const,
-  agentMemoriesSet: () => ["config.agentMemories.set"] as const,
   worktreesSet: () => ["config.worktrees.set"] as const,
   worktreesRecoverMissingSet: () =>
     ["config.worktrees.set", "recoverMissing"] as const,

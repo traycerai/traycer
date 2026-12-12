@@ -18,7 +18,6 @@ const shared = vi.hoisted(() => ({
   skills: [] as ProviderSkill[],
   scope: "global" as ProviderNativeScope,
   promotions: [] as Array<{ scope: string; name: string }>,
-  importDialogs: [] as string[],
   importTargets: [] as unknown[],
   served: { environmentId: "env_me", name: "Personal", team: false } as {
     environmentId: string;
@@ -105,15 +104,6 @@ vi.mock(
     },
   }),
 );
-vi.mock(
-  "@/components/settings/environment/environment-skill-import-dialog",
-  () => ({
-    EnvironmentSkillImportDialog: (props: { initialSource: string }) => {
-      shared.importDialogs.push(props.initialSource);
-      return <div data-testid="environment-import" />;
-    },
-  }),
-);
 
 const HAND_PLACED: ProviderSkill = {
   name: "hand-placed",
@@ -174,7 +164,6 @@ beforeEach(() => {
   shared.skills = [HAND_PLACED, OWN];
   shared.scope = "global";
   shared.promotions = [];
-  shared.importDialogs = [];
 });
 
 afterEach(cleanup);
@@ -185,30 +174,14 @@ function openRow(name: string): HTMLElement {
 }
 
 describe("a shared folder's skill on a host that runs environments", () => {
-  it("keeps the Shared badge and promotes through the existing flow, at global scope", () => {
+  it("keeps the Shared badge without an add action", () => {
     render(<ProviderSkillsTab state={state()} />);
-
     expect(
       screen.getByRole("button", { name: "Open hand-placed (Shared)" }),
     ).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: "Add to Personal" }));
-
-    expect(shared.promotions).toEqual([
-      { scope: "global", name: "hand-placed" },
-    ]);
-  });
-
-  it("names the team a team-bound host serves on the promote", () => {
-    shared.served = { environmentId: "env_acme", name: "Acme", team: true };
-
-    render(<ProviderSkillsTab state={state()} />);
-
-    expect(screen.getByRole("button", { name: "Add to Acme" })).toBeDefined();
     expect(
       screen.queryByRole("button", { name: "Add to Personal" }),
     ).toBeNull();
-    const dialog = within(openRow("Open hand-placed (Shared)"));
-    expect(dialog.getByText(/or add it to Acme\./)).toBeDefined();
   });
 
   it("offers no promote at project scope, which the host refuses", () => {
@@ -255,47 +228,6 @@ describe("a shared folder's skill on a host that runs environments", () => {
     const dialog = within(openRow("Open own (Cursor only)"));
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
-  });
-
-  it("carries an import's source from the composer to the environment's import", () => {
-    render(<ProviderSkillsTab state={state()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
-    fireEvent.click(screen.getByLabelText(/^Personal/));
-    fireEvent.change(screen.getByLabelText("Skill source"), {
-      target: { value: "owner/repo" },
-    });
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Add skill",
-      }),
-    );
-
-    expect(screen.getByTestId("environment-import")).toBeDefined();
-    expect(shared.importDialogs).toContain("owner/repo");
-    expect(shared.importTargets).toContainEqual({ kind: "personal" });
-    expect(screen.queryByLabelText(/^Personal/)).toBeNull();
-  });
-
-  it("imports into the team a team-bound host serves", () => {
-    shared.served = { environmentId: "env_acme", name: "Acme", team: true };
-    render(<ProviderSkillsTab state={state()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
-    fireEvent.click(screen.getByLabelText(/^Acme/));
-    fireEvent.change(screen.getByLabelText("Skill source"), {
-      target: { value: "owner/repo" },
-    });
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Add skill",
-      }),
-    );
-
-    expect(shared.importTargets).toContainEqual({
-      kind: "team",
-      environmentId: "env_acme",
-    });
   });
 });
 

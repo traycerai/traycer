@@ -24,14 +24,12 @@ import type { SkillsMutateData } from "@/hooks/providers/native-response-map";
 import { cn } from "@/lib/utils";
 import { submitComposer } from "./provider-skill-composer-flow";
 import {
-  previewSkillMd,
   skillBodyScaffold,
   skillDestination,
   skillFilePath,
   skillNameError,
   skillSubmitBlocker,
   SKILL_DESCRIPTION_SOFT_LIMIT,
-  type ServedSkillEnvironment,
   type SkillAudience,
   type SkillAuthoring,
   type SkillComposerStep,
@@ -56,19 +54,10 @@ export function ProviderSkillComposerDialog(props: {
   readonly providerRoot: string | null;
   /** What "Available to" offers, the default first. */
   readonly audiences: readonly SkillAudience[];
-  /** What the "environment" audience writes to; `null` where none is offered. */
-  readonly environment: ServedSkillEnvironment | null;
   readonly pending: boolean;
   readonly onMutate: (
     mutation: ProvidersSkillsMutateAction,
   ) => Promise<SkillsMutateData>;
-  /** A written skill into the environment; the refusal to show, or `null`. */
-  readonly onEnvironmentWrite: (skill: {
-    readonly name: string;
-    readonly markdown: string;
-  }) => Promise<string | null>;
-  /** Hands this source to the environment's import, which reads it from here. */
-  readonly onEnvironmentImport: (source: string) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const draft = useComposerDraft(props);
@@ -165,8 +154,7 @@ export function ProviderSkillComposerDialog(props: {
           {draft.showScope ? (
             <SkillScopeFieldset
               providerLabel={props.providerLabel}
-              audiences={props.audiences}
-              environment={props.environment}
+              audiences={draft.availableAudiences}
               audience={draft.effectiveAudience}
               disabled={props.pending}
               onChange={draft.setAudience}
@@ -227,16 +215,10 @@ function useComposerDraft(props: {
   readonly providerLabel: string;
   readonly providerRoot: string | null;
   readonly audiences: readonly SkillAudience[];
-  readonly environment: ServedSkillEnvironment | null;
   readonly pending: boolean;
   readonly onMutate: (
     mutation: ProvidersSkillsMutateAction,
   ) => Promise<SkillsMutateData>;
-  readonly onEnvironmentWrite: (skill: {
-    readonly name: string;
-    readonly markdown: string;
-  }) => Promise<string | null>;
-  readonly onEnvironmentImport: (source: string) => void;
   readonly onClose: () => void;
 }) {
   const [mode, setMode] = useState<"import" | "write">(
@@ -258,10 +240,11 @@ function useComposerDraft(props: {
   const step: SkillComposerStep = inspectSession !== null ? "picker" : mode;
   // The picked audience while it is on offer: the list of what is offered can
   // change under an open composer as the host's answers arrive.
+  const availableAudiences = props.audiences;
   const effectiveAudience: SkillAudience =
-    audience !== null && props.audiences.includes(audience)
+    audience !== null && availableAudiences.includes(audience)
       ? audience
-      : (props.audiences[0] ?? "provider");
+      : (availableAudiences[0] ?? "provider");
   const nameError = useMemo(() => skillNameError(name), [name]);
   const blocker = skillSubmitBlocker({
     step,
@@ -274,29 +257,10 @@ function useComposerDraft(props: {
     audience: effectiveAudience,
     providerLabel: props.providerLabel,
     providerRoot: props.providerRoot,
-    environmentName: props.environment?.name ?? null,
   });
-  const showScope = step !== "picker" && props.audiences.length > 1;
+  const showScope = step !== "picker" && availableAudiences.length > 1;
 
   function onSubmit(): void {
-    if (effectiveAudience === "environment") {
-      if (props.pending || blocker !== null) return;
-      if (step === "import") {
-        props.onEnvironmentImport(source.trim());
-        return;
-      }
-      setError(null);
-      void props
-        .onEnvironmentWrite({
-          name: name.trim(),
-          markdown: previewSkillMd({ name, description, body }),
-        })
-        .then((refusal) => {
-          if (refusal === null) props.onClose();
-          else setError(refusal);
-        });
-      return;
-    }
     void submitComposer({
       step,
       pending: props.pending,
@@ -347,6 +311,7 @@ function useComposerDraft(props: {
     error,
     step,
     effectiveAudience,
+    availableAudiences,
     setAudience,
     destination,
     showScope,
@@ -759,7 +724,6 @@ function DestinationLine({
 function audienceCopy(
   audience: SkillAudience,
   providerLabel: string,
-  environment: ServedSkillEnvironment | null,
 ): { readonly title: string; readonly detail: string } | null {
   switch (audience) {
     case "shared":
@@ -773,28 +737,18 @@ function audienceCopy(
         title: `${providerLabel} only`,
         detail: `Stored in ${providerLabel}'s own skills folder.`,
       };
-    case "environment":
-      if (environment === null) return null;
-      return {
-        title: environment.name,
-        detail: `Stored in ${environment.name} and reaches every provider on ${
-          environment.team ? "every member's hosts" : "every host of yours"
-        }.`,
-      };
   }
 }
 
 function SkillScopeFieldset({
   providerLabel,
   audiences,
-  environment,
   audience,
   disabled,
   onChange,
 }: {
   readonly providerLabel: string;
   readonly audiences: readonly SkillAudience[];
-  readonly environment: ServedSkillEnvironment | null;
   readonly audience: SkillAudience;
   readonly disabled: boolean;
   readonly onChange: (audience: SkillAudience) => void;
@@ -805,7 +759,7 @@ function SkillScopeFieldset({
         Available to
       </legend>
       {audiences.map((choice) => {
-        const copy = audienceCopy(choice, providerLabel, environment);
+        const copy = audienceCopy(choice, providerLabel);
         if (copy === null) return null;
         return (
           <label

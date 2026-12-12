@@ -1,12 +1,11 @@
 import { create } from "zustand";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 
-/** The panel's seven tabs, in their order. */
+/** The panel's six tabs, in their order. */
 export const TASK_PANEL_TABS = [
   "bots",
   "agents",
   "artifacts",
-  "skills",
   "threads",
   "changes",
   "open",
@@ -126,9 +125,10 @@ export function useTaskAgentsView(tabId: string): TaskAgentsView {
 /**
  * The panel view that shows what a sidebar panel used to: callers that reveal
  * a panel (a comment thread, a tile's "reveal in sidebar") keep landing on the
- * same content.
+ * same content. Skills have no view: a task's skills are its environment's,
+ * and the task panel lists none.
  */
-function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
+function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView | null {
   switch (panelId) {
     case "bots":
     case "chats":
@@ -136,7 +136,7 @@ function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
     case "threads":
       return "threads";
     case "skills":
-      return "skills";
+      return null;
     case "artifacts":
       return "artifacts";
     case "git-diff":
@@ -159,5 +159,6 @@ export function showTaskPanelViewForLeftPanel(
   tabId: string,
   panelId: LeftPanelId,
 ): void {
-  useTaskPanelStore.getState().showView(tabId, viewForLeftPanel(panelId));
+  const view = viewForLeftPanel(panelId);
+  if (view !== null) useTaskPanelStore.getState().showView(tabId, view);
 }

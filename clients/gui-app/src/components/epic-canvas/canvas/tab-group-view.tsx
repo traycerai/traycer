@@ -178,7 +178,6 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
   revealedChatIdOf,
-  revealSkillInTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -512,13 +511,6 @@ export const TabGroupView = memo(function TabGroupView(
       }
       const sidebarNodeId =
         tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
-      if (
-        sidebarNodeId !== null &&
-        epicHandle !== null &&
-        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
-      ) {
-        return;
-      }
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }

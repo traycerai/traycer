@@ -35,7 +35,6 @@ import {
 } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import {
   activitySummaryOf,
-  isMemoryUpdateToolCall,
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
@@ -324,17 +323,11 @@ function activitySummaryStepsOf(
       ];
     case "tool":
       return [
-        isMemoryUpdateToolCall({
-          ...segment,
-          completed: !segment.isStreaming && segment.endState === null,
-        })
-          ? { kind: "memory_update" }
-          : {
-              kind: "tool",
-              toolName: segment.toolName,
-              editKey:
-                filePathFromInputDetail(segment.inputDetail) ?? segment.id,
-            },
+        {
+          kind: "tool",
+          toolName: segment.toolName,
+          editKey: filePathFromInputDetail(segment.inputDetail) ?? segment.id,
+        },
       ];
   }
 }

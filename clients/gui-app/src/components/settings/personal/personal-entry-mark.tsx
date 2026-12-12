@@ -76,12 +76,14 @@ export function PersonalEntryMark(props: {
       data-testid="local-entry-mark"
     >
       On {hostName ?? "this host"} only
-      <AddToPersonalButton
-        entryKind={props.target.entryKind}
-        providerId={props.target.providerId}
-        name={props.name}
-        environmentName={environmentName}
-      />
+      {props.target.entryKind === "mcp" ? (
+        <AddToPersonalButton
+          entryKind="mcp"
+          providerId={props.target.providerId}
+          name={props.name}
+          environmentName={environmentName}
+        />
+      ) : null}
     </span>
   );
 }
@@ -93,7 +95,7 @@ export function PersonalEntryMark(props: {
  * host on 1.2 or older refuses it.
  */
 export function AddToPersonalButton(props: {
-  readonly entryKind: "mcp" | "skills";
+  readonly entryKind: "mcp";
   readonly providerId: ProviderId;
   readonly name: string;
   readonly environmentName: string;

@@ -138,7 +138,6 @@ describe("Layout section placement and digit reassignment", () => {
       "Connectors",
       "Skills",
       "Permissions",
-      "Memories",
       "Agents",
       "Model routing",
       "Variables & shells",
@@ -170,11 +169,11 @@ describe("Layout section placement and digit reassignment", () => {
     ).toBe("personal");
   });
 
-  it("pushes host (Overview) to index 28, past the single-digit leader limit", () => {
+  it("pushes host (Overview) to index 27, past the single-digit leader limit", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(28);
+    expect(hostIndex).toBe(27);
   });
 
   it("no longer offers Notifications, and moves no leader digit by it", () => {

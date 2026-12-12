@@ -11,7 +11,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  AddToPersonalButton,
   PersonalEntryMark,
   type PersonalMarkTarget,
 } from "@/components/settings/personal/personal-entry-mark";
@@ -95,8 +94,6 @@ import {
   useConfigurationSource,
   useCanEditConfiguration,
 } from "@/components/settings/environment/configuration-source";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
-import { EnvironmentSkillImportDialog } from "@/components/settings/environment/environment-skill-import-dialog";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
@@ -281,13 +278,11 @@ function ProviderSkillsTabBody({
   const environment = useSkillEnvironmentRoute();
   const audiences = skillAudiences({
     hostRunsEnvironments: environment.hostRunsEnvironments,
-    environmentAvailable: environment.served !== null,
     canProviderScope: skillProviderScopeVisible({
       effectiveScope,
       createScopes: caps.actionScopes.create,
       importScopes: caps.actionScopes.import,
     }),
-    effectiveScope,
   });
   const {
     personal: openSkillPersonal,
@@ -302,11 +297,6 @@ function ProviderSkillsTabBody({
     scope: effectiveScope,
     hostRunsEnvironments: environment.hostRunsEnvironments,
   });
-  // The source a composer handed to the environment's import.
-  const [environmentImport, setEnvironmentImport] = useState<string | null>(
-    null,
-  );
-
   const handleBrowse = useCallback(() => {
     void browseForWorkspace()
       .then((path) => {
@@ -553,42 +543,13 @@ function ProviderSkillsTabBody({
             listScope={effectiveScope}
             providerRoot={providerRoot}
             audiences={audiences}
-            environment={environment.served}
-            pending={composerPending || environment.writing}
+            pending={composerPending}
             onMutate={onComposerMutate}
-            onEnvironmentWrite={environment.write}
-            onEnvironmentImport={(from) => {
-              setComposerOpen(false);
-              setEnvironmentImport(from);
-            }}
             onClose={() => {
               setComposerOpen(false);
             }}
           />
         ) : null}
-
-        {environmentImport === null || environment.served === null ? null : (
-          <ConfigurationSourceBoundary
-            target={
-              environment.served.team
-                ? {
-                    kind: "team",
-                    environmentId: environment.served.environmentId,
-                  }
-                : { kind: "personal" }
-            }
-            section={null}
-          >
-            <EnvironmentSkillImportDialog
-              hostClient={environment.hostClient}
-              searchable={false}
-              initialSource={environmentImport}
-              onClose={() => {
-                setEnvironmentImport(null);
-              }}
-            />
-          </ConfigurationSourceBoundary>
-        )}
 
         {openSkill === null ? null : (
           <ProviderSkillDetailDialog
@@ -603,11 +564,7 @@ function ProviderSkillsTabBody({
                     reason:
                       environment.hostRunsEnvironments === null
                         ? HOST_NOT_KNOWN_REASON
-                        : sharedFolderReadOnlyReason(
-                            effectiveScope === "global"
-                              ? (environment.served?.name ?? null)
-                              : null,
-                          ),
+                        : sharedFolderReadOnlyReason(),
                   }
                 : skillRemovability({
                     removeScopes: allowed.removeScopes,
@@ -629,7 +586,6 @@ function ProviderSkillsTabBody({
                 ? PERSONAL_ENTRY_LOCKED_TEXT
                 : SKILL_EDIT_REVOKED_TEXT
             }
-            onDraftHeldChange={null}
             canUpdate={openSkillUpdatable}
             origin={skillOriginDisplay(openSkill)}
             updatePending={updatePending}
@@ -765,7 +721,6 @@ function ProviderSkillsTabBody({
       <SkillsListBody
         markTarget={{ entryKind: "skills", providerId, scope: effectiveScope }}
         hostRunsEnvironments={environment.hostRunsEnvironments}
-        environmentName={environment.served?.name ?? null}
         providerLabel={providerLabel}
         projectNeedsWorkspace={projectNeedsWorkspace}
         workspacesLoading={workspacesLoading}
@@ -1042,7 +997,6 @@ function SkillUpdateConfirm({
 function SkillsListBody({
   markTarget,
   hostRunsEnvironments,
-  environmentName,
   providerLabel,
   projectNeedsWorkspace,
   workspacesLoading,
@@ -1063,7 +1017,6 @@ function SkillsListBody({
   readonly markTarget: PersonalMarkTarget;
   /** The host only reads a shared folder's skills: they offer the promote. */
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
   readonly providerLabel: string;
   readonly projectNeedsWorkspace: boolean;
   readonly workspacesLoading: boolean;
@@ -1157,7 +1110,6 @@ function SkillsListBody({
           providerLabel={providerLabel}
           markTarget={markTarget}
           hostRunsEnvironments={hostRunsEnvironments}
-          environmentName={environmentName}
           onOpen={() => {
             onOpenSkill(skill);
           }}
@@ -1304,7 +1256,6 @@ function SkillRow({
   providerLabel,
   markTarget,
   hostRunsEnvironments,
-  environmentName,
   onOpen,
 }: {
   readonly skill: ProviderSkill;
@@ -1312,7 +1263,6 @@ function SkillRow({
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
   readonly onOpen: () => void;
 }): ReactNode {
   return (
@@ -1382,55 +1332,37 @@ function SkillRow({
         skill={skill}
         markTarget={markTarget}
         hostRunsEnvironments={hostRunsEnvironments}
-        environmentName={environmentName}
       />
     </li>
   );
 }
 
 /**
- * What sits beside a row: the promote for a shared folder's skill, which the
- * host only reads (at global scope, the one a promote takes), else the Personal
- * mark.
+ * What sits beside a row: the Personal mark, except for a shared folder's
+ * skill the environment did not apply, which such a host only reads.
  */
 function SkillRowAction({
   skill,
   markTarget,
   hostRunsEnvironments,
-  environmentName,
 }: {
   readonly skill: ProviderSkill;
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
-  readonly environmentName: string | null;
 }): ReactNode {
   const personal = usePersonalEntryApplied(
     "skills",
     markTarget.providerId === "antigravity" ? null : skill.name,
     markTarget.scope,
   );
-  if (skill.source === "managed" || markTarget.providerId === "antigravity") {
+  if (skill.source === "managed" || markTarget.providerId === "antigravity")
     return null;
-  }
-  if (
-    personal ||
-    hostRunsEnvironments === false ||
-    !isSharedFolderSkill(skill)
-  ) {
-    return <PersonalEntryMark target={markTarget} name={skill.name} />;
-  }
-  if (environmentName === null || markTarget.scope !== "global") return null;
-  return (
-    <AddToPersonalButton
-      entryKind="skills"
-      providerId={markTarget.providerId}
-      name={skill.name}
-      environmentName={environmentName}
-    />
-  );
+  if (!personal && hostRunsEnvironments !== false && isSharedFolderSkill(skill))
+    return null;
+  return <PersonalEntryMark target={markTarget} name={skill.name} />;
 }
 
-/** Native authoring stays host-local; a team adds room skills by upload. */
+/** Native authoring stays host-local. */
 function skillWrites(args: {
   readonly caps: ProviderSkillsCapabilities;
   readonly scope: ProviderNativeScope;

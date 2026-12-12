@@ -230,12 +230,6 @@ import {
   setChatAppearanceResponseSchema,
 } from "@traycer/protocol/host/epic/chat-appearance";
 import {
-  getChatMemoryRequestSchema,
-  getChatMemoryResponseSchema,
-  setChatMemoryRequestSchema,
-  setChatMemoryResponseSchema,
-} from "@traycer/protocol/host/epic/chat-memory";
-import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
   readChatAttachmentResponseSchema,
@@ -2149,23 +2143,6 @@ export const epicSetChatAppearanceV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: setChatAppearanceRequestSchema,
   responseSchema: setChatAppearanceResponseSchema,
-});
-
-// Reads and replaces one chat's memory text (`chat-memory.ts`). Optional and
-// off the released floor: a host that predates them answers
-// `E_HOST_UNSUPPORTED` and the caller shows no memory.
-export const epicGetChatMemoryV10 = defineRpcContract({
-  method: "epic.getChatMemory",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: getChatMemoryRequestSchema,
-  responseSchema: getChatMemoryResponseSchema,
-});
-
-export const epicSetChatMemoryV10 = defineRpcContract({
-  method: "epic.setChatMemory",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: setChatMemoryRequestSchema,
-  responseSchema: setChatMemoryResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

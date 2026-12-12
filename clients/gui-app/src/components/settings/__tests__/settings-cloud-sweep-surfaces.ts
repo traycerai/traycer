@@ -51,7 +51,6 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
       "providers",
       "mcp-servers",
       "skills",
-      "agent-memories",
       "agents",
       "fallback",
       "shell",

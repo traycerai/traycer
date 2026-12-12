@@ -759,7 +759,6 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["mcp-servers", "personal"],
   ["skills", "personal"],
   ["permissions", "personal"],
-  ["agent-memories", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
   ["shell", "personal"],
@@ -1021,7 +1020,6 @@ describe("<SettingsSidebar /> scope groups", () => {
       "usage",
       "credits",
       "permissions",
-      "agent-memories",
       "sandboxes",
     ]) {
       expect(columnOf(id).className, id).not.toContain("ml-4");
@@ -1140,7 +1138,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Connectors",
     "Skills",
     "Permissions",
-    "Memories",
     "Agents",
     "Model routing",
     "Variables & shells",

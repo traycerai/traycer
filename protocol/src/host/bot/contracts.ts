@@ -131,10 +131,9 @@ export const botListChangedV10 = defineStreamRpcContract({
 });
 
 /**
- * `bot.memory.subscribe@1.0` (T87) - what a bot knows: the entries of the
- * environment's memory pool tagged the bot or `all`, whole, on open and
- * after every change to the pool. Read-only: nothing on the stream changes
- * an entry; the bot writes them through its memory tool.
+ * `bot.memory.subscribe@1.0` (T87) - the entries of the environment's memory
+ * pool tagged a bot or `all`. Retired with the pool: no host serves it, and
+ * it stays registered only because released peers carry it.
  */
 export const botMemorySubscribeV10 = defineStreamRpcContract({
   method: "bot.memory.subscribe",

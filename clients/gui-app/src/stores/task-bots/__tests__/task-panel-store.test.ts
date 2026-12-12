@@ -19,7 +19,6 @@ describe("the Agents view of a view tab", () => {
   it.each([
     ["bots", "bots"],
     ["threads", "threads"],
-    ["skills", "skills"],
   ] as const)("opens the %s task panel view", (panelId, view) => {
     showTaskPanelViewForLeftPanel("tab-new-member", panelId);
 

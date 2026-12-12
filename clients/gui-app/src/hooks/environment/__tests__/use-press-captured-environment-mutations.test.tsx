@@ -453,17 +453,17 @@ const MOVE_WITH_SAVES: MoveStartRequest = {
       detail: "Linux",
     },
     {
-      kind: "agent_memory",
-      key: "memory",
+      kind: "browser_agent_access",
+      key: "browser",
       os: null,
-      label: "Memory",
+      label: "Browser agent access",
       detail: null,
     },
   ]),
 };
 
 describe("saving own executables before a Move", () => {
-  it("saves setup scripts, never memory or anything else the sheet lists", () => {
+  it("saves setup scripts, never a switch", () => {
     expect(MOVE_WITH_SAVES.ownExecutables).toEqual([
       { kind: "setup_script", key: "setup", os: "macos" },
       { kind: "setup_script", key: "setup", os: "linux" },

@@ -722,22 +722,6 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
     },
   );
 
-  it.each(["admin", "editor"] as const)(
-    "shows Add to the served team for a shared skill when the role is %s",
-    async (role) => {
-      listMock.skills = [skill("deploy")];
-      renderPage("providers", skillsPage(), {
-        ...READY_HOST,
-        servedEnvironment: teamEnvironment(role),
-      });
-
-      const row = await skillRow("deploy");
-      expect(
-        await within(row).findByRole("button", { name: "Add to Acme" }),
-      ).toBeTruthy();
-    },
-  );
-
   it.each(["mcp", "skills"] as const)(
     "keeps the %s row's host-only mark but hides Add for a served-team Viewer even when Personal is owned",
     async (entryKind) => {
@@ -993,68 +977,6 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
 });
 
 describe("A skill on a provider's Skills tab", () => {
-  it.each([
-    ["needs_connection", "Connect to add this to Acme."],
-    ["upload_refused", "Couldn't add it to Acme."],
-    ["needs_grant", "Adding this to Acme needs your approval."],
-    ["environment_not_served", "Add to Acme is not available on this host."],
-    [
-      "not_global_scope",
-      "Only entries in your global settings can be added to Acme.",
-    ],
-    [
-      "bound_to_this_computer",
-      "This server's settings only work on this computer.",
-    ],
-    ["invalid_entry", "This entry cannot be added to Acme."],
-  ] as const)(
-    "renders the production copy for promote refusal %s",
-    async (code, sentence) => {
-      listMock.skills = [skill("deploy")];
-      renderPage("providers", skillsPage(), {
-        ...READY_HOST,
-        nativeMutate: { major: 1, minor: 5 },
-        servedEnvironment: teamEnvironment("admin"),
-        promote: { code },
-      });
-
-      const row = await skillRow("deploy");
-      fireEvent.click(
-        await within(row).findByRole("button", { name: "Add to Acme" }),
-      );
-
-      expect(await within(row).findByText(sentence)).toBeTruthy();
-    },
-  );
-
-  it("says where the skill is, and becomes Personal only on the Add to Personal click", async () => {
-    listMock.skills = [skill("deploy")];
-    const rig = renderPage("providers", skillsPage(), READY_HOST);
-
-    const row = await skillRow("deploy");
-    const mark = await within(row).findByTestId(MARK);
-    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-    const add = within(mark).getByRole("button", { name: "Add to Personal" });
-    expect(within(row).queryByTestId(PERSONAL)).toBeNull();
-
-    await settle();
-    expect(rig.sent).toEqual([]);
-
-    fireEvent.click(add);
-    await within(row).findByTestId(PERSONAL);
-
-    expect(rig.sent).toHaveLength(1);
-    expect(rig.sent[0]).toMatchObject({
-      providerId: "claude-code",
-      mutation: {
-        kind: "promoteToPersonal",
-        entryKind: "skills",
-        scope: "global",
-        name: "deploy",
-      },
-    });
-  });
-
   it("reads a built-in skill as Built-in alone, while a shared skill beside it still says where it is", async () => {
     listMock.skills = [
       { ...skill("review"), source: "managed" },
