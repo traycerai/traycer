@@ -64,7 +64,7 @@ it("shows and clears the retirement hold in the composer banner slot", () => {
     </ChatComposerBannerPortalProvider>,
   );
   expect(screen.getByRole("status").textContent).toBe(
-    "Waiting for the previous run to stop. Your message is saved and will continue when it stops.",
+    "Waiting for the previous run to stop.",
   );
   view.rerender(
     <ChatComposerBannerPortalProvider hidden={false}>
