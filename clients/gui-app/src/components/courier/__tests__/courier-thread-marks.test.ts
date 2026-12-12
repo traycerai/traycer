@@ -289,19 +289,22 @@ function fromAgent(index: number, at: number): ChatMessage {
 describe("courierThreadMarks, a group chat", () => {
   function groupOf(
     rows: ReadonlyArray<ChatMessage>,
-    context: CourierMarksContext = VIEWER_CONTEXT,
+    context: CourierMarksContext,
   ): boolean {
     return courierThreadMarks(rows.map(row), context).group;
   }
 
   it("is one when a loaded message is another member's", () => {
     expect(
-      groupOf([person(0, START), teammate(1, START + MINUTE, "member-2")]),
+      groupOf(
+        [person(0, START), teammate(1, START + MINUTE, "member-2")],
+        VIEWER_CONTEXT,
+      ),
     ).toBe(true);
   });
 
   it("is one when a Slack message's author has no linked member", () => {
-    expect(groupOf([slackFrom(0, null, START)])).toBe(true);
+    expect(groupOf([slackFrom(0, null, START)], VIEWER_CONTEXT)).toBe(true);
   });
 
   it("is not one when a Slack message's author is the viewer", () => {
@@ -315,9 +318,9 @@ describe("courierThreadMarks, a group chat", () => {
   });
 
   it("is not one for an agent's message or the viewer's own", () => {
-    expect(groupOf([person(0, START), fromAgent(1, START + MINUTE)])).toBe(
-      false,
-    );
+    expect(
+      groupOf([person(0, START), fromAgent(1, START + MINUTE)], VIEWER_CONTEXT),
+    ).toBe(false);
   });
 
   it("stays one with no other person's message loaded when the chat showed one", () => {
