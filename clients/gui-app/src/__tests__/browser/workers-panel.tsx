@@ -25,6 +25,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabStripContextMenu } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { CHAT_ARCHIVE_VISIBILITY } from "@/stores/epics/left-panel-persisted";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -186,6 +187,18 @@ const TEAMMATE_ROW: CloudChatSummaryV13 = {
   isOwnedByViewer: false,
   chatKind: "bot",
 };
+if (TEAMMATE) {
+  // The cloud list is read only for a signed-in viewer.
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "viewer-user",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    },
+    contextMetadata: { userId: "viewer-user", username: "Viewer" },
+  });
+}
 const CLOUD_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "epic.listCloudChats": () =>
     Promise.resolve({ chats: TEAMMATE ? [TEAMMATE_ROW] : [] }),
