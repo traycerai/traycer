@@ -273,7 +273,7 @@ function WidenQuestion(props: {
           <Button
             type="button"
             variant="outline"
-            className="pointer-coarse:min-h-11"
+            size="default-touch"
             disabled={widen.isPending}
             onClick={props.onClose}
           >
@@ -281,7 +281,7 @@ function WidenQuestion(props: {
           </Button>
           <Button
             type="button"
-            className="pointer-coarse:min-h-11"
+            size="default-touch"
             disabled={widen.isPending || !props.offered}
             onClick={() =>
               widen.mutate(

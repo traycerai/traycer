@@ -55,6 +55,9 @@ const ON_STATE =
  * could only be cancelled by another `active:` utility of equal specificity,
  * which would leave the outcome to stylesheet order.
  */
+const DEFAULT_BUTTON_SIZE =
+  "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2";
+
 const buttonVariants = cva(
   `group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-ui-sm font-medium whitespace-nowrap ${CONTROL_TRANSITION} outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-disabled:active:bg-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,
   {
@@ -163,8 +166,9 @@ const buttonVariants = cva(
           "text-current underline-offset-4 hover:underline active:underline",
       },
       size: {
-        default:
-          "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        default: DEFAULT_BUTTON_SIZE,
+        // A 44 CSS pixel floor holds even when the app scales its root font.
+        "default-touch": cn(DEFAULT_BUTTON_SIZE, "pointer-coarse:min-h-[44px]"),
         xs: "h-6 gap-1 rounded-sm px-2 text-ui-xs in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         // One option of a segmented control: `xs` with the side padding
         // trimmed, so a three-option control and its row's label share one
