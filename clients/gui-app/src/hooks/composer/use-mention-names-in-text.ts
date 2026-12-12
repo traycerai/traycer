@@ -11,10 +11,15 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
  * `text`, a message's plain text, with each mention in it read as its name
- * (`mentionNamesInText`), from the tasks open in this window. It follows a
- * rename, and a task that opens or closes.
+ * (`mentionNamesInText`), from the tasks open in this window, and the text
+ * around the names passed through `outside` when given. It follows a rename,
+ * and a task that opens or closes. `outside` must keep its identity across
+ * renders.
  */
-export function useMentionNamesInText(text: string): string {
+export function useMentionNamesInText(
+  text: string,
+  outside: ((text: string) => string) | null,
+): string {
   const epicIdsKey = mentionedEpicIds(text).join(" ");
   const subscribe = useCallback(
     (listener: () => void): (() => void) => {
@@ -44,8 +49,8 @@ export function useMentionNamesInText(text: string): string {
     [epicIdsKey],
   );
   const getSnapshot = useCallback(
-    () => mentionNamesInText(text, OPEN_TASK_NAMES),
-    [text],
+    () => mentionNamesInText(text, OPEN_TASK_NAMES, outside),
+    [outside, text],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

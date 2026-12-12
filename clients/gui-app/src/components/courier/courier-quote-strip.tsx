@@ -50,7 +50,7 @@ export function CourierQuoteStrip(props: {
   readonly target: ReplyQuoteTarget | null;
 }): ReactNode {
   const { side, author, target } = props;
-  const text = useMentionNamesInText(props.text);
+  const text = useMentionNamesInText(props.text, null);
   const quoteColor = useCourierBubbleQuoteColor();
   const quoteJump = useChatQuoteJump();
   const landing = useReplyQuoteLanding(quoteJump, target);

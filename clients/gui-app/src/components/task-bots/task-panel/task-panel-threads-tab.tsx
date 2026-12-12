@@ -10,7 +10,12 @@ import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
-import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
+import {
+  openThread,
+  threadPreviewLine,
+  threadPreviewTitle,
+  withoutInlineMarks,
+} from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
@@ -172,7 +177,12 @@ function ThreadRow(props: {
       hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
-  const newestText = useMentionNamesInText(newest?.text ?? "");
+  const newestText = threadPreviewTitle(
+    useMentionNamesInText(
+      threadPreviewLine(newest?.text ?? ""),
+      withoutInlineMarks,
+    ),
+  );
   const inFront = useInFrontOnCanvas([thread.chat.id]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const drag = useTaskPanelChatDrag({
@@ -222,11 +232,7 @@ function ThreadRow(props: {
       lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
       title={title}
       bold={props.unread}
-      subtitle={threadRowSubtitle(
-        powers,
-        newest === null ? null : { ...newest, text: newestText },
-        bot.chat.title,
-      )}
+      subtitle={threadRowSubtitle(powers, newest, newestText, bot.chat.title)}
       right={
         <>
           {thread.needsYou ? <PanelNeedsYouDot /> : null}
@@ -245,19 +251,23 @@ function ThreadRow(props: {
 function threadRowSubtitle(
   powers: ChatPowers,
   newest: CourierThreadNewest | null,
+  newestText: string,
   botTitle: string,
 ): string | null {
   if (powers !== "full") return CHAT_POWERS_ROW_LINE[powers];
-  return newest === null ? null : newestLine(newest, botTitle);
+  return newest === null ? null : newestLine(newest, newestText, botTitle);
 }
 
 /**
- * The newest message, credited to whoever the summary knows wrote it: the
- * person, or the bot. A teammate's message carries no name, rather than the
- * bot's.
+ * The newest message as `text`, its preview, credited to whoever the summary
+ * knows wrote it: the person, or the bot. A teammate's message carries no
+ * name, rather than the bot's.
  */
-function newestLine(newest: CourierThreadNewest, botTitle: string): string {
-  const text = threadTitleFromText(newest.text);
+function newestLine(
+  newest: CourierThreadNewest,
+  text: string,
+  botTitle: string,
+): string {
   if (newest.author === "you") return `You: ${text}`;
   if (newest.author === "bot")
     return `${displayTitle(botTitle, "bot")}: ${text}`;

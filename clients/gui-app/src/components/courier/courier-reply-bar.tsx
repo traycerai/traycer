@@ -30,6 +30,7 @@ export function CourierReplyBar(props: {
   const reply = useCourierReply(replyKey);
   const excerpt = useMentionNamesInText(
     reply === null ? "" : replyExcerpt(reply.text),
+    null,
   );
   const quoteColor = useCourierQuoteColor(chatId);
   const phone = useIsMobileViewport();

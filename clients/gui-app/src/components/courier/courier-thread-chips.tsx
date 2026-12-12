@@ -12,8 +12,10 @@ import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   threadDisplayTitle,
-  threadTitleFromText,
+  threadPreviewLine,
+  threadPreviewTitle,
   viewersThreadAt,
+  withoutInlineMarks,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
 import {
@@ -122,7 +124,10 @@ function ThreadChipNewest(props: {
   readonly summary: CourierThreadSummary;
 }): ReactNode {
   const newest = props.summary.newest;
-  const newestText = useMentionNamesInText(newest?.text ?? "");
+  const newestLine = useMentionNamesInText(
+    threadPreviewLine(newest?.text ?? ""),
+    withoutInlineMarks,
+  );
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
@@ -134,7 +139,7 @@ function ThreadChipNewest(props: {
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">
-        {threadTitleFromText(newestText)}
+        {threadPreviewTitle(newestLine)}
       </span>
       {newest.at === null ? null : (
         <span className="shrink-0 tabular-nums">
