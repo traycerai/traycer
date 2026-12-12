@@ -1,6 +1,15 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
-import { ChevronUp } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { BotMessageSquare, Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
+import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
+import { ChatDockChipIcon } from "@/components/chat/chat-dock-compact-strip";
+import {
+  courierWorkingLineState,
+  courierWorkingLineText,
+  workersPhrase,
+  type CourierWorkingLineState,
+} from "@/components/courier/courier-bot-doing";
+import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -14,113 +23,142 @@ import {
 } from "@/stores/task-bots/working-agents-open-store";
 
 /**
- * Above a bot's message box while it works, at the left of the row the dock's
- * chips end: one line, "Working", or while agents it started work, "Working
- * with N agents", which opens a list of them under the row, above the box;
- * Escape closes it. Each row names the agent and
- * what it is doing, switches this chat to Detailed view, where the agent's
- * work shows, and, from a Stop shown while the row is hovered or holds focus,
- * stops it with everything it started.
+ * The least time one wording of the line stays up, so a turn moving quickly
+ * between steps reads as steps rather than flicker.
+ */
+const COURIER_WORKING_LINE_HOLD_MS = 600;
+
+/**
+ * Above a bot's message box while it works, leading the dock's chip row: a
+ * line saying what the bot is doing now ("Thinking…", "Running a command…"),
+ * or, once its own turn has ended while workers it started still run, a
+ * quieter "Waiting on N workers…". While workers run, a chip at the head of
+ * the row's chips counts them and opens their list under the row, above the
+ * box; Escape closes it. Each row of the list names the worker and what it is
+ * doing, switches this chat to Detailed view, where the worker's work shows,
+ * and, from a Stop shown while the row is hovered or holds focus, stops it
+ * with everything it started.
+ *
+ * The line is not a live region: a screen reader is not told each step, and
+ * reads the line where it stands.
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's own chat, whose list this is. */
   readonly chatId: string;
   readonly agents: ReadonlyArray<AgentRow>;
+  /** Whether the bot's own turn is running, or a message is queued to start one. */
+  readonly working: boolean;
 }) {
   const { epicId, chatId, agents } = props;
   const open = useWorkingAgentsOpen(chatId);
-  const { doing } = useEpicAgentActivity(epicId);
-  const lineRef = useRef<HTMLButtonElement | null>(null);
+  const { doing: agentDoingLines } = useEpicAgentActivity(epicId);
+  const doing = useCourierBotDoing();
+  const chipRef = useRef<HTMLSpanElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
   const count = agents.length;
   const listShown = open && count > 0;
-  // Escape from anywhere in the list closes it and puts focus back on its line.
+  const line = useHeldLine(
+    courierWorkingLineState({ working: props.working, doing, workers: count }),
+  );
+  // Escape from anywhere in the list, or on the chip, closes the list and
+  // leaves focus on the chip.
   useEffect(() => {
     const list = listRef.current;
-    if (!listShown || list === null) return undefined;
-    const onListKeyDown = (event: globalThis.KeyboardEvent): void => {
+    const chip = chipRef.current;
+    if (!listShown || list === null || chip === null) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       setWorkingAgentsOpen(chatId, false);
-      lineRef.current?.focus();
+      chip.querySelector("button")?.focus();
     };
-    list.addEventListener("keydown", onListKeyDown);
+    list.addEventListener("keydown", onKeyDown);
+    chip.addEventListener("keydown", onKeyDown);
     return () => {
-      list.removeEventListener("keydown", onListKeyDown);
+      list.removeEventListener("keydown", onKeyDown);
+      chip.removeEventListener("keydown", onKeyDown);
     };
   }, [chatId, listShown]);
   const onOpenAgent = (): void => {
     setWorkingAgentsOpen(chatId, false);
     setCourierDetailedView(chatId, true);
   };
-  const onLineKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
-    if (event.key !== "Escape" || !open) return;
-    event.preventDefault();
-    setWorkingAgentsOpen(chatId, false);
-  };
-  if (count === 0) {
-    return (
-      <div className="contents" data-testid="courier-working-line">
-        <span
-          role="status"
-          // Takes the pointer as every opaque piece of the row does, so a
-          // press on it never reaches the conversation hidden behind it.
-          className="pointer-events-auto flex w-fit items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
-        >
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="typing"
-          />
-          Working
-        </span>
-      </div>
-    );
-  }
+  const workersWorking = agents.some((agent) => agent.activity === "turn");
   return (
-    // `contents`, so the line and its list lay out in the row that holds the
-    // line: the dock's chip row, where the list takes a line of its own under
-    // the line and the chips.
+    // `contents`, so the line, the chip and the list lay out in the row that
+    // holds them: the dock's chip row, where the line takes the slack on the
+    // left, the chip stands at the head of the chips on the right, and the
+    // list takes a line of its own under them.
     <div
       className="contents"
       data-testid="courier-working-line"
-      // On touch the line and each agent's Stop, 20-24px tall, get a
-      // finger-sized hit area.
+      // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
+      // area.
       data-mobile-shell-touch-scope=""
     >
-      <div
-        // Opaque, as a chip is: the row it stands in has no fill of its own,
-        // so the transcript scrolls behind it. Open, a tint over that fill.
-        className={cn(
-          "pointer-events-auto relative isolate flex w-fit items-center rounded-md bg-canvas px-1.5 py-0.5",
-          open &&
-            "before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-md before:bg-foreground/5",
-        )}
-      >
-        <Button
-          ref={lineRef}
-          type="button"
-          variant="info-link"
-          size="inline"
-          aria-expanded={open}
-          onClick={() => {
-            setWorkingAgentsOpen(chatId, !open);
-          }}
-          onKeyDown={onLineKeyDown}
+      {/* Takes the row's slack and no pointer, so the conversation behind it
+          still scrolls; a long wording truncates here and never pushes the
+          chips onto a line of their own. */}
+      <div className="pointer-events-none mr-1.5 flex min-w-0 flex-1 basis-0">
+        <span
+          data-testid="courier-working-status"
+          data-waiting={line.waiting ? "" : undefined}
+          // Opaque, as a chip is: the row it stands in has no fill of its
+          // own, so the transcript scrolls behind it. It takes the pointer as
+          // every opaque piece of the row does, so a press on it never
+          // reaches the conversation hidden behind it.
+          className={cn(
+            "pointer-events-auto flex min-w-0 max-w-full items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium",
+            line.waiting ? "text-muted-foreground" : "text-info-foreground",
+          )}
         >
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="typing"
-          />
-          Working with {count} {count === 1 ? "agent" : "agents"}
-          {open ? <ChevronUp aria-hidden /> : null}
-        </Button>
+          {/* The bot's own work moves; waiting on its workers stands still. */}
+          {line.waiting ? (
+            <Hourglass className="size-3 shrink-0" aria-hidden />
+          ) : (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant="typing"
+            />
+          )}
+          <span className="truncate">{line.text}</span>
+        </span>
       </div>
-      {open ? (
+      {count > 0 ? (
+        <span
+          ref={chipRef}
+          className="pointer-events-auto inline-flex shrink-0 items-center"
+        >
+          <ChatDockCompactChip
+            icon={
+              <ChatDockChipIcon
+                icon={BotMessageSquare}
+                working={workersWorking}
+              />
+            }
+            text={`${count}`}
+            working={workersWorking}
+            lineDeltas={null}
+            awake={false}
+            label={workersPhrase(count)}
+            tooltipLines={{ name: "Workers", detail: `${count} running` }}
+            pulseToken={null}
+            expanded={open}
+            controls={listShown ? listId : null}
+            testId="courier-workers-chip"
+            onClick={() => {
+              setWorkingAgentsOpen(chatId, !open);
+            }}
+          />
+        </span>
+      ) : null}
+      {listShown ? (
         <div
           ref={listRef}
+          id={listId}
           role="group"
           aria-label="Agents working"
           // Capped, so a long list leaves the conversation and the message
@@ -132,7 +170,7 @@ export function CourierWorkingLine(props: {
               key={agent.id}
               epicId={epicId}
               agent={agent}
-              doing={agentDoing(doing, agent)}
+              doing={agentDoing(agentDoingLines, agent)}
               onOpenAgent={onOpenAgent}
             />
           ))}
@@ -140,6 +178,48 @@ export function CourierWorkingLine(props: {
       ) : null}
     </div>
   );
+}
+
+interface HeldLine {
+  readonly text: string;
+  readonly waiting: boolean;
+}
+
+/**
+ * The line as drawn: a new wording replaces one that has been up for
+ * {@link COURIER_WORKING_LINE_HOLD_MS}, and waits out the rest of that time
+ * otherwise, landing on whatever is latest by then. "Working…", the line
+ * between steps, has to last that long itself before it shows, so the gap
+ * between two steps, or between the bot's last step and its wait on its
+ * workers, never flashes it.
+ */
+function useHeldLine(state: CourierWorkingLineState): HeldLine {
+  const text = courierWorkingLineText(state);
+  const waiting = state.kind === "waiting";
+  const between = state.kind === "bot" && state.doing === "working";
+  const [shown, setShown] = useState<HeldLine>(() => ({ text, waiting }));
+  const shownAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    shownAtRef.current = Date.now();
+  }, [shown.text]);
+  useEffect(() => {
+    if (text === shown.text) return undefined;
+    const shownAt = shownAtRef.current ?? Date.now();
+    const rest = Math.max(
+      0,
+      COURIER_WORKING_LINE_HOLD_MS - (Date.now() - shownAt),
+    );
+    const timer = setTimeout(
+      () => {
+        setShown({ text, waiting });
+      },
+      between ? COURIER_WORKING_LINE_HOLD_MS : rest,
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [text, waiting, between, shown.text]);
+  return shown;
 }
 
 function CourierAgentRow(props: {
@@ -202,7 +282,7 @@ function CourierAgentRow(props: {
 }
 
 /**
- * One line of what an agent is doing: the line its host reports for the tool
+ * One line of what a worker is doing: the line its host reports for the tool
  * it is running, else its state.
  */
 function agentDoing(

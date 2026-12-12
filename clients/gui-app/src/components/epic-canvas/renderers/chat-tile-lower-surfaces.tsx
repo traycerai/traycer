@@ -910,7 +910,8 @@ export const ChatLowerInteractionSurfaces = memo(
                 own above the box. */}
             {!dockShown && courierWorkingLine !== null ? (
               <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-                <div className="flex flex-col gap-2 pb-2">
+                {/* Laid out as the dock's chip row lays it out. */}
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
                   {courierWorkingLine}
                 </div>
               </ComposerSlotShell>
@@ -1144,6 +1145,7 @@ function useCourierWorkingLine(props: {
       epicId={props.epicId}
       chatId={props.selfAgent.id}
       agents={props.agents}
+      working={working}
     />
   );
 }
