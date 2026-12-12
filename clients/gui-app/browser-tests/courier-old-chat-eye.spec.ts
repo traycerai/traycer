@@ -32,7 +32,7 @@ async function openOldChat(
   page: Page,
   history: "unfolded" | "folded" | "none",
   waitFor: string | null,
-  extra: string = "",
+  extra: string,
 ): Promise<void> {
   await page.goto(
     `${fixture("courier-old-chat-eye")}?history=${history}${extra}`,
@@ -103,7 +103,7 @@ function paneTopPadding(page: Page): Promise<number> {
 test("unfolded: no eye, and the pane keeps no top inset for it", async ({
   page,
 }, testInfo) => {
-  await openOldChat(page, "unfolded", OLD_ROW);
+  await openOldChat(page, "unfolded", OLD_ROW, "");
 
   await expect(eye(page)).toHaveCount(0);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
@@ -113,7 +113,7 @@ test("unfolded: no eye, and the pane keeps no top inset for it", async ({
 test("unfolded, then her first message folds it: the eye comes and switches the view both ways", async ({
   page,
 }, testInfo) => {
-  await openOldChat(page, "unfolded", OLD_ROW);
+  await openOldChat(page, "unfolded", OLD_ROW, "");
   await expect(eye(page)).toHaveCount(0);
 
   await page.evaluate(() =>
@@ -138,7 +138,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
 test("unfolded and kept in Detailed view: the pill is there, and leaving it drops the eye", async ({
   page,
 }, testInfo) => {
-  await openOldChat(page, "unfolded", OLD_ROW);
+  await openOldChat(page, "unfolded", OLD_ROW, "");
   await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
@@ -154,7 +154,7 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
 });
 
 test("folded: the eye is there", async ({ page }, testInfo) => {
-  await openOldChat(page, "folded", NEW_ROW);
+  await openOldChat(page, "folded", NEW_ROW, "");
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText("Noted: Now add a tag to it")).toBeVisible();
