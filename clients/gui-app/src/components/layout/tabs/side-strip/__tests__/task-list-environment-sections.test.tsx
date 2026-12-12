@@ -10,6 +10,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
@@ -67,6 +69,10 @@ const world = vi.hoisted(() => ({
   tabs: [] as readonly HeaderTab[],
   items: [] as readonly HeaderStripItem[],
   active: null as string | null,
+  /** The host directory's rows, by host id. */
+  entries: new Map<string, HostDirectoryEntry>(),
+  /** What the account says of a computer's owner, by host id, once read. */
+  ownership: new Map<string, HostOwnerPrincipal>(),
 }));
 const queryClient = new QueryClient();
 
@@ -91,6 +97,19 @@ vi.mock("../use-task-list-environments", () => ({
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === null ? null : (world.entries.get(hostId) ?? null),
+}));
+vi.mock("@/hooks/auth/use-host-ownership", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostOwnership: (hostId: string | null, enabled: boolean) => {
+    const owner =
+      enabled && hostId !== null ? world.ownership.get(hostId) : undefined;
+    return { data: owner === undefined ? undefined : { owner } };
+  },
 }));
 vi.mock("@/hooks/host/use-host-lease", () => ({
   useHostLease: () => null,
@@ -290,9 +309,13 @@ function Mount(props: { readonly inDrawer: boolean }): ReactNode {
   );
 }
 
-async function renderList(): Promise<void> {
-  render(<Mount inDrawer={false} />);
+/** Draws the list; the function it returns draws it again, as a store change would. */
+async function renderList(): Promise<() => void> {
+  const view = render(<Mount inDrawer={false} />);
   await screen.findByRole("tablist", { name: "Open tabs" });
+  return () => {
+    view.rerender(<Mount inDrawer={false} />);
+  };
 }
 
 async function renderListInDrawer(): Promise<void> {
@@ -337,6 +360,19 @@ function openMenu(trigger: HTMLElement): void {
   fireEvent.keyDown(trigger, { key: "Enter" });
 }
 
+/** A computer of this device, whose directory row names `owner`, or none. */
+function computerEntry(owner: HostOwnerPrincipal | null): HostDirectoryEntry {
+  return {
+    hostId: HOST_A,
+    label: "Ada's Mac",
+    kind: "local",
+    websocketUrl: "ws://127.0.0.1:4917/rpc",
+    version: "0.0.0-test",
+    transportDialability: "dialable",
+    ...(owner === null ? {} : { owner }),
+  };
+}
+
 const ALL = taskListEnvironments(
   [PERSONAL, TEAM],
   [{ hostId: HOST_A, label: "Ada's Mac" }],
@@ -344,6 +380,10 @@ const ALL = taskListEnvironments(
 
 beforeEach(() => {
   world.environments = taskListEnvironments([PERSONAL, TEAM], []);
+  world.entries = new Map([
+    [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
+  ]);
+  world.ownership = new Map();
   useSideTabStripStore.setState({
     excludedEnvironmentIds: [],
     foldedSectionKeys: [],
@@ -502,6 +542,77 @@ describe("the task list's environment sections", () => {
     expect(useTabVisualOrderStore.getState().keys).toEqual(
       ["f1", "t1", "t2", "c1"].map((id) => tabRefKey({ kind: "epic", id })),
     );
+  });
+});
+
+describe("a computer group's +", () => {
+  const PLUS = { name: "New task in Ada's Mac" };
+
+  beforeEach(() => {
+    world.environments = ALL;
+    openTabs([epicTab("a")], [mine("a")], "a");
+  });
+
+  function group(): HTMLElement {
+    return sectionOf(`local:${HOST_A}`);
+  }
+
+  it("is offered on the person's own computer", async () => {
+    await renderList();
+
+    expect(within(group()).getByRole("button", PLUS)).toBeTruthy();
+  });
+
+  it.each([
+    { name: "a team's", owner: { kind: "team", id: "t1", name: "Acme" } },
+    { name: "another person's", owner: { kind: "user", id: OTHER } },
+  ] as const)(
+    "is not offered on $name computer, though its group is drawn",
+    async ({ owner }) => {
+      world.entries = new Map([[HOST_A, computerEntry(owner)]]);
+      await renderList();
+
+      expect(
+        within(group()).getByRole("button", { name: /^Ada's Mac, \d+ open$/ }),
+      ).toBeTruthy();
+      expect(within(group()).queryByRole("button", PLUS)).toBeNull();
+    },
+  );
+
+  it("is not offered while nobody knows whose computer it is, and appears once the account answers that it is the person's", async () => {
+    world.entries = new Map([[HOST_A, computerEntry(null)]]);
+    const draw = await renderList();
+    expect(within(group()).queryByRole("button", PLUS)).toBeNull();
+
+    world.ownership = new Map([[HOST_A, { kind: "user", id: VIEWER }]]);
+    draw();
+
+    expect(within(group()).getByRole("button", PLUS)).toBeTruthy();
+  });
+
+  it("stays away when the account answers that the computer is a team's", async () => {
+    world.entries = new Map([[HOST_A, computerEntry(null)]]);
+    const draw = await renderList();
+
+    world.ownership = new Map([
+      [HOST_A, { kind: "team", id: "t1", name: "Acme" }],
+    ]);
+    draw();
+
+    expect(within(group()).queryByRole("button", PLUS)).toBeNull();
+  });
+
+  it("appears once the host directory names the person as the owner", async () => {
+    world.entries = new Map([[HOST_A, computerEntry(null)]]);
+    const draw = await renderList();
+    expect(within(group()).queryByRole("button", PLUS)).toBeNull();
+
+    world.entries = new Map([
+      [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
+    ]);
+    draw();
+
+    expect(within(group()).getByRole("button", PLUS)).toBeTruthy();
   });
 });
 
