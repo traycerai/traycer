@@ -40,11 +40,15 @@ const PERSON_STAMP_MIN = "5.75em";
  * wraps as the label would, and the time sits over that copy only where the
  * copy is found drawn.
  *
- * The person's bubble keeps the same room whatever its corner reads, a status
- * or any clock this device writes, so its row keeps its height when the host
- * accepts it. The Layout setting that hides message times hides the time, not
- * a status: with it, a message keeps room for its status while it waits and
- * none once accepted. The content is drawn fainter until accepted (`faded`).
+ * The person's bubble keeps the room of any clock this device writes while
+ * its corner reads the time or a short status ("Sending…", "Setting up…"), so
+ * its row keeps its height when that status gives way to the time. A message
+ * waiting for the bot keeps room for its own label instead, up to the
+ * bubble's width, so its bubble can change size once when the bot takes it.
+ * The Layout setting that hides message times hides the time, not a status:
+ * with it, a message keeps room for its status while it waits and none once
+ * the bot has it. The content is drawn fainter until the host has the message
+ * (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
  * order.
  */

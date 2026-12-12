@@ -235,7 +235,7 @@ export interface RenderedMessagesInput {
   /**
    * In a bot's or a thread's chat, the person's messages sent while a turn
    * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status line ("Sent · waiting for" its bot), where
+   * sent message with its status ("Sent · waiting for" its bot), where
    * the queue panel used to list it. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
