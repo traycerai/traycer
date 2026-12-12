@@ -6470,6 +6470,305 @@ exit 1
     }
   });
 
+  describe("ordinary Quit orderings through the real gate", () => {
+    interface OrderingQuestion {
+      readonly count: number;
+      readonly window: CapturingWindow;
+      readonly respond: (decision: "proceed" | "userConfirmedDiscard") => void;
+    }
+    interface OrderingWindow {
+      responsive: boolean;
+      row: number;
+      questions: number;
+      readonly window: CapturingWindow;
+      onQuestion: (question: OrderingQuestion) => void;
+    }
+    const dirtyRow = (id: string, version: number) => ({
+      epicId: `${id}-task`,
+      title: `${id} work`,
+      queueSize: version,
+      isDirty: true,
+      unsyncable: false,
+    });
+
+    async function openRig(ids: readonly string[]) {
+      vi.useFakeTimers();
+      vi.mocked(dialog.showMessageBox).mockResolvedValue({
+        response: 1,
+        checkboxChecked: false,
+      });
+      const mod = await import("../register-runner-ipc");
+      const registry = new FakeWindowRegistry();
+      const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+      bridge.install();
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      const respondHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.respondToQuitRequest,
+      );
+      if (
+        freshResponseHandler === undefined ||
+        acknowledgeHandler === undefined ||
+        respondHandler === undefined
+      )
+        throw new Error("appLifecycle handlers missing");
+      const windows = new Map<string, OrderingWindow>();
+      const addWindow = (id: string, webContentsId: number): OrderingWindow => {
+        const window = buildWindow();
+        const state: OrderingWindow = {
+          responsive: true,
+          row: 1,
+          questions: 0,
+          window,
+          onQuestion: (question) => question.respond("userConfirmedDiscard"),
+        };
+        window.webContents.send = (channel, payload) => {
+          window.sentMessages.push({ channel, payload });
+          if (payload === null || typeof payload !== "object") return;
+          const requestId: unknown = Reflect.get(payload, "requestId");
+          if (typeof requestId !== "string") return;
+          if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+            if (!state.responsive) return;
+            const fenceId: unknown = Reflect.get(payload, "fenceId");
+            void freshResponseHandler(sender(webContentsId), {
+              requestId,
+              snapshot: [dirtyRow(id, state.row)],
+              supportsExitFence: true,
+              ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+            });
+            return;
+          }
+          if (channel !== RunnerHostEvent.quitRequested) return;
+          state.questions += 1;
+          void acknowledgeHandler(sender(webContentsId), requestId);
+          state.onQuestion({
+            count: state.questions,
+            window,
+            respond: (decision) => {
+              void respondHandler(sender(webContentsId), {
+                requestId,
+                decision,
+              });
+            },
+          });
+        };
+        registry.add(id, webContentsId, window);
+        bridge.appLifecycleReadyWindowIds.add(id);
+        windows.set(id, state);
+        return state;
+      };
+      ids.forEach((id, index) => addWindow(id, 101 + index));
+      const get = (id: string): OrderingWindow => {
+        const state = windows.get(id);
+        if (state === undefined) throw new Error(`no window ${id}`);
+        return state;
+      };
+      return {
+        bridge,
+        get,
+        addWindow,
+        quit: () =>
+          bridge.unsyncedExitGate.run(
+            { kind: "quit", timeoutMs: 250 },
+            () => "quit",
+          ),
+        questionsToWindow: (id: string) =>
+          get(id).window.sentMessages.filter(
+            ({ channel }) => channel === RunnerHostEvent.quitRequested,
+          ).length,
+      };
+    }
+    // What the gate itself sends: a question or a snapshot request.
+    const reviewRequests = ({ window }: OrderingWindow): readonly string[] =>
+      window.sentMessages
+        .map(({ channel }) => channel)
+        .filter(
+          (channel) =>
+            channel === RunnerHostEvent.quitRequested ||
+            channel === RunnerHostEvent.getFreshUnsyncedSnapshot,
+        );
+    const hang = (window: CapturingWindow): void => {
+      void Promise.resolve().then(() =>
+        window.webContents.emit("unresponsive"),
+      );
+    };
+
+    it.each([
+      {
+        label:
+          "a window that recovers dirty after a sibling's discard is the only one asked next",
+        run: async () => {
+          const rig = await openRig(["window-a", "window-b"]);
+          const a = rig.get("window-a");
+          const b = rig.get("window-b");
+          b.responsive = false;
+          a.onQuestion = (question) => {
+            b.responsive = true;
+            question.respond("userConfirmedDiscard");
+          };
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(quit).resolves.toBe("quit");
+          expect(a.questions).toBe(1);
+          expect(b.questions).toBe(1);
+          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a window stale during a sibling's dialog is asked again once it recovers, with no box",
+        run: async () => {
+          const rig = await openRig(["window-a", "window-b"]);
+          const a = rig.get("window-a");
+          const b = rig.get("window-b");
+          const held: OrderingQuestion[] = [];
+          a.onQuestion = (question) => {
+            if (question.count <= 2) hang(question.window);
+            else question.respond("userConfirmedDiscard");
+          };
+          b.onQuestion = (question) => {
+            if (question.count === 1) {
+              question.respond("userConfirmedDiscard");
+              b.row = 2;
+              return;
+            }
+            held.push(question);
+          };
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(10);
+          expect(held).toHaveLength(1);
+          a.responsive = false;
+          b.row = 3;
+          held[0]?.respond("userConfirmedDiscard");
+          await vi.advanceTimersByTimeAsync(300);
+          expect(held).toHaveLength(2);
+          a.responsive = true;
+          held[1]?.respond("userConfirmedDiscard");
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(quit).resolves.toBe("quit");
+          expect(a.questions).toBe(3);
+          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a window that joins during the review abandons the quit and is never asked",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          const held: OrderingQuestion[] = [];
+          a.onQuestion = (question) => held.push(question);
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(10);
+          expect(held).toHaveLength(1);
+          const joined = rig.addWindow("window-c", 301);
+          held[0]?.respond("userConfirmedDiscard");
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(reviewRequests(joined)).toEqual([]);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label: "repeated New Window cannot keep the review spinning",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          const held: OrderingQuestion[] = [];
+          a.onQuestion = (question) => held.push(question);
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(10);
+          const joiners = [
+            rig.addWindow("window-c", 301),
+            rig.addWindow("window-d", 302),
+            rig.addWindow("window-e", 303),
+          ];
+          held[0]?.respond("userConfirmedDiscard");
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(1);
+          expect(joiners.flatMap(reviewRequests)).toEqual([]);
+          rig.bridge.dispose();
+        },
+      },
+    ])("$label", async ({ run }) => {
+      try {
+        await run();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it.each([
+    { label: "Close anyway", answer: true, expected: "close" },
+    { label: "Keep open", answer: false, expected: undefined },
+  ])(
+    "close-window remains unchanged: an unacknowledged dirty window asks only the close box ($label)",
+    async ({ answer, expected }) => {
+      vi.useFakeTimers();
+      const mod = await import("../register-runner-ipc");
+      const window = buildWindow();
+      const originalSend = window.webContents.send;
+      const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+      window.webContents.send = (channel, payload) => {
+        originalSend(channel, payload);
+        if (
+          channel !== RunnerHostEvent.getFreshUnsyncedSnapshot ||
+          payload === null ||
+          typeof payload !== "object"
+        )
+          return;
+        const requestId: unknown = Reflect.get(payload, "requestId");
+        const freshResponseHandler = ipcMainState.handlers.get(
+          RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+        );
+        if (typeof requestId !== "string" || freshResponseHandler === undefined)
+          throw new Error("fresh snapshot request or handler missing");
+        void freshResponseHandler(bareEvent(), {
+          requestId,
+          snapshot: [
+            {
+              epicId: "unacknowledged-task",
+              title: "Unacknowledged work",
+              queueSize: 1,
+              isDirty: true,
+              unsyncable: false,
+            },
+          ],
+        });
+      };
+      bridge.install();
+      bridge.appLifecycleReadyWindowIds.add("primary");
+      const askNatively = vi.fn(() => Promise.resolve(answer));
+
+      try {
+        const close = bridge.unsyncedExitGate.run(
+          {
+            kind: "close-window",
+            windowId: "primary",
+            timeoutMs: 250,
+            askNatively,
+          },
+          () => "close",
+        );
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(close).resolves.toBe(expected);
+        expect(askNatively).toHaveBeenCalledTimes(1);
+        expect(dialog.showMessageBox).not.toHaveBeenCalled();
+      } finally {
+        bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("uses the native fallback when a dirty window never acknowledges its quit request", async () => {
     vi.useFakeTimers();
     const dialogResult = Promise.withResolvers<{
