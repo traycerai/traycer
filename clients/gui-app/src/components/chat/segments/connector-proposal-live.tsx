@@ -193,14 +193,8 @@ function connectorReadMissing(error: unknown): boolean {
 interface ConnectPlacement {
   readonly hostId: string | null;
   readonly environmentId: string | null;
-  readonly mounted: boolean;
+  readonly binding: object | null;
 }
-
-const detachedPlacement: ConnectPlacement = {
-  hostId: null,
-  environmentId: null,
-  mounted: false,
-};
 
 export function ConnectorProposalLive(props: {
   readonly blockId: string;
@@ -252,17 +246,18 @@ export function ConnectorProposalLive(props: {
     environment.kind === "environment" ? environment.environmentId : null;
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
-  const placementRef = useRef<ConnectPlacement>(detachedPlacement);
+  const placementRef = useRef<ConnectPlacement | null>(null);
   useLayoutEffect(() => {
-    placementRef.current = {
+    const committed: ConnectPlacement = {
       hostId: placementHostId,
       environmentId,
-      mounted: true,
+      binding,
     };
+    placementRef.current = committed;
     return () => {
-      placementRef.current = detachedPlacement;
+      if (placementRef.current === committed) placementRef.current = null;
     };
-  }, [placementHostId, environmentId]);
+  }, [placementHostId, environmentId, binding]);
   const queryClient = useQueryClient();
   const connectorServices = useConnectorServices(environmentId);
   const services = proposalServicesOf(environmentId, connectorServices);
@@ -330,7 +325,7 @@ export function ConnectorProposalLive(props: {
     });
     const placement = placementRef.current;
     if (
-      !placement.mounted ||
+      placement === null ||
       auth === null ||
       cloud === null ||
       connectDisabled ||
@@ -340,16 +335,8 @@ export function ConnectorProposalLive(props: {
     ) {
       throw new Error("Could not connect.");
     }
-    const hostAtPress = placement.hostId;
-    const current = (): boolean => {
-      const livePlacement = placementRef.current;
-      return (
-        continuation.current() &&
-        livePlacement.mounted &&
-        livePlacement.hostId === hostAtPress &&
-        livePlacement.environmentId === continuation.environmentId
-      );
-    };
+    const current = (): boolean =>
+      continuation.current() && placementRef.current === placement;
     connectingRef.current = true;
     setConnecting(true);
     return {

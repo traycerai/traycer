@@ -232,10 +232,12 @@ interface LiveRender {
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
   moveHost(hostId: string): void;
   unmount(): void;
+  unmountPrimary(): void;
 }
 
 function renderLive(props: {
   readonly blockId?: string;
+  readonly peerBlockId?: string;
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
@@ -262,6 +264,17 @@ function renderLive(props: {
   const hostHolder: { hostId: string | undefined } = {
     hostId: props.transcriptHostId,
   };
+  const shown = { primary: true };
+  const proposal = (blockId: string): ReactNode => (
+    <ConnectorProposalLive
+      blockId={blockId}
+      catalogueId={CATALOGUE_ID}
+      dismissed={false}
+      environmentResolver={props.environmentResolver}
+      connect={props.connect}
+      dismiss={props.dismiss}
+    />
+  );
   const tree = (): ReactNode => (
     <QueryClientProvider client={client}>
       <OwnEnvironmentAuthProvider binding={holder.binding}>
@@ -269,14 +282,10 @@ function renderLive(props: {
           value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
         >
           <TranscriptHost hostId={hostHolder.hostId}>
-            <ConnectorProposalLive
-              blockId={props.blockId ?? BLOCK_ID}
-              catalogueId={CATALOGUE_ID}
-              dismissed={false}
-              environmentResolver={props.environmentResolver}
-              connect={props.connect}
-              dismiss={props.dismiss}
-            />
+            {shown.primary ? proposal(props.blockId ?? BLOCK_ID) : null}
+            {props.peerBlockId === undefined
+              ? null
+              : proposal(props.peerBlockId)}
           </TranscriptHost>
         </ChatTileSessionContext>
       </OwnEnvironmentAuthProvider>
@@ -295,6 +304,10 @@ function renderLive(props: {
     },
     unmount(): void {
       rendered.unmount();
+    },
+    unmountPrimary(): void {
+      shown.primary = false;
+      rendered.rerender(tree());
     },
   };
 }
@@ -439,6 +452,19 @@ async function settleResolver(
 
 function scopeKey() {
   return connectorServicesScopeKey(ENVIRONMENT_ID, VIEWER_ID);
+}
+
+function mountedServicesQuery(client: QueryClient) {
+  const found = client.getQueryCache().findAll({ queryKey: scopeKey() });
+  if (found.length !== 1) throw new Error("expected one services query");
+  return found[0];
+}
+
+function readRefusalKind(error: unknown): string {
+  if (!(error instanceof EnvironmentCloudError)) {
+    throw new Error("expected a connector read error");
+  }
+  return error.kind;
 }
 
 function bumpCachedServicesSequence(client: QueryClient): void {
@@ -664,11 +690,120 @@ describe("ConnectorProposalLive", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-      expect(servicesCalls.length).toBeGreaterThan(1);
     });
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.getByText("Slack")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("drops Connect on the other mounted card when the action's read is refused", async () => {
+    const gate = deferred<void>();
+    let entered = false;
+    const connect: UnifiedConnectorConnect = async () => {
+      entered = true;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      peerBlockId: "block-peer",
+    });
+
+    const buttons = await screen.findAllByRole("button", { name: "Connect" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.unmountPrimary();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("retires the same answer when a refetch error still holds it", async () => {
+    const gate = deferred<void>();
+    let failRead = false;
+    let entered = false;
+    servicesRoute = () => {
+      if (failRead) return jsonResponse(503, { code: "server_error" });
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const connect: UnifiedConnectorConnect = async () => {
+      entered = true;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    failRead = true;
+    await act(async () => {
+      await live.queryClient
+        .refetchQueries({ queryKey: scopeKey() })
+        .catch(() => undefined);
+    });
+    const held = mountedServicesQuery(live.queryClient);
+    const retained = live.queryClient.getQueryData<{
+      readonly sequence: number;
+    }>(held.queryKey);
+    if (retained === undefined) throw new Error("missing services answer");
+    expect(held.state.status).toBe("error");
+    expect(readRefusalKind(held.state.error)).toBe("unavailable");
+    failRead = false;
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(mountedServicesQuery(live.queryClient).state.data).toBeUndefined();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    const refused = mountedServicesQuery(live.queryClient);
+    expect(refused.state.status).toBe("error");
+    expect(readRefusalKind(refused.state.error)).toBe("not_readable");
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+
+    await act(async () => {
+      await live.queryClient.refetchQueries({ queryKey: scopeKey() });
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    const restored = live.queryClient.getQueryData<{
+      readonly sequence: number;
+    }>(refused.queryKey);
+    if (restored === undefined) throw new Error("missing restored answer");
+    expect(restored.sequence).not.toBe(retained.sequence);
     expectNoUrlOrReason();
   });
 
@@ -1280,6 +1415,76 @@ describe("ConnectorProposalLive", () => {
       await gate.promise;
     });
     expect(opened).toBe(false);
+  });
+
+  it("does not open an environment after the transcript host returns during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(ENVIRONMENT_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.moveHost("host-moved");
+    live.moveHost(WINDOW_HOST);
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+    expectNoUrlOrReason();
+  });
+
+  it("does not open an environment after the auth binding is replaced during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(ENVIRONMENT_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.rebind({ ...signedIn.binding });
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+    expectNoUrlOrReason();
   });
 
   it("connects the named team computer, not the session host", async () => {

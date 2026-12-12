@@ -334,18 +334,32 @@ function renderedAnswerCached(
   return retired === undefined || data.sequence !== retired;
 }
 
-function renderedAnswerStillCached(
+function renderedAnswerRetained(
   client: QueryClient,
   answer: ConnectorServicesAnswerScope,
   query: Query,
 ): boolean {
   const current = servicesQuery(client, answer);
   if (current !== query) return false;
-  if (current.state.status !== "success") return false;
   const data = client.getQueryData<ConnectorServicesAnswer>(
     connectorServicesKey(answer),
   );
   return data !== undefined && data.sequence === answer.sequence;
+}
+
+function publishConnectorServicesRefusal(query: Query): void {
+  const refused = new EnvironmentCloudError(
+    "not_readable",
+    "Could not read connectors.",
+  );
+  query.setState({
+    ...query.state,
+    data: undefined,
+    error: refused,
+    fetchFailureReason: refused,
+    fetchStatus: "idle",
+    status: "error",
+  });
 }
 
 /**
@@ -394,7 +408,7 @@ export function captureRenderedConnectorServices(input: {
   };
 }
 
-/** Retires one rendered answer while its cache row and sign-in still match. */
+/** Publishes not_readable on the matching row. A newer sequence stays. */
 export function retireConnectorServicesRead(input: {
   readonly client: QueryClient;
   readonly auth: ConnectorServicesAuth | null;
@@ -415,14 +429,11 @@ export function retireConnectorServicesRead(input: {
   };
   if (!connectorServicesEraCurrent(era)) return;
   if (!renderedAnswerMatchesLive(input.answer, auth, true)) return;
-  if (!renderedAnswerStillCached(input.client, input.answer, input.query)) {
+  if (!renderedAnswerRetained(input.client, input.answer, input.query)) {
     return;
   }
   deniedAnswers.set(input.query, input.answer.sequence);
-  input.client.removeQueries({
-    queryKey: connectorServicesKey(input.answer),
-    exact: true,
-  });
+  publishConnectorServicesRefusal(input.query);
 }
 
 /** A direct authn read; this key is not a host RPC. */
