@@ -406,9 +406,10 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
   }
 
   it("drops the greeting row and a greeting turn that carries only an error or a notice, and keeps the same error in a later turn", () => {
-    expect(
-      drawn(greetingChat([FAILED, NOTICE])),
-    ).toEqual(["person: hello", "failed: error"]);
+    expect(drawn(greetingChat([FAILED, NOTICE]))).toEqual([
+      "person: hello",
+      "failed: error",
+    ]);
   });
 
   it("keeps a greeting turn that sent the person something, without the greeting row", () => {

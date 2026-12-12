@@ -75,7 +75,7 @@ interface Modules {
   readonly epicRegistry: typeof import("@/lib/registries/epic-session-registry");
   readonly useEpicCanvasStore: typeof import("@/stores/epics/canvas/store").useEpicCanvasStore;
   readonly EpicViewTabContext: typeof import("@/components/epic-canvas/view-tab-context").EpicViewTabContext;
-  readonly NewBotIntro: typeof import("../intro-conversation").NewBotIntro;
+  readonly NewBotGreetingView: typeof import("../intro-conversation").NewBotGreetingView;
   readonly useIntroChoiceSubmit: typeof import("../intro-choices").useIntroChoiceSubmit;
   readonly ComposerPromptEditor: typeof import("@/components/chat/composer/composer-prompt-editor").ComposerPromptEditor;
   readonly useChatComposerDraft: typeof import("@/components/chat/composer/use-chat-composer-draft").useChatComposerDraft;
@@ -144,7 +144,7 @@ async function loadModules(): Promise<Modules> {
     epicRegistry,
     useEpicCanvasStore: canvas.useEpicCanvasStore,
     EpicViewTabContext: viewTab.EpicViewTabContext,
-    NewBotIntro: conversation.NewBotIntro,
+    NewBotGreetingView: conversation.NewBotGreetingView,
     useIntroChoiceSubmit: choices.useIntroChoiceSubmit,
     ComposerPromptEditor: editor.ComposerPromptEditor,
     useChatComposerDraft: draft.useChatComposerDraft,
@@ -275,6 +275,7 @@ async function mountGreeting(options: Options): Promise<Greeting> {
     chatId: BOT_ID,
     taskId: TASK_ID,
     script: "bot",
+    mode: "fixed",
     at: Date.now(),
     opensInTabId: null,
   });
@@ -403,8 +404,13 @@ async function mountGreeting(options: Options): Promise<Greeting> {
           value={sessionClient}
         >
           <modules.EpicViewTabContext.Provider value={viewTabId}>
-            <modules.NewBotIntro
-              greeting={{ composerKey: BOT_ID, at: Date.now() }}
+            <modules.NewBotGreetingView
+              greeting={{
+                kind: "intro",
+                composerKey: BOT_ID,
+                at: Date.now(),
+                liveGreetingFailed: false,
+              }}
             />
             <MessageBox />
           </modules.EpicViewTabContext.Provider>
