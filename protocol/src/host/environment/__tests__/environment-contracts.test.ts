@@ -1332,10 +1332,12 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     badRequest: { environmentId: TEAM.environmentId, name: "" },
     response: {
       outcome: "read",
+      release: "1.4.0",
       files: [{ path: "SKILL.md", content: SKILL_MD_BASE64 }],
     },
     badResponse: {
       outcome: "read",
+      release: "1.4.0",
       files: [{ path: "SKILL.md", content: "not base64!" }],
     },
   },
@@ -1993,21 +1995,35 @@ describe("the environments redesign's new @1.0 methods", () => {
     }
   });
 
-  it("answers a built-in read that finds no such built-in, and refuses files with no SKILL.md or a path outside the skill's folder", () => {
+  it("answers a built-in read that finds no such built-in, and refuses a read with no or a badly sized release, files with no SKILL.md, or a path outside the skill's folder", () => {
     const read = environmentBuiltInSkillsReadV10.responseSchema;
     const file = (path: string) => ({ path, content: SKILL_MD_BASE64 });
+    // Each refusal below is otherwise a valid read, so only its own fault refuses it.
+    const answer = (fields: Record<string, unknown>) => ({
+      outcome: "read",
+      release: "1.4.0",
+      files: [file("SKILL.md")],
+      ...fields,
+    });
 
     expect(read.parse({ outcome: "not_found" })).toEqual({
       outcome: "not_found",
     });
+    expect(read.safeParse(answer({})).success).toBe(true);
+    expect(read.safeParse(answer({ release: undefined })).success).toBe(false);
+    expect(read.safeParse(answer({ release: "" })).success).toBe(false);
+    expect(read.safeParse(answer({ release: "r".repeat(256) })).success).toBe(
+      true,
+    );
+    expect(read.safeParse(answer({ release: "r".repeat(257) })).success).toBe(
+      false,
+    );
+    expect(read.safeParse(answer({ files: [file("notes.md")] })).success).toBe(
+      false,
+    );
     expect(
-      read.safeParse({ outcome: "read", files: [file("notes.md")] }).success,
-    ).toBe(false);
-    expect(
-      read.safeParse({
-        outcome: "read",
-        files: [file("SKILL.md"), file("../x")],
-      }).success,
+      read.safeParse(answer({ files: [file("SKILL.md"), file("../x")] }))
+        .success,
     ).toBe(false);
   });
 

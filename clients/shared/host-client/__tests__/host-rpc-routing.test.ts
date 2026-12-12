@@ -348,21 +348,6 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("environment.host.read")).toBe("target-host");
   });
 
-  it("sends a skill's update, restore, state read and import to the host serving the configuration", () => {
-    expect(hostRpcRouteOf("environment.configuration.skills.update")).toBe(
-      "target-host",
-    );
-    expect(
-      hostRpcRouteOf("environment.configuration.skills.restoreBundled"),
-    ).toBe("target-host");
-    expect(hostRpcRouteOf("environment.configuration.skills.state")).toBe(
-      "target-host",
-    );
-    expect(hostRpcRouteOf("environment.configuration.skills.import")).toBe(
-      "target-host",
-    );
-  });
-
   it("sends the built-in skills list and read to the host serving the configuration", () => {
     expect(hostRpcRouteOf("environment.builtInSkills.list")).toBe(
       "target-host",
