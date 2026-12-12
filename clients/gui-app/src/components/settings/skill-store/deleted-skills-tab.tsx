@@ -41,7 +41,7 @@ export function DeletedSkillsTab(props: {
   return (
     <div
       aria-label="Deleted skills"
-      className="flex flex-col overflow-hidden rounded-lg border border-border/60"
+      className="@container/deleted flex flex-col overflow-hidden rounded-lg border border-border/60"
     >
       {deleted.data.length === 0 ? (
         <p className="px-3 py-4 text-ui-sm text-muted-foreground">
@@ -67,18 +67,23 @@ function DeletedSkillRow(props: {
   const { skill } = props;
   const age = useCompactRelativeTime(skill.deleted.at);
   return (
-    // The Skills tab's name column, so a removed skill's name sits where it did.
-    <div className="grid min-h-10 grid-cols-[min(12rem,35%)_minmax(0,1fr)_auto] items-center gap-x-4 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0">
-      <span className="min-w-0 truncate font-medium">{skill.name}</span>
-      <span className="min-w-0 truncate text-muted-foreground">
+    // Wide, the name column matches the Skills tab. Under 28rem of this list
+    // the attribution sits under the name, so it is not the column that goes.
+    <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0 @min-[28rem]/deleted:grid-cols-[min(12rem,35%)_minmax(0,1fr)_auto]">
+      <span className="col-start-1 row-start-1 min-w-0 truncate font-medium">
+        {skill.name}
+      </span>
+      <span className="col-start-1 row-start-2 min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1 @min-[28rem]/deleted:truncate">
         {authorName(skill.deleted.by)} · {age}
       </span>
       {skill.restore === null ? null : (
-        <RestoreButton
-          environmentId={props.environmentId}
-          skill={skill}
-          version={skill.restore}
-        />
+        <span className="col-start-2 row-start-1 row-span-2 justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
+          <RestoreButton
+            environmentId={props.environmentId}
+            skill={skill}
+            version={skill.restore}
+          />
+        </span>
       )}
     </div>
   );

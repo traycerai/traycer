@@ -72,6 +72,8 @@ export function alreadyInUseLine(madeIn: WaitingChange["environment"]): string {
   return `Already in use on ${named}. Declining removes it there.`;
 }
 
+export const ACCEPTING_RESTORES = "Accepting restores this skill.";
+
 export function otherChangesLine(otherCount: number): string {
   return otherCount === 1
     ? "Another change is waiting on this skill. Either choice drops it."

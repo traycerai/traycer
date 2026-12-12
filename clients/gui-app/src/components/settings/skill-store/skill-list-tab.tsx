@@ -90,6 +90,10 @@ function shownOverList(
 export function SkillListTab(props: {
   readonly environmentId: string;
   readonly list: UseQueryResult<SkillList>;
+  readonly filter: LevelFilter;
+  readonly search: string;
+  readonly onFilter: (filter: LevelFilter) => void;
+  readonly onSearch: (search: string) => void;
 }): ReactNode {
   const { list } = props;
   const name = useConfigurationName();
@@ -98,6 +102,10 @@ export function SkillListTab(props: {
       <SkillList
         environmentId={props.environmentId}
         skills={list.data.skills}
+        filter={props.filter}
+        search={props.search}
+        onFilter={props.onFilter}
+        onSearch={props.onSearch}
       />
     );
   if (list.isError)
@@ -117,18 +125,22 @@ export function SkillListTab(props: {
 function SkillList(props: {
   readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
+  readonly filter: LevelFilter;
+  readonly search: string;
+  readonly onFilter: (filter: LevelFilter) => void;
+  readonly onSearch: (search: string) => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
-  const [filter, setFilter] = useState<LevelFilter>("all");
-  const [search, setSearch] = useState("");
+  // What is open resets with this tab. The query and the level live on the
+  // page, so a trip through Built-in or Deleted keeps them.
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const rows = useMemo(
     () => skillRows(props.skills, personal),
     [props.skills, personal],
   );
   const shown = useMemo(
-    () => rowsShown(rows, filter, search),
-    [rows, filter, search],
+    () => rowsShown(rows, props.filter, props.search),
+    [rows, props.filter, props.search],
   );
   const shownOver = shownOverList(open, props.skills);
   const openSkillId =
@@ -160,8 +172,8 @@ function SkillList(props: {
           </InputGroupAddon>
           <InputGroupInput
             type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            value={props.search}
+            onChange={(event) => props.onSearch(event.target.value)}
             placeholder="Search skills"
             aria-label="Search skills"
             autoComplete="off"
@@ -169,15 +181,15 @@ function SkillList(props: {
           />
         </InputGroup>
         <LevelPills
-          filter={filter}
+          filter={props.filter}
           counts={levelCounts(rows)}
           personal={personal}
-          onChange={setFilter}
+          onChange={props.onFilter}
         />
       </div>
       <div
         aria-label="Skills"
-        className="flex flex-col overflow-hidden rounded-lg border border-border/60"
+        className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
       >
         <SkillRows
           rows={rows}
@@ -309,10 +321,10 @@ function WaitingLineRow(props: {
   const name = skillName(props.skill);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+      <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         {/* A new skill that only waits has no skill to open, only its change. */}
         {props.skill.inUse === null ? (
-          <span className="max-w-full shrink-0 truncate font-medium">
+          <span className="max-w-full min-w-0 truncate font-medium">
             {name}
           </span>
         ) : (
@@ -320,22 +332,29 @@ function WaitingLineRow(props: {
             type="button"
             variant="plain-link"
             size="inline"
-            className="max-w-full"
+            className="max-w-full min-w-0"
             onClick={props.onOpenSkill}
           >
             <span className="truncate">{name}</span>
           </Button>
         )}
-        <span className="min-w-0 truncate text-muted-foreground">
+        {/* Not truncated: a long name takes the line and this drops under it,
+            instead of shrinking to nothing beside a name that will not shrink. */}
+        <span className="max-w-full text-muted-foreground wrap-anywhere">
           {authorName(props.change.by)} · {age}
         </span>
       </span>
       {props.skill.reviewer ? (
-        <Button type="button" size="sm" onClick={props.onOpenReview}>
+        <Button
+          type="button"
+          size="sm"
+          className="shrink-0"
+          onClick={props.onOpenReview}
+        >
           Review
         </Button>
       ) : (
-        <span className="flex items-center gap-2">
+        <span className="flex shrink-0 items-center gap-2">
           <span className="text-ui-xs text-muted-foreground">
             {WAITING_FOR_AN_ADMIN}
           </span>
@@ -418,14 +437,15 @@ function SkillListEntry(props: {
           {props.heading}
         </div>
       )}
-      {/* The name's column is as wide on every row, whatever the row's chip
-          and age, so the descriptions start together down the list. */}
+      {/* Wide, the name's column is as wide on every row, so the descriptions
+          start together. Under 28rem of this list the name, place and age
+          share two lines, so a narrow Settings pane keeps each of them. */}
       <button
         type="button"
         onClick={props.onOpen}
-        className="grid h-10 w-full grid-cols-[min(12rem,35%)_minmax(0,1fr)_fit-content(30%)_auto] items-center gap-x-4 border-t border-border/60 px-3 text-left text-ui-sm first:border-t-0 hover:bg-foreground/5 outline-none focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,9rem)] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none first:border-t-0 hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,35%)_minmax(0,1fr)_minmax(4.5rem,30%)_auto] @min-[28rem]/skills:py-0"
       >
-        <span className="flex min-w-0 items-center gap-1.5 font-medium">
+        <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
           {skill.waiting.length === 0 ? null : (
             <TooltipWrapper
               label={CHANGE_WAITING}
@@ -466,10 +486,10 @@ function SkillListEntry(props: {
             </TooltipWrapper>
           ) : null}
         </span>
-        <span className="truncate text-muted-foreground">
-          {firstLine(skill.inUse.description)}
+        <span className="col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
+          {oneLine(skill.inUse.description)}
         </span>
-        <span className="flex min-w-0 items-center justify-end gap-2">
+        <span className="col-start-2 row-start-2 flex min-w-0 items-center justify-end gap-2 overflow-hidden @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1">
           {notInUse === null ? null : (
             <TooltipWrapper
               label={notInUse}
@@ -495,15 +515,15 @@ function SkillListEntry(props: {
 function SkillAge(props: { readonly changedAt: number }): ReactNode {
   const age = useCompactRelativeTime(props.changedAt);
   return (
-    <span className="text-right text-ui-xs text-muted-foreground tabular-nums">
+    <span className="col-start-2 row-start-1 text-right text-ui-xs text-muted-foreground tabular-nums @min-[28rem]/skills:col-start-4">
       {age}
     </span>
   );
 }
 
-/** A description may hold line breaks; the row shows its first line. */
-function firstLine(description: string | null): string {
-  return description === null ? "" : description.split("\n", 1)[0];
+/** The row draws one line. Line breaks in the stored text join that line. */
+function oneLine(description: string | null): string {
+  return description === null ? "" : description.replace(/\s+/g, " ").trim();
 }
 
 /** What the "Not in use" mark says is used instead. */

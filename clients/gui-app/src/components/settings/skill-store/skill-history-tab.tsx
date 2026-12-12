@@ -28,17 +28,19 @@ export function SkillHistoryTab(props: {
     props.skill.skillId,
   );
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
-  if (history.isError) {
-    return (
-      <div className="px-5 py-4">
-        <TeamReadFailed
-          message={READ_SKILL_FAILED}
-          onRetry={() => void history.refetch()}
-        />
-      </div>
-    );
-  }
+  // A failed read keeps the history already shown. The failure is said only
+  // when there is nothing to show, the same as the list and Deleted. A write
+  // that never reached Traycer leaves this comparison where it was.
   if (history.data === undefined) {
+    if (history.isError)
+      return (
+        <div className="px-5 py-4">
+          <TeamReadFailed
+            message={READ_SKILL_FAILED}
+            onRetry={() => void history.refetch()}
+          />
+        </div>
+      );
     return (
       <div className="px-5 py-4">
         <MutedAgentSpinner />

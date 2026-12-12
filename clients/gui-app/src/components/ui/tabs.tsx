@@ -50,6 +50,9 @@ const tabsListVariants = cva(
         // row stays on one line, its tiles giving up width before it wraps.
         // Its triggers take the `icon` variant.
         icon: "w-full flex-nowrap justify-start px-2",
+        // Labels that do not fit one line of a narrow pane. The strip grows
+        // with the wrapped rows, so a count is not clipped under the rule.
+        wrap: "h-auto w-full min-w-0 flex-wrap justify-start",
       },
     },
     defaultVariants: {

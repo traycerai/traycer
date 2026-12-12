@@ -323,6 +323,7 @@ describe("Restore this version", () => {
         base: "v2",
         version: "v1",
         reason: "Restored",
+        requireReviewer: true,
       },
     ]);
     await waitFor(() => {

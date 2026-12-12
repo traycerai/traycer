@@ -77,8 +77,8 @@ export function SkillDialog(props: {
           onClose={props.onClose}
         />
         {waiting === undefined ? null : (
-          <div className="flex shrink-0 items-center gap-3 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
-            <p className="min-w-0 flex-1 truncate">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
+            <p className="min-w-0 flex-1 wrap-anywhere">
               {waitingLine(authorName(waiting.by), waiting.gone)}
             </p>
             {props.skill.reviewer ? (
@@ -91,7 +91,7 @@ export function SkillDialog(props: {
               </Button>
             ) : (
               <>
-                <span className="shrink-0 text-ui-xs text-muted-foreground">
+                <span className="shrink-0 text-ui-xs text-muted-foreground wrap-anywhere">
                   {WAITING_FOR_AN_ADMIN}
                 </span>
                 <Button
@@ -144,18 +144,20 @@ function SkillHeader(props: {
   // the menu holds nothing else, so it is not drawn meanwhile.
   const changeable = changeableSkill(props.skill);
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-2.5 py-3 ps-4 pe-3">
-      <DialogTitle className="min-w-0 truncate">
-        {props.skill.inUse.name}
-      </DialogTitle>
-      {!props.skill.reviewer && props.skill.frozen ? (
-        <InfoTip label={FROZEN_LOCK_TOOLTIP} mark="lock" side="top" />
-      ) : null}
-      <div className="flex min-w-0 shrink">
-        <SkillPlaceChip
-          places={props.skill.inUse.places}
-          owner={props.skill.owner}
-        />
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <DialogTitle className="max-w-full min-w-0 truncate">
+          {props.skill.inUse.name}
+        </DialogTitle>
+        {!props.skill.reviewer && props.skill.frozen ? (
+          <InfoTip label={FROZEN_LOCK_TOOLTIP} mark="lock" side="top" />
+        ) : null}
+        <div className="max-w-full min-w-0">
+          <SkillPlaceChip
+            places={props.skill.inUse.places}
+            owner={props.skill.owner}
+          />
+        </div>
       </div>
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
         {props.skill.reviewer ? (

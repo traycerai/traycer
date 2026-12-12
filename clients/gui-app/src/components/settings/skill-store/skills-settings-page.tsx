@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -9,6 +9,7 @@ import {
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
+import type { LevelFilter } from "./skill-list-model";
 
 /**
  * The Skills page where settings are open for an environment: the team's
@@ -22,6 +23,10 @@ export function SkillsSettingsPage(props: {
   const list = useSkillListQuery(props.environmentId);
   const deleted = useDeletedSkillsQuery(props.environmentId);
   useRereadSkillStoreOnFocus(props.environmentId);
+  // The page is keyed by the configuration, so leaving it or switching
+  // configuration drops these. A trip through Built-in or Deleted does not.
+  const [filter, setFilter] = useState<LevelFilter>("all");
+  const [search, setSearch] = useState("");
   const rowCount = list.data?.skills.filter(
     (skill) => skill.inUse !== null,
   ).length;
@@ -38,7 +43,7 @@ export function SkillsSettingsPage(props: {
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <Tabs defaultValue="skills" className="gap-4">
-        <TabsList variant="line" className="max-w-full">
+        <TabsList variant="line" size="wrap">
           <TabsTrigger value="skills">
             Skills
             <TabCount count={rowCount} />
@@ -50,7 +55,14 @@ export function SkillsSettingsPage(props: {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
-          <SkillListTab environmentId={props.environmentId} list={list} />
+          <SkillListTab
+            environmentId={props.environmentId}
+            list={list}
+            filter={filter}
+            search={search}
+            onFilter={setFilter}
+            onSearch={setSearch}
+          />
         </TabsContent>
         <TabsContent value="built-in" className="flex flex-col gap-3">
           {props.builtIn}

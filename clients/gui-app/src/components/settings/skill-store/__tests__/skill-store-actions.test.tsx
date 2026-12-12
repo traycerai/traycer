@@ -283,7 +283,13 @@ describe("removing and restoring", () => {
 
     await findNotice("Removed");
     expect(shell.writes()).toEqual([
-      { kind: "delete", skillId: "notes", base: "v1", reason: "Removed" },
+      {
+        kind: "delete",
+        skillId: "notes",
+        base: "v1",
+        reason: "Removed",
+        requireReviewer: true,
+      },
     ]);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -371,6 +377,7 @@ describe("removing and restoring", () => {
         base: "g1",
         version: "v1",
         reason: "Restored",
+        requireReviewer: true,
       },
     ]);
     expect(await screen.findByText("Nothing deleted.")).toBeTruthy();

@@ -1,6 +1,7 @@
 import {
   useQueryClient,
   type MutationKey,
+  type UseMutateFunction,
   type UseMutationResult,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -19,7 +20,10 @@ import {
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
+import {
+  SkillStoreUnreachableError,
+  writeSkillStore,
+} from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 
@@ -43,20 +47,30 @@ interface SkillWrite {
 /**
  * Every action on the page goes through here, so each says that it worked or
  * why it failed in the same notices, and none of the components that offer
- * one raises a notice of its own. A write stays pending until the list,
- * Deleted and History are read again, so whatever the person sees next is the
- * server's. A control that closes something when its write ends passes that
- * to `mutate` itself: a call's own callbacks reach only a control still drawn.
+ * one raises a notice of its own. A write that got an answer stays pending
+ * until the list, Deleted and History are read again, so whatever the person
+ * sees next is the server's. One that never reached Traycer leaves those
+ * reads as they were. A control that closes something when its write ends
+ * passes that to `mutate` itself: a call's own callbacks reach only a control
+ * still drawn.
  */
+
+/**
+ * Sent only by Remove and Restore. The store checks the reviewer inside the
+ * write, and refuses before it changes anything when this person no longer is.
+ */
+const REQUIRE_REVIEWER = { requireReviewer: true } as const;
+
 function useSkillStoreWrite<TVariables>(
   environmentId: string,
+  skillId: string,
   mutationKey: MutationKey,
   describe: (variables: TVariables) => SkillWrite,
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
-  return usePressCapturedMutation<
+  const written = usePressCapturedMutation<
     SkillWriteResult,
     Error,
     TVariables,
@@ -89,11 +103,32 @@ function useSkillStoreWrite<TVariables>(
     onError: (error, variables) => {
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: () =>
-      queryClient.invalidateQueries({
+    onSettled: (_result, error) => {
+      // Nothing came back, so there is nothing new to read. A failed read
+      // would replace the comparison already on screen.
+      if (error instanceof SkillStoreUnreachableError) return;
+      return queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.changing(userId, environmentId),
-      }),
+      });
+    },
   });
+  // The control's disabled state arrives on the next paint. A second press
+  // in that gap, or from another control on the same skill, reads the write
+  // already in the cache and does not send another. The read is the cache at
+  // the moment of the press, not a flag from the last render.
+  const mutate: UseMutateFunction<SkillWriteResult, Error, TVariables> = (
+    variables,
+    options,
+  ) => {
+    if (
+      queryClient.isMutating({
+        mutationKey: skillStoreMutationKeys.onSkill(skillId),
+      }) !== 0
+    )
+      return;
+    written.mutate(variables, options);
+  };
+  return { ...written, mutate };
 }
 
 /**
@@ -127,6 +162,7 @@ export function useSkillFreeze(
   const name = skillName(skill);
   return useSkillStoreWrite(
     environmentId,
+    skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "freeze"),
     (frozen: boolean) => ({
       operation: {
@@ -191,6 +227,7 @@ export function useSkillRemove(
 ): UseMutationResult<SkillWriteResult, Error, void> {
   return useSkillStoreWrite(
     environmentId,
+    skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
     () => ({
       operation: {
@@ -198,6 +235,7 @@ export function useSkillRemove(
         skillId: skill.skillId,
         base: skill.shared,
         reason: "Removed",
+        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't remove ${skill.name}.`,
       notice: madeNotice("Removed"),
@@ -222,6 +260,7 @@ export function useSkillRestore(
 ): UseMutationResult<SkillWriteResult, Error, SkillRestore> {
   return useSkillStoreWrite(
     environmentId,
+    skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "restore"),
     (restore: SkillRestore) => ({
       operation: {
@@ -230,6 +269,7 @@ export function useSkillRestore(
         base: restore.base,
         version: restore.version,
         reason: "Restored",
+        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't restore ${skill.name}.`,
       notice: madeNotice("Restored"),
@@ -253,6 +293,7 @@ export function useSkillSettle(
 ): UseMutationResult<SkillWriteResult, Error, SkillSettlement> {
   return useSkillStoreWrite(
     environmentId,
+    skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "settle"),
     (settlement: SkillSettlement) => {
       const accept = settlement.choice === "accept";

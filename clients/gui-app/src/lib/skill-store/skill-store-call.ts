@@ -19,6 +19,17 @@ export interface SkillStoreCaller {
   readonly environmentId: string;
 }
 
+/**
+ * The call never reached Traycer. A write that throws this leaves the page as
+ * it was: there is no new answer to read the screen again for.
+ */
+export class SkillStoreUnreachableError extends Error {
+  constructor() {
+    super("Couldn't reach Traycer. Try again in a moment.");
+    this.name = "SkillStoreUnreachableError";
+  }
+}
+
 /** The refusals the app can explain, each with the line its notice shows under the first. */
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
@@ -44,8 +55,7 @@ async function callSkillStore(
   fields: object,
 ): Promise<SkillStoreAnswer> {
   const result = await sentThroughShell(caller, route, fields);
-  if (result.kind === "no_response")
-    throw new Error("Couldn't reach Traycer. Try again in a moment.");
+  if (result.kind === "no_response") throw new SkillStoreUnreachableError();
   if (result.kind === "unauthorized" || result.status === 401)
     throw new Error("Sign in again.");
   const body = jsonOf(result.text);

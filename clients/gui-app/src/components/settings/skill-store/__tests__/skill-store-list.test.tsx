@@ -234,7 +234,7 @@ describe("the list of skills", () => {
     ).toBeTruthy();
   });
 
-  it("shows only the first line of a description", async () => {
+  it("draws a description's later lines on the one line the row shows", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillAt("careful", [{ kind: "environment" }], {
@@ -246,8 +246,9 @@ describe("the list of skills", () => {
 
     const row = await screen.findByRole("button", { name: /^careful/ });
 
-    expect(within(row).getByText("Review before merging.")).toBeTruthy();
-    expect(row.textContent).not.toContain("Then label it.");
+    expect(
+      within(row).getByText("Review before merging. Then label it."),
+    ).toBeTruthy();
   });
 
   it("names a bot or task the person cannot open only as a bot or a task", async () => {

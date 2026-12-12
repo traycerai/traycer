@@ -25,13 +25,17 @@ import {
   authorName,
 } from "@/lib/skill-store/skill-store-words";
 import {
+  ACCEPTING_RESTORES,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   alreadyInUseLine,
   changeFrom,
   otherChangesLine,
 } from "./skill-dialog-words";
-import { useComparedVersions } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useComparedVersions,
+  type ComparedVersions,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
@@ -70,13 +74,17 @@ export function SkillChangeReviewDialog(props: {
         aria-describedby={undefined}
         className="flex max-h-[min(86dvh,calc(100dvh-2rem))] min-h-[40dvh] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
       >
-        <div className="flex min-w-0 shrink-0 items-center gap-2.5 py-3 ps-4 pe-3">
-          <DialogTitle className="min-w-0 truncate">
-            {skillName(props.skill)}
-          </DialogTitle>
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            {changeFrom(authorName(props.change.by))} · {age}
-          </span>
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <DialogTitle className="max-w-full min-w-0 truncate">
+              {skillName(props.skill)}
+            </DialogTitle>
+            {/* A long title takes this line. The byline wraps under it whole,
+                so the age is not the part that gets cut. */}
+            <span className="max-w-full text-muted-foreground wrap-anywhere">
+              {changeFrom(authorName(props.change.by))} · {age}
+            </span>
+          </div>
           <DialogClose asChild>
             <Button
               type="button"
@@ -95,7 +103,11 @@ export function SkillChangeReviewDialog(props: {
           {/* What a choice does, before the person makes it. Only the
               reviewer has a choice. */}
           {props.skill.reviewer ? (
-            <DecisionNotes skill={props.skill} change={props.change} />
+            <DecisionNotes
+              skill={props.skill}
+              change={props.change}
+              restores={restoresSkill(versions, props.change)}
+            />
           ) : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
@@ -132,10 +144,13 @@ export function SkillChangeReviewDialog(props: {
 /**
  * A change made where the skill is not frozen is already in use there, and a
  * decision settles every change waiting on the skill, not only this one.
+ * Accepting a live proposal of a skill that was removed brings it back.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  /** The versions have been read, and accepting this change restores the skill. */
+  readonly restores: boolean;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
   return (
@@ -148,7 +163,27 @@ function DecisionNotes(props: {
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}
+      {props.restores ? (
+        <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
+      ) : null}
     </>
+  );
+}
+
+/**
+ * The shared copy was removed, and this proposal puts a skill back. A waiting
+ * removal does not, and a skill that was never shared has nothing to restore.
+ */
+function restoresSkill(
+  versions: ComparedVersions,
+  change: WaitingChange,
+): boolean {
+  return (
+    versions.kind === "read" &&
+    versions.before !== null &&
+    versions.before.gone &&
+    !versions.after.gone &&
+    !change.gone
   );
 }
 

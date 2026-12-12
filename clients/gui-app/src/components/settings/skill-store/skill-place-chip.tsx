@@ -25,8 +25,10 @@ export function SkillPlaceChip(props: {
       sideOffset={undefined}
       align="end"
     >
-      <Badge variant="muted" className="max-w-full">
-        <span className="truncate">{words.text}</span>
+      {/* The badge's `shrink-0` keeps a nowrap label at full width, so a tight
+          column shows the border and none of the words. */}
+      <Badge variant="muted" className="max-w-full min-w-0 shrink">
+        <span className="min-w-0 truncate">{words.text}</span>
       </Badge>
     </TooltipWrapper>
   );

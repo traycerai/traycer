@@ -181,9 +181,10 @@ export interface ShownRow {
 }
 
 /**
- * The rows the filter and the search leave, in order. Under Bots or Tasks with
- * nothing searched, the list is grouped by bot or task, and a skill given to
- * several is drawn under each; a search lists each skill once.
+ * The rows the filter and the search leave, in order. Bots and Tasks stay
+ * grouped while a person types: a skill is drawn under each bot or task it is
+ * given to, and a group with nothing left in it is not drawn. All and Team
+ * stay one list. Counts are taken over the whole list, not over this.
  */
 export function rowsShown(
   rows: readonly SkillRow[],
@@ -194,16 +195,15 @@ export function rowsShown(
   const matching = rows.filter(
     (row) => inFilter(row, filter) && row.searchText.includes(needle),
   );
-  const grouping = filter === "bots" || filter === "tasks" ? filter : null;
-  if (grouping !== null && needle === "")
-    return matching
-      .flatMap((row) => row[grouping].map((group) => ({ row, group })))
-      .sort(
-        (a, b) =>
-          byGroup(a.group, b.group) ||
-          a.row.skill.inUse.name.localeCompare(b.row.skill.inUse.name),
-      );
-  return matching.map((row) => ({ row, group: null }));
+  if (filter !== "bots" && filter !== "tasks")
+    return matching.map((row) => ({ row, group: null }));
+  return matching
+    .flatMap((row) => row[filter].map((group) => ({ row, group })))
+    .sort(
+      (a, b) =>
+        byGroup(a.group, b.group) ||
+        a.row.skill.inUse.name.localeCompare(b.row.skill.inUse.name),
+    );
 }
 
 export interface WaitingLine {
