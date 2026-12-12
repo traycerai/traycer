@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -313,7 +314,30 @@ describe("the task menu's Detailed view for a new bot", () => {
     expect(screen.queryByRole("menuitem")).toBeNull();
 
     act(() => {
-      session.store.setState({ messages: [makeMessage(0, "user")] });
+      session.store.setState({
+        messages: [
+          messageSchema.parse({
+            role: "user",
+            messageId: "message-1",
+            sender: { type: "user", userId: "owner-1" },
+            message: {
+              kind: "user",
+              content: {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "Hello" }],
+                  },
+                ],
+              },
+              browserAnnotations: [],
+            },
+            timestamp: 1,
+            sessionAnchor: null,
+          }),
+        ],
+      });
     });
 
     expect(
