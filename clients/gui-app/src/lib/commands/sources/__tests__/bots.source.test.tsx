@@ -137,13 +137,15 @@ describe("botsSource", () => {
   it("opens the bot's tab in the task's bots pane when its row runs", () => {
     warmTask();
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
-    const items = itemsOf(ctxFor(TASK_ID, tabId));
+    const ctx = ctxFor(TASK_ID, tabId);
+    const items = itemsOf(ctx);
 
     act(() => {
-      rowFor(items, "chat-bot-release").run();
+      void rowFor(items, "chat-bot-release").run(ctx);
     });
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
     expect(paneLayout(canvas)).toEqual([
       { role: "bots", tabs: ["chat-bot-release"] },
     ]);
