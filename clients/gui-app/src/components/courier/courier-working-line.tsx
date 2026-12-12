@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { use, useEffect, useId, useRef, useState } from "react";
 import { BotMessageSquare, Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
@@ -52,6 +53,7 @@ export function CourierWorkingLine(props: {
 }) {
   const { epicId, chatId, agents } = props;
   const open = useWorkingAgentsOpen(chatId);
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const { doing } = useEpicAgentActivity(epicId);
   const botDoing = useCourierBotDoing();
   const chipRef = useRef<HTMLSpanElement | null>(null);
@@ -88,7 +90,7 @@ export function CourierWorkingLine(props: {
   }, [chatId, listShown]);
   const onOpenAgent = (agent: AgentRow): void => {
     setWorkingAgentsOpen(chatId, false);
-    openTaskChat(epicId, agent.id);
+    openTaskChat(epicId, agent.id, mobileTarget);
   };
   const workersWorking = agents.some((agent) => agent.activity === "turn");
   return (
