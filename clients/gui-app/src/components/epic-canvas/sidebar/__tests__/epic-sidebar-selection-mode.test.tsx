@@ -7660,6 +7660,9 @@ describe("chat tree on a mounting surface", () => {
  */
 describe("artifact tree on a mounting surface", () => {
   afterEach(cleanup);
+  beforeEach(() => {
+    testState.preparedOpenRefs = [];
+  });
 
   function mountedArtifactSurface(
     overrides: Partial<ArtifactTreeSurface>,
