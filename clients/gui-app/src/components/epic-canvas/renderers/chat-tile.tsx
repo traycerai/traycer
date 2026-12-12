@@ -42,10 +42,12 @@ import {
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,
+  CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
+import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   useCourierChatSkin,
   useDrawnOldHistory,
@@ -241,6 +243,13 @@ import {
   sideChatPlacementForTile,
   startSideChat,
 } from "@/lib/commands/actions/start-side-chat";
+import {
+  openAskedThread,
+  sideConversationOf,
+  startFreshThread,
+} from "@/lib/bots-in-tasks/start-thread";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
 import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -2193,6 +2202,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     viewHandle.store,
     (s) => chatActivityIndicator(s) === "turn",
   );
+  // A string, so the working line re-renders when the step changes and not
+  // on every token the rows take.
+  const courierDoing = useMemo(
+    () =>
+      courierSkin
+        ? courierBotDoing(view.messages, view.activeTurnId)
+        : "working",
+    [courierSkin, view.messages, view.activeTurnId],
+  );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same
   // `hostId`, and a verdict keyed by it retires on the upgrade.
@@ -3048,42 +3066,48 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
                             <CourierWorkingContext value={courierWorking}>
-                              <ChatReadOnlyReasonContext
-                                value={view.lower.readOnlyReason}
-                              >
-                                <ComposerStartupTileContext value={startupTile}>
-                                  <ChatLowerInteractionSurfaces
-                                    epicId={view.currentEpicId}
-                                    viewTabId={view.viewTabId}
-                                    chatId={view.node.id}
-                                    hostId={hostId}
-                                    runtime={composerRuntime}
-                                    access={view.lower.access}
-                                    turn={view.lower.turn}
-                                    interview={view.lower.interview}
-                                    approvals={view.lower.approvals}
-                                    queue={view.lower.queue}
-                                    composer={view.lower.composer}
-                                    todo={view.todo}
-                                    restoreContext={view.restoreContext}
-                                    providerFallback={view.lower.fallback}
-                                    backgroundItems={view.lower.backgroundItems}
-                                    backgroundStopPendingTaskIds={
-                                      view.lower.backgroundStopPendingTaskIds
-                                    }
-                                    backgroundStopAllPending={
-                                      view.lower.backgroundStopAllPending
-                                    }
-                                    backgroundSessionStopPending={
-                                      view.lower.backgroundSessionStopPending
-                                    }
-                                    onBackgroundItemClick={
-                                      scrollToBackgroundItem
-                                    }
-                                    subagentView={subagentDockView}
-                                  />
-                                </ComposerStartupTileContext>
-                              </ChatReadOnlyReasonContext>
+                              <CourierBotDoingContext value={courierDoing}>
+                                <ChatReadOnlyReasonContext
+                                  value={view.lower.readOnlyReason}
+                                >
+                                  <ComposerStartupTileContext
+                                    value={startupTile}
+                                  >
+                                    <ChatLowerInteractionSurfaces
+                                      epicId={view.currentEpicId}
+                                      viewTabId={view.viewTabId}
+                                      chatId={view.node.id}
+                                      hostId={hostId}
+                                      runtime={composerRuntime}
+                                      access={view.lower.access}
+                                      turn={view.lower.turn}
+                                      interview={view.lower.interview}
+                                      approvals={view.lower.approvals}
+                                      queue={view.lower.queue}
+                                      composer={view.lower.composer}
+                                      todo={view.todo}
+                                      restoreContext={view.restoreContext}
+                                      providerFallback={view.lower.fallback}
+                                      backgroundItems={
+                                        view.lower.backgroundItems
+                                      }
+                                      backgroundStopPendingTaskIds={
+                                        view.lower.backgroundStopPendingTaskIds
+                                      }
+                                      backgroundStopAllPending={
+                                        view.lower.backgroundStopAllPending
+                                      }
+                                      backgroundSessionStopPending={
+                                        view.lower.backgroundSessionStopPending
+                                      }
+                                      onBackgroundItemClick={
+                                        scrollToBackgroundItem
+                                      }
+                                      subagentView={subagentDockView}
+                                    />
+                                  </ComposerStartupTileContext>
+                                </ChatReadOnlyReasonContext>
+                              </CourierBotDoingContext>
                             </CourierWorkingContext>
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
@@ -5399,12 +5423,18 @@ function useChatTileSessionViewModel(
     state.access?.role,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  // `/btw` / `/side`: fork this chat and ask there. The tile contributes what
-  // only it knows about its own chat - owner, title, lineage, workspace, pane -
-  // and `startSideChat` owns the create, its recovery, and the open. Deliberately
-  // not gated on `canAct`: a viewer of someone else's chat can still fork it
-  // (the fork dialog allows exactly that), and the side chat is the viewer's own.
+  // `/btw` / `/side`: fork this chat and ask there, or, in a bot's or a
+  // thread's chat, ask in a new thread of the bot (`sideConversationOf`). The
+  // tile contributes what only it knows about its own chat - owner, title,
+  // lineage, workspace, pane - and `startSideChat` owns the create, its
+  // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
+  // someone else's chat can still fork it (the fork dialog allows exactly
+  // that), and the side chat is the viewer's own.
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
+  // A side chat whose create is still out. Its question stays in the box until
+  // the host answers, so a second submit would ask it twice. Held here, not
+  // in the composer: ending a queue edit remounts the composer.
+  const sideChatOutRef = useRef(false);
   useEffect(() => {
     const cancels = sideChatCancelsRef.current;
     return () => {
@@ -5413,8 +5443,25 @@ function useChatTileSessionViewModel(
     };
   }, []);
   const startSideChatFromComposer = useCallback(
-    (input: ChatComposerSideChatInput): boolean => {
-      if (profile === null) return false;
+    (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
+      if (profile === null || sideChatOutRef.current) return false;
+      const side = sideConversationOf(currentEpicId, node.id, activeHostId);
+      if (side.kind === "refused") {
+        toast.error(side.message);
+        return false;
+      }
+      // A bare `/btw` asks nothing: it opens a fresh thread as the bot's "+"
+      // does, its own text is done with as any handled command's is (a
+      // desktop draft's delivery is retired), and a queued message being
+      // edited stays queued.
+      if (side.kind === "thread" && !contentIsSubmittable(input.content)) {
+        startFreshThread(currentEpicId, side.botChatId);
+        recordDesktopDraftDeliveries(input.draftDeliveries);
+        if (activeEditingQueueItemId !== null) {
+          dispatchUi({ type: "endQueueEdit" });
+        }
+        return true;
+      }
       const stagedKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: activeHostId,
@@ -5422,7 +5469,7 @@ function useChatTileSessionViewModel(
         ownerKind: "chat",
         ownerId: node.id,
       };
-      const cancel = startSideChat({
+      const started = startSideChat({
         epicId: currentEpicId,
         tabId: viewTabId,
         hostId: activeHostId,
@@ -5461,6 +5508,20 @@ function useChatTileSessionViewModel(
             callbacks.onSuccess(result);
           }, callbacks.onError);
         },
+        thread:
+          side.kind === "thread"
+            ? {
+                botChatId: side.botChatId,
+                open: (chatId) => {
+                  openAskedThread({
+                    taskId: currentEpicId,
+                    chatId,
+                    hostId: activeHostId,
+                    ownerUserId: profile.userId,
+                  });
+                },
+              }
+            : null,
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
@@ -5469,17 +5530,22 @@ function useChatTileSessionViewModel(
           );
         },
       });
-      if (cancel === null) {
+      if (started === null) {
         toast.error("Couldn't start the side conversation. Try again.");
         return false;
       }
-      sideChatCancelsRef.current.add(cancel);
-      // The composer clears its accepted draft immediately. End that edit
-      // now too, so a delayed create cannot clear a subsequent queue edit.
+      sideChatCancelsRef.current.add(started.cancel);
+      // End a queue edit now, so a delayed create cannot clear a later one; a
+      // create that fails leaves the queued message itself in place.
       if (activeEditingQueueItemId !== null) {
         dispatchUi({ type: "endQueueEdit" });
       }
-      return true;
+      // The composer keeps the question until the side chat is made.
+      sideChatOutRef.current = true;
+      return started.created.then((created) => {
+        sideChatOutRef.current = false;
+        return created;
+      });
     },
     [
       activeHostId,

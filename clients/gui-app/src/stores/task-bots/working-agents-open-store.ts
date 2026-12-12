@@ -1,8 +1,8 @@
 import { create } from "zustand";
 
 /**
- * The bot chats whose "Working with N agents" list is open, by chat id, so
- * the panel can open a bot's chat with that list already showing.
+ * The bot chats whose list of the workers they started is open, by chat id,
+ * so the panel can open a bot's chat with that list already showing.
  */
 interface WorkingAgentsOpenState {
   readonly openChatIds: Readonly<Record<string, true>>;

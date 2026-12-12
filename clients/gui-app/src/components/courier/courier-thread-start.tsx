@@ -1,5 +1,5 @@
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
-import { MessagesSquare } from "lucide-react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   useThreadAnchorRemoved,
@@ -70,7 +70,7 @@ export function CourierThreadStart(props: {
     <div className="mx-auto w-full max-w-3xl px-4 pt-6 pb-4">
       <div className="flex flex-col items-start gap-1.5 border-b border-input pb-3.5">
         <span className="flex size-12 items-center justify-center rounded-full bg-foreground/6 text-muted-foreground">
-          <MessagesSquare className="size-5" aria-hidden />
+          <ThreadMark className="size-5" />
         </span>
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
           {threadDisplayTitle(facts.title, anchorText)}

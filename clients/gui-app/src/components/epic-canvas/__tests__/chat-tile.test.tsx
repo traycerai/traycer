@@ -2825,6 +2825,42 @@ function subagentAssistantMessage(): Message {
   };
 }
 
+function runningBashAssistantMessage(): Message {
+  return {
+    role: "assistant",
+    messageId: "assistant-live",
+    startedAt: 2,
+    sender: {
+      type: "agent",
+      harnessId: "codex",
+      agentId: "codex",
+      displayName: "Codex",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      toolCallBlockSchema.parse({
+        type: "tool_call",
+        blockId: "bash-live",
+        status: "streaming",
+        timestamp: 3,
+        startedAt: 3,
+        toolName: "Bash",
+        error: null,
+        agentMessageSend: null,
+        agentMessageReceipt: null,
+      }),
+    ],
+    timestamp: 3,
+    turnId: "turn-active",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
 function sandboxCreateAssistantMessage(
   sandboxIds: ReadonlyArray<string>,
 ): Message {
@@ -9549,6 +9585,28 @@ describe("<ChatTile />", () => {
     const frame = chatHarness.sent[0];
     if (frame.kind !== "stop") throw new Error("expected stop frame");
     expect(frame.turnId).toBe("turn-1");
+  });
+
+  it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), runningBashAssistantMessage()],
+        activeTurn: runningActiveTurn(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("courier-working-status").textContent).toBe(
+        "Running a command…",
+      );
+    });
   });
 
   it("draws the working row, not a 'Setting up' status, under an opening prompt the host is still preparing", async () => {

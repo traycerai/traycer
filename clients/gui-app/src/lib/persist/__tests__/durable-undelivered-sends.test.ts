@@ -358,7 +358,10 @@ describe("undelivered sends on the desktop", () => {
     expect(
       renderer.handoffs.useInitialChatHandoffStore.getState().handoffs,
     ).toEqual({});
-    expect(main.read(HANDOFFS)).toBeNull();
+    expect(
+      main.store.call({ kind: "get", key: HANDOFFS }, { windowId: null })
+        .response.kind,
+    ).toBe("unavailable");
     expect(localStorage.getItem(HANDOFFS)).toContain("message-legacy");
 
     await rm(index);
@@ -640,6 +643,41 @@ describe("undelivered sends on the desktop", () => {
     expect(write).toThrow(port.UndeliveredSendsUndecidedError);
     // Every caller that builds nothing on an unsaved write builds nothing here.
     expect(write).toThrow(port.UndeliveredSendsUnavailableError);
+  });
+
+  it("does not publish stage or dispatch retry mailboxes while the desktop journal is unread", async () => {
+    const fs = new SwitchableFs();
+    fs.failRead = true;
+    const main = await start(null, fs);
+    await openWindow(main, "w1");
+    const retryStorage = await import("@/lib/sandboxes/pending-stage-storage");
+
+    try {
+      expect(
+        retryStorage.requestPendingStageRetry({
+          name: STAGES,
+          surfaceKey: "surface-1",
+          userId: USER,
+          clientRequestId: "request-1",
+          sendId: "send-1",
+          action: "retry-stage",
+        }),
+      ).toBeNull();
+      expect(
+        retryStorage.requestPendingDispatchRetry({
+          id: "send-1",
+          userId: USER,
+          chatId: "chat-1",
+          hostId: SANDBOX_HOST,
+        }),
+      ).toBeNull();
+      fs.failRead = false;
+      await main.service.flush();
+      expect(stored(main, STAGES, "retry-request:surface-1")).toBeNull();
+      expect(stored(main, SENDS, "retry-request:send-1")).toBeNull();
+    } finally {
+      await main.close();
+    }
   });
 
   it("holds image collection while the sends cannot be read, then serves them", async () => {
