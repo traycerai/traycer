@@ -15,6 +15,11 @@ import type {
 } from "../debug/browser-debug-session";
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
 import { isRecord } from "../guards";
+import {
+  BrowserInputTurn,
+  inheritInputDeadline,
+  remainingInputTime,
+} from "./browser-input-turn";
 
 const FINAL_READER_STOP_TIMEOUT_MS = 1_000;
 
@@ -57,6 +62,7 @@ export class BrowserFieldObserver {
   private generation = 0;
   private controlGeneration = 0;
   private readonly invalidated = new Set<() => void>();
+  private readonly inputTurn = new BrowserInputTurn();
   private work: Promise<void> = Promise.resolve();
   private installed = false;
   private running = false;
@@ -439,6 +445,45 @@ export class BrowserFieldObserver {
   }
 
   async apply(
+    operation: BrowserCdpTextEditOperation,
+    ensureAllowed: () => void,
+  ): Promise<BrowserFieldEditResult> {
+    const guard = (): void => {
+      if (remainingInputTime(guard) <= 0)
+        throw new Error("The input expired before it was sent.");
+      ensureAllowed();
+    };
+    inheritInputDeadline(ensureAllowed, guard);
+    const generation = this.generation;
+    const controlGeneration = this.controlGeneration;
+    const waiting = new AbortController();
+    const cancel = (): void => waiting.abort();
+    this.invalidated.add(cancel);
+    let release: (() => void) | null;
+    try {
+      release = await this.inputTurn.acquire(
+        {},
+        remainingInputTime(guard),
+        waiting.signal,
+      );
+    } finally {
+      this.invalidated.delete(cancel);
+    }
+    if (release === null) return { outcome: "target-changed", sample: null };
+    try {
+      if (
+        remainingInputTime(guard) <= 0 ||
+        generation !== this.generation ||
+        controlGeneration !== this.controlGeneration
+      )
+        return { outcome: "target-changed", sample: null };
+      return await this.applyInTurn(operation, guard);
+    } finally {
+      release();
+    }
+  }
+
+  private async applyInTurn(
     operation: BrowserCdpTextEditOperation,
     ensureAllowed: () => void,
   ): Promise<BrowserFieldEditResult> {

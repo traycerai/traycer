@@ -436,6 +436,283 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
+  it("serializes overlapping direct CDP edits through their prepared range and read", async () => {
+    const h = setup(60);
+    const reader = subscribe(h.observer);
+    let releaseSecondHandler: () => void = () => {};
+    const secondHandlerEntered = new Promise<void>((resolve) => {
+      releaseSecondHandler = resolve;
+    });
+    let handlerCalls = 0;
+    let deferredMatchesPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler((operation, ensureAllowed) => {
+        handlerCalls += 1;
+        if (handlerCalls === 2) releaseSecondHandler();
+        return h.observer.apply(operation, ensureAllowed);
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        { result: { value: sample } },
+      );
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        "matches(",
+        undefined,
+      );
+      deferredMatchesPending = true;
+
+      const firstCommand = h.webContents.debugger.commands.length;
+      const firstEdit = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "target-1",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "first edit",
+          composing: false,
+        },
+      });
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(firstCommand)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              String(command.params.expression).includes("matches("),
+          ),
+      );
+
+      const secondEdit = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "target-1",
+          deleteBefore: 3,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "second edit",
+          composing: false,
+        },
+      });
+      await secondHandlerEntered;
+
+      const whileFirstMatchIsPending =
+        h.webContents.debugger.commands.slice(firstCommand);
+      expect(whileFirstMatchIsPending).toHaveLength(2);
+      expect(
+        whileFirstMatchIsPending.map((command) =>
+          String(command.params.expression),
+        ),
+      ).toEqual([
+        expect.stringContaining('"deleteBefore":1'),
+        expect.stringContaining('"requirePrepared":true'),
+      ]);
+
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        "matches(",
+        undefined,
+        { result: { value: true } },
+      );
+      deferredMatchesPending = false;
+      const applied = {
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample,
+      };
+      await expect(Promise.all([firstEdit, secondEdit])).resolves.toEqual([
+        applied,
+        applied,
+      ]);
+
+      const commands = h.webContents.debugger.commands.slice(firstCommand);
+      const expressions = commands
+        .filter((command) => command.method === "Runtime.evaluate")
+        .map((command) => String(command.params.expression));
+      const preparations = expressions.filter((expression) =>
+        expression.includes("prepareEdit("),
+      );
+      expect(preparations).toHaveLength(2);
+      expect(preparations[0]).toContain('"deleteBefore":1');
+      expect(preparations[1]).toContain('"deleteBefore":3');
+      expect(
+        commands.map((command) => {
+          if (command.method === "Input.insertText") {
+            return `insert:${String(command.params.text)}`;
+          }
+          const expression = String(command.params.expression);
+          if (expression.includes("prepareEdit(")) return "prepare";
+          if (expression.includes("matches(")) return "matches";
+          return "read";
+        }),
+      ).toEqual([
+        "prepare",
+        "matches",
+        "insert:first edit",
+        "read",
+        "prepare",
+        "matches",
+        "insert:second edit",
+        "read",
+      ]);
+    } finally {
+      if (deferredMatchesPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          "matches(",
+          undefined,
+          { result: { value: false } },
+        );
+      }
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("cancels a queued edit on navigation while the active edit keeps its turn", async () => {
+    const h = setup(61);
+    const reader = subscribe(h.observer);
+    let releaseSecondHandler: () => void = () => {};
+    const secondHandlerEntered = new Promise<void>((resolve) => {
+      releaseSecondHandler = resolve;
+    });
+    let handlerCalls = 0;
+    let deferredMatchesPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler((operation, ensureAllowed) => {
+        handlerCalls += 1;
+        if (handlerCalls === 2) releaseSecondHandler();
+        return h.observer.apply(operation, ensureAllowed);
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        "matches(",
+        undefined,
+      );
+      deferredMatchesPending = true;
+
+      const commandStart = h.webContents.debugger.commands.length;
+      const activeEdit = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "target-1",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "active edit",
+          composing: false,
+        },
+      });
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              String(command.params.expression).includes("matches("),
+          ),
+      );
+
+      let activeSettled = false;
+      void activeEdit.then(() => {
+        activeSettled = true;
+      });
+      const queuedEdit = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: "document-1",
+          targetToken: "target-1",
+          deleteBefore: 3,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "queued edit",
+          composing: false,
+        },
+      });
+      await secondHandlerEntered;
+
+      h.observer.navigationStarted();
+      await expect(queuedEdit).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(activeSettled).toBe(false);
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              String(command.params.expression).includes('"deleteBefore":3'),
+          ),
+      ).toBe(false);
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some((command) => command.method === "Input.insertText"),
+      ).toBe(false);
+
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        "matches(",
+        undefined,
+        { result: { value: true } },
+      );
+      deferredMatchesPending = false;
+      await expect(activeEdit).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some((command) => command.method === "Input.insertText"),
+      ).toBe(false);
+    } finally {
+      if (deferredMatchesPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          "matches(",
+          undefined,
+          { result: { value: false } },
+        );
+      }
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
   it("keeps an edit valid when another capture enables and releases while it is pending", async () => {
     const h = setup(55);
     const first = subscribe(h.observer);

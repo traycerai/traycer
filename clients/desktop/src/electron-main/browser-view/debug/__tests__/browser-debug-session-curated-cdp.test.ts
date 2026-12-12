@@ -146,7 +146,7 @@ function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
 describe("BrowserDebugSession curated CDP dispatch", () => {
   it("dispatches curated touch input through the leased debugger session", async () => {
     const harness = createHarness();
-    const lease = harness.session.acquireBare();
+    const lease = harness.session.acquire();
     await lease.ready();
 
     await expect(

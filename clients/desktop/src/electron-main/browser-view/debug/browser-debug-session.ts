@@ -20,6 +20,10 @@ import { z } from "zod";
 import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
+import {
+  inheritInputDeadline,
+  remainingInputTime,
+} from "../manager/browser-input-turn";
 
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
@@ -444,13 +448,17 @@ export class BrowserDebugSession {
           if (refused !== null) throw new Error(refused);
           if (route.sessionId !== null || this.fieldEditHandler === null)
             return { outcome: "target-changed", sample: null };
-          return this.fieldEditHandler(command.operation, () => {
+          const ensureAllowed = (): void => {
             this.frameRoutes.requireCurrentTargetRoute(route, false);
             if (issuedAt !== this.inputResets)
               throw new Error(INPUT_RESET_MESSAGE);
+            if (remainingInputTime(ensureAllowed) <= 0)
+              throw new Error("The input expired before it was sent.");
             const reason = refusal();
             if (reason !== null) throw new Error(reason);
-          });
+          };
+          inheritInputDeadline(refusal, ensureAllowed);
+          return this.fieldEditHandler(command.operation, ensureAllowed);
         });
         if (
           !isRecord(outcome) ||

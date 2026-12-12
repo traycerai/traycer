@@ -687,7 +687,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
-    if (unavailable || session.presentation === "held") return;
+    if (unavailable || session.presentation === "held" || session.inputHeld)
+      return;
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
