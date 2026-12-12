@@ -7,6 +7,8 @@ import {
   courierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
@@ -177,6 +179,33 @@ describe("courierThreadMarks, the time on each bubble", () => {
     const marks = courierThreadMarks([row(slack), row(fromAgent)], CONTEXT);
 
     expect(marks.personBubbleTime.size).toBe(0);
+  });
+
+  it("gives the person's answer to a request a time, as it is the person's bubble, and another agent's message none", () => {
+    const answer: ChatMessage = {
+      ...person(0, START),
+      id: requestAnswerMessageId("request-1"),
+      agentSenderInfo: {
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const fromAgent: ChatMessage = {
+      ...person(1, START + MINUTE),
+      agentSenderInfo: {
+        agentId: "agent-1",
+        senderTitle: "Review Agent",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const marks = courierThreadMarks([row(answer), row(fromAgent)], CONTEXT);
+
+    expect([...marks.personBubbleTime]).toEqual([
+      [answer.id, { at: START, label: courierClockLabel(START) }],
+    ]);
   });
 
   it("still puts the time of a run that ends on a card under that card, and none on a bubble's run", () => {
