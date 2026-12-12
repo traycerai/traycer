@@ -1,31 +1,51 @@
 import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
+  connectorInstallStartBodySchema,
+  connectorServiceDisconnectBodySchema,
+  connectorServiceDisconnectResponseReaderSchema,
   environmentConnectorsResponseReaderSchema,
+  sentryConnectorInstallStartResponseReaderSchema,
+  slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
+  type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
   environmentPath,
+  errorBodyCode,
   parseSettings,
   sendSettings,
   type EnvironmentCloud,
 } from "./environment-cloud";
+
+const CONNECT_FAILED = "Couldn't connect. Try again.";
+const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
 /** The unified connector status is scoped to the viewer's environment. */
 export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConnectorsResponse> {
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    `${environmentPath(environmentId)}/connector-services`,
+    null,
+  );
+  if (
+    answer.status === 404 &&
+    errorBodyCode(answer.body) === "environment_not_found"
+  ) {
+    throw new EnvironmentCloudError(
+      "not_readable",
+      "Could not read connectors.",
+    );
+  }
   const response = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(environmentId)}/connector-services`,
-      null,
-    ),
+    answer,
     environmentConnectorsResponseReaderSchema,
   );
   if (
@@ -38,6 +58,80 @@ export async function listConfigurationConnectors(
     throw new EnvironmentCloudError("invalid", "Could not read connectors.");
   }
   return response;
+}
+
+/** Slack or Sentry start. The landed answer is the https page to open. */
+export async function startConfigurationConnectorInstall(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  provider: "slack" | "sentry",
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<{ readonly url: string }> {
+  const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
+  if (!body.success) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
+    body.data,
+  );
+  if (!cloud.onOriginSignIn()) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      "Could not connect this connector.",
+    );
+  }
+  if (
+    answer.status === 409 &&
+    errorBodyCode(answer.body) === "revision_conflict"
+  ) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  return parseSettings(
+    answer,
+    provider === "slack"
+      ? slackConnectorInstallStartResponseReaderSchema
+      : sentryConnectorInstallStartResponseReaderSchema,
+  );
+}
+
+/**
+ * One authn transaction removes every part this row owns.
+ * GitHub's action removes tools only.
+ */
+export async function disconnectConfigurationConnectorService(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  catalogueId: "slack" | "sentry" | "github",
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<void> {
+  const body = connectorServiceDisconnectBodySchema.safeParse({
+    actionSnapshot,
+  });
+  if (!body.success) {
+    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+  }
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
+    body.data,
+  );
+  if (!cloud.onOriginSignIn()) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      "Could not disconnect this connector.",
+    );
+  }
+  if (
+    answer.status === 409 &&
+    errorBodyCode(answer.body) === "revision_conflict"
+  ) {
+    throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
+  }
+  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

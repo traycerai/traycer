@@ -83,6 +83,7 @@ describe("The MCP server dialog", () => {
         },
         null,
         "env-personal",
+        null,
       );
       const observations = { rejectionContainsPat: false };
       await act(async () => {

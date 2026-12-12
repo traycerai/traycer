@@ -22,6 +22,7 @@ import {
   AgentSpinningDots,
   MutedAgentSpinner,
 } from "@/components/ui/agent-spinning-dots";
+import type { RenderedMcpServerFence } from "@traycer-clients/shared/environment/configuration-settings";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import {
   useConfigurationMcpServerSave,
@@ -71,6 +72,7 @@ export function McpServerDialog(props: {
   readonly displayName?: string;
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
+  readonly fence: RenderedMcpServerFence | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -124,7 +126,7 @@ export function McpServerDialog(props: {
     const serverName = props.displayName ?? form.name.trim();
     const refusalSecret = refusedSecret(form, server, secretList);
     submittedCredential.set(credential);
-    put.mutate(mcpServerSave(form, server, source.environmentId), {
+    put.mutate(mcpServerSave(form, server, source.environmentId, props.fence), {
       onSettled: submittedCredential.clear,
       onSuccess: (result) => {
         if (result.outcome === "saved") {
