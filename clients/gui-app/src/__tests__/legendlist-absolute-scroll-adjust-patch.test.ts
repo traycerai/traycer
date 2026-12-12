@@ -2785,76 +2785,91 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
-    it(`${file} keeps connected reader movement through incompatible width and reader handoff`, () => {
-      const source = readFileSync(join(packageDir, file), "utf8");
-      const { apply, prepare, adjustments, state, edgeAnchor, lock, ctx } =
-        widthReflowFixture(source);
-      const row = ctx.viewRefs.get(1)?.current;
-      if (!row) throw new Error("missing reader row");
-      const node = edgeAnchor.node;
-      node.textContent = "old";
-      row.append(node);
-      document.body.append(row);
-      row.getBoundingClientRect = () =>
-        DOMRect.fromRect({ y: -100, height: 240 });
-      node.getBoundingClientRect = () =>
-        DOMRect.fromRect({ y: -35, height: 80 });
-      edgeAnchor.offset = 100;
-      let framePending = true;
-      const nativeWeb = file.startsWith("react-native.");
-      Object.assign(lock, {
-        expiresAt: nativeWeb ? 1100 : 900,
-        quietPasses: 0,
-      });
-      Object.assign(state, {
-        useInstalledLockResolver: true,
-        props: { ...state.props, keyExtractor: (item: string) => item },
-        sizes: new Map(),
-        scroll: 800,
-        mvcpDeferredBaseline: new Map([["r7", 700]]),
-        mvcpDeferredBaselineNearCount: 1,
-        mvcpDeferredReplaced: undefined,
-        mvcpDeferredFirstMeasured: undefined,
-        scheduledWork: {
-          has: () => framePending,
-          cancel: () => {
-            framePending = false;
+    it.each([
+      { accepted: true, adjustment: -135 },
+      { accepted: false, adjustment: -35 },
+    ])(
+      `${file} handles connected reader handoff with resolver acceptance $accepted`,
+      ({ accepted, adjustment }) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const { apply, prepare, adjustments, state, edgeAnchor, lock, ctx } =
+          widthReflowFixture(source);
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        const node = edgeAnchor.node;
+        node.textContent = "old";
+        row.append(node);
+        document.body.append(row);
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: -100, height: 240 });
+        node.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: -35, height: 80 });
+        edgeAnchor.offset = 100;
+        let framePending = true;
+        const nativeWeb = file.startsWith("react-native.");
+        Object.assign(lock, {
+          expiresAt: nativeWeb && accepted ? 1100 : 900,
+          quietPasses: 0,
+        });
+        Object.assign(state, {
+          useInstalledLockResolver: true,
+          props: { ...state.props, keyExtractor: (item: string) => item },
+          sizes: new Map(),
+          scroll: 800,
+          mvcpDeferredBaseline: new Map([["r7", 700]]),
+          mvcpDeferredBaselineNearCount: 1,
+          mvcpDeferredReplaced: undefined,
+          mvcpDeferredFirstMeasured: undefined,
+          scheduledWork: {
+            has: () => framePending,
+            cancel: () => {
+              framePending = false;
+            },
           },
-        },
-      });
-      try {
-        apply(ctx, "r7", 240, 900);
-        apply(ctx, "r7", 240, 1000);
-        const priorAfterInvalidation = state.remeasuredKeys?.get("r7");
-        releaseConnectedReader(source, ctx, () => {
-          expect(framePending).toBe(false);
-          expect(
-            Reflect.get(
-              state,
-              nativeWeb
-                ? "readerAnchorDeferredPass"
-                : "mvcpDeferredSizePassRunning",
-            ),
-          ).toBe(true);
-          const pass = prepare(ctx);
-          expect(pass).toBeDefined();
-          state.positions[7] = 600;
-          pass?.();
         });
-        expect(adjustments).toEqual([-135]);
-        expect(priorAfterInvalidation).toMatchObject({
-          extent: 380,
-          reflow: { bases: [600] },
-        });
-        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
-        const nextPass = prepare(ctx);
-        expect(nextPass).toBeDefined();
-        nextPass?.();
-        expect(adjustments).toEqual([-135]);
-      } finally {
-        row.remove();
-      }
-    });
+        try {
+          apply(ctx, "r7", 240, 900);
+          apply(ctx, "r7", 240, 1000);
+          const priorAfterInvalidation = state.remeasuredKeys?.get("r7");
+          releaseConnectedReader(source, ctx, () => {
+            expect(framePending).toBe(false);
+            expect(
+              Reflect.get(
+                state,
+                nativeWeb
+                  ? "readerAnchorDeferredPass"
+                  : "mvcpDeferredSizePassRunning",
+              ),
+            ).toBe(true);
+            state.positions[7] = 600;
+            if (!accepted) {
+              Reflect.set(
+                state,
+                nativeWeb
+                  ? "readerAnchorDeferredPass"
+                  : "mvcpDeferredSizePassRunning",
+                false,
+              );
+            }
+            const pass = prepare(ctx);
+            expect(pass).toBeDefined();
+            pass?.();
+          });
+          expect(adjustments).toEqual([adjustment]);
+          expect(priorAfterInvalidation).toMatchObject({
+            extent: 380,
+            reflow: { bases: [600] },
+          });
+          expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+          const nextPass = prepare(ctx);
+          expect(nextPass).toBeDefined();
+          nextPass?.();
+          expect(adjustments).toEqual([adjustment]);
+        } finally {
+          row.remove();
+        }
+      },
+    );
 
     it.each([
       { beforeLayout: true, incompatible: false, adjustment: -100 },
