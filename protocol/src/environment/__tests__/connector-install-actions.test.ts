@@ -9,6 +9,7 @@ import {
   connectorInstallStartBodySchema,
   connectorInstallStartResponseReaderSchema,
   connectorInstallStartResponseSchema,
+  sentryConnectorInstallStartResponseReaderSchema,
   sentryConnectorInstallStartResponseSchema,
   sentryConnectorInstallCallbackBodySchema,
   slackConnectorInstallStartResponseSchema,
@@ -147,23 +148,78 @@ describe("connector install action contracts", () => {
     ).toBe(false);
   });
 
-  it("requires each provider start response to use its provider origin", () => {
+  it("requires the Slack start response to use the Slack origin", () => {
     const slackUrl = "https://slack.com/oauth/v2/authorize";
-    const sentryUrl = "https://sentry.io/oauth/authorize";
     expect(
       slackConnectorInstallStartResponseSchema.parse({ url: slackUrl }),
     ).toEqual({ url: slackUrl });
     expect(
-      sentryConnectorInstallStartResponseSchema.parse({ url: sentryUrl }),
-    ).toEqual({ url: sentryUrl });
-    expect(
-      slackConnectorInstallStartResponseSchema.safeParse({ url: sentryUrl })
-        .success,
+      slackConnectorInstallStartResponseSchema.safeParse({
+        url: "https://sentry.io/oauth/authorize",
+      }).success,
     ).toBe(false);
+  });
+
+  it("answers a Sentry start with consent at the exact Sentry origin or a connected outcome", () => {
+    const sentryUrl = "https://sentry.io/oauth/authorize";
+    const authorization = { kind: "authorization_required", url: sentryUrl };
+    for (const schema of [
+      sentryConnectorInstallStartResponseSchema,
+      sentryConnectorInstallStartResponseReaderSchema,
+    ]) {
+      expect(schema.parse(authorization)).toEqual(authorization);
+      expect(schema.parse({ kind: "connected" })).toEqual({
+        kind: "connected",
+      });
+      for (const response of [
+        { url: sentryUrl },
+        { kind: "unknown", url: sentryUrl },
+        { kind: "authorization_required" },
+        { ...authorization, url: "https://slack.com/oauth/v2/authorize" },
+        { ...authorization, url: "http://sentry.io/oauth/authorize" },
+        {
+          ...authorization,
+          url: "https://sentry.io.attacker.example/oauth/authorize",
+        },
+        {
+          ...authorization,
+          url: "https://user:password@sentry.io/oauth/authorize",
+        },
+        { ...authorization, url: "not a URL" },
+      ]) {
+        expect(schema.safeParse(response).success).toBe(false);
+      }
+    }
+  });
+
+  it("keeps the Sentry start serializer strict and lets the reader strip additive fields", () => {
+    const sentryUrl = "https://sentry.io/oauth/authorize";
+    const authorization = { kind: "authorization_required", url: sentryUrl };
+    for (const response of [
+      { ...authorization, futureResponseFact: true },
+      { ...authorization, credentials: { token: "secret" } },
+      { kind: "connected", url: sentryUrl },
+      { kind: "connected", futureResponseFact: true },
+    ]) {
+      expect(
+        sentryConnectorInstallStartResponseSchema.safeParse(response).success,
+      ).toBe(false);
+    }
+
     expect(
-      sentryConnectorInstallStartResponseSchema.safeParse({ url: slackUrl })
-        .success,
-    ).toBe(false);
+      sentryConnectorInstallStartResponseReaderSchema.parse({
+        ...authorization,
+        futureResponseFact: true,
+      }),
+    ).toEqual(authorization);
+    // A connected outcome carries no URL, even from a newer server.
+    expect(
+      sentryConnectorInstallStartResponseReaderSchema.parse({
+        kind: "connected",
+        url: sentryUrl,
+        futureResponseFact: true,
+      }),
+    ).toEqual({ kind: "connected" });
   });
 
   it("validates Slack and Sentry callback bodies with provider-specific limits", () => {
@@ -406,5 +462,111 @@ describe("connector install action contracts", () => {
         futureResponseFact: true,
       }),
     ).toEqual({ status: "disconnected" });
+  });
+
+  describe("Sentry uninstall URL on a disconnect response", () => {
+    const uninstallUrl =
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app/";
+    const invalidUrls = [
+      "http://sentry.io/settings/example-org/sentry-apps/traycer-app/",
+      "https://sentry.io.attacker.example/settings/example-org/sentry-apps/traycer-app/",
+      "https://us.sentry.io/settings/example-org/sentry-apps/traycer-app/",
+      "https://example.com/settings/example-org/sentry-apps/traycer-app/",
+      "https://user:password@sentry.io/settings/example-org/sentry-apps/traycer-app/",
+      "https://sentry.io:8443/settings/example-org/sentry-apps/traycer-app/",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app/?next=1",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app/#section",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app//",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer-app/extra/",
+      "https://sentry.io/settings/example-org/integrations/traycer-app/",
+      "https://sentry.io/settings//sentry-apps/traycer-app/",
+      "https://sentry.io/settings/example-org/sentry-apps//",
+      "https://sentry.io/settings/Example-Org/sentry-apps/traycer-app/",
+      "https://sentry.io/settings/-example-org/sentry-apps/traycer-app/",
+      "https://sentry.io/settings/example/org/sentry-apps/traycer-app/",
+      "https://sentry.io/settings/example.org/sentry-apps/traycer-app/",
+      `https://sentry.io/settings/${"o".repeat(51)}/sentry-apps/traycer-app/`,
+      "https://sentry.io/settings/example-org/sentry-apps/Traycer-App/",
+      "https://sentry.io/settings/example-org/sentry-apps/traycer.app/",
+      `https://sentry.io/settings/example-org/sentry-apps/${"a".repeat(65)}/`,
+      "",
+    ];
+
+    it("accepts an exact Sentry uninstall URL, its length limits, and its absence", () => {
+      const boundary = `https://sentry.io/settings/${"o".repeat(50)}/sentry-apps/${"a".repeat(64)}/`;
+      for (const schema of [
+        connectorServiceDisconnectResponseSchema,
+        connectorServiceDisconnectResponseReaderSchema,
+      ]) {
+        for (const sentryUninstallUrl of [uninstallUrl, boundary]) {
+          expect(
+            schema.parse({ status: "disconnected", sentryUninstallUrl }),
+          ).toEqual({ status: "disconnected", sentryUninstallUrl });
+        }
+        expect(schema.parse({ status: "disconnected" })).toEqual({
+          status: "disconnected",
+        });
+      }
+    });
+
+    it("rejects a malformed uninstall URL in the serializer", () => {
+      for (const sentryUninstallUrl of [
+        ...invalidUrls,
+        123,
+        null,
+        { href: uninstallUrl },
+        [uninstallUrl],
+      ]) {
+        expect(
+          connectorServiceDisconnectResponseSchema.safeParse({
+            status: "disconnected",
+            sentryUninstallUrl,
+          }).success,
+        ).toBe(false);
+      }
+    });
+
+    it("drops a malformed uninstall URL in the reader without failing a successful disconnect", () => {
+      for (const sentryUninstallUrl of [
+        ...invalidUrls,
+        123,
+        null,
+        { href: uninstallUrl },
+        [uninstallUrl],
+      ]) {
+        const parsed = connectorServiceDisconnectResponseReaderSchema.parse({
+          status: "disconnected",
+          sentryUninstallUrl,
+        });
+        expect(parsed).toStrictEqual({ status: "disconnected" });
+        expect(Object.hasOwn(parsed, "sentryUninstallUrl")).toBe(false);
+      }
+      expect(
+        connectorServiceDisconnectResponseReaderSchema.safeParse({
+          status: "connected",
+          sentryUninstallUrl: uninstallUrl,
+        }).success,
+      ).toBe(false);
+    });
+
+    it("keeps the serializer strict and strips additive fields beside the uninstall URL", () => {
+      const response = {
+        status: "disconnected",
+        sentryUninstallUrl: uninstallUrl,
+      } as const;
+      expect(
+        connectorServiceDisconnectResponseSchema.safeParse({
+          ...response,
+          futureResponseFact: true,
+        }).success,
+      ).toBe(false);
+      expect(
+        connectorServiceDisconnectResponseReaderSchema.parse({
+          ...response,
+          futureResponseFact: true,
+        }),
+      ).toEqual(response);
+    });
   });
 });

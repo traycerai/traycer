@@ -82,13 +82,27 @@ export const slackPersonLinkStartResponseReaderSchema =
 export type SlackPersonLinkStartResponse = z.infer<
   typeof slackPersonLinkStartResponseSchema
 >;
-export const sentryConnectorInstallStartResponseSchema = z.strictObject({
+const sentryAuthorizationRequiredSchema = z.strictObject({
+  kind: z.literal("authorization_required"),
   url: authorizationUrl.refine((value) =>
     hasOrigin(value, "https://sentry.io"),
   ),
 });
+const sentryAlreadyConnectedSchema = z.strictObject({
+  kind: z.literal("connected"),
+});
+export const sentryConnectorInstallStartResponseSchema = z.discriminatedUnion(
+  "kind",
+  [sentryAuthorizationRequiredSchema, sentryAlreadyConnectedSchema],
+);
 export const sentryConnectorInstallStartResponseReaderSchema =
-  sentryConnectorInstallStartResponseSchema.strip();
+  z.discriminatedUnion("kind", [
+    sentryAuthorizationRequiredSchema.strip(),
+    sentryAlreadyConnectedSchema.strip(),
+  ]);
+export type SentryConnectorInstallStartResponse = z.infer<
+  typeof sentryConnectorInstallStartResponseSchema
+>;
 
 const installState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const slackConnectorInstallCallbackBodySchema = z.strictObject({
@@ -157,11 +171,26 @@ export const connectorServiceDisconnectBodySchema = z.strictObject({
 export type ConnectorServiceDisconnectBody = z.infer<
   typeof connectorServiceDisconnectBodySchema
 >;
+const sentryUninstallUrl = z
+  .string()
+  .regex(
+    /^https:\/\/sentry\.io\/settings\/[a-z0-9][a-z0-9_-]{0,49}\/sentry-apps\/[a-z0-9][a-z0-9_-]{0,63}\/$/,
+  );
 export const connectorServiceDisconnectResponseSchema = z.strictObject({
   status: z.literal("disconnected"),
+  sentryUninstallUrl: sentryUninstallUrl.optional(),
 });
 export const connectorServiceDisconnectResponseReaderSchema =
-  connectorServiceDisconnectResponseSchema.strip();
+  connectorServiceDisconnectResponseSchema
+    .strip()
+    .extend({
+      sentryUninstallUrl: sentryUninstallUrl.optional().catch(undefined),
+    })
+    .transform(({ status, sentryUninstallUrl }) =>
+      sentryUninstallUrl === undefined
+        ? { status }
+        : { status, sentryUninstallUrl },
+    );
 export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
