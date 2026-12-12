@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
+  courierPersonName,
   courierReplyQuoteAuthor,
   courierReplyQuoteNode,
   courierReplyQuoteOf,
@@ -509,5 +510,35 @@ describe("courierReplyQuoteAuthor", () => {
     expect(courierReplyQuoteAuthor(quoteBy(BOT, SEND), "Dana", false)).toBe(
       BOT,
     );
+  });
+
+  it("says Teammate for a loaded message whose writer the chat cannot name", () => {
+    expect(courierReplyQuoteAuthor(quoteBy("Dana", MESSAGE), "", false)).toBe(
+      "Teammate",
+    );
+  });
+
+  it("says Teammate for You that another person stored in a reply carrying no message id", () => {
+    const idless: CourierReplyQuote = {
+      author: "You",
+      lines: ["Done."],
+      quoted: null,
+      rest: { type: "doc" },
+    };
+
+    expect(courierReplyQuoteAuthor(idless, undefined, false)).toBe("Teammate");
+    expect(courierReplyQuoteAuthor(idless, undefined, true)).toBe("You");
+  });
+});
+
+describe("courierPersonName", () => {
+  it("is the label, trimmed", () => {
+    expect(courierPersonName("  Dana Okafor ", "user-2")).toBe("Dana Okafor");
+  });
+
+  it("is Teammate for an empty label, no label, or the member id itself", () => {
+    expect(courierPersonName("", "user-2")).toBe("Teammate");
+    expect(courierPersonName(null, "user-2")).toBe("Teammate");
+    expect(courierPersonName("user-2", "user-2")).toBe("Teammate");
   });
 });

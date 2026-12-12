@@ -313,4 +313,20 @@ describe("buildReplyQuoteIndex: who wrote each person's message", () => {
       ["theirs", "Dana Okafor"],
     ]);
   });
+
+  it("gives an empty name for a teammate whose label is only their member id", () => {
+    const index = buildReplyQuoteIndex(
+      [
+        {
+          ...model("theirs"),
+          role: "user",
+          senderUserId: "member-2",
+          senderLabel: "member-2",
+        },
+      ],
+      null,
+    );
+
+    expect(index.personAuthors.get("theirs")).toBe("");
+  });
 });

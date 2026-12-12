@@ -14,6 +14,10 @@ import type {
   ChatTileUiAction,
   InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import {
+  COURIER_REPLY_TO_ATTR,
+  courierReplyQuoteNode,
+} from "@/components/courier/courier-reply-quote";
 import { windowWithAGap } from "@/lib/chat/__tests__/transcript-window-fixtures";
 import {
   clearCourierReply,
@@ -426,5 +430,91 @@ describe("a reply the message box holds when an edit is sent", () => {
       kind: "message",
       messageId: "first",
     });
+  });
+});
+
+describe("an edit of a reply, as it is sent", () => {
+  const QUOTED = { kind: "message", messageId: "theirs" } as const;
+  const WRITTEN: JsonContent["content"] = [
+    { type: "paragraph", content: [{ type: "text", text: "Agreed" }] },
+  ];
+
+  function replyContent(quote: JsonContent): JsonContent {
+    return { type: "doc", content: [quote, ...(WRITTEN ?? [])] };
+  }
+
+  /** What the composer's editor gives back: the quote without its id. */
+  function withoutQuotedId(content: JsonContent): JsonContent {
+    const [quote, ...rest] = content.content ?? [];
+    return { ...content, content: [{ ...quote, attrs: {} }, ...rest] };
+  }
+
+  function sentContentOfEdit(
+    original: JsonContent,
+    edited: JsonContent,
+  ): JsonContent {
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const row: ChatMessageModel = {
+      ...rowFor("mine-after"),
+      structuredContent: original,
+    };
+    const input = inputWith({
+      chatActions: fakeChatActions(editUserMessage),
+      activeInlineEdit: {
+        ...editOf("mine-after"),
+        originalMessage: row,
+        initialContent: original,
+        currentContent: edited,
+      },
+    });
+    const { result } = renderHook(() => useChatMessageActions(input), {
+      wrapper,
+    });
+    const actions = result.current.messageActionsFor(row);
+    if (
+      actions === null ||
+      actions.type !== "user" ||
+      actions.editing === null
+    ) {
+      throw new Error("Expected the open edit");
+    }
+    actions.editing.onSubmit();
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+    return editUserMessage.mock.calls[0][0].content;
+  }
+
+  it("sends the quote of an unchanged reply leading to the message it answers again", () => {
+    const original = replyContent(
+      courierReplyQuoteNode({
+        author: "Dana",
+        text: "Ship it",
+        quoted: QUOTED,
+      }),
+    );
+
+    const sent = sentContentOfEdit(original, withoutQuotedId(original));
+
+    expect(sent.content?.[0].attrs?.[COURIER_REPLY_TO_ATTR]).toEqual(QUOTED);
+  });
+
+  it("sends a quote the edit changed as edited", () => {
+    const original = replyContent(
+      courierReplyQuoteNode({
+        author: "Dana",
+        text: "Ship it",
+        quoted: QUOTED,
+      }),
+    );
+    const changed = replyContent(
+      courierReplyQuoteNode({
+        author: "Dana",
+        text: "Ship it now",
+        quoted: QUOTED,
+      }),
+    );
+
+    const sent = sentContentOfEdit(original, withoutQuotedId(changed));
+
+    expect(sent.content?.[0].attrs?.[COURIER_REPLY_TO_ATTR]).toBeUndefined();
   });
 });

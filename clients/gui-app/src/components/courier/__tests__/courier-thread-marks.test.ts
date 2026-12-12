@@ -9,7 +9,10 @@ import {
 } from "@/components/courier/courier-thread-marks";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
-import { stampOf } from "@/stores/chats/__tests__/request-test-support";
+import {
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -32,6 +35,7 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       greetedAt: null,
       group: false,
       viewerUserId: null,
+      ownerUserId: null,
     }).cardRunTime.get("turn") ?? null
   );
 }
@@ -102,6 +106,7 @@ const CONTEXT: CourierMarksContext = {
   greetedAt: START,
   group: false,
   viewerUserId: null,
+  ownerUserId: null,
 };
 
 function row(model: ChatMessage): TranscriptListRow {
@@ -352,7 +357,10 @@ describe("courierThreadMarks, a group chat", () => {
       "message-2",
       "message-4",
     ]);
-    expect([...marks.otherPersonRows]).toEqual(["message-2", "message-3"]);
+    expect([...marks.otherPersonRows]).toEqual([
+      ["message-2", "member-2"],
+      ["message-3", "member-2"],
+    ]);
   });
 
   it("splits a teammate's run from the viewer's and from another teammate's", () => {
@@ -437,5 +445,83 @@ describe("courierThreadMarks, a group chat", () => {
     expect(marks.authorStart.size).toBe(0);
     expect(marks.otherPersonRows.size).toBe(0);
     expect([...marks.runEnd]).toEqual(["message-1", "message-2"]);
+  });
+});
+
+describe("courierThreadMarks, an answer to a request", () => {
+  const OWNER = "member-owner";
+  const MEMBER = "member-2";
+
+  /** The bot's turn that raised request `r1`, settled `by`, and the answer delivered. */
+  function answered(by: "owner" | "member" | null): ReadonlyArray<ChatMessage> {
+    const approval: MessageSegment = {
+      id: "approval",
+      kind: "approval",
+      toolName: "bash",
+      description: null,
+      inputSummary: "ls",
+      inputDetail: null,
+      decision: null,
+      request: stampOf("r1", null, by === null ? null : settlement({ by })),
+    };
+    return [
+      person(0, START),
+      bot(1, START + MINUTE, [approval]),
+      {
+        ...person(2, START + 2 * MINUTE),
+        id: requestAnswerMessageId("r1"),
+      },
+    ];
+  }
+
+  function marksFor(
+    rows: ReadonlyArray<ChatMessage>,
+    viewerUserId: string,
+  ): ReturnType<typeof courierThreadMarks> {
+    return courierThreadMarks(rows.map(row), {
+      ...CONTEXT,
+      viewerUserId,
+      ownerUserId: OWNER,
+    });
+  }
+
+  it("is another person's, unnamed and on its own run, when a member answered and the viewer owns the chat", () => {
+    const marks = marksFor(answered("member"), OWNER);
+
+    expect(marks.group).toBe(true);
+    expect([...marks.otherPersonRows]).toEqual([
+      [requestAnswerMessageId("r1"), null],
+    ]);
+    expect(marks.authorStart.has(requestAnswerMessageId("r1"))).toBe(true);
+  });
+
+  it("is the owner's when the owner answered and the viewer is another member", () => {
+    const marks = marksFor(answered("owner"), MEMBER);
+
+    expect(marks.group).toBe(true);
+    expect([...marks.otherPersonRows]).toEqual([
+      [requestAnswerMessageId("r1"), OWNER],
+    ]);
+  });
+
+  it("is the viewer's when the owner answered and the viewer owns the chat", () => {
+    const marks = marksFor(answered("owner"), OWNER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
+  it("is the viewer's when a member answered and the viewer is a member", () => {
+    const marks = marksFor(answered("member"), MEMBER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
+  });
+
+  it("is the viewer's while no settlement is loaded", () => {
+    const marks = marksFor(answered(null), MEMBER);
+
+    expect(marks.group).toBe(false);
+    expect(marks.otherPersonRows.size).toBe(0);
   });
 });
