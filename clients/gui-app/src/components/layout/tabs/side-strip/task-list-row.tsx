@@ -107,7 +107,7 @@ export function TaskListRow(props: {
   const described = useRowStateDescription(mark, props.selected, inDrawer);
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
-  const [cardOpen, setCardOpen] = useState(false);
+  const card = useRowCard();
   const markNode = props.selected ? (
     <SelectedRowState
       mark={mark}
@@ -118,16 +118,10 @@ export function TaskListRow(props: {
   ) : (
     <RowMark mark={mark} recentAt={props.row.recentAt} draft={props.draft} />
   );
-  // A press on the row shuts its card until the pointer leaves the row. The
-  // card opens with no wait, so the next move of a pointer still on the row
-  // would otherwise bring it back after a click, or as a drag begins.
-  const [pressShut, setPressShut] = useState(false);
   const body = (
     <div
       {...props.shell}
-      onPointerLeave={() => {
-        setPressShut(false);
-      }}
+      onPointerLeave={card.clearPressShut}
       data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
@@ -135,7 +129,7 @@ export function TaskListRow(props: {
         TASK_ROW_CONTAINER_CLASS,
         box.row,
         rowFill(props.selected, props.session),
-        !props.selected && cardOpen && SIDE_TAB_CARD_OPEN_CLASS,
+        !props.selected && card.open && SIDE_TAB_CARD_OPEN_CLASS,
         props.dragSource && "opacity-0",
       )}
     >
@@ -151,28 +145,11 @@ export function TaskListRow(props: {
       >
         {props.pairPreview ?? (
           <>
-            {props.row.kind === "factory" ? (
-              <FactoryBadge
-                color={props.row.badgeColor}
-                className={undefined}
-              />
-            ) : null}
-            <span
-              className={cn(
-                SIDE_TAB_TITLE_CLASS,
-                "flex min-w-0 flex-1 items-center truncate",
-                box.title,
-              )}
-            >
-              {typeof props.title === "string" ? (
-                // Faded at its edge, as every title in the strip is cut.
-                <span className="header-tab-title-text min-w-0 flex-1">
-                  {props.title}
-                </span>
-              ) : (
-                props.title
-              )}
-            </span>
+            <RowTitle
+              row={props.row}
+              title={props.title}
+              className={box.title}
+            />
             <RowTrailing
               leaderBadge={props.leaderBadge}
               // In the drawer the close is in the card.
@@ -181,11 +158,9 @@ export function TaskListRow(props: {
                 inDrawer ? (
                   <CardOpener
                     selected={props.selected}
-                    open={cardOpen}
+                    open={card.open}
                     describedBy={described.opener}
-                    onOpen={() => {
-                      setCardOpen(true);
-                    }}
+                    onOpen={card.openFromOpener}
                   >
                     {/* What the opener holds, which its own name leaves out. */}
                     <span
@@ -222,23 +197,95 @@ export function TaskListRow(props: {
     !props.dragSource &&
     props.dropIndicator === null &&
     props.pairPreview === null &&
-    !pressShut;
+    !card.pressShut;
   return (
     <TaskRowHoverCard
       trigger={body}
       card={props.card}
       inDrawer={inDrawer}
       enabled={cardEnabled}
-      open={cardOpen}
-      onOpenChange={(open, reason) => {
-        if (reason === "press") setPressShut(true);
-        setCardOpen(open);
-      }}
-      onClose={() => {
-        setCardOpen(false);
-      }}
+      open={card.open}
+      onOpenChange={card.onOpenChange}
+      onClose={card.close}
     />
   );
+}
+
+/** A factory's badge, then the name, which fades at its edge as every title in the strip is cut. */
+function RowTitle(props: {
+  readonly row: TaskListGroupInput;
+  readonly title: ReactNode;
+  readonly className: string;
+}): ReactNode {
+  return (
+    <>
+      {props.row.kind === "factory" ? (
+        <FactoryBadge color={props.row.badgeColor} className={undefined} />
+      ) : null}
+      <span
+        className={cn(
+          SIDE_TAB_TITLE_CLASS,
+          "flex min-w-0 flex-1 items-center truncate",
+          props.className,
+        )}
+      >
+        {typeof props.title === "string" ? (
+          <span className="header-tab-title-text min-w-0 flex-1">
+            {props.title}
+          </span>
+        ) : (
+          props.title
+        )}
+      </span>
+    </>
+  );
+}
+
+/** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
+type RowCardState = "shut" | "hover" | "opener";
+
+/**
+ * A row's card. One its opener opened (a tap in the phone's drawer) stays
+ * open when the pointer leaves the row: a touch ends with a mouse leave of its
+ * own, which would otherwise shut the card as soon as it showed. It still
+ * shuts on Escape, a press outside it, a scroll, or one of its actions.
+ *
+ * A press on the row shuts its card until the pointer leaves the row. The
+ * card opens with no wait, so the next move of a pointer still on the row
+ * would otherwise bring it back after a click, or as a drag begins.
+ */
+function useRowCard(): {
+  readonly open: boolean;
+  readonly pressShut: boolean;
+  readonly openFromOpener: () => void;
+  readonly onOpenChange: (open: boolean, reason: HoverCardOpenReason) => void;
+  readonly close: () => void;
+  readonly clearPressShut: () => void;
+} {
+  const [state, setState] = useState<RowCardState>("shut");
+  const [pressShut, setPressShut] = useState(false);
+  return {
+    open: state !== "shut",
+    pressShut,
+    openFromOpener: () => {
+      setState("opener");
+    },
+    onOpenChange: (open, reason) => {
+      if (reason === "press") setPressShut(true);
+      if (open) {
+        if (state === "shut") setState("hover");
+        return;
+      }
+      if (reason === "hover" && state === "opener") return;
+      setState("shut");
+    },
+    close: () => {
+      setState("shut");
+    },
+    clearPressShut: () => {
+      setPressShut(false);
+    },
+  };
 }
 
 /**
