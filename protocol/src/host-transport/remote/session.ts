@@ -4632,19 +4632,36 @@ export class RemoteSession<
     connection: ActiveConnection,
     message: ReassembledMessage,
   ): void {
-    // No subscription has been sent until the switched peer proves it can
-    // answer in the negotiated framing. A different message cannot prove it.
     if (
       "localUrl" in this.options &&
-      this.localPendingAck?.generation === generation &&
-      (message.streamId !== SESSION_CONTROL_STREAM_ID ||
+      this.localPendingAck?.generation === generation
+    ) {
+      // The host can announce a restart or final stop as soon as it switches
+      // framing. Match the notice against this leg's ACK without opening any
+      // subscriptions before the first PONG.
+      if (
+        message.streamId === SESSION_CONTROL_STREAM_ID &&
+        message.type === MuxFrameType.FATAL &&
+        message.binary === null
+      ) {
+        const fatal = fatalPayloadSchema.safeParse(message.json);
+        if (fatal.success) {
+          connection.hostInstanceId = this.localPendingAck.ack.hostInstanceId;
+          this.localPendingAck = null;
+          this.handleSessionFatal(generation, connection, fatal.data.details);
+          return;
+        }
+      }
+      if (
+        message.streamId !== SESSION_CONTROL_STREAM_ID ||
         message.type !== MuxFrameType.LOCAL_PONG ||
         message.json !== null ||
-        message.binary !== null)
-    ) {
-      this.options.onLegacyRequired();
-      this.close();
-      return;
+        message.binary !== null
+      ) {
+        this.options.onLegacyRequired();
+        this.close();
+        return;
+      }
     }
     if (message.streamId === SESSION_CONTROL_STREAM_ID) {
       this.dispatchControl(generation, connection, message);

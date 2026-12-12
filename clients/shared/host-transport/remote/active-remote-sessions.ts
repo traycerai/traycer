@@ -401,7 +401,9 @@ export function acquireRemoteSession<
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
-): IRemoteSession<RpcRegistry, StreamRegistry> {
+): IRemoteSession<RpcRegistry, StreamRegistry> & {
+  readonly isIdentityCurrent: () => boolean;
+} {
   if (
     identity.openAuth === "session-grant-or-sign-in" &&
     !acceptHostPqKeyForPendingDial(
@@ -656,6 +658,9 @@ export function acquireRemoteSession<
   };
 
   return {
+    // A cache hit skips createSession, but its holder needs the same
+    // supersession signal as the owner that created the carrier.
+    isIdentityCurrent: () => !released && !entry.superseded,
     start: () => {
       if (!entry.keyRetired) session.start();
     },

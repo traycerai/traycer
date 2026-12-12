@@ -24,7 +24,6 @@ import {
   noteHostTokenRefusal,
   noteHostTokenRenewal,
 } from "@/lib/host/host-door-observer";
-import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
 import {
   createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
@@ -57,7 +56,10 @@ import {
   mountSelectionAuthorityBridge,
   type SelectionAuthorityBridge,
 } from "@/lib/host/selection-authority-bridge";
-import { createSessionRetirementSweep } from "@/lib/host/session-retirement";
+import {
+  createSessionRetirementSweep,
+  retireAllRemoteSessionsAndDiscovery,
+} from "@/lib/host/session-retirement";
 import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 import { buildRuntimeChangeScopeHandler } from "@/lib/host/runtime-change-scope";
 import { appLogger } from "@/lib/logger";
@@ -507,7 +509,8 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
 
       const activeRuntime = runtime;
       const requestContextProvider = auth.getRequestContextProvider();
-      // Retires the previous auth context's cached remote sessions on ANY
+      // Retires the previous auth context's cached remote sessions (and its
+      // discovery state - see `retireAllRemoteSessionsAndDiscovery`) on ANY
       // context transition - which transitions sweep (and why the key is the
       // context REFERENCE, not the userId) is `createSessionRetirementSweep`'s
       // pinned contract.
@@ -520,7 +523,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // session earlier in the same emit for the indiscriminate sweep to kill.
       const sweepRetiredContextSessions = createSessionRetirementSweep({
         currentContext: () => requestContextProvider.current(),
-        retire: retireAllRemoteSessions,
+        retire: retireAllRemoteSessionsAndDiscovery,
       });
       // SCOPED BY REASON, and it was not before - see
       // `buildRuntimeChangeScopeHandler` for which reasons and why. The filter

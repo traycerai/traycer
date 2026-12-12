@@ -298,12 +298,9 @@ export interface HostStreamClientBuildParams {
    */
   readonly userId: string;
   /**
-   * Whether the process-wide wake sweep may proactively poke or force-drop
-   * the shared session behind this client (remote and pool branches only). The caller's
-   * statement that a reconnect's subscribe replay is safe for the streams it
-   * will open: durable/warm transports pass `true`; the one-shot
-   * side-effecting transport passes `false`, because a forced replay would
-   * re-run its operation. See `RemoteSessionAcquirePolicy`.
+   * Whether the caller can safely replay a subscription when a local
+   * carrier moves or a remote or pool session wakes. Durable streams can
+   * re-snapshot. A one-shot operation must never be started twice.
    */
   readonly proactiveWakeEligible: boolean;
   // Whether to eagerly `start()` the remote session (warm-connect). Owned-
@@ -587,8 +584,14 @@ export function buildHostStreamClient(
     localStreamMuxSourceUsable(source) &&
     !localStreamMuxDisabled()
   ) {
+    const currentLocalGeneration = (): string =>
+      [
+        processReleasedHosts.currentInstance(hostId).observed ?? "unobserved",
+        params.endpoint()?.websocketUrl ?? "",
+      ].join(TRANSPORT_KEY_SEPARATOR);
     client = new LocalDiscoveryStreamClient({
       legacy,
+      replaySafe: params.proactiveWakeEligible,
       currentInstance: () => processReleasedHosts.currentInstance(hostId),
       isCurrentInstance: (instance) => processReleasedHosts.isCurrent(instance),
       currentVersion: () => liveLocalRow(params.target)()?.version ?? null,
@@ -625,11 +628,11 @@ export function buildHostStreamClient(
         // old entry, see `RemoteSessionIdentity.localGeneration` - so a new
         // owner cannot adopt a carrier whose closures still answer for the
         // departed instance.
-        const localGeneration = [
-          processReleasedHosts.currentInstance(hostId).observed ?? "unobserved",
-          params.endpoint()?.websocketUrl ?? "",
-        ].join(TRANSPORT_KEY_SEPARATOR);
-        return acquireLocalStreamClient<HostRpcRegistry, HostStreamRpcRegistry>(
+        const localGeneration = currentLocalGeneration();
+        const client = acquireLocalStreamClient<
+          HostRpcRegistry,
+          HostStreamRpcRegistry
+        >(
           {
             hostId,
             userId: params.userId,
@@ -718,6 +721,13 @@ export function buildHostStreamClient(
             return session;
           },
         );
+        return {
+          client,
+          isCurrent: () =>
+            (client.isIdentityCurrent?.() ?? true) &&
+            params.bearer() === bearerAtAcquire &&
+            currentLocalGeneration() === localGeneration,
+        };
       },
     });
   }

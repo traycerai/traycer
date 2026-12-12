@@ -1,3 +1,13 @@
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
+import { forgetLocalDiscovery } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
+
+// The context can change without a user change. Invalidate discovery before
+// closing carriers, whose listeners can subscribe synchronously.
+export function retireAllRemoteSessionsAndDiscovery(): void {
+  forgetLocalDiscovery();
+  retireAllRemoteSessions();
+}
+
 /**
  * The auth-transition trigger for retiring cached remote sessions
  * (`retireAllRemoteSessions`), extracted from the host-runtime provider so

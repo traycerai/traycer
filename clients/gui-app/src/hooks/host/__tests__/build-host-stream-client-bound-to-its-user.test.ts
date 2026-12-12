@@ -31,6 +31,9 @@ import type {
   StreamConnectionStatus,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   WsStreamClient,
   type StreamDiscoveryObserver,
@@ -41,9 +44,15 @@ import { forgetLocalDiscovery } from "@traycer-clients/shared/host-transport/rem
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { hostDialGate } from "@traycer-clients/shared/host-transport/ws-dial-gate";
 import {
+  createSessionRetirementSweep,
+  retireAllRemoteSessionsAndDiscovery,
+} from "@/lib/host/session-retirement";
+import { buildRuntimeChangeScopeHandler } from "@/lib/host/runtime-change-scope";
+import {
   hostStreamRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   decodeMuxFrame,
@@ -53,6 +62,13 @@ import {
   SESSION_CONTROL_STREAM_ID,
 } from "@traycer/protocol/host-transport/mux";
 import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  HOST_RESTARTING_FATAL_CODE,
+  HOST_STOPPING_FATAL_CODE,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
+import type { HostStreamOpenAckFrame } from "@traycer/protocol/framework/stream-ws-protocol";
+import {
   ChunkReassembler,
   encodeMuxMessageBody,
   type ReassembledMessage,
@@ -61,6 +77,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 // These cases exercise the public local builder: the default path negotiates
 // a shared stream carrier, while the renderer kill switch keeps explicit
@@ -131,6 +148,33 @@ describe("buildHostStreamClient for a local host", () => {
     target: HostDirectoryEntry,
     auth: StreamAuthRevalidator | null,
   ) {
+    return buildForWithWakeEligibility(provider, cloudAuthorized, target, {
+      auth,
+      proactiveWakeEligible: false,
+    });
+  }
+
+  async function buildDurableFor(
+    provider: DefaultRequestContextProvider,
+    cloudAuthorized: () => boolean,
+    target: HostDirectoryEntry,
+    auth: StreamAuthRevalidator | null,
+  ) {
+    return buildForWithWakeEligibility(provider, cloudAuthorized, target, {
+      auth,
+      proactiveWakeEligible: true,
+    });
+  }
+
+  async function buildForWithWakeEligibility(
+    provider: DefaultRequestContextProvider,
+    cloudAuthorized: () => boolean,
+    target: HostDirectoryEntry,
+    options: {
+      readonly auth: StreamAuthRevalidator | null;
+      readonly proactiveWakeEligible: boolean;
+    },
+  ) {
     const client = buildHostStreamClient({
       target,
       endpoint: () => ({
@@ -140,10 +184,10 @@ describe("buildHostStreamClient for a local host", () => {
       bearer: liveBearer(provider),
       cloudAuthorized,
       authnBaseUrl: "http://localhost:5005",
-      auth,
+      auth: options.auth,
       hostTokens: await hostTokensForUserA(target.hostId),
       userId: USER_A,
-      proactiveWakeEligible: false,
+      proactiveWakeEligible: options.proactiveWakeEligible,
       autoStart: false,
       watchHostTokens: true,
     });
@@ -222,17 +266,43 @@ describe("buildHostStreamClient for a local host", () => {
     return frameSent.promise;
   }
 
+  function openAckFrameForInstance(
+    capabilities: readonly string[],
+    hostCredentialState: string | null,
+    hostInstanceId: string,
+  ): string {
+    const frame = JSON.parse(
+      openAckFrame(capabilities, hostCredentialState),
+    ) as HostStreamOpenAckFrame;
+    return JSON.stringify({ ...frame, hostInstanceId });
+  }
+
   async function openMuxAndWaitForSubscription(
     socket: FakeNativeWebSocket,
   ): Promise<void> {
+    await openMuxAndWaitForSubscriptions(socket, 1);
+  }
+
+  async function openMuxAndWaitForSubscriptions(
+    socket: FakeNativeWebSocket,
+    expectedSubscriptions: number,
+  ): Promise<ReassembledMessage[]> {
     const openSent = waitForTextFrame(socket, "open");
     const reader = new ChunkReassembler(undefined);
     const localPingSent = Promise.withResolvers<void>();
-    const subscriptionSent = Promise.withResolvers<void>();
+    const subscriptionsSent = Promise.withResolvers<void>();
+    const messages: ReassembledMessage[] = [];
+    let subscriptions = 0;
     socket.onBinarySend = (bytes) => {
       const message = reader.accept(decodeMuxFrame(bytes));
-      if (message?.type === MuxFrameType.LOCAL_PING) localPingSent.resolve();
-      if (message?.type === MuxFrameType.SUBSCRIBE) subscriptionSent.resolve();
+      if (message === null) return;
+      messages.push(message);
+      if (message.type === MuxFrameType.LOCAL_PING) localPingSent.resolve();
+      if (message.type === MuxFrameType.SUBSCRIBE) {
+        subscriptions += 1;
+        if (subscriptions === expectedSubscriptions)
+          subscriptionsSent.resolve();
+      }
     };
     socket.fireOpen();
     await openSent;
@@ -255,7 +325,28 @@ describe("buildHostStreamClient for a local host", () => {
         binary: encodeMuxMessageBody(null, null),
       }),
     );
-    await subscriptionSent.promise;
+    await subscriptionsSent.promise;
+    return messages;
+  }
+
+  function epicIdFromSubscribe(message: ReassembledMessage): string | null {
+    if (message.type !== MuxFrameType.SUBSCRIBE || message.json === null)
+      return null;
+    const params = message.json.params;
+    if (typeof params !== "object" || params === null || Array.isArray(params))
+      return null;
+    const epicId = (params as Record<string, unknown>).epicId;
+    return typeof epicId === "string" ? epicId : null;
+  }
+
+  function muxMessagesSent(socket: FakeNativeWebSocket): ReassembledMessage[] {
+    const reader = new ChunkReassembler(undefined);
+    const messages: ReassembledMessage[] = [];
+    for (const bytes of socket.sentBinary) {
+      const message = reader.accept(decodeMuxFrame(bytes));
+      if (message !== null) messages.push(message);
+    }
+    return messages;
   }
 
   it("sends no token of the other user when it is built while that user is live", async () => {
@@ -355,7 +446,7 @@ describe("buildHostStreamClient for a local host", () => {
     const socketCreated = nextCreatedSocket();
     const provider = newProvider();
     signIn(provider, USER_A, "token-a");
-    const client = await buildFor(
+    const client = await buildDurableFor(
       provider,
       cloudVerdictOf(provider),
       target,
@@ -844,6 +935,275 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
+  it("falls back pending discovery waiters and re-discovers after a same-user context replacement", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "discovery-forgotten-same-user-context",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+    let firstStream: IStreamSession | null = null;
+    let waitingStream: IStreamSession | null = null;
+    let rediscoveredStream: IStreamSession | null = null;
+    let muxStream: IStreamSession | null = null;
+
+    let context = createRequestContextFixture({ origin: "renderer" });
+    const contextHostClient = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        handlers: {},
+        requestId: () => "local-discovery-auth-change",
+      }),
+      invalidator: { invalidateHostScope: () => undefined },
+      requestCoordinator: null,
+    });
+    contextHostClient.setRequestContext(context);
+    const retireContextSessions = createSessionRetirementSweep({
+      currentContext: () => context,
+      retire: retireAllRemoteSessionsAndDiscovery,
+    });
+    const unsubscribeAuthChange = contextHostClient.onChange(
+      buildRuntimeChangeScopeHandler({
+        resetMessenger: () => undefined,
+        sweepRetiredSessions: retireContextSessions,
+      }),
+    );
+
+    try {
+      const firstSocketCreated = nextCreatedSocket();
+      firstStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-old-context-discovery",
+      });
+      const firstSocket = await firstSocketCreated;
+      const firstOpen = waitForTextFrame(firstSocket, "open");
+      firstSocket.fireOpen();
+      await firstOpen;
+
+      waitingStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-old-context-waiter",
+      });
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+
+      const replacementContext = createRequestContextFixture({
+        origin: "renderer",
+      });
+      expect(replacementContext.identity.userId).toBe(context.identity.userId);
+      context = replacementContext;
+      contextHostClient.setRequestContext(replacementContext);
+
+      const rediscoverySocketCreated = nextCreatedSocket();
+      rediscoveredStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-new-context-discovery",
+      });
+      const rediscoverySocket = await rediscoverySocketCreated;
+      const rediscoveryOpen = waitForTextFrame(rediscoverySocket, "open");
+      rediscoverySocket.fireOpen();
+      await rediscoveryOpen;
+
+      const firstSubscribe = waitForTextFrame(firstSocket, "subscribe");
+      const waitingSocketCreated = nextCreatedSocket();
+      firstSocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await firstSubscribe;
+      const waitingSocket = await waitingSocketCreated;
+      const waitingOpen = waitForTextFrame(waitingSocket, "open");
+      waitingSocket.fireOpen();
+      await waitingOpen;
+      const waitingSubscribe = waitForTextFrame(waitingSocket, "subscribe");
+      waitingSocket.fireMessage(openAckFrame([], null));
+      await waitingSubscribe;
+
+      const rediscoverySubscribe = waitForTextFrame(
+        rediscoverySocket,
+        "subscribe",
+      );
+      rediscoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await rediscoverySubscribe;
+
+      const muxSocketCreated = nextCreatedSocket();
+      muxStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-after-context-rediscovery",
+      });
+      const muxSocket = await muxSocketCreated;
+      await openMuxAndWaitForSubscription(muxSocket);
+
+      expect(waitingSocket).not.toBe(firstSocket);
+      expect(rediscoverySocket).not.toBe(firstSocket);
+      expect(muxSocket).not.toBe(rediscoverySocket);
+      expect(FakeNativeWebSocket.instances).toHaveLength(4);
+      expect(firstSocket.closed).toBeNull();
+      expect(sentFramesOfKind(waitingSocket, "subscribe")).toHaveLength(1);
+      expect(muxSocket.sentBinary).toHaveLength(2);
+    } finally {
+      unsubscribeAuthChange();
+      firstStream?.close();
+      waitingStream?.close();
+      rediscoveredStream?.close();
+      muxStream?.close();
+      client.close("test-finished");
+    }
+  });
+
+  it.each(["restart", "stop"] as const)(
+    "handles binary session %s fatal after text ACK and before LOCAL_PONG",
+    async (fatalKind) => {
+      const target: HostDirectoryEntry = {
+        ...mockLocalHostEntry,
+        hostId: `fatal-before-local-pong-${fatalKind}`,
+        version: "2.0.0",
+      };
+      observeFreshHostInstance(target.hostId);
+      const provider = newProvider();
+      signIn(provider, USER_A, "token-a");
+      const client = await buildDurableFor(
+        provider,
+        cloudVerdictOf(provider),
+        target,
+        null,
+      );
+
+      let discoveryStream: IStreamSession | null = null;
+      let muxStream: IStreamSession | null = null;
+      let assertEvidence: () => void = () => undefined;
+      let restoreEvidence: () => void = () => undefined;
+      try {
+        const discoverySocketCreated = nextCreatedSocket();
+        discoveryStream = client.subscribe("epic.subscribe", {
+          epicId: `epic-fatal-discovery-${fatalKind}`,
+        });
+        const discoverySocket = await discoverySocketCreated;
+        const discoveryOpen = waitForTextFrame(discoverySocket, "open");
+        discoverySocket.fireOpen();
+        await discoveryOpen;
+        const discoverySubscribe = waitForTextFrame(
+          discoverySocket,
+          "subscribe",
+        );
+        discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+        await discoverySubscribe;
+
+        const muxSocketCreated = nextCreatedSocket();
+        muxStream = client.subscribe("epic.subscribe", {
+          epicId: `epic-fatal-mux-${fatalKind}`,
+        });
+        const muxSocket = await muxSocketCreated;
+        const muxOpen = waitForTextFrame(muxSocket, "open");
+        const received = new ChunkReassembler(undefined);
+        const logicalMessages: ReassembledMessage[] = [];
+        const localPing = Promise.withResolvers<void>();
+        const reconnecting = Promise.withResolvers<void>();
+        muxStream.onStatusChange((status) => {
+          if (status === "reconnecting") reconnecting.resolve();
+        });
+        muxSocket.onBinarySend = (bytes) => {
+          const message = received.accept(decodeMuxFrame(bytes));
+          if (message === null) return;
+          logicalMessages.push(message);
+          if (message.type === MuxFrameType.LOCAL_PING) localPing.resolve();
+        };
+
+        muxSocket.fireOpen();
+        await muxOpen;
+        const muxOpenFrame = sentFramesOfKind(muxSocket, "open")[0];
+        expect(muxOpenFrame.capabilities).toContain("stream.mux.v1");
+        expect(muxOpenFrame.capabilities).toContain(
+          CLIENT_CAPABILITY_FINAL_STOP,
+        );
+
+        const hostInstanceId = "host-instance-before-local-pong";
+        muxSocket.fireMessage(
+          openAckFrameForInstance(["stream.mux.v1"], "active", hostInstanceId),
+        );
+        await localPing.promise;
+        expect(
+          logicalMessages.some(({ type }) => type === MuxFrameType.SUBSCRIBE),
+        ).toBe(false);
+
+        let details: FatalErrorDetails;
+        if (fatalKind === "restart") {
+          const restartEvidenceSpy = vi.spyOn(
+            transportEvidenceRelay,
+            "reportRestartIntent",
+          );
+          assertEvidence = () => {
+            expect(restartEvidenceSpy).toHaveBeenCalledWith(
+              target.hostId,
+              "restart-before-local-pong",
+              null,
+            );
+          };
+          restoreEvidence = () => restartEvidenceSpy.mockRestore();
+          details = {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "host restarting",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "restart-before-local-pong",
+              expiresAt: null,
+              cause: "update",
+            },
+          };
+        } else {
+          const finalStopEvidenceSpy = vi.spyOn(
+            transportEvidenceRelay,
+            "reportFinalStop",
+          );
+          assertEvidence = () => {
+            expect(finalStopEvidenceSpy).toHaveBeenCalledWith(
+              target.hostId,
+              hostInstanceId,
+            );
+          };
+          restoreEvidence = () => finalStopEvidenceSpy.mockRestore();
+          details = {
+            code: HOST_STOPPING_FATAL_CODE,
+            reason: "host stopping",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+            finalStop: { hostInstanceId },
+          };
+        }
+        muxSocket.fireMessage(
+          encodeMuxFrame({
+            type: MuxFrameType.FATAL,
+            streamId: SESSION_CONTROL_STREAM_ID,
+            seq: 0,
+            qos: QosClass.INTERACTIVE,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody({ details }, null),
+          }),
+        );
+        await reconnecting.promise;
+
+        expect(FakeNativeWebSocket.instances).toHaveLength(2);
+        expect(logicalMessages.map(({ type }) => type)).toEqual([
+          MuxFrameType.LOCAL_PING,
+        ]);
+        assertEvidence();
+      } finally {
+        restoreEvidence();
+        discoveryStream?.close();
+        muxStream?.close();
+        client.close("test-finished");
+      }
+    },
+  );
+
   it("retains discovery across owners and recovery policies for the same host version", async () => {
     const target: HostDirectoryEntry = {
       ...mockLocalHostEntry,
@@ -1061,9 +1421,9 @@ describe("buildHostStreamClient for a local host", () => {
     let firstMuxStream: IStreamSession | null = null;
     let nextDiscoveryStream: IStreamSession | null = null;
     let nextMuxStream: IStreamSession | null = null;
-    let nextClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
     let firstMuxSocket: FakeNativeWebSocket | null = null;
     let nextMuxSocket: FakeNativeWebSocket | null = null;
+    let firstMuxBinaryWrites = 0;
     try {
       firstDiscoverySocket.fireOpen();
       await firstDiscoveryOpen.promise;
@@ -1078,16 +1438,11 @@ describe("buildHostStreamClient for a local host", () => {
       });
       firstMuxSocket = await firstMuxCreated;
       await openMuxAndWaitForSubscription(firstMuxSocket);
+      firstMuxBinaryWrites = firstMuxSocket.sentBinary.length;
 
       observeFreshHostInstance(target.hostId);
       const nextDiscoveryCreated = nextCreatedSocket();
-      nextClient = await buildFor(
-        provider,
-        cloudVerdictOf(provider),
-        target,
-        null,
-      );
-      nextDiscoveryStream = nextClient.subscribe("epic.subscribe", {
+      nextDiscoveryStream = firstClient.subscribe("epic.subscribe", {
         epicId: "epic-new-instance-discovery",
       });
       const nextDiscoverySocket = await nextDiscoveryCreated;
@@ -1106,7 +1461,7 @@ describe("buildHostStreamClient for a local host", () => {
       await nextDiscoverySubscribe.promise;
 
       const nextMuxCreated = nextCreatedSocket();
-      nextMuxStream = nextClient.subscribe("epic.subscribe", {
+      nextMuxStream = firstClient.subscribe("epic.subscribe", {
         epicId: "epic-new-instance-mux",
       });
       nextMuxSocket = await nextMuxCreated;
@@ -1115,16 +1470,179 @@ describe("buildHostStreamClient for a local host", () => {
       expect(nextMuxSocket).not.toBe(firstMuxSocket);
       expect(FakeNativeWebSocket.instances).toHaveLength(4);
       expect(firstMuxSocket.closed).toBeNull();
-      firstClient.close("old-host-instance-retired");
-      expect(firstMuxSocket.closed).not.toBeNull();
+      expect(firstMuxSocket.sentBinary).toHaveLength(firstMuxBinaryWrites);
+      expect(firstMuxStream.hasSentOpenRequest()).toBe(true);
       expect(nextMuxSocket.closed).toBeNull();
+      firstClient.close("old-window-released");
+      expect(firstMuxSocket.closed).not.toBeNull();
     } finally {
       firstDiscoveryStream.close();
       firstMuxStream?.close();
       nextDiscoveryStream?.close();
       nextMuxStream?.close();
       firstClient.close("test-finished");
-      nextClient?.close("test-finished");
+    }
+  });
+
+  it("moves a first owner's replay-safe stream onto the second owner's new-generation carrier", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "two-owner-replay-safe-host-restart",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const firstClient = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+    const secondClient = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+
+    let firstDiscoveryStream: IStreamSession | null = null;
+    let firstOwnerReplayStream: IStreamSession | null = null;
+    let secondOwnerReplayStream: IStreamSession | null = null;
+    let secondDiscoveryStream: IStreamSession | null = null;
+    let secondOwnerNewStream: IStreamSession | null = null;
+    let firstOwnerNewStream: IStreamSession | null = null;
+    let initialMuxSocket: FakeNativeWebSocket | null = null;
+    let newGenerationMuxSocket: FakeNativeWebSocket | null = null;
+    try {
+      const initialDiscoverySocketCreated = nextCreatedSocket();
+      firstDiscoveryStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-two-owner-discovery",
+      });
+      const initialDiscoverySocket = await initialDiscoverySocketCreated;
+      const discoveryOpen = waitForTextFrame(initialDiscoverySocket, "open");
+      initialDiscoverySocket.fireOpen();
+      await discoveryOpen;
+      const discoverySubscribe = waitForTextFrame(
+        initialDiscoverySocket,
+        "subscribe",
+      );
+      initialDiscoverySocket.fireMessage(
+        openAckFrame(["stream.mux.v1"], "active"),
+      );
+      await discoverySubscribe;
+
+      const initialMuxSocketCreated = nextCreatedSocket();
+      firstOwnerReplayStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-owner-one-replay",
+      });
+      initialMuxSocket = await initialMuxSocketCreated;
+      await openMuxAndWaitForSubscription(initialMuxSocket);
+
+      const secondOwnerSubscription = Promise.withResolvers<void>();
+      const initialMuxReader = new ChunkReassembler(undefined);
+      initialMuxSocket.onBinarySend = (bytes) => {
+        const message = initialMuxReader.accept(decodeMuxFrame(bytes));
+        if (message?.type === MuxFrameType.SUBSCRIBE)
+          secondOwnerSubscription.resolve();
+      };
+      secondOwnerReplayStream = secondClient.subscribe("epic.subscribe", {
+        epicId: "epic-owner-two-replay",
+      });
+      await secondOwnerSubscription.promise;
+      const oldGenerationSubscribeCount = muxMessagesSent(
+        initialMuxSocket,
+      ).filter(({ type }) => type === MuxFrameType.SUBSCRIBE).length;
+      expect(oldGenerationSubscribeCount).toBe(2);
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+
+      firstDiscoveryStream.close();
+      firstDiscoveryStream = null;
+      observeFreshHostInstance(target.hostId);
+
+      const newDiscoverySocketCreated = nextCreatedSocket();
+      secondDiscoveryStream = secondClient.subscribe("epic.subscribe", {
+        epicId: "epic-owner-two-new-discovery",
+      });
+      const newDiscoverySocket = await newDiscoverySocketCreated;
+      const newDiscoveryOpen = waitForTextFrame(newDiscoverySocket, "open");
+      newDiscoverySocket.fireOpen();
+      await newDiscoveryOpen;
+      const newDiscoverySubscribe = waitForTextFrame(
+        newDiscoverySocket,
+        "subscribe",
+      );
+      newDiscoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await newDiscoverySubscribe;
+      secondDiscoveryStream.close();
+      secondDiscoveryStream = null;
+
+      const newGenerationMuxSocketCreated = nextCreatedSocket();
+      secondOwnerNewStream = secondClient.subscribe("epic.subscribe", {
+        epicId: "epic-owner-two-new-generation",
+      });
+      newGenerationMuxSocket = await newGenerationMuxSocketCreated;
+      const newGenerationMessages = await openMuxAndWaitForSubscriptions(
+        newGenerationMuxSocket,
+        2,
+      );
+      expect(
+        newGenerationMessages.map(epicIdFromSubscribe).filter(Boolean),
+      ).toEqual(
+        expect.arrayContaining([
+          "epic-owner-two-replay",
+          "epic-owner-two-new-generation",
+        ]),
+      );
+
+      const firstOwnerSubscriptions = Promise.withResolvers<void>();
+      const firstOwnerReader = new ChunkReassembler(undefined);
+      const firstOwnerEpicIds: string[] = [];
+      newGenerationMuxSocket.onBinarySend = (bytes) => {
+        const message = firstOwnerReader.accept(decodeMuxFrame(bytes));
+        if (message?.type !== MuxFrameType.SUBSCRIBE) return;
+        const epicId = epicIdFromSubscribe(message);
+        if (epicId !== null) firstOwnerEpicIds.push(epicId);
+        if (firstOwnerEpicIds.length === 2) firstOwnerSubscriptions.resolve();
+      };
+
+      firstClient.reconnectAll("host-endpoint-change", {
+        probeFirst: false,
+        wakeProbe: null,
+      });
+      firstOwnerNewStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-owner-one-new-generation",
+      });
+      await firstOwnerSubscriptions.promise;
+
+      const replayedIds = muxMessagesSent(newGenerationMuxSocket)
+        .map(epicIdFromSubscribe)
+        .filter((epicId): epicId is string => epicId !== null);
+      expect(replayedIds.sort()).toEqual(
+        [
+          "epic-owner-two-replay",
+          "epic-owner-two-new-generation",
+          "epic-owner-one-replay",
+          "epic-owner-one-new-generation",
+        ].sort(),
+      );
+      expect(FakeNativeWebSocket.instances).toHaveLength(4);
+      expect(initialMuxSocket.closed).not.toBeNull();
+      expect(
+        muxMessagesSent(initialMuxSocket).filter(
+          ({ type }) => type === MuxFrameType.SUBSCRIBE,
+        ),
+      ).toHaveLength(oldGenerationSubscribeCount);
+      expect(newGenerationMuxSocket.closed).toBeNull();
+    } finally {
+      firstDiscoveryStream?.close();
+      firstOwnerReplayStream?.close();
+      secondOwnerReplayStream?.close();
+      secondDiscoveryStream?.close();
+      secondOwnerNewStream?.close();
+      firstOwnerNewStream?.close();
+      firstClient.close("test-finished");
+      secondClient.close("test-finished");
     }
   });
 
