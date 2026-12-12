@@ -7,6 +7,7 @@ import type {
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
@@ -119,7 +120,13 @@ function recordedRequestOf(
 /** What the person has chosen for one field, before it is sent. */
 export interface FieldDraft {
   readonly optionIds: ReadonlyArray<string>;
+  /** The typed answer as it is sent: the plain text of `content` once edited. */
   readonly text: string;
+  /**
+   * The typed answer as the editor holds it, mention chips included; `null`
+   * until the person edits it.
+   */
+  readonly content: JsonContent | null;
   readonly otherSelected: boolean;
 }
 
