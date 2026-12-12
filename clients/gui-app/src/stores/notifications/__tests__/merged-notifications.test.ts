@@ -133,23 +133,40 @@ describe("merged notifications feed", () => {
       bot: { chatId: "bot-1", title: "Docs bot", appearance: null },
     };
 
+    const approvalWithSender = (): HostNotificationFeedEntry => ({
+      id: "approval",
+      updatedAt: 10,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: "approval-1",
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Deploy checkout fix",
+        taskTitle: "Checkout notifications",
+        approvalId: "approval-1",
+        sender,
+      },
+    });
+
     it("is read from a host entry's payload", () => {
-      const entry = hostEntry("approval", 10, null);
-      const row = rowFromHostEntry({
-        ...entry,
-        payload: { ...entry.payload, sender },
-      });
+      const row = rowFromHostEntry(approvalWithSender());
 
       expect(row.chatSender).toEqual(sender);
     });
 
     it("is read from a cloud row's entry payload", () => {
-      const entry = hostEntry("approval", 10, null);
       const row = rowFromCloudFeedRow({
         entryId: "entry-sender",
         originHostId: "host-a",
         coalesceKey: "approval.requested:chat-1",
-        entry: { ...entry, payload: { ...entry.payload, sender } },
+        entry: approvalWithSender(),
         presentation: { epicTitle: null, chatTitle: null },
       });
 
