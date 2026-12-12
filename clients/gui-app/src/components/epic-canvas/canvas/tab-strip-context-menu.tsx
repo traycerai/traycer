@@ -17,6 +17,7 @@ import {
   Pencil,
 } from "lucide-react";
 
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import {
   useTaskPanelHasRow,
@@ -41,9 +42,10 @@ export interface TabStripContextMenuProps {
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
-   * The task panel row a chat tab's reveal lands on;
-   * `null` for every other tab. A tab whose row is not in the panel offers
-   * no reveal.
+   * The task panel row a chat tab's reveal lands on; `null` for every other
+   * tab. On a phone, a tab whose row is not in the panel offers no reveal: the
+   * drawer has no list for it. The desktop column's Agents tree has every
+   * chat, archived ones included, so there every chat tab offers it.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
@@ -91,7 +93,9 @@ function RevealRowInSidebarItem(props: {
   readonly row: PanelRowRef;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (!useTaskPanelHasRow(props.row)) return null;
+  const phone = useIsMobileViewport();
+  const hasRow = useTaskPanelHasRow(props.row);
+  if (phone && !hasRow) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
