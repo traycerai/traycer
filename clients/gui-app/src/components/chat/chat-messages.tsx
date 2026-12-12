@@ -498,6 +498,7 @@ interface PersistedTimelineRestorePolicy {
   readonly isAborted: () => boolean;
   readonly onValidated: () => void;
   readonly onExhausted: () => void;
+  readonly onBlocked?: () => void;
   /** Where in the row the reader was reading (`readingViewOffset`); null
    *  places the row by its offset alone. */
   readonly reading: SavedChatReaderAnchorReading | null;
@@ -4678,6 +4679,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       identity,
       chatRowsRef.current.map((row) => row.key),
     );
+    const deferForPins = (): void => {
+      if (navigationRestoreRecoveryRef.current === recovery) {
+        // Keep the saved position protected while the pin owns this slice.
+        navigationRestoreRecoveryRef.current = {
+          blockingPins: fullscreenPinnedRowKeysRef.current,
+        };
+      }
+    };
     const followLatest = (): void => {
       if (
         navigationRestoreRecoveryRef.current !== recovery ||
@@ -4687,13 +4696,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ) {
         return;
       }
-      if (!scrollToEnd(false, "saved-restore-failed")) {
-        // The pin owns this slice. Leave the saved position protected until
-        // its release permits a fresh recovery attempt.
-        navigationRestoreRecoveryRef.current = {
-          blockingPins: fullscreenPinnedRowKeysRef.current,
-        };
-      }
+      if (!scrollToEnd(false, "saved-restore-failed")) deferForPins();
     };
     if (
       saved.mode === "following-end" ||
@@ -4716,6 +4719,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             }
           },
           onExhausted: followLatest,
+          onBlocked: deferForPins,
         },
       )
     ) {
@@ -4758,8 +4762,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       afterSettle: (() => void) | null,
       onCancelled: (() => void) | null,
     ): void => {
-      activeNavigationSettleCleanupRef.current?.cancel();
-      const generationAtIssue = anchorUserScrollGenerationRef.current;
       const list = chatTimelineRef.current;
       const currentIndex = (): number | undefined => {
         // The fold and scroll-to-top actions target the first row by position.
@@ -4775,6 +4777,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         onCancelled?.();
         return;
       }
+      activeNavigationSettleCleanupRef.current?.cancel();
+      const generationAtIssue = anchorUserScrollGenerationRef.current;
       const inheritedRestore =
         restorePersistencePendingRef.current &&
         pendingHydrationRestoreAnchorIdRef.current === null
@@ -4820,20 +4824,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         followLatchRef.current?.cancelOwnedFreeNavigation();
         notifyCancelled();
       };
+      const resumeIfStillOwned = (): void => {
+        if (
+          !cancelled &&
+          inheritedRestore !== null &&
+          navigationRestoreRecoveryRef.current === inheritedRestore
+        ) {
+          resumeSupersededRestore();
+        }
+      };
       const abandonFreeNavigation = (): void => {
         releaseSettle();
         notifyCancelled();
         if (cancelled || inheritedRestore === null) return;
-        // A pointer preflight can abort this jump without taking the saved
-        // reading position. Only the jump that still owns it may resume it.
-        const resumeIfStillOwned = (): void => {
-          if (
-            !cancelled &&
-            navigationRestoreRecoveryRef.current === inheritedRestore
-          ) {
-            resumeSupersededRestore();
-          }
-        };
+        // Wait for the command to drain before taking over from a jump
+        // aborted by a pointer preflight that did not move the reader.
         void pendingScroll.then(resumeIfStillOwned, resumeIfStillOwned);
       };
       const landedAtCurrentLocation = (): boolean => {
@@ -4884,15 +4889,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           restorePersistencePendingRef.current = false;
         },
         onSettledInvalid: () => {
-          const finishExhausted = (): void => {
-            if (currentIndex() === undefined) {
-              if (pendingHydrationRestoreAnchorIdRef.current === null) {
-                acceptExhaustedPersistedRestoreFallback(
-                  restorePersistencePendingRef,
-                  pendingMeasuredFreeRestoreRef,
-                );
-              }
+          const finishAfterAttempts = (landed: boolean): void => {
+            // A message or card reveal requires a verified keyed landing.
+            // The positional top/fold jump keeps its bounded settle policy.
+            if (!landed && ("rowKey" in location || lastSettleTimedOut)) {
               cancelFreeNavigation();
+              resumeIfStillOwned();
               return;
             }
             finishFreeNavigation();
@@ -4902,7 +4904,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             );
           };
           if (!lastSettleTimedOut) {
-            finishExhausted();
+            finishAfterAttempts(false);
             return;
           }
           // The last command is still queued (a window that paints no
@@ -4916,14 +4918,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               abandonFreeNavigation();
               return;
             }
-            // Hydration can reindex the target while the numeric command
-            // is queued. A stale landing cannot reveal or release restore.
-            if (!landedAtCurrentLocation()) {
-              cancelFreeNavigation();
-              resumeSupersededRestore();
-              return;
-            }
-            finishExhausted();
+            finishAfterAttempts(landedAtCurrentLocation());
           };
           void pendingScroll.then(finishTrailing, finishTrailing);
         },
@@ -4994,23 +4989,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (initialIndex === undefined) {
         // A row of the chat outside the list's slice: re-seat around it and
         // restore from there. Issued, as far as the caller is concerned.
-        return (
-          revealRowInSlice(
-            messageId,
-            () => {
-              if (
-                !restorePersistedTimelineLocationRef.current(
-                  messageId,
-                  viewOffset,
-                  policy,
-                )
-              ) {
-                onExhausted();
-              }
-            },
-            null,
-          ) === "revealing"
+        const placement = revealRowInSlice(
+          messageId,
+          () => {
+            if (
+              !restorePersistedTimelineLocationRef.current(
+                messageId,
+                viewOffset,
+                policy,
+              )
+            ) {
+              onExhausted();
+            }
+          },
+          null,
         );
+        if (placement === "blocked" && policy.onBlocked !== undefined) {
+          policy.onBlocked();
+          return true;
+        }
+        return placement === "revealing";
       }
 
       activeNavigationSettleCleanupRef.current?.cancel();

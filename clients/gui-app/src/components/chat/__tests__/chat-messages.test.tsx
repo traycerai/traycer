@@ -1526,6 +1526,96 @@ describe("ChatMessages scroll policy", () => {
     }
   });
 
+  it.each(["reindexed", "unchanged"] as const)(
+    "validates the final Find retry that settles before its deadline: %s",
+    async (change) => {
+      installChatFindHighlights();
+      const fixture = makeInterviewFindTranscript(80);
+      const messages = [
+        ...fixture.slice(1, 41),
+        fixture[0],
+        ...fixture.slice(41),
+      ];
+      let adapter: TileFindAdapter | null = null;
+      const tileFindContext: TileFindContextValue = {
+        tileInstanceId: "find-final-retry-before-deadline",
+        registerAdapter: (registered) => {
+          adapter = registered;
+          return () => {
+            if (adapter === registered) adapter = null;
+          };
+        },
+      };
+      const view = renderChatMessages({ messages, tileFindContext });
+      await settleLegendList();
+      const getAdapter = (): TileFindAdapter => {
+        if (adapter === null) throw new Error("adapter not registered");
+        return adapter;
+      };
+      const list = requireList();
+      const placeRow = list.scrollToIndex.bind(list);
+      const held = holdListCommands();
+      const commands = vi
+        .spyOn(list, "scrollToIndex")
+        .mockImplementation(held.hold);
+      const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+      try {
+        await act(async () => {
+          await getAdapter().search({
+            requestId: 1,
+            query: "offscreen interview detail",
+            matchCase: false,
+          });
+        });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await advanceLegendListTime(
+            CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS + 50,
+          );
+        }
+        expect(commands).toHaveBeenCalledTimes(4);
+        const last = commands.mock.calls.at(-1)?.[0];
+        if (last === undefined) throw new Error("find issued no command");
+        expect(last.index).toBe(40);
+        expect(reveal).not.toHaveBeenCalled();
+        if (change === "reindexed") {
+          view.rerenderMessages([
+            ...messages.slice(0, 20),
+            { ...makeMessage(999, "user"), id: "final-retry-inserted" },
+            ...messages.slice(20),
+          ]);
+          await advanceLegendListFrames(2);
+        }
+        const targetIndex = change === "reindexed" ? 41 : 40;
+        expect(list.getState().data[targetIndex]).toMatchObject({
+          key: "msg-interview-find",
+        });
+        act(() => {
+          void placeRow(last);
+        });
+        const targetPosition = list.getState().positionAtIndex(targetIndex);
+        if (targetPosition === undefined)
+          throw new Error("target position not measured");
+        const distance = Math.abs(
+          getScrollNode().scrollTop -
+            (targetPosition + LEGEND_LIST_HEADER_PX - (last.viewOffset ?? 0)),
+        );
+        if (change === "reindexed") expect(distance).toBeGreaterThan(1);
+        else expect(distance).toBeLessThanOrEqual(1);
+        act(() => {
+          held.settleAll();
+        });
+        await advanceLegendListFrames(10);
+        if (change === "reindexed") expect(reveal).not.toHaveBeenCalled();
+        else expect(reveal).toHaveBeenCalled();
+      } finally {
+        held.settleAll();
+        commands.mockRestore();
+        reveal.mockRestore();
+      }
+    },
+  );
+
   it("does not reveal a trailing Find landing after a kept box later collapses", async () => {
     installChatFindHighlights();
     const messages = makeInterviewFindTranscript(30);
@@ -13455,6 +13545,21 @@ describe("ChatMessages scroll policy", () => {
           await advanceLegendListFrames(10);
           expect(currentSliceKeys()).toContain(messages.at(-1)?.id);
           expect(reveal).not.toHaveBeenCalled();
+          setLegendListScrollContainerScrollHeightOverride(
+            list.getState().contentLength + LEGEND_LIST_HEADER_PX,
+          );
+          await advanceLegendListFrames(10);
+          expect(getScrollNode().scrollTop).toBe(
+            maxScrollTopFor(getScrollNode()),
+          );
+          const layout = view.layoutHandleRef.current;
+          if (layout === null) throw new Error("layout handle not published");
+          let answer: ChatTranscriptLayoutOutcome | null = null;
+          void layout.whenLaidOut().then((result) => {
+            answer = result;
+          });
+          await advanceLegendListFrames(14);
+          expect(answer).toBe("laid-out");
         } finally {
           pin.release?.();
           restoreHeld.settleAll();
