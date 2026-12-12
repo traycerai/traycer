@@ -172,7 +172,9 @@ async function pointNearHiddenBox(page: Page): Promise<Point> {
   const right = Math.min(visible.x + visible.width, hidden.x + hidden.width);
   const bottom = Math.min(visible.y + visible.height, hidden.y + hidden.height);
   if (right <= left || bottom <= top) {
-    throw new Error("the hidden box does not overlap the visible one");
+    throw new Error(
+      `the hidden box does not overlap the visible one: ${JSON.stringify({ visible, hidden })}`,
+    );
   }
   return { x: left + 6, y: top + 6 };
 }
