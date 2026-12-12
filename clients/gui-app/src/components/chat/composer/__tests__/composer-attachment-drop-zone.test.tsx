@@ -142,7 +142,6 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
       },
       null,
       ON_SCREEN,
-      ON_SCREEN,
     );
 
     await dragToTarget(source, target, false);

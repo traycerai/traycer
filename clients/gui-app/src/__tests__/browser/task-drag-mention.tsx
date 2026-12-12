@@ -28,7 +28,10 @@ import {
   composerTurnStatus,
   resolvedTurnStatus,
 } from "@/stores/chats/chat-run-activity";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
@@ -522,7 +525,7 @@ const SETTINGS: ChatRunSettings = {
 };
 
 interface ChatSession {
-  readonly handle: ReturnType<typeof createChatSessionStore>;
+  readonly handle: ChatSessionStoreHandle;
   readonly open: () => void;
 }
 
