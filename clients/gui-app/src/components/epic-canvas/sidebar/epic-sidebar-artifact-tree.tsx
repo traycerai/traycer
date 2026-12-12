@@ -1627,7 +1627,6 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     ),
     selectionMode,
     isActive,
-    revealRowControls: revealed,
   });
   const selectionInputId = `epic-sidebar-select-input-${nodeId}`;
 
@@ -1755,6 +1754,9 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       type="button"
       variant="ghost"
       size={rowControlSize(revealed)}
+      // Its own hit area, not the phone shell's 44px one, which would reach
+      // into the rows above and below.
+      data-own-hit-area={revealed ? "" : undefined}
       {...dropdownTriggerProps}
       aria-label="Add child artifact"
       aria-disabled={ariaDisabled ? true : undefined}

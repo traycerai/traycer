@@ -1,7 +1,6 @@
 import type { MouseEvent, ReactNode } from "react";
 import { TreeChevron, TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
-import { cn } from "@/lib/utils";
 
 export interface NodeChevronProps {
   readonly hasChildren: boolean;
@@ -24,13 +23,7 @@ export function NodeChevron(props: NodeChevronProps): ReactNode {
   if (surface === null) {
     return <TreeChevron expanded={expanded} onToggle={onToggle} />;
   }
-  return (
-    <FingerChevron
-      expanded={expanded}
-      onToggle={onToggle}
-      tall={surface.revealRowControls}
-    />
-  );
+  return <FingerChevron expanded={expanded} onToggle={onToggle} />;
 }
 
 /**
@@ -45,14 +38,10 @@ export function NodeChevron(props: NodeChevronProps): ReactNode {
  * stays desktop's exact width and the density ruling is untouched. `onToggle`
  * moves to this wrapper so one handler owns the whole enlarged box; it
  * already stops propagation, which is what keeps the row from opening.
- *
- * `tall` is a 44px row's: the box takes the row's full height. Its width
- * stays 28px, as wider would cover the row's icon, whose tap opens the row.
  */
 export function FingerChevron(props: {
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
-  readonly tall: boolean;
 }): ReactNode {
   return (
     <span
@@ -68,10 +57,7 @@ export function FingerChevron(props: {
       aria-hidden="true"
       data-testid="tree-finger-chevron"
       onClick={props.onToggle}
-      className={cn(
-        "relative inline-flex cursor-pointer before:absolute before:-inset-2 before:content-['']",
-        props.tall && "before:-inset-y-4",
-      )}
+      className="relative inline-flex cursor-pointer before:absolute before:-inset-2 before:content-['']"
     >
       <TreeChevron expanded={props.expanded} onToggle={undefined} />
     </span>

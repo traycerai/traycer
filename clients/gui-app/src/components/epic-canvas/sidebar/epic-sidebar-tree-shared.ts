@@ -228,28 +228,28 @@ export function nodePadRightClass(
 ): string {
   if (!canEdit) return "pr-2";
   if (showAdd) {
-    if (revealed) return "pr-24";
+    if (revealed) return "pr-18";
     return "pr-2 group-hover/tree-item:pr-14 group-focus-within/tree-item:pr-14 group-has-[[data-state=open]]/tree-item:pr-14";
   }
-  if (revealed) return "pr-13";
+  if (revealed) return "pr-9";
   return "pr-2 group-hover/tree-item:pr-8 group-focus-within/tree-item:pr-8 group-has-[[data-state=open]]/tree-item:pr-8";
 }
 
 /**
- * A row control's size: a finger's 44px target where the row reveals its
- * controls (touch), the compact 24px one where they wait for a cursor.
- * `nodePadRightClass` reserves the room for either.
+ * A row control's size: 24px on both, with a hit area as tall as the row and
+ * 36px wide where the row reveals its controls (touch), whose hit areas
+ * then must not meet. `nodePadRightClass` reserves the room for either.
  */
-export function rowControlSize(revealed: boolean): "icon-sm-touch" | "icon-xs" {
-  return revealed ? "icon-sm-touch" : "icon-xs";
+export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
+  return revealed ? "icon-xs-row" : "icon-xs";
 }
 
 /**
  * Where a row's second control (add child, archive) sits: left of the "…",
- * which is 44px wide on touch.
+ * clear of its 36px hit area on touch.
  */
 export function rowSecondControlClass(revealed: boolean): string {
-  return revealed ? "right-12" : "right-7";
+  return revealed ? "right-10" : "right-7";
 }
 
 /**
@@ -281,8 +281,6 @@ export function chatRowClassName(state: {
   return cn(
     "flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 text-left text-ui-sm font-normal transition-colors",
     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
-    // On touch the row is as tall as the 44px controls it holds.
-    state.revealRowControls && "min-h-11",
     state.isDragging && "cursor-grabbing opacity-60",
     nodePadRightClass(
       state.showRowControls,
@@ -307,12 +305,10 @@ export function artifactRowClassName(state: {
   readonly padRightClass: string;
   readonly selectionMode: boolean;
   readonly isActive: boolean;
-  readonly revealRowControls: boolean;
 }): string {
   return cn(
     "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
-    state.revealRowControls && "h-11",
     state.isDragging && "cursor-grabbing opacity-60",
     state.padRightClass,
     state.selectionMode && "cursor-pointer",

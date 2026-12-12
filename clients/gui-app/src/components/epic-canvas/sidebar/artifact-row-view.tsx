@@ -14,7 +14,7 @@ export interface ArtifactRowViewProps {
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
-  /** A finger's 44px-tall chevron target, on a touch surface's 44px rows. */
+  /** The chevron a finger uses: a 28px target around the 12px glyph. */
   readonly fingerChevron: boolean;
   /** The selection checkbox in bulk-selection mode, between chevron and body. */
   readonly selection: ReactNode;
@@ -75,7 +75,7 @@ function ArtifactRowChevron(props: {
   if (!props.hasChildren) return <TreeChevronSpacer />;
   if (props.finger) {
     return (
-      <FingerChevron expanded={props.expanded} onToggle={props.onToggle} tall />
+      <FingerChevron expanded={props.expanded} onToggle={props.onToggle} />
     );
   }
   return <TreeChevron expanded={props.expanded} onToggle={props.onToggle} />;

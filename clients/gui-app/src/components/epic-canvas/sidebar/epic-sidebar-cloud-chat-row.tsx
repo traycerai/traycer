@@ -274,8 +274,6 @@ export function EpicSidebarCloudChatRow(
           "group/tree-item flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md py-1 pr-2",
           "text-left text-ui-sm font-normal transition-colors",
           "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
-          // As tall as a local row on touch.
-          surface?.revealRowControls === true && "min-h-11",
           // The SAME two arms a tree row's chatRowClassName resolves, verbatim.
           isActive
             ? "bg-accent text-accent-foreground"

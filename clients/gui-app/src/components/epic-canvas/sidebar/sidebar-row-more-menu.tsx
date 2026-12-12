@@ -18,8 +18,8 @@ export function SidebarRowMoreMenu(props: {
   readonly nodeId: string;
   readonly label: string;
   readonly className: string;
-  /** `rowControlSize`'s answer for the row: 44px on touch, 24px for a cursor. */
-  readonly size: "icon-sm-touch" | "icon-xs";
+  /** `rowControlSize`'s answer for the row. */
+  readonly size: "icon-xs-row" | "icon-xs";
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const {
@@ -39,6 +39,9 @@ export function SidebarRowMoreMenu(props: {
       type="button"
       variant="ghost"
       size={props.size}
+      // A row control's own hit area (`icon-xs-row`) is kept from the phone
+      // shell's 44px one, which would reach into the rows above and below.
+      data-own-hit-area={props.size === "icon-xs-row" ? "" : undefined}
       ref={triggerRef}
       {...triggerIdProps}
       aria-label={props.label}

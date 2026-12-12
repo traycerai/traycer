@@ -187,6 +187,12 @@ const buttonVariants = cva(
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
+        // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
+        // hit area reaches 6px to each side and the row's full 28px height,
+        // the room it has between the row's other control and the rows above
+        // and below.
+        "icon-xs-row":
+          "size-6 rounded-sm before:absolute before:-inset-x-1.5 before:-inset-y-0.5 before:content-[''] [&_svg:not([class*='size-'])]:size-3",
         // Keep the compact glyph while giving mobile and coarse-pointer
         // actions a full 44px interactive target.
         "icon-sm-touch":

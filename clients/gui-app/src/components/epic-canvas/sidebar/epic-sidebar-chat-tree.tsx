@@ -3995,6 +3995,9 @@ function ChatRowArchiveButton(props: {
         type="button"
         variant="ghost"
         size={rowControlSize(revealed)}
+        // Its own hit area, not the phone shell's 44px one, which would reach
+        // into the rows above and below.
+        data-own-hit-area={revealed ? "" : undefined}
         aria-label={label}
         disabled={props.pending}
         aria-busy={props.pending}
