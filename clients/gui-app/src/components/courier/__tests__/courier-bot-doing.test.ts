@@ -435,19 +435,29 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
 });
 
 describe("the working line's state and wording", () => {
-  it("waits on the workers once the bot's turn ended and workers run", () => {
+  it("waits on the workers once the bot's turn ended and workers work", () => {
     expect(
       courierWorkingLineState({
         working: false,
         doing: "working",
         workers: 13,
       }),
-    ).toEqual({ kind: "waiting", workers: 13 });
+    ).toEqual({ kind: "waiting" });
+  });
+
+  it("has nothing to say with no turn and no worker working", () => {
+    expect(
+      courierWorkingLineState({
+        working: false,
+        doing: "working",
+        workers: 0,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(courierWorkingLineText({ kind: "none" })).toBeNull();
   });
 
   it.each([
     ["the bot works with workers running", true, 3],
-    ["the bot is idle and no worker runs", false, 0],
   ])("shows the bot's own step when %s", (_name, working, workers) => {
     expect(
       courierWorkingLineState({ working, doing: "reading", workers }),
@@ -455,8 +465,7 @@ describe("the working line's state and wording", () => {
   });
 
   it.each([
-    [{ kind: "waiting", workers: 13 } as const, "Waiting on 13 workers…"],
-    [{ kind: "waiting", workers: 1 } as const, "Waiting on 1 worker…"],
+    [{ kind: "waiting" } as const, "Waiting on workers…"],
     [{ kind: "bot", doing: "writingToYou" } as const, "Writing to you…"],
     [{ kind: "bot", doing: "messagingWorker" } as const, "Messaging a worker…"],
     [{ kind: "bot", doing: "messagingBot" } as const, "Messaging a bot…"],
