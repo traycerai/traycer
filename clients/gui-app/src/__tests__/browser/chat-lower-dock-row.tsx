@@ -20,7 +20,9 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
+  CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
 } from "@/components/courier/courier-skin-context";
@@ -73,8 +75,12 @@ import "@/index.css";
  * the Todo are chips. Under the conversation skin (a bot's chat, Detailed view
  * off) with the bot working it has the working line; `window.__lowerDock.set`
  * changes any of:
- * - `working`: `none`, `plain` (Working) or `agents` (Working with N agents);
- * - `agents`: how many agents work, for `agents`;
+ * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
+ *   turn runs and N workers run) or `waiting` (its turn has ended while N
+ *   workers run: "Waiting on N workers…");
+ * - `agents`: how many workers run, for `agents` and `waiting`;
+ * - `doing`: the bot's step, a `CourierBotDoing`, for `plain` and `agents`.
+ *   The line holds each wording 600 ms, so a change shows after that;
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
  * - `view`: `bots` (conversation skin) or `detailed` (skin off);
@@ -93,13 +99,32 @@ const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
 const NOW = Date.now();
 
-type WorkingState = "none" | "plain" | "agents";
+type WorkingState = "none" | "plain" | "agents" | "waiting";
+
+const DOINGS = [
+  "thinking",
+  "writingToYou",
+  "messagingWorker",
+  "reading",
+  "searching",
+  "editing",
+  "runningCommand",
+  "browsing",
+  "usingTool",
+  "runningSubagent",
+  "compacting",
+  "retrying",
+  "stopping",
+  "working",
+] as const satisfies ReadonlyArray<CourierBotDoing>;
+
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
 
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
+  readonly doing: CourierBotDoing;
   readonly chips: ChipsState;
   readonly view: ViewState;
   readonly question: boolean;
@@ -239,8 +264,13 @@ function reportWorking(count: number): void {
   );
 }
 
+/** Whether the bot's own turn runs, as opposed to only its workers. */
+function botWorks(state: DockState): boolean {
+  return state.working === "plain" || state.working === "agents";
+}
+
 function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
-  const running = state.working !== "none";
+  const running = botWorks(state);
   return {
     epicId: EPIC_ID,
     viewTabId: "view-tab",
@@ -368,10 +398,14 @@ function startState(): DockState {
   const view = query.get("view");
   return {
     working:
-      working === "none" || working === "plain" || working === "agents"
+      working === "none" ||
+      working === "plain" ||
+      working === "agents" ||
+      working === "waiting"
         ? working
         : "agents",
     agents: Number(query.get("agents") ?? "3"),
+    doing: DOINGS.find((doing) => doing === query.get("doing")) ?? "thinking",
     chips:
       chips === "none" || chips === "one" || chips === "many" ? chips : "many",
     view: view === "detailed" ? "detailed" : "bots",
@@ -387,7 +421,11 @@ export function LowerDockRowFixture(): ReactElement {
   const transcript = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     seedTask(state.agents);
-    reportWorking(state.working === "agents" ? state.agents : 0);
+    reportWorking(
+      state.working === "agents" || state.working === "waiting"
+        ? state.agents
+        : 0,
+    );
   }, [state.agents, state.working]);
   useEffect(() => {
     probeWindow.__lowerDock = {
@@ -438,16 +476,18 @@ export function LowerDockRowFixture(): ReactElement {
           ))}
         </div>
         <CourierSkinContext value={state.view === "bots"}>
-          <CourierWorkingContext value={state.working !== "none"}>
-            <div
-              ref={setElement}
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-              data-chat-lower-surfaces-overlay=""
-            >
-              <div className="pointer-events-none">
-                <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+          <CourierWorkingContext value={botWorks(state)}>
+            <CourierBotDoingContext value={state.doing}>
+              <div
+                ref={setElement}
+                className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+                data-chat-lower-surfaces-overlay=""
+              >
+                <div className="pointer-events-none">
+                  <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+                </div>
               </div>
-            </div>
+            </CourierBotDoingContext>
           </CourierWorkingContext>
         </CourierSkinContext>
       </div>

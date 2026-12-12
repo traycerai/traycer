@@ -4,10 +4,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
-// The row above a bot's message box: the working line ("Working with N
-// agents") at the left and the dock's chips (file changes, background tasks,
-// the Todo) at the right end of the same row, wrapping under the line where the
-// tile is too narrow. The row has no band of its own: its container paints no
+// The row above a bot's message box: the working line (what the bot is doing,
+// or "Waiting on N workers…") at the left and the chips at the right end of
+// the same row: the workers chip first, then the dock's (file changes,
+// background tasks, the Todo). The line truncates where the tile is too narrow,
+// and the chips stay on its row. The row has no band of its own: its container paints no
 // background and takes no pointer, so the transcript behind it shows and
 // scrolls by wheel wherever there is no chip, and each chip stays opaque.
 // Outside the bots view (Detailed view) the chips keep a row of their own, at
@@ -25,13 +26,15 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
-type WorkingState = "none" | "plain" | "agents";
+type WorkingState = "none" | "plain" | "agents" | "waiting";
+type Doing = string;
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
 
 interface DockState {
   readonly working: WorkingState;
   readonly agents: number;
+  readonly doing: Doing;
   readonly chips: ChipsState;
   readonly view: ViewState;
   readonly question: boolean;
@@ -55,6 +58,7 @@ declare global {
 test.use({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
 
 const WORKING_LINE = '[data-testid="courier-working-line"]';
+const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
 const CHIPS = '[data-testid="chat-dock-compact-strip"] button';
 const TRANSCRIPT = '[data-testid="lower-dock-transcript"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
@@ -65,6 +69,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly agents?: number;
+  readonly doing?: Doing;
   readonly question?: boolean;
 }
 
@@ -74,6 +79,7 @@ async function open(page: Page, start: Start): Promise<void> {
     chips: start.chips,
     view: start.view === undefined ? "bots" : start.view,
     agents: String(start.agents === undefined ? 3 : start.agents),
+    doing: start.doing === undefined ? "thinking" : start.doing,
     question: start.question === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
@@ -88,9 +94,11 @@ async function open(page: Page, start: Start): Promise<void> {
     start.question !== true;
   if (lineShown) {
     await expect(page.locator(WORKING_LINE)).toBeVisible();
-    if (start.working === "agents") {
-      await expect(page.locator(WORKING_LINE)).toContainText(
-        `Working with ${String(start.agents === undefined ? 3 : start.agents)} agents`,
+    await expect(workingLine(page)).toBeVisible();
+    if (start.working === "agents" || start.working === "waiting") {
+      await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
+        "aria-label",
+        `${String(start.agents === undefined ? 3 : start.agents)} workers`,
       );
     }
   }
@@ -120,13 +128,20 @@ function composer(page: Page): Locator {
   return page.locator("[data-composer-shell]");
 }
 
-/** The visible working line: its button, or its status text while no agent works. */
+/** The working line's text, the part of the row that takes the pointer. */
 function workingLine(page: Page): Locator {
-  return page.locator(WORKING_LINE).locator('button, [role="status"]').first();
+  return page.locator('[data-testid="courier-working-status"]');
+}
+
+/** Whether the line's text is wider than the room the row leaves it. */
+function textIsCut(page: Page): Promise<boolean> {
+  return workingLine(page)
+    .locator(".truncate")
+    .evaluate((text) => text.scrollWidth > text.clientWidth);
 }
 
 async function chipBoxes(page: Page): Promise<Box[]> {
-  const chips = page.locator(CHIPS);
+  const chips = page.locator(`${WORKERS_CHIP}, ${CHIPS}`);
   const count = await chips.count();
   const boxes: Box[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -386,13 +401,13 @@ test.describe("the bots view, at desktop width", () => {
   test("the working line alone is at the left, with no chip and no band", async ({
     page,
   }) => {
-    await open(page, { working: "agents", chips: "none" });
+    await open(page, { working: "plain", chips: "none" });
     await scrollTranscript(page, "top");
     await picture(page, "working-only-desktop");
 
     const frame = await boxOf(composer(page));
     const line = await boxOf(workingLine(page));
-    await expect(page.locator(CHIPS)).toHaveCount(0);
+    await expect(page.locator(`${WORKERS_CHIP}, ${CHIPS}`)).toHaveCount(0);
     expect(line.x).toBeLessThan(frame.x + 40);
     for (const painted of await paintedFrom(page, WORKING_LINE)) {
       expect(painted.alpha, painted.element).toBe(0);
@@ -438,7 +453,7 @@ test.describe("the bots view, at desktop width", () => {
       '[data-testid="chat-lower-dock"] > div',
     );
     expect(stack[0].alpha, "the dock's stack").toBe(0);
-    const chips = page.locator(CHIPS);
+    const chips = page.locator(`${WORKERS_CHIP}, ${CHIPS}`);
     const count = await chips.count();
     expect(count).toBeGreaterThan(1);
     for (let index = 0; index < count; index += 1) {
@@ -464,7 +479,7 @@ test.describe("the bots view, at desktop width", () => {
     ).toEqual(TINT);
   });
 
-  test("a press on the plain Working label stays on it, and never reaches the transcript behind", async ({
+  test("a press on the line stays on it, and never reaches the transcript behind", async ({
     page,
   }) => {
     await open(page, { working: "plain", chips: "many" });
@@ -535,7 +550,7 @@ test.describe("the bots view, at desktop width", () => {
   });
 
   for (const working of ["agents", "plain"] as const) {
-    test(`the working line (${working === "agents" ? "with agents" : "plain Working"}) sits at most 12px above the message box`, async ({
+    test(`the working line (${working === "agents" ? "with workers" : "alone"}) sits at most 12px above the message box`, async ({
       page,
     }) => {
       await open(page, { working, chips: "many" });
@@ -583,13 +598,100 @@ test.describe("the bots view, at desktop width", () => {
   });
 });
 
+/** What the line says for each of the bot's steps, and while it waits. */
+const STEPS: ReadonlyArray<readonly [Doing, string]> = [
+  ["thinking", "Thinking…"],
+  ["writingToYou", "Writing to you…"],
+  ["messagingWorker", "Messaging a worker…"],
+  ["reading", "Reading files…"],
+  ["searching", "Searching…"],
+  ["editing", "Editing files…"],
+  ["runningCommand", "Running a command…"],
+  ["browsing", "Browsing…"],
+  ["usingTool", "Using a tool…"],
+  ["runningSubagent", "Running a subagent…"],
+  ["compacting", "Compacting…"],
+  ["retrying", "Retrying…"],
+  ["stopping", "Stopping…"],
+  ["working", "Working…"],
+];
+
+const WORDINGS: ReadonlyArray<{
+  readonly patch: { readonly working: WorkingState; readonly doing: Doing };
+  readonly text: string;
+}> = [
+  ...STEPS.map(([doing, text]) => ({
+    patch: { working: "agents" as const, doing },
+    text,
+  })),
+  {
+    patch: { working: "waiting", doing: "working" },
+    text: "Waiting on 13 workers…",
+  },
+];
+
+/**
+ * The row's height and each chip's place, as the page reads them: the claim is
+ * that none of them moves with the wording, so a step change never shifts a
+ * chip under the person's pointer.
+ */
+async function rowGeometry(page: Page): Promise<string> {
+  const row = await boxOf(page.locator('[data-testid="chat-dock-chip-row"]'));
+  const chips = await chipBoxes(page);
+  return JSON.stringify({
+    rowHeight: row.height,
+    chips: chips.map((chip) => [chip.x, chip.y, chip.width, chip.height]),
+  });
+}
+
+for (const width of [1000, 390] as const) {
+  test.describe(`the row at ${String(width)}px wide`, () => {
+    test.use({ viewport: { width, height: 844 } });
+
+    test("the row's height and every chip's place hold across every wording", async ({
+      page,
+    }) => {
+      await open(page, { working: "agents", chips: "many", agents: 13 });
+      const held = await rowGeometry(page);
+      expect(
+        (await chipBoxes(page)).length,
+        "the workers chip and the dock's chips",
+      ).toBeGreaterThan(2);
+
+      for (const wording of WORDINGS) {
+        await page.evaluate((patch) => {
+          window.__lowerDock?.set(patch);
+        }, wording.patch);
+        // The line holds each wording 600 ms, so the text is awaited.
+        await expect(workingLine(page)).toHaveText(wording.text);
+        await nextFrames(page, 2);
+        expect(await rowGeometry(page), wording.text).toBe(held);
+      }
+    });
+  });
+}
+
+test.describe("the workers chip", () => {
+  test("stands left of the dock's chips", async ({ page }) => {
+    await open(page, { working: "agents", chips: "many", agents: 13 });
+
+    const workers = await boxOf(page.locator(WORKERS_CHIP));
+    const strip = await boxOf(page.locator(CHIPS).first());
+    expect(right(workers)).toBeLessThanOrEqual(strip.x);
+  });
+});
+
 test.describe("at a phone's width, 390 by 844", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the chips wrap under a long working line, and nothing overflows sideways", async ({
+  test("the chips stay on the line's row, the text truncates, and nothing overflows sideways", async ({
     page,
   }) => {
-    await open(page, { working: "agents", chips: "many", agents: 12 });
+    await open(page, {
+      working: "waiting",
+      chips: "many",
+      agents: 13,
+    });
     await scrollTranscript(page, "top");
     await picture(page, "working-chips-390");
 
@@ -598,12 +700,17 @@ test.describe("at a phone's width, 390 by 844", () => {
     expect(chips.length).toBeGreaterThan(1);
     for (const chip of chips) {
       expect(
-        chip.y,
-        `a chip at y ${String(chip.y)} is not below the working line, which ends at ${String(bottom(line))}`,
-      ).toBeGreaterThanOrEqual(bottom(line) - 1);
+        chip.y < bottom(line) && line.y < bottom(chip),
+        `a chip at y ${String(chip.y)}-${String(bottom(chip))} is not on the line's row, y ${String(line.y)}-${String(bottom(line))}`,
+      ).toBe(true);
+      expect(chip.x).toBeGreaterThanOrEqual(right(line));
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
     }
+    expect(
+      await textIsCut(page),
+      "Waiting on 13 workers… is cut off with an ellipsis at 390px",
+    ).toBe(true);
     const overflow = await page.evaluate((layer) => {
       const root = document.documentElement;
       const overlay = document.querySelector(layer);
