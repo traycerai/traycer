@@ -28,6 +28,7 @@ import {
   MobileTileOpenTargetContext,
   type MobileTileOpenTarget,
 } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import {
   usePaneActivationFocusIntent,
   type PaneActivationFocusIntent,
@@ -63,6 +64,7 @@ interface CaptureState {
   lastPanePortalContainer: HTMLElement | null;
   lastPaneActivationFocusIntent: PaneActivationFocusIntent | null;
   lastMobileOpenTarget: MobileTileOpenTarget | null;
+  lastMobileHeaderChatId: string | null;
 }
 
 const capture = vi.hoisted((): CaptureState => ({
@@ -76,6 +78,7 @@ const capture = vi.hoisted((): CaptureState => ({
   lastPanePortalContainer: null,
   lastPaneActivationFocusIntent: null,
   lastMobileOpenTarget: null,
+  lastMobileHeaderChatId: null,
 }));
 
 interface PermissionRoleState {
@@ -171,6 +174,7 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
       capture.lastPanePortalContainer = usePanePortalContainer();
       capture.lastPaneActivationFocusIntent = usePaneActivationFocusIntent();
       capture.lastMobileOpenTarget = use(MobileTileOpenTargetContext);
+      capture.lastMobileHeaderChatId = useMobileHeaderChatId();
       return (
         <div
           data-testid="hosted-bridge-probe"
@@ -232,6 +236,7 @@ function buildEnvironment(
       panePortalContainer: null,
       isPaneFocusedNow: () => false,
       mobileOpenTarget: null,
+      mobileHeaderChatId: null,
     },
     ...overrides,
   });
@@ -248,6 +253,7 @@ function resetCapture(): void {
   capture.lastPanePortalContainer = null;
   capture.lastPaneActivationFocusIntent = null;
   capture.lastMobileOpenTarget = null;
+  capture.lastMobileHeaderChatId = null;
   permissionRole.role = "owner";
 }
 
@@ -342,11 +348,39 @@ describe("HostedChatSurfaceContextBridge", () => {
         panePortalContainer: null,
         isPaneFocusedNow: () => false,
         mobileOpenTarget,
+        mobileHeaderChatId: null,
       },
     });
     render(<HostedChatSurfaceContextBridge environment={environment} />);
 
     expect(capture.lastMobileOpenTarget).toBe(mobileOpenTarget);
+  });
+
+  it("re-provides the chat the phone's header names, so the hosted chat's Detailed view eye knows the header carries the switch", () => {
+    const environment = buildEnvironment({
+      canvasActivity: { tabSelected: true, canvasPaneActive: true },
+      services: {
+        openEpicHandle: OPEN_EPIC_HANDLE,
+        hostClient: HOST_CLIENT,
+        geometryAnchorElement: document.createElement("div"),
+        panePortalContainer: null,
+        isPaneFocusedNow: () => false,
+        mobileOpenTarget: null,
+        mobileHeaderChatId: "chat-in-header",
+      },
+    });
+    render(<HostedChatSurfaceContextBridge environment={environment} />);
+
+    expect(capture.lastMobileHeaderChatId).toBe("chat-in-header");
+  });
+
+  it("re-provides no header chat for a tile whose own bar carries the controls", () => {
+    const environment = buildEnvironment({
+      canvasActivity: { tabSelected: true, canvasPaneActive: true },
+    });
+    render(<HostedChatSurfaceContextBridge environment={environment} />);
+
+    expect(capture.lastMobileHeaderChatId).toBeNull();
   });
 
   it("computes isActive = role!==null && tabSelected && canvasPaneActive (true case)", () => {
@@ -397,6 +431,7 @@ describe("HostedChatSurfaceContextBridge", () => {
         panePortalContainer: realPortalHost,
         isPaneFocusedNow: () => false,
         mobileOpenTarget: null,
+        mobileHeaderChatId: null,
       },
     });
     render(<HostedChatSurfaceContextBridge environment={environment} />);

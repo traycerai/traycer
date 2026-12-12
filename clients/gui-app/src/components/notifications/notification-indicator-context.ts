@@ -81,7 +81,9 @@ export function useSurfaceNotificationIndicatorState(
       ),
     [epicId, chatId, originHostId],
   );
-  const localFailures = useAppLocalNotificationsStore(selectLocalFailures);
+  const localFailures = useAppLocalNotificationsStore(
+    useShallow(selectLocalFailures),
+  );
   const select = useCallback(
     (indicators: SurfaceNotificationIndicators): NotificationIndicatorState =>
       notificationIndicatorStateOf(
@@ -102,6 +104,21 @@ export interface ChatFailureEntity {
   readonly originHostId: string;
 }
 
+const chatFailuresCache = new WeakMap<
+  ReadonlyArray<ChatFailureEntity>,
+  WeakMap<
+    NotificationIndicatorsStore,
+    {
+      readonly byLocal: WeakMap<
+        object,
+        WeakMap<SurfaceNotificationIndicators, ReadonlyMap<string, boolean>>
+      >;
+      last: ReadonlyMap<string, boolean> | null;
+    }
+  >
+>();
+const EMPTY_CHAT_FAILURES: ReadonlyMap<string, boolean> = new Map();
+
 /**
  * Whether each of `entities` shows the classic per-chat failure: what
  * {@link useSurfaceNotificationIndicatorState} reads for that chat under its
@@ -114,21 +131,36 @@ export function useChatFailures(
   entities: ReadonlyArray<ChatFailureEntity>,
 ): ReadonlyMap<string, boolean> {
   const held = useStableValue(entities, sameEntities);
-  // One pass over the notices per change, not one per chat. Each answer is
-  // one of four shared objects, so a shallow compare of the list is a compare
-  // by value.
+  const store = useContext(NotificationIndicatorsContext);
+  // The selector shares its answer across consumers of the same snapshot.
   const selectLocalFailures = useCallback(
     (state: AppLocalNotificationsState) =>
       selectUnreadLocalChatFailures(state, held),
     [held],
   );
-  const localFailures = useAppLocalNotificationsStore(
-    useShallow(selectLocalFailures),
-  );
+  const localFailures = useAppLocalNotificationsStore(selectLocalFailures);
   const select = useCallback(
     (
       indicators: SurfaceNotificationIndicators,
     ): ReadonlyMap<string, boolean> => {
+      if (held.length === 0) return EMPTY_CHAT_FAILURES;
+      let byStore = chatFailuresCache.get(held);
+      if (byStore === undefined) {
+        byStore = new WeakMap();
+        chatFailuresCache.set(held, byStore);
+      }
+      let scope = byStore.get(store);
+      if (scope === undefined) {
+        scope = { byLocal: new WeakMap(), last: null };
+        byStore.set(store, scope);
+      }
+      let byIndicators = scope.byLocal.get(localFailures);
+      if (byIndicators === undefined) {
+        byIndicators = new WeakMap();
+        scope.byLocal.set(localFailures, byIndicators);
+      }
+      const cached = byIndicators.get(indicators);
+      if (cached !== undefined) return cached;
       const failures = new Map<string, boolean>();
       held.forEach((entity, index) => {
         const local = localFailures.at(index);
@@ -144,9 +176,15 @@ export function useChatFailures(
           showsFailureTone(state),
         );
       });
-      return failures;
+      const stable =
+        scope.last !== null && sameFailures(scope.last, failures)
+          ? scope.last
+          : failures;
+      byIndicators.set(indicators, stable);
+      scope.last = stable;
+      return stable;
     },
-    [held, localFailures],
+    [held, localFailures, store],
   );
   return useNotificationIndicatorsSelector(select, sameFailures);
 }
@@ -185,6 +223,7 @@ function sameFailures(
   left: ReadonlyMap<string, boolean>,
   right: ReadonlyMap<string, boolean>,
 ): boolean {
+  if (left === right) return true;
   if (left.size !== right.size) return false;
   for (const [key, failed] of left) {
     if (right.get(key) !== failed) return false;

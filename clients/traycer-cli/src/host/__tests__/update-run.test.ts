@@ -35,10 +35,7 @@ import {
   startFaultServer,
   closeFaultServer,
 } from "../../registry/__tests__/fault-server-test-helpers";
-import {
-  asWindowsHostStopWorker,
-  updateFailureNeedsHandoffStatus,
-} from "../windows-host-stop-handoff";
+import { asWindowsHostStopWorker } from "../windows-host-stop-handoff";
 import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
 import type { stopHostForRestartWithAttempt } from "../update-mutation";
 import type {
@@ -2317,58 +2314,47 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.disk.current).toBeNull();
   });
 
-  it.each(["exit", "wait"] as const)(
-    "keeps the version-pick lock refusal and status ownership in %s mode",
-    async (mode) => {
-      await parkThenCompleteWinner("work");
-      const attemptPath = updateAttemptRecordPath(currentHome.value);
-      const priorAttemptBytes = await readFile(attemptPath, "utf8");
-      const lastAttemptPath = join(
-        currentHome.value,
-        "update-last-attempt.json",
-      );
-      const priorLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
-      const held = await acquireUpdateAttemptLock({
-        hostHomeDir: currentHome.value,
-        reason: "desktop:host-apply",
-        waitMs: 0,
-        pollIntervalMs: 25,
+  it("keeps the version-pick lock refusal and status ownership in the worker", async () => {
+    await parkThenCompleteWinner("work");
+    const attemptPath = updateAttemptRecordPath(currentHome.value);
+    const priorAttemptBytes = await readFile(attemptPath, "utf8");
+    const lastAttemptPath = join(currentHome.value, "update-last-attempt.json");
+    const priorLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
+    const held = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "desktop:host-apply",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (held.kind !== "acquired") throw new Error("the lock was not free");
+    const notices: string[] = [];
+    try {
+      await expect(
+        asWindowsHostStopWorker(() =>
+          runUpdate({
+            versionRequest: "2.0.0",
+            onUpdateLockWait: (notice) => notices.push(notice),
+          }).catch((error: unknown) => {
+            throw error;
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        exitCode: 75,
+        message: expect.stringContaining(
+          "The Traycer app is installing a host update",
+        ),
       });
-      if (held.kind !== "acquired") throw new Error("the lock was not free");
-      const notices: string[] = [];
-      let needsHandoffStatus = false;
-      try {
-        await expect(
-          asWindowsHostStopWorker(mode, () =>
-            runUpdate({
-              versionRequest: "2.0.0",
-              onUpdateLockWait: (notice) => notices.push(notice),
-            }).catch((error: unknown) => {
-              needsHandoffStatus = updateFailureNeedsHandoffStatus();
-              throw error;
-            }),
-          ),
-        ).rejects.toMatchObject({
-          code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-          exitCode: 75,
-          message: expect.stringContaining(
-            "The Traycer app is installing a host update",
-          ),
-        });
-      } finally {
-        await held.handle.release();
-      }
-      expect(needsHandoffStatus).toBe(mode === "exit");
-      expect(notices).toHaveLength(1);
-      expect(notices[0]).toContain("traycer host status");
-      expect(await readFile(attemptPath, "utf8")).toBe(priorAttemptBytes);
-      expect(await readFile(lastAttemptPath, "utf8")).toBe(
-        priorLastAttemptBytes,
-      );
-      expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
-      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
-    },
-  );
+    } finally {
+      await held.handle.release();
+    }
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("traycer host status");
+    expect(await readFile(attemptPath, "utf8")).toBe(priorAttemptBytes);
+    expect(await readFile(lastAttemptPath, "utf8")).toBe(priorLastAttemptBytes);
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+  });
 
   // ---- P1 window B: the dispatcher's observed position ---------------------
   //
@@ -11241,33 +11227,6 @@ describe("runHostUpdate - every exit records the attempt", () => {
       attemptId: null,
     });
   });
-
-  it.each([false, true])(
-    "requests hand-off status only when a refused update diagnostic write fails: %s",
-    async (writeFails) => {
-      await seedInstalled("1.0.0");
-      if (writeFails)
-        await mkdir(join(currentHome.value, "update-last-attempt.json"));
-      let fallback = false;
-      await expect(
-        asWindowsHostStopWorker("exit", () =>
-          runUpdate({
-            versionRequest: "2.0.0",
-            registryClient: unreachableRegistry(),
-          }).catch((error: unknown) => {
-            fallback = updateFailureNeedsHandoffStatus();
-            throw error;
-          }),
-        ),
-      ).rejects.toThrow();
-      expect(fallback).toBe(writeFails);
-      if (!writeFails)
-        expect(await last()).toMatchObject({
-          outcome: "refused",
-          targetVersion: "2.0.0",
-        });
-    },
-  );
 
   it("a claim the executor rejects is refused", async () => {
     await seedInstalled("1.0.0");

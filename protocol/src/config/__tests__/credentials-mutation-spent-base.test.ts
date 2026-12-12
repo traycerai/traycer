@@ -8,6 +8,12 @@ import {
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCredentialsFile } from "../credentials";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
+import {
+  awaitCredentialReserve,
+  awaitCredentialsLockRelease,
+  gateCredentialsReserveFill,
+} from "./credentials-retirement-fs.fixture";
 import { queryPidStartFingerprint } from "../credentials-lock";
 import {
   createCredentialsMutationStore,
@@ -21,6 +27,7 @@ import {
   canForceCommitFailure,
   credentialsMutationFixture,
   CREDS,
+  PRODUCTION_LOCK_WAIT_MS,
   refreshStub,
   rotateOk,
   singleUseRefreshServer,
@@ -40,7 +47,7 @@ describe("credentials mutation store", () => {
   const stores: CredentialsMutationStore[] = [];
 
   function makeStore(refresh: RefreshFn): ObservableCredentialsMutationStore {
-    return fixture.makeStore(refresh, 500, 15);
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   beforeEach(() => {
@@ -254,7 +261,7 @@ describe("credentials mutation store", () => {
         const firstStore = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
           refresh: async (args) => {
@@ -529,12 +536,14 @@ describe("credentials mutation store", () => {
         const storeA = makeStore(
           refreshStub(() => ({ kind: "network-error" })).fn,
         );
-        const ambiguous = await storeA.migrateFirstWrite({
-          candidate: CANDIDATE,
-          identity: MIGRATED_IDENTITY,
-          expectedFile: null,
-          signal: null,
-        });
+        const ambiguous = await awaitCredentialReserve(fixture, () =>
+          storeA.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          }),
+        );
         expect(ambiguous.outcome).toBe("refresh-network");
         // The candidate may have been consumed server-side: the marker stays.
         const marker = JSON.parse(readFileSync(markerPath(), "utf8")) as {
@@ -557,6 +566,79 @@ describe("credentials mutation store", () => {
         });
         expect(deferred.outcome).toBe("spend-pending");
         expect(stubB.calls()).toBe(0);
+      });
+
+      it("reports lock-busy while a real sibling reserve fill owns the lock", async () => {
+        const stubA = refreshStub(() => ({ kind: "network-error" }));
+        const storeA = makeStore(stubA.fn);
+        const gate = gateCredentialsReserveFill(credentialsPath);
+        let lockReleased: Promise<void> | undefined;
+        let storeB: ObservableCredentialsMutationStore | undefined;
+        let storeB2: ObservableCredentialsMutationStore | undefined;
+        try {
+          const ambiguous = await storeA.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          expect(ambiguous.outcome).toBe("refresh-network");
+          await gate.waitForEntry();
+          expect(JSON.parse(readFileSync(lockPath, "utf8")).reason).toBe(
+            "credentials-reserve",
+          );
+
+          writeForeignMarker({ token: CANDIDATE.token, ageMs: 0 });
+          const stubB = refreshStub(rotateOk);
+          storeB = fixture.makeStore(stubB.fn, 0, 15);
+          const deferred = await storeB.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          expect(deferred.outcome).toBe("lock-busy");
+          expect(stubB.calls()).toBe(0);
+          expect(existsSync(markerPath())).toBe(true);
+
+          storeB.dispose();
+          storeB = undefined;
+          lockReleased = awaitCredentialsLockRelease(
+            { lockPath },
+            async () => {},
+          );
+          gate.release();
+          await lockReleased;
+          expect(await isCredentialsReserveComplete(credentialsPath)).toBe(
+            true,
+          );
+          const stubB2 = refreshStub(rotateOk);
+          storeB2 = makeStore(stubB2.fn);
+          const spendPending = await storeB2.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          expect(spendPending.outcome).toBe("spend-pending");
+          expect(stubB2.calls()).toBe(0);
+          expect(stubA.calls()).toBe(1);
+        } finally {
+          if (gate.hasEntered() && lockReleased === undefined)
+            lockReleased = awaitCredentialsLockRelease(
+              { lockPath },
+              async () => {},
+            );
+          gate.release();
+          gate.clear();
+          try {
+            if (lockReleased !== undefined) await lockReleased;
+          } finally {
+            storeA.dispose();
+            storeB?.dispose();
+            storeB2?.dispose();
+          }
+        }
       });
 
       it.runIf(canForceCommitFailure)(
@@ -604,15 +686,15 @@ describe("credentials mutation store", () => {
           return rotateOk(token);
         });
         // Park the automatic retry. `driveContinuation()` takes the same lock B's
-        // observe needs; under parallel load that hold outlives B's 500ms
-        // wait and the pin reads `lock-busy` instead of the marker gate.
+        // observe needs; under parallel load that hold can outlive B's wait
+        // and the pin reads `lock-busy` instead of the marker gate.
         // `continuationRetryMs` is the injected test hook; we drive the
         // parked continuation explicitly after the sibling observe.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
           refresh: stubA.fn,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
         });

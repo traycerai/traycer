@@ -641,6 +641,25 @@ test("comment mode picks instead of activating the page, while a pinch still zoo
     .toBeGreaterThan(scrolled + 20);
 });
 
+test("a pointer resting on the page gets its hover outline when Comments turns on", async ({
+  page,
+}) => {
+  await open(page);
+  const counter = pageFrame(page).locator("#counter");
+  await expect(counter).toBeVisible();
+
+  const rest = await centreOf(counter);
+  await page.mouse.move(rest.x, rest.y);
+  await expect(hoverOutline(page)).toHaveCount(0);
+
+  // The keyboard turns Comments on: any pointer action would move the pointer.
+  await commentsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "true");
+
+  await expect(hoverOutline(page)).toBeVisible();
+});
+
 const MISSING = "This page is not in the artifact.";
 const UNREACHABLE = "Couldn't load this page from its host.";
 

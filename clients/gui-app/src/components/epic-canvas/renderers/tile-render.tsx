@@ -43,6 +43,7 @@ import { PrDiffTile } from "./pr-diff-tile";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { SimulatorTile } from "@/components/simulator-tile/simulator-tile";
 import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
+import { TileHostBinding } from "./tile-host-binding";
 
 export interface TileRenderArgs<R extends EpicCanvasTileRef> {
   readonly node: R;
@@ -222,8 +223,10 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
 
 /**
  * Render any canvas tile. Wraps the kind-specific body in
- * <TabHostProvider> so every tile reads its bound host via
- * useTabHostId(), in <LinkTargetProvider> so an in-app link opens on this
+ * <TabHostProvider> so every tile reads its one host via useTabHostId(),
+ * the host `TileHostBinding` resolves (a task record follows the server that
+ * holds the task), and everything below takes that same host. It also wraps
+ * the body in <LinkTargetProvider> so an in-app link opens on this
  * tile's own canvas tab, and in <BrowserSessionsHostBoundary> so tile
  * consumers read the tile host's sessions. Links use the Browsers panel pin
  * or serving local host first (BrowserOpenSessionsProvider), falling back
@@ -243,14 +246,25 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
  */
 export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
   return (
-    <TabHostProvider hostId={args.node.hostId}>
+    <TileHostBinding node={args.node}>
+      {(hostId) => renderBoundTile(args, hostId)}
+    </TileHostBinding>
+  );
+}
+
+function renderBoundTile(
+  args: TileRenderArgs<EpicCanvasTileRef>,
+  hostId: string,
+): ReactNode {
+  return (
+    <TabHostProvider hostId={hostId}>
       <SandboxWakeOnTileOpen
-        hostId={args.node.hostId}
+        hostId={hostId}
         instanceId={args.node.instanceId}
         gesture={tileWakeGesture(args.node)}
       />
       <BrowserSessionsHostBoundary
-        hostId={args.node.hostId}
+        hostId={hostId}
         scope={{ kind: "epic", epicId: args.epicId }}
       >
         <LinkTargetProvider epicId={args.epicId} viewTabId={args.viewTabId}>
@@ -270,7 +284,7 @@ export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
                       : null
                   }
                 >
-                  <HostTeamPeopleProvider hostId={args.node.hostId}>
+                  <HostTeamPeopleProvider hostId={hostId}>
                     {tileRenderer(args.node.type)(args)}
                   </HostTeamPeopleProvider>
                 </SandboxTileStateFrame>

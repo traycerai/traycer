@@ -17,6 +17,7 @@ import type {
   ToolInputDetail,
   TodoItem,
   ToolCallQuotedPersonMessage,
+  ToolCallPersonReaction,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -214,6 +215,13 @@ function resolveParentBlockId(
 // `text`/`reasoning` are content (a partial thought is not a failed action) and
 // are always finalized as "completed".
 export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
+
+/** The block's `personReaction` key: present only when there is one. */
+function withPersonReaction(reaction: ToolCallPersonReaction | undefined): {
+  personReaction?: ToolCallPersonReaction;
+} {
+  return reaction === undefined ? {} : { personReaction: reaction };
+}
 
 /** The block's `quotedPersonMessage` key: present only when there is one. */
 function withQuotedPersonMessage(
@@ -1072,6 +1080,9 @@ export function accumulateEvent(
           ...withQuotedPersonMessage(
             event.quotedPersonMessage ?? existing.quotedPersonMessage,
           ),
+          ...withPersonReaction(
+            event.personReaction ?? existing.personReaction,
+          ),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1108,6 +1119,7 @@ export function accumulateEvent(
           stopped: false,
           imageResults: event.imageResults,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
+          ...withPersonReaction(event.personReaction),
         },
       ];
     }

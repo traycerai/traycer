@@ -163,6 +163,8 @@ export interface FallbackTierGroupsEditorProps {
   /** "Restore the default tiers" - the RESTORE op, not a client-built list. */
   readonly onRestoreDefaults: () => void;
   readonly restorePending: boolean;
+  /** No environment policy exists yet; computers still use their own defaults. */
+  readonly noEnvironmentPolicy?: boolean;
   readonly status: ReactNode;
   /**
    * The section header's own action, beside the intro - wireframe 1's "Test a
@@ -216,6 +218,7 @@ export function FallbackTierGroupsEditor(
     onUndo,
     onRestoreDefaults,
     restorePending,
+    noEnvironmentPolicy,
     status,
     headerAction,
     testPanel,
@@ -363,6 +366,7 @@ export function FallbackTierGroupsEditor(
           <EmptyGroups
             onRestoreDefaults={onRestoreDefaults}
             restorePending={restorePending}
+            noEnvironmentPolicy={noEnvironmentPolicy === true}
           />
         ) : (
           <>
@@ -495,7 +499,9 @@ export function FallbackTierGroupsEditor(
           >
             Add tier
           </Button>
-          {groups.length === 0 || !patternsSupported ? null : (
+          {groups.length === 0 ||
+          !patternsSupported ||
+          noEnvironmentPolicy === true ? null : (
             // The empty state carries its own direct Restore; this one sits
             // over tiers the user has, so it confirms first. A pattern-era
             // host only: see `RestoreDefaultTiers` for what a 1.0 host's
@@ -765,33 +771,52 @@ function TestPanelSlot(props: {
 function EmptyGroups(props: {
   readonly onRestoreDefaults: () => void;
   readonly restorePending: boolean;
+  readonly noEnvironmentPolicy: boolean;
 }): ReactNode {
-  const { onRestoreDefaults, restorePending } = props;
+  const { onRestoreDefaults, restorePending, noEnvironmentPolicy } = props;
+  const source = useConfigurationSource();
+  let description =
+    "No tiers yet, so the “equivalent model” step has nothing to switch to. Add one, or put the defaults back.";
+  let action: ReactNode = (
+    <Button
+      type="button"
+      variant="outline"
+      className="mt-3 h-8"
+      disabled={restorePending}
+      onClick={onRestoreDefaults}
+    >
+      Restore the default tiers
+      {restorePending ? (
+        <AgentSpinningDots
+          className="ml-2"
+          testId={undefined}
+          variant="orbit"
+        />
+      ) : null}
+    </Button>
+  );
+  if (noEnvironmentPolicy) {
+    description = "Add a tier to set model routing for this environment.";
+    action = null;
+  } else if (source.kind === "pool") {
+    description = "No tiers in this policy. Add one, or reset model routing.";
+    action = (
+      <RestoreDefaultTiers
+        tierCount={0}
+        onRestoreDefaults={onRestoreDefaults}
+        restorePending={restorePending}
+      />
+    );
+  }
   return (
     <div
       className="mt-3 rounded-lg border border-dashed border-border/70 px-4 py-5"
       data-testid="fallback-tier-groups-empty"
     >
       <p className="max-w-[68ch] text-ui-sm text-muted-foreground">
-        No tiers yet, so the &ldquo;equivalent model&rdquo; step has nothing to
-        switch to. Add one, or put the defaults back.
+        {description}
       </p>
-      <Button
-        type="button"
-        variant="outline"
-        className="mt-3 h-8"
-        disabled={restorePending}
-        onClick={onRestoreDefaults}
-      >
-        Restore the default tiers
-        {restorePending ? (
-          <AgentSpinningDots
-            className="ml-2"
-            testId={undefined}
-            variant="orbit"
-          />
-        ) : null}
-      </Button>
+      {action}
     </div>
   );
 }
@@ -963,6 +988,19 @@ function RestoreDefaultTiers(props: {
 }): ReactNode {
   const { tierCount, onRestoreDefaults, restorePending } = props;
   const source = useConfigurationSource();
+  let title = `Replace your ${tierCount === 1 ? "tier" : `${tierCount} tiers`} with the default Frontier, Flagship and Standard tiers?`;
+  let description = "This also sets the default tier to flagship.";
+  if (source.kind === "pool") {
+    if (source.configuration === "personal") {
+      title = "Reset Personal model routing?";
+      description =
+        "Removes all Personal model routing settings. Each computer then uses its own defaults.";
+    } else {
+      title = "Reset this team's model routing?";
+      description =
+        "Removes all of this team's model routing settings. Each computer then uses its own defaults.";
+    }
+  }
   const [confirming, setConfirming] = useState(false);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const awaitingRestoreRef = useRef(false);
@@ -986,7 +1024,9 @@ function RestoreDefaultTiers(props: {
           setConfirming(true);
         }}
       >
-        Restore the default tiers
+        {source.kind === "pool"
+          ? "Reset model routing"
+          : "Restore the default tiers"}
         {restorePending ? (
           <AgentSpinningDots
             className="ml-2"
@@ -998,18 +1038,10 @@ function RestoreDefaultTiers(props: {
       <ConfirmDestructiveDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={
-          source.kind === "pool"
-            ? "Restore this team's model routing defaults?"
-            : `Replace your ${tierCount === 1 ? "tier" : `${tierCount} tiers`} with the default Frontier, Flagship and Standard tiers?`
-        }
-        description={
-          source.kind === "pool"
-            ? "Removes the team's model routing settings. Each host uses its own defaults."
-            : "This also sets the default tier to flagship."
-        }
+        title={title}
+        description={description}
         cascadeSummary={null}
-        actionLabel="Restore"
+        actionLabel={source.kind === "pool" ? "Reset" : "Restore"}
         isPending={restorePending}
         blockedReason={null}
         onConfirm={() => {

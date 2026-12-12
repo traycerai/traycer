@@ -2,8 +2,15 @@ import {
   useActiveThreadId,
   useCommentThreadsStore,
 } from "@/stores/comments/comment-threads-store";
+import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   queryOptions,
   useQueries,
@@ -21,6 +28,7 @@ import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import { cn } from "@/lib/utils";
+import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
@@ -34,12 +42,13 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 
-export function CanvasCommentAction(props: {
-  readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
-  readonly selection: CanvasSelection;
-  readonly registry: CanvasFrameRegistry;
-}) {
+export function CanvasCommentAction(
+  props: AnchoredDraftOwner & {
+    readonly scope: CanvasAnnotationScope;
+    readonly selection: CanvasSelection;
+    readonly registry: CanvasFrameRegistry;
+  },
+) {
   const enabled = useFrameCommentsEnabled();
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
@@ -65,6 +74,7 @@ export function CanvasCommentAction(props: {
           void openFrameCommentDraft({
             epicId: props.scope.epicId,
             tileId: props.tileId,
+            commentCardId: props.commentCardId,
             artifactType: props.scope.artifactType,
             selection: props.selection,
             bridge: entry.bridge,
@@ -242,7 +252,10 @@ export function CanvasCommentPointPins(props: {
     ) ?? [];
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+      // The stage clips the pins. Clipping here too would cut off a pin by
+      // the edge while a zoom-out shrinks this box, so only a browser that
+      // cannot clip the stage (iOS 15 has no `overflow: clip`) clips here.
+      className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
       {pins.map((thread) => {
@@ -262,7 +275,10 @@ export function CanvasCommentPointPins(props: {
             data-comment-pin={thread.threadId}
             aria-label={`Open comment ${entry.number}`}
             className={cn(
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // Keeps its size through a zoom gesture, which stretches the
+              // layer it is in.
+              CANVAS_UNSTRETCH_CLASS,
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
               activeThreadId === thread.threadId &&
                 "ring-2 ring-ring ring-offset-2",
             )}
@@ -287,10 +303,10 @@ export function CanvasCommentPointPins(props: {
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
 export function CanvasCommentIndex(props: {
   readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
   readonly registry: CanvasFrameRegistry;
 }) {
-  const { scope, registry, tileId } = props;
+  const { scope, registry } = props;
+  const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const threads = useFrameCommentThreads(
     scope.epicId,
@@ -342,7 +358,7 @@ export function CanvasCommentIndex(props: {
     return registerCommentEditor({
       epicId: scope.epicId,
       artifactId: scope.artifactId,
-      tileId,
+      tileId: editorId,
       isActive: focused,
       reveal: (threadId) => {
         if (!focused) return false;
@@ -373,7 +389,7 @@ export function CanvasCommentIndex(props: {
         return view.revealBoard(thread.data.artboard);
       },
     });
-  }, [scope.epicId, scope.artifactId, tileId, focused, threads, view]);
+  }, [scope.epicId, scope.artifactId, editorId, focused, threads, view]);
   return null;
 }
 

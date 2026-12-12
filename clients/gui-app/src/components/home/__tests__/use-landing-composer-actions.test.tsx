@@ -3056,6 +3056,7 @@ describe("useLandingComposerActions", () => {
       selectHasActiveInitialChatHandoffForEpic(
         useInitialChatHandoffStore.getState(),
         refusedEpicId,
+        "user-landing",
       ),
     ).toBe(false);
     // A refused create never landed, so its chat is not marked landed.

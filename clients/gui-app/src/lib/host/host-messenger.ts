@@ -196,6 +196,8 @@ export function buildRawHostMessengerForTarget<
       clientIdentity: getGuiClientIdentity(),
       windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
+      // Same as the stream builder: whichever builds the session sets it.
+      readsTaskUnavailable: true,
     });
     if (poolTransport === null) return null;
     return {

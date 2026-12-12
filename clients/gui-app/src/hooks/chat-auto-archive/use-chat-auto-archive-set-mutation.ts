@@ -7,6 +7,8 @@ import type {
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   chatAutoArchiveMutationKeys,
@@ -16,14 +18,18 @@ import {
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 type SetChatAutoArchiveContext = {
-  /** Captured at `onMutate` so a host switch mid-flight cannot redirect the write-through. */
+  /**
+   * The peer the read is filed under, captured at `onMutate` so a move
+   * mid-flight cannot redirect the write-through.
+   */
   readonly hostId: string | null;
   /** The viewer the save was made BY, captured for the same reason. */
   readonly viewerUserId: string;
 };
 
 /**
- * Saves the account's chat auto-archive policy through the surface's host.
+ * Saves the account's chat auto-archive policy through the peer answering the
+ * account-wide pair (see `useChatAutoArchivePolicyQuery`).
  *
  * Last-write-wins on the server, so ordering is the client's job:
  * `chatAutoArchiveWriteScope` holds a newer save until the older one settles.
@@ -43,7 +49,8 @@ export function useChatAutoArchiveSetMutation(): UseMutationResult<
   ChatAutoArchiveSetRequest,
   SetChatAutoArchiveContext
 > {
-  const client = useHostClient();
+  // The account's policy is the pool's family (see `usePoolTierHostClient`).
+  const client = usePoolTierHostClient(useHostClient());
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
   return useHostMutation<
@@ -58,7 +65,12 @@ export function useChatAutoArchiveSetMutation(): UseMutationResult<
       mutationKey: chatAutoArchiveMutationKeys.set(),
       scope: chatAutoArchiveWriteScope(),
       onMutate: () => ({
-        hostId: client.getActiveHostId() ?? null,
+        hostId: readServingTierHostId(
+          "chatAutoArchive.get",
+          client.getActiveHostId(),
+          null,
+          null,
+        ),
         viewerUserId,
       }),
       onSuccess: async (data, _variables, ctx) => {

@@ -1,8 +1,10 @@
 import { createElement, type ReactElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import { createAppQueryClient } from "@/lib/query-client";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
@@ -133,6 +135,18 @@ function harness(overrides: Partial<Script>, wakeResult: boolean) {
 }
 
 function run(fresh: boolean, deps: StagedSandboxRunDeps): Promise<void> {
+  return runWithRequest(fresh, false, deps);
+}
+
+function resumeRetained(deps: StagedSandboxRunDeps): Promise<void> {
+  return runWithRequest(false, true, deps);
+}
+
+function runWithRequest(
+  fresh: boolean,
+  resume: boolean,
+  deps: StagedSandboxRunDeps,
+): Promise<void> {
   // A run starts from a send, made by a draft whose composer is mounted,
   // unless the case set up its own ask.
   const stage = readStagedSandbox(surfaceKey);
@@ -140,18 +154,31 @@ function run(fresh: boolean, deps: StagedSandboxRunDeps): Promise<void> {
     useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
     onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   }
-  return runStagedSandbox(
-    surfaceKey,
-    fresh,
-    { taskId: null, resume: false },
-    deps,
-  );
+  return runStagedSandbox(surfaceKey, fresh, { taskId: null, resume }, deps);
 }
 
 function stageOf() {
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) throw new Error("nothing staged");
   return stage;
+}
+
+function retainStartedAttempt(budgetMs: number): string {
+  const store = useStagedSandboxStore.getState();
+  store.stage(surfaceKey, PERSONAL_NEW);
+  store.begin(surfaceKey, false, 900_000, false);
+  store.report(surfaceKey, {
+    createdSandboxId: SANDBOX_ID,
+    createdHostId: NEW_HOST_ID,
+    step: "booting",
+    sendTaken: true,
+    createAttempt: { budgetMs, startedAt: 1_000_000 },
+  });
+  const clientRequestId = readStagedSandbox(surfaceKey)?.clientRequestId;
+  if (clientRequestId === null || clientRequestId === undefined)
+    throw new Error("retained attempt has no key");
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  return clientRequestId;
 }
 
 beforeEach(() => {
@@ -967,19 +994,245 @@ describe("runStagedSandbox through the query cache", () => {
 
 describe("runStagedSandbox on a created sandbox the list has not shown yet", () => {
   const awake = listOf(row({ state: "awake", guestConfigured: true }));
-  const missing: SandboxListFetchResult = {
+  const missing = (): SandboxListFetchResult => ({
     kind: "ok",
     response: { sandboxes: [] },
-  };
+  });
 
-  it("keeps the old reading for a stage that is no pending send's: no record of an accepted create, so a missing row is gone", async () => {
+  function appQueryDeps(deps: StagedSandboxRunDeps): StagedSandboxRunDeps {
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    return { ...deps, queryClient };
+  }
+
+  function watchListFetches(
+    deps: StagedSandboxRunDeps,
+    auth: RunHarness["auth"],
+    count: number,
+  ) {
+    const listKeyHash = hashAppQueryKey(
+      sandboxListQueryOptions(auth, deps.userId, true).queryKey,
+    );
+    const reads = Array.from({ length: count }, () =>
+      Promise.withResolvers<void>(),
+    );
+    const originalFetch = deps.queryClient.fetchQuery.bind(deps.queryClient);
+    let readCount = 0;
+    vi.spyOn(deps.queryClient, "fetchQuery").mockImplementation((options) => {
+      if (hashAppQueryKey(options.queryKey) === listKeyHash) {
+        reads[readCount]?.resolve();
+        readCount += 1;
+      }
+      return originalFetch(options);
+    });
+    return reads;
+  }
+
+  it("ignores a pre-create omission until the next ordinary poll", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    onTestFinished(() => clock.mockRestore());
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { auth, deps } = harness({ lists: [missing, missing, awake] }, true);
 
-    await run(false, deps);
+    const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const oldListRequested = Promise.withResolvers<void>();
+    const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const createDispatched = Promise.withResolvers<void>();
+    const nextPollRequested = Promise.withResolvers<void>();
+    const {
+      auth,
+      deps: initialDeps,
+      clock: runClock,
+    } = harness(
+      {
+        createSandbox: () => {
+          createDispatched.resolve();
+          return createAnswer.promise;
+        },
+      },
+      true,
+    );
+    const deps = appQueryDeps(initialDeps);
+    let listCalls = 0;
+    let sleepsAtNextPoll: number | undefined;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        oldListRequested.resolve();
+        return oldListAnswer.promise;
+      }
+      if (listCalls === 2) {
+        sleepsAtNextPoll = runClock.sleeps;
+        nextPollRequested.resolve();
+        return Promise.resolve(listOf(row({ state: "creating" })));
+      }
+      return Promise.resolve(awake);
+    });
 
-    expect(auth.listReads).toBe(1);
+    const running = run(false, deps);
+    await createDispatched.promise;
+    const oldList = deps.queryClient.prefetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    await oldListRequested.promise;
+    const setupReads = watchListFetches(deps, auth, 1);
+
+    createAnswer.resolve(created);
+    await setupReads[0]?.promise;
+    expect(listCalls).toBe(1);
+
+    oldListAnswer.resolve(missing());
+    const nextPoll = await Promise.race([
+      nextPollRequested.promise.then(() => "next-poll" as const),
+      running.then(() => "runner-finished" as const),
+    ]);
+    expect(nextPoll).toBe("next-poll");
+    expect(sleepsAtNextPoll).toBe(1);
+    expect(stageOf().failure).toBeNull();
+    await running;
+    await oldList;
+    expect(listCalls).toBe(3);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
+  it("accepts an omitted active-list refetch from create invalidation as gone", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    onTestFinished(() => clock.mockRestore());
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const createDispatched = Promise.withResolvers<void>();
+    const initialListRequested = Promise.withResolvers<void>();
+    const initialListSettled = Promise.withResolvers<void>();
+    const postCreateListRequested = Promise.withResolvers<void>();
+    const postCreateListAnswer =
+      Promise.withResolvers<SandboxListFetchResult>();
+    const { auth, deps: initialDeps } = harness(
+      {
+        createSandbox: () => {
+          createDispatched.resolve();
+          return createAnswer.promise;
+        },
+      },
+      true,
+    );
+    const deps = appQueryDeps(initialDeps);
+    let listCalls = 0;
+    let postCreateListCalls = 0;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        initialListRequested.resolve();
+        return Promise.resolve(missing());
+      }
+      if (listCalls === 2) {
+        postCreateListCalls += 1;
+        postCreateListRequested.resolve();
+        return postCreateListAnswer.promise;
+      }
+      return Promise.resolve(missing());
+    });
+    const listObserver = new QueryObserver(
+      deps.queryClient,
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    const unsubscribe = listObserver.subscribe((result) => {
+      if (result.status === "success") initialListSettled.resolve();
+    });
+    onTestFinished(unsubscribe);
+    await initialListRequested.promise;
+    await initialListSettled.promise;
+    const setupReads = watchListFetches(deps, auth, 1);
+
+    const running = run(false, deps);
+    await createDispatched.promise;
+    createAnswer.resolve(created);
+    const runnerPollRequested = setupReads[0].promise;
+    const postCreateReadSource = await Promise.race([
+      postCreateListRequested.promise.then(
+        () => "create-invalidation" as const,
+      ),
+      runnerPollRequested.then(() => "runner-poll" as const),
+    ]);
+    expect(postCreateReadSource).toBe("create-invalidation");
+    await runnerPollRequested;
+    expect(listCalls).toBe(2);
+    expect(postCreateListCalls).toBe(1);
+    expect(stageOf().failure).toBeNull();
+
+    postCreateListAnswer.resolve(missing());
+    await running;
+
+    expect(listCalls).toBe(2);
+    expect(postCreateListCalls).toBe(1);
+    expect(stageOf()).toMatchObject({
+      createdSandboxId: SANDBOX_ID,
+      createdHostId: NEW_HOST_ID,
+      failure: { kind: "failed", code: "gone" },
+    });
+  });
+
+  it("resumes a retained attempt and checks its old omission on the next ordinary poll", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    onTestFinished(() => clock.mockRestore());
+    const clientRequestId = retainStartedAttempt(480_000);
+
+    const oldResponse = { sandboxes: [] };
+    const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const oldListRequested = Promise.withResolvers<void>();
+    const nextPollListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const nextPollListRequested = Promise.withResolvers<void>();
+    const { auth, deps: initialDeps, clock: runClock } = harness({}, true);
+    const deps = appQueryDeps(initialDeps);
+    let listCalls = 0;
+    let sleepsAtNextPoll: number | undefined;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        oldListRequested.resolve();
+        return oldListAnswer.promise;
+      }
+      sleepsAtNextPoll = runClock.sleeps;
+      nextPollListRequested.resolve();
+      return nextPollListAnswer.promise;
+    });
+    const oldList = deps.queryClient.prefetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    await oldListRequested.promise;
+    const setupReads = watchListFetches(deps, auth, 1);
+
+    const running = resumeRetained(deps);
+    await setupReads[0]?.promise;
+    expect(listCalls).toBe(1);
+    oldListAnswer.resolve({ kind: "ok", response: oldResponse });
+    const nextPoll = await Promise.race([
+      nextPollListRequested.promise.then(() => "next-poll" as const),
+      running.then(() => "runner-finished" as const),
+    ]);
+    expect(nextPoll).toBe("next-poll");
+    expect(sleepsAtNextPoll).toBe(1);
+    expect(listCalls).toBe(2);
+    expect(stageOf().failure).toBeNull();
+    expect(stageOf().clientRequestId).toBe(clientRequestId);
+    expect(stageOf().step).toBe("booting");
+    expect(stageOf().createAttempt).toEqual({
+      budgetMs: 480_000,
+      startedAt: 1_000_000,
+    });
+
+    nextPollListAnswer.resolve(missing());
+    await running;
+    await oldList;
+
+    expect(listCalls).toBe(2);
+    expect(auth.requests).toEqual([]);
     expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+    expect(stageOf().clientRequestId).toBe(clientRequestId);
+    expect(stageOf().step).toBe("booting");
+    expect(stageOf().createAttempt).toEqual({
+      budgetMs: 480_000,
+      startedAt: 1_000_000,
+    });
   });
 });
 
@@ -2434,22 +2687,8 @@ describe("settleVerdict", () => {
 });
 
 describe("retained create attempt", () => {
-  function retained() {
-    const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, PERSONAL_NEW);
-    store.begin(surfaceKey, false, 900_000, false);
-    store.report(surfaceKey, {
-      createdSandboxId: SANDBOX_ID,
-      createdHostId: NEW_HOST_ID,
-      step: "booting",
-      sendTaken: true,
-      createAttempt: { budgetMs: 480_000, startedAt: 1_000_000 },
-    });
-    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
-  }
-
   it("waits for a known created row through catalogue outage under the retained bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     useStagedSandboxStore.getState().setTarget(surfaceKey, TEAM_NEW);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
@@ -2475,7 +2714,7 @@ describe("retained create attempt", () => {
   });
 
   it("an idempotent resend without a known row retains its bound without rereading inventory", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     useStagedSandboxStore
       .getState()
       .report(surfaceKey, { createdSandboxId: null, createdHostId: null });
@@ -2510,7 +2749,7 @@ describe("retained create attempt", () => {
     const ownership = holdPendingSandboxSendOwnership(sendId);
     onTestFinished(ownership.release);
     await ownership.ready;
-    retained();
+    retainStartedAttempt(480_000);
     const storage = createPendingStageStorage();
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
     const serialized = storage.getItem(name);
@@ -2543,7 +2782,7 @@ describe("retained create attempt", () => {
   });
 
   it("Keep waiting resets only the driver origin while retaining the original create bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
       true,
@@ -2562,7 +2801,7 @@ describe("retained create attempt", () => {
   });
 
   it("a fresh retry discards the old attempt and reads the new bound", async () => {
-    retained();
+    retainStartedAttempt(480_000);
     const { auth, deps, clock } = harness(
       { lists: [listOf(row({ state: "creating" }))] },
       true,

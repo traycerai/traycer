@@ -34,6 +34,7 @@ interface EditorInput {
 function editorElement(input: EditorInput) {
   return (
     <EnvOverrideEditor
+      onFreshAddOpenChange={undefined}
       overrides={input.overrides}
       disabled={false}
       rowNotes={NO_ROW_NOTES}
@@ -425,6 +426,7 @@ describe("EnvOverrideEditor", () => {
     function renderRow(onCommit: EnvCommit) {
       return render(
         <EnvOverrideEditor
+          onFreshAddOpenChange={undefined}
           overrides={[{ key: "REPO_URL", value: "https://github.com/o/r" }]}
           disabled={false}
           rowNotes={NO_ROW_NOTES}
@@ -501,6 +503,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
   }) {
     return render(
       <EnvOverrideEditor
+        onFreshAddOpenChange={undefined}
         overrides={input.overrides}
         disabled={false}
         rowNotes={NO_ROW_NOTES}
@@ -594,6 +597,7 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
   }) {
     render(
       <EnvOverrideEditor
+        onFreshAddOpenChange={undefined}
         overrides={[
           { key: NAME, value: SAVED_VALUE },
           { key: "NODE_ENV", value: "production" },

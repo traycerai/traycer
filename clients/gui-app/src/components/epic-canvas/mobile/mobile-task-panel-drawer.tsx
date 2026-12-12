@@ -68,6 +68,12 @@ function PresentedTaskPanelDrawer(
         data-testid="mobile-task-panel-drawer"
         data-mobile-shell-touch-scope=""
         ref={contentRef}
+        // Escape in a text field with text in it is the field's: it clears
+        // the field, and the drawer stays. Radix hears the key on the document
+        // before the field does, so the field cannot stop it on its own.
+        onEscapeKeyDown={(event) => {
+          if (isFieldWithText(event.target)) event.preventDefault();
+        }}
         // The drawer itself takes the focus: the first control in it is the
         // panel's menu, whose tooltip would open with the drawer.
         onOpenAutoFocus={(event) => {
@@ -133,4 +139,12 @@ function useApplyPendingView(epicId: string, tabId: string): void {
     store.showView(tabId, request.view);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
   }, [epicId, pending, tabId]);
+}
+
+function isFieldWithText(target: EventTarget | null): boolean {
+  return (
+    (target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement) &&
+    target.value.length > 0
+  );
 }

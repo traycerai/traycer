@@ -195,9 +195,20 @@ Every host RPC / AuthService / RunnerHost request goes through Query. No
 
 Host scope: tab tiles use `useTabHostId()` / `useTabHostClient()`; app-wide
 surfaces use `useEffectiveHostId()` / `useHostClient()`. Don't mix.
-`useEffectiveHostId()` is the selection authority's DERIVED host (selection
-model §1) — one decider per app, delivered to every window. Settings ▸ Activate
-and the account menu's Host section are the only UI gestures that change it,
+`useEffectiveHostId()` is the computer that SERVES the app, read from the
+selection authority's serving peer (selection model §1) — one decider per app,
+delivered to every window — and `null` while Traycer cloud serves
+(`useServedByCloud()`) or nothing does yet. It is never a pick that is still
+connecting while the cloud or another computer serves. Computer work on such a
+surface does not wait for a host: a host query returns `computerNeeded`
+(`HostQueryResult`), a task panel's pin carries it, and the surface draws
+`ComputerNeededState` in place. Only a reader of the derivation itself (window
+narration, a door cover, the boot and readiness cards, the account menu's
+checked row) reads the authority's pick, `useDerivedEffectiveHostId()`, and
+so does the landing drafts' home host (the draft mirror, under an honoured
+composer pin): a failover alone must not make the pick's drafts foreign.
+Settings ▸ Activate and the account menu's Host section are the only UI
+gestures that change the pick,
 both through the one seam (`useMakeActiveHost`); no other picker writes it, and
 `HostDirectoryService.selectById` is lint-restricted to the one authority
 bridge. Surface pickers write a per-surface pin (`useSurfaceHostPin`), and a

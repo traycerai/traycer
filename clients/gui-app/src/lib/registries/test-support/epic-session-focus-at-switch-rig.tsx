@@ -59,6 +59,7 @@ export interface FocusRig {
   readonly siblingText: () => readonly string[];
   /** The person closes the first tile; a sibling tile of the body stays open. */
   readonly closeOriginTile: () => void;
+  readonly closePane: () => void;
   /** Where the caret or selection is in the editor; null when it is not in it. */
   readonly caret: () => CaretReading | null;
   /** What holds the keyboard focus now. */
@@ -146,8 +147,9 @@ export async function openFocusRig(
 
   // The tile and a chat input beside it. The tile is mounted before the
   // release rig's stand-in for it is closed, so the body is never undemanded.
-  const wrapSession = (children: ReactNode) =>
-    options.useRealProvider === true ? (
+  const wrapSession = (children: ReactNode, paneOpen: boolean) => {
+    if (!paneOpen) return null;
+    return options.useRealProvider === true ? (
       <EpicSessionProvider epicId={epicId} tabId={`tab-${options.name}`}>
         {children}
       </EpicSessionProvider>
@@ -156,8 +158,9 @@ export async function openFocusRig(
         {children}
       </FollowMountedEpicSession>
     );
+  };
   // The rendered tree, so a rerender can drop only the keyed first tile.
-  const tree = (withOrigin: boolean) => (
+  const tree = (withOrigin: boolean, withPane: boolean) => (
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         <HostRuntimeProvider
@@ -222,12 +225,13 @@ export async function openFocusRig(
               </TabHostProvider>
               <input aria-label="Chat input" data-testid="chat-input" />
             </EpicSessionHostClientContext.Provider>,
+            withPane,
           )}
         </HostRuntimeProvider>
       </QueryClientProvider>
     </RunnerHostProvider>
   );
-  const view = render(tree(true));
+  const view = render(tree(true, true));
   const editorRoot = () =>
     view
       .queryByTestId("focus-tile")
@@ -326,8 +330,9 @@ export async function openFocusRig(
     companionText: () => readText(companionRoot()),
     siblingEditorRoot: siblingRoot,
     siblingText: () => readText(siblingRoot()),
+    closePane: () => view.rerender(tree(false, false)),
     closeOriginTile: () => {
-      view.rerender(tree(false));
+      view.rerender(tree(false, true));
     },
     caret,
     focusOwner,

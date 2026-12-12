@@ -42,7 +42,6 @@ import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
-import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
@@ -114,16 +113,8 @@ const state = vi.hoisted(() => ({
     (reply: { readonly status: number; readonly text: string }) => void
   >,
   onFirstActionStarted: null as (() => void) | null,
-  /** `IRunnerHost.sandboxControlUnavailableReason` as the setup reads see it. */
-  unavailableReason: null as string | null,
   /** Run after every recorded account, build-list or build-select call. */
   callListeners: new Set<() => void>(),
-}));
-
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => ({
-    sandboxControlUnavailableReason: state.unavailableReason,
-  }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -767,7 +758,6 @@ beforeEach(() => {
   state.heldSettingsResolvers.length = 0;
   state.heldActionResolvers.length = 0;
   state.onFirstActionStarted = null;
-  state.unavailableReason = null;
   state.callListeners.clear();
   state.auth = makeAuth(makeCloud());
 });
@@ -2380,16 +2370,6 @@ describe("sandbox setup Settings boundary", () => {
       expect(client.getQueryState(key)?.status).toBe("error");
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
-  });
-
-  it("reads no setup and renders nothing on a build that cannot reach the control plane", () => {
-    state.unavailableReason = SANDBOXES_UNAVAILABLE_IN_STAGING;
-    renderSettings(queryClient());
-
-    expect(state.accountCalls).toEqual([]);
-    expect(state.buildListCalls).toEqual([]);
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("stops drawing Settings that answered on, reading nothing, once setup reads are disabled, and draws them again once they return", async () => {

@@ -76,6 +76,7 @@ function Parent(props: {
   };
   return (
     <EnvOverrideEditor
+      onFreshAddOpenChange={undefined}
       overrides={rows}
       disabled={false}
       rowNotes={new Map()}

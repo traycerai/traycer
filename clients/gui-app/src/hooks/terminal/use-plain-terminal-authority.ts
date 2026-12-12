@@ -90,8 +90,18 @@ interface ActivePlainTerminalStream {
 
 interface OpenedPlainTerminalStream {
   readonly stream: PlainTerminalListStreamClient;
+  /** Closes it as its owner, which is not the host ending it. */
+  readonly close: () => void;
   /** The stream itself ended; its client can outlive it. */
   readonly hasClosed: () => boolean;
+  /** It ended because the host refused its method's version. */
+  readonly endedIncompatible: () => boolean;
+  /**
+   * Nothing will open it again by itself: it ended for a reason a new
+   * subscription can answer, or it was waiting on a held subscription the
+   * session's resume does not continue, because it was not open when held.
+   */
+  readonly needsReopen: () => boolean;
 }
 
 interface SharedPlainTerminalStreamOwner {
@@ -102,8 +112,10 @@ interface SharedPlainTerminalStreamOwner {
   readonly endpointUrl: string | null;
   /** The generation `opened` was opened under. */
   readonly capabilityIncarnation: string;
-  readonly opened: OpenedPlainTerminalStream;
+  /** Replaced in place on a ready edge that finds it stranded. */
+  opened: OpenedPlainTerminalStream;
   readonly unpin: (() => void) | null;
+  readonly stopRecovery: () => void;
 }
 
 const sharedStreamOwners = new WeakMap<
@@ -245,9 +257,10 @@ function useRetainedPlainTerminalTombstoneReconciliation(args: {
 }
 
 /**
- * A newer generation replaces only a stream that has ended, which the older
- * host may have refused. One still open, or reconnecting, reaches the updated
- * host on its own, and siblings are reading it.
+ * A stream that has ended is replaced, except one the host refused for its
+ * version, which only a newer generation may ask again. One still open, or
+ * reconnecting, reaches the updated host on its own, and siblings are
+ * reading it.
  */
 function sharedOwnerNeedsReplacement(
   owner: SharedPlainTerminalStreamOwner,
@@ -260,8 +273,9 @@ function sharedOwnerNeedsReplacement(
     owner.transportKey !== next.transportKey ||
     owner.endpointUrl !== next.endpointUrl ||
     owner.streamClient.isClosed() ||
-    (owner.capabilityIncarnation !== next.capabilityIncarnation &&
-      owner.opened.hasClosed())
+    (owner.opened.hasClosed() &&
+      (!owner.opened.endedIncompatible() ||
+        owner.capabilityIncarnation !== next.capabilityIncarnation))
   );
 }
 
@@ -273,7 +287,8 @@ function acquireSharedPlainTerminalStream(args: {
   readonly streamBinding: HostStreamClientBinding | null;
   readonly endpointUrl: string | null;
   readonly capabilityIncarnation: string;
-  readonly open: () => OpenedPlainTerminalStream;
+  /** `onEnded`: the host ended it, for a reason a new subscription can answer. */
+  readonly open: (onEnded: () => void) => OpenedPlainTerminalStream;
 }): () => void {
   let owners = sharedStreamOwners.get(args.queryClient);
   if (owners === undefined) {
@@ -293,21 +308,41 @@ function acquireSharedPlainTerminalStream(args: {
   if (replaceOwner && owner !== undefined) {
     // Mounted sibling leases transfer to the replacement owner. Their older
     // release closures can retire only the exact lease they acquired.
-    owner.opened.stream.close();
+    owner.opened.close();
     owner.unpin?.();
+    owner.stopRecovery();
     owners.delete(args.ownerKey);
     owner = undefined;
   }
   if (owner === undefined) {
     args.streamBinding?.pin();
+    const ownerMap = owners;
+    let created: SharedPlainTerminalStreamOwner | null = null;
+    // At most one re-open per ready edge: the edge's own, for a stream it
+    // finds stranded, or else one for a stream the host ends while its
+    // session stays up (a restarted host closing the first subscription
+    // after its return). A host that keeps ending it waits for the next edge.
+    let reopenedThisEdge = false;
+    const reopenIfStranded = (): void => {
+      if (created === null || ownerMap.get(args.ownerKey) !== created) return;
+      if (!created.opened.needsReopen()) return;
+      created.opened.close();
+      created.opened = args.open(onEnded);
+    };
+    const onEnded = (): void => {
+      if (reopenedThisEdge) return;
+      reopenedThisEdge = true;
+      // Out of the session's frame dispatch that delivered the close.
+      queueMicrotask(reopenIfStranded);
+    };
     let opened: OpenedPlainTerminalStream;
     try {
-      opened = args.open();
+      opened = args.open(onEnded);
     } catch (error) {
       args.streamBinding?.unpin();
       throw error;
     }
-    owner = {
+    created = {
       consumers: existingConsumers,
       streamClient: args.streamClient,
       transportKey,
@@ -315,7 +350,20 @@ function acquireSharedPlainTerminalStream(args: {
       capabilityIncarnation: args.capabilityIncarnation,
       opened,
       unpin: args.streamBinding?.unpin ?? null,
+      // Each ready edge of the session is the host back, possibly restarted.
+      // The session re-subscribes what it still carries, but not a stream
+      // that ended or one its resume does not continue: left alone, the pane
+      // and the list wait on it for good. A read that failed is the host
+      // scope's recovery sweep's to ask again.
+      stopRecovery: args.streamClient.subscribeAvailabilityRecovered(() => {
+        if (created === null || ownerMap.get(args.ownerKey) !== created) {
+          return;
+        }
+        reopenedThisEdge = created.opened.needsReopen();
+        reopenIfStranded();
+      }),
     };
+    owner = created;
     owners.set(args.ownerKey, owner);
   }
   const lease = Symbol("plain-terminal-authority-lease");
@@ -330,8 +378,9 @@ function acquireSharedPlainTerminalStream(args: {
     if (current.consumers.get(args.consumer) !== lease) return;
     current.consumers.delete(args.consumer);
     if (current.consumers.size > 0) return;
-    current.opened.stream.close();
+    current.opened.close();
     current.unpin?.();
+    current.stopRecovery();
     owners.delete(args.ownerKey);
     if (owners.size === 0) sharedStreamOwners.delete(args.queryClient);
   };
@@ -567,9 +616,14 @@ export function usePlainTerminalAuthority(args: {
       streamBinding: args.streamBinding ?? null,
       endpointUrl,
       capabilityIncarnation: args.capabilityIncarnation,
-      open: () => {
+      open: (onEnded) => {
         let connectionEpisode = 0;
         let connectionPhase: "pre-open" | "open" | "closed" = "pre-open";
+        // Waiting, not open, on a subscription the session holds through a
+        // relink: a resume continues only a stream that was open when held.
+        let heldWait = false;
+        let endedIncompatible = false;
+        let closedByOwner = false;
         let pendingSettlement: {
           readonly connectionEpisode: number;
           readonly snapshotEpoch: number;
@@ -643,6 +697,14 @@ export function usePlainTerminalAuthority(args: {
             },
             onConnectionStatus: (status, reason, _retryCause, continuity) => {
               if (connectionPhase === "closed") return;
+              heldWait =
+                continuity === "held" &&
+                connectionPhase !== "open" &&
+                (status === "connecting" || status === "reconnecting");
+              if (status === "closed") {
+                endedIncompatible = isMethodIncompatibleClose(reason);
+                if (!closedByOwner && !endedIncompatible) onEnded();
+              }
               if (
                 continuity !== "held" &&
                 (status === "connecting" || status === "reconnecting")
@@ -675,7 +737,17 @@ export function usePlainTerminalAuthority(args: {
             },
           },
         });
-        return { stream, hasClosed: () => connectionPhase === "closed" };
+        return {
+          stream,
+          close: () => {
+            closedByOwner = true;
+            stream.close();
+          },
+          hasClosed: () => connectionPhase === "closed",
+          endedIncompatible: () => endedIncompatible,
+          needsReopen: () =>
+            heldWait || (connectionPhase === "closed" && !endedIncompatible),
+        };
       },
     });
     // After the acquire, which took this consumer's lease over: releasing

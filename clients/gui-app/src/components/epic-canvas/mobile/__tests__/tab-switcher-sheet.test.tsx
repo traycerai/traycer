@@ -136,8 +136,8 @@ describe("<TabSwitcherSheet />", () => {
     // shown, so Pull Requests and Comments are chips like the rest.
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
-      "mobile-switcher-tab-chats",
       "mobile-switcher-tab-artifacts",
+      "mobile-switcher-tab-chats",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",
@@ -162,7 +162,12 @@ describe("<TabSwitcherSheet />", () => {
     });
     renderSheet(true, () => {});
     expect(tabIds()).toEqual(
-      reversed.map((panelId) => `mobile-switcher-tab-${panelId}`),
+      reversed
+        .filter(
+          (panelId) =>
+            panelId !== "bots" && panelId !== "threads" && panelId !== "skills",
+        )
+        .map((panelId) => `mobile-switcher-tab-${panelId}`),
     );
   });
 

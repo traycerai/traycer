@@ -10387,7 +10387,7 @@ describe("Windows cooperative stop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         controller.uninstall({ label, leaveForegroundRun: null }),
       ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
@@ -10405,7 +10405,7 @@ describe("Windows cooperative stop", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await asWindowsHostStopWorker("exit", () =>
+    await asWindowsHostStopWorker(() =>
       controller.uninstall({ label, leaveForegroundRun: null, force: true }),
     );
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();

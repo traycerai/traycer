@@ -11,6 +11,7 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { invalidateNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
 import { invalidateChatPublicationTargets } from "@/hooks/chats/use-chat-publication-targets";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The client's whole remaining fork surface: an OBSERVATION, never a choice.
@@ -34,7 +35,7 @@ import { invalidateChatPublicationTargets } from "@/hooks/chats/use-chat-publica
  *
  * ## Degradation is NOT just retry suppression
  *
- * `retry: (…) => error.code !== "E_HOST_UNSUPPORTED"` stops a doomed retry
+ * `retry: (…) => !isUnservedMethodCode(error.code)` stops a doomed retry
  * loop, but it does not stop the FIRST request - an older host still gets
  * asked, still answers `E_HOST_UNSUPPORTED`, and the query still resolves (to
  * an error, not silence). The query below additionally gates on the NEGOTIATED
@@ -78,7 +79,7 @@ export function useChatForkEventQuery(): UseQueryResult<
       enabled: supportsGet,
       poll: true,
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     },
   });
   useRefreshForkDerivedCachesOnForkLifecycle(hostId, query.data);

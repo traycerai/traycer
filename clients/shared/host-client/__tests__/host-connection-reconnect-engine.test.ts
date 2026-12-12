@@ -158,13 +158,16 @@ describe("rebuild pacer (R9)", () => {
 });
 
 describe("close-reason predicates", () => {
-  it("isReopenableHostStreamClose rejects CLIENT_CLOSED and INCOMPATIBLE, accepts other fatals", () => {
+  it("isReopenableHostStreamClose rejects CLIENT_CLOSED, INCOMPATIBLE and E_COMPUTER_NEEDED, accepts other fatals", () => {
     expect(isReopenableHostStreamClose(null)).toBe(false);
     expect(isReopenableHostStreamClose({ kind: "caller" })).toBe(false);
     expect(isReopenableHostStreamClose(fatalClose("CLIENT_CLOSED"))).toBe(
       false,
     );
     expect(isReopenableHostStreamClose(fatalClose("INCOMPATIBLE"))).toBe(false);
+    expect(isReopenableHostStreamClose(fatalClose("E_COMPUTER_NEEDED"))).toBe(
+      false,
+    );
     expect(isReopenableHostStreamClose(fatalClose("INTERNAL"))).toBe(true);
     expect(isReopenableHostStreamClose(fatalClose("UNAUTHORIZED"))).toBe(true);
   });

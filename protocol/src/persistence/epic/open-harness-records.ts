@@ -58,6 +58,7 @@ import {
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
+  toolCallBlockSchemaPrePersonReaction,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
@@ -289,6 +290,13 @@ const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreQuotedPerson,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPrePersonReaction,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -582,6 +590,15 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreQuotedPerson),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.52` ships: the quoted person message, and no reaction stamp. */
+export const openMessageSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPrePersonReaction),
     }),
   ]),
 );

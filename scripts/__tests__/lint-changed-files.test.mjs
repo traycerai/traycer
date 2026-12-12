@@ -46,6 +46,7 @@ describe("planLint", () => {
       "package.json",
       "bun.lock",
       "tsconfig.base.json",
+      "clients/mobile/platform-floor.json",
     ])("%s changing switches to repo mode", (repoConfigPath) => {
       const plan = planLint({
         exists: present,
@@ -624,4 +625,19 @@ describe("the Nx lint target hashes every source the linters read", () => {
       expect(missing).toEqual([]);
     });
   }
+
+  // `eslint/platform-floor-compat.mjs` reads the floor in each of these
+  // projects' lint configs, so a floor change must miss their cached results.
+  it.each(["clients/gui-app", "clients/shared", "clients/mobile", "protocol"])(
+    "%s hashes the platform floor",
+    (dir) => {
+      const projectFile = `${dir}/project.json`;
+      const inputs = existsSync(join(root, projectFile))
+        ? (readJson(projectFile).targets?.lint?.inputs ?? defaults)
+        : defaults;
+      expect(inputs).toContain(
+        "{workspaceRoot}/clients/mobile/platform-floor.json",
+      );
+    },
+  );
 });

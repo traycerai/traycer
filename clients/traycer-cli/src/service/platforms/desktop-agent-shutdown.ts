@@ -28,7 +28,7 @@ import {
 } from "../../host/pid-metadata";
 import { isHostBelowCompatibilityFloor } from "../../host/compat-recovery";
 import {
-  isWindowsHostStopExitWorker,
+  isWindowsHostStopWorker,
   retryWindowsHostStopClaim,
 } from "../../host/windows-host-stop-handoff";
 import { isProcessAlive } from "../../store/cli-lock";
@@ -521,7 +521,7 @@ async function beginShutdownClaim(
         )
       : callHostRpcAtEndpoint(method, params, endpoint);
   const transitionId = `cli-${operation}-${randomUUID()}`;
-  const exitWorker = isWindowsHostStopExitWorker();
+  const exitWorker = isWindowsHostStopWorker();
   const failedRpc = (
     error: unknown,
   ): Extract<ShutdownClaimRefusal, { readonly kind: "unreachable" }> => {

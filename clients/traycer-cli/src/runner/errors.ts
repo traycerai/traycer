@@ -524,6 +524,9 @@ export function toCliError(err: unknown): CliError {
   });
 }
 
+export const PROCESS_FATAL_MESSAGE =
+  "the CLI process failed while this command was running";
+
 export function processFatalCommandError(result: {
   readonly exitCode: number;
   readonly data: unknown;
@@ -535,7 +538,7 @@ export function processFatalCommandError(result: {
       : { commandExitCode: result.exitCode, commandError: result.error };
   return cliError({
     code: CLI_ERROR_CODES.UNEXPECTED,
-    message: "the CLI process failed while this command was running",
+    message: PROCESS_FATAL_MESSAGE,
     details,
     exitCode: 1,
   });

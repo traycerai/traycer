@@ -31,7 +31,7 @@ interface SharedStagedDraft {
   readonly pinKey: string;
   readonly storedPinKey: string;
   /** The following window lets go of the slot; returns what it narrated. */
-  readonly release: (nextHostId: string) => string[];
+  readonly release: () => string[];
 }
 
 describe("worktree staging across windows on main's record", () => {
@@ -96,19 +96,17 @@ describe("worktree staging across windows on main's record", () => {
       slot,
       pinKey,
       storedPinKey,
-      release: (nextHostId) => {
+      release: () => {
         following.opened.staging.useWorktreeIntentStagingStore
           .getState()
-          .releaseRepointedLandingDraft(slot, nextHostId, () =>
-            narrated.push("following"),
-          );
+          .releaseRepointedLandingDraft(slot, () => narrated.push("following"));
         return narrated;
       },
     };
   }
 
   async function expectReleased(draft: SharedStagedDraft): Promise<void> {
-    const narrated = draft.release("following-host");
+    const narrated = draft.release();
     await vi.waitFor(() => {
       expect(narrated).toEqual(["following"]);
     });
@@ -123,7 +121,7 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const narrated = draft.release("following-host");
+        const narrated = draft.release();
         await vi.waitFor(() => {
           expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
         });
@@ -165,7 +163,7 @@ describe("worktree staging across windows on main's record", () => {
     async () => {
       try {
         const draft = await shareStagedDraft(undefined);
-        const firstRepoint = draft.release("middle-host");
+        const firstRepoint = draft.release();
         await vi.waitFor(() =>
           expect(shown(draft.following, draft.slot)).toContain("/pinned-pick"),
         );
@@ -189,39 +187,27 @@ describe("worktree staging across windows on main's record", () => {
           preferredHostId: oldHost,
           targetHostId: oldHost,
           effectiveHostId: oldHost,
-          servingPeer: null,
+          servingPeer: { kind: "computer", hostId: oldHost },
           noPeerPresentation: null,
           leases: [],
         });
         await draft.pair.main.service.flush();
         expect(await onDisk(draft.pair)).toContain("/pinned-pick");
-        const receive = draft.following.bridge.receive.bind(
-          draft.following.bridge,
-        );
-        const inTransit = vi
-          .spyOn(draft.following.bridge, "receive")
-          .mockImplementation((change) => {
-            if (
-              change.kind !== "record" ||
-              change.id.key !== "traycer-gui-app:worktree-intent-staging"
-            )
-              receive(change);
-          });
         draft.pair.main.setLandingSelection({
           contractVersion: 1,
           revision: 2,
           preferredHostId: "following-host",
           targetHostId: "following-host",
           effectiveHostId: "following-host",
-          servingPeer: null,
+          // A repoint: the computer the app moved to serves it. With no peer
+          // serving, the following window's placement is unresolved and main
+          // keeps the slot.
+          servingPeer: { kind: "computer", hostId: "following-host" },
           noPeerPresentation: null,
           leases: [],
         });
-        await vi.waitFor(async () =>
-          expect(await onDisk(draft.pair)).not.toContain("/pinned-pick"),
-        );
-        inTransit.mockRestore();
-        expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
+        await draft.pair.main.service.flush();
+        expect(await onDisk(draft.pair)).toContain("/pinned-pick");
         await expectReleased(draft);
       } finally {
         await closeWindows();

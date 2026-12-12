@@ -35,6 +35,7 @@ import type {
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
 import { use, useCallback, useMemo, useRef } from "react";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -91,8 +92,8 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   CourierBubbleActions,
-  type CourierBubbleMoreContent,
   CourierBubbleLine,
+  useCopyTextEntry,
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
@@ -125,9 +126,6 @@ import { distinctRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
-
-/** A bot's bubble: More copies the bubble's text. */
-const COPY_ANCHOR_TEXT: CourierBubbleMoreContent = { kind: "copy-anchor-text" };
 
 const handleCopyError = (): void => {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
@@ -642,17 +640,19 @@ function CourierTextItem({
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
+  const copyText = useCopyTextEntry(segment.markdown);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
-        more={COPY_ANCHOR_TEXT}
+        more={[copyText]}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,
           text: segment.markdown,
         }}
+        quoted={{ kind: "block", blockId: segment.id }}
       />
     );
   return (
@@ -1248,7 +1248,9 @@ function UnscopedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
@@ -1274,7 +1276,9 @@ function ResolvedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();

@@ -73,6 +73,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
 const effectiveHostId = vi.hoisted(() => ({ current: "" }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: (): string | null => effectiveHostId.current,
+  useDerivedEffectiveHostId: (): string | null => effectiveHostId.current,
 }));
 
 const navigateMock = vi.hoisted(() => vi.fn<(options: unknown) => void>());

@@ -18,6 +18,15 @@ import {
   trackUpdateRestartRequested,
 } from "@/lib/app-update-analytics";
 
+// The status recipe from AGENTS.md: a tint of the role with the role's own
+// foreground, which is held at 3:1 or better on every preset's surfaces. A
+// solid fill with white on it is not: most presets' `--success` and the dark
+// `--info` are light enough to drop the glyph below 3:1.
+const INFO_TINT =
+  "rounded-full border border-info/30 bg-info/10 text-info-foreground hover:bg-info/20 hover:text-info-foreground";
+const SUCCESS_TINT =
+  "rounded-full border border-success/30 bg-success/10 text-success-foreground hover:bg-success/20 hover:text-success-foreground";
+
 /** How the update control is drawn: the header's round icon button, or the
  * strip foot's row with the state written out beside the icon. */
 export type AppUpdateControlLayout = "icon" | "row";
@@ -69,7 +78,7 @@ export function AppUpdateHeaderButton(props: {
           disabled: blockedReason !== null,
           dimmed: blockedReason !== null,
           buttonVariant: "ghost",
-          buttonClassName: "rounded-full bg-info text-white",
+          buttonClassName: INFO_TINT,
           icon: <Download className="size-4" aria-hidden />,
           onClick: () => {
             trackUpdateDownloadStarted("direct_ui");
@@ -260,10 +269,7 @@ function AppUpdateReadyButton(props: {
         dimmed: installBlockedReason !== null,
         buttonVariant: "ghost",
         buttonClassName: cn(
-          "rounded-full text-white",
-          needsManualInstall
-            ? "bg-info hover:text-white"
-            : "bg-success hover:text-white",
+          needsManualInstall ? INFO_TINT : SUCCESS_TINT,
           installInFlight && "disabled:opacity-100",
         ),
         icon: (

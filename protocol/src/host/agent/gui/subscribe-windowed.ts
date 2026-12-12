@@ -12,6 +12,7 @@ import {
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPrePersonReaction,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -52,6 +53,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   rowSkeletonEntrySchema,
+  rowSkeletonEntrySchemaV153,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -925,7 +927,13 @@ export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live tail: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+/** The tail `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatTranscriptWindowSchemaPrePersonReaction = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The live tail: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
@@ -1092,7 +1100,13 @@ export const chatSkeletonChunkSchema = lazySchema(() =>
     isFinal: z.boolean(),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchema>;
+/** The chunk `chat.subscribe@1.53` ships: entries that may carry `personReaction`. */
+export const chatSkeletonChunkSchemaV153 = lazySchema(() =>
+  chatSkeletonChunkSchema.extend({
+    entries: z.array(rowSkeletonEntrySchemaV153),
+  }),
+);
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV153>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1153,7 +1167,26 @@ export const chatIndexChangeSchema = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchema>;
+/** The index changes `chat.subscribe@1.53` ships: entries that may carry `personReaction`. */
+export const chatIndexChangeSchemaV153 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("appended"),
+      entries: z.array(rowSkeletonEntrySchemaV153),
+    }),
+    z.object({
+      type: z.literal("updated"),
+      entries: z.array(
+        z.object({
+          ordinal: z.number().int().nonnegative(),
+          entry: rowSkeletonEntrySchemaV153,
+        }),
+      ),
+    }),
+    z.object({ type: z.literal("reindexed") }),
+  ]),
+);
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
 
 /**
  * A range of hydrated bodies, answering one `loadRange`.
@@ -1389,7 +1422,13 @@ export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live range response: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+/** The range response `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatRangeResponseSchemaPrePersonReaction = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The live range response: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),

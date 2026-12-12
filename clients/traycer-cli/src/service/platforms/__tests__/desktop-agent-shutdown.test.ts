@@ -602,7 +602,7 @@ describe("requestCooperativeShutdown", () => {
     });
 
     const inWorker = (): Promise<CooperativeShutdownOutcome> =>
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         requestCooperativeShutdown("production", "stop", "shutdown"),
       );
 
@@ -647,17 +647,6 @@ describe("requestCooperativeShutdown", () => {
         MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
       ).toEqual(["lifecycle.claimShutdown"]);
       vi.restoreAllMocks();
-    });
-
-    it("a worker whose caller waits for its result takes a denied claim as final", async () => {
-      MOCKS.callHostRpcAtEndpoint.mockResolvedValue({ denied: "busy" });
-
-      await expect(
-        asWindowsHostStopWorker("wait", () =>
-          requestCooperativeShutdown("production", "stop", "shutdown"),
-        ),
-      ).resolves.toEqual({ kind: "busy" });
-      expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledTimes(1);
     });
 
     it("does not re-ask a claim that failed, only one that was denied", async () => {
@@ -835,7 +824,7 @@ describe("requestCooperativeShutdown", () => {
         .mockResolvedValueOnce({ denied: "busy" })
         .mockResolvedValueOnce({ granted: { token: "should-not-be-used" } });
       await expect(
-        asWindowsHostStopWorker("exit", () =>
+        asWindowsHostStopWorker(() =>
           requestStrictCooperativeShutdown(
             "production",
             intent,
@@ -2080,7 +2069,7 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
   });
 
   const updateClaimInExitWorker = () =>
-    asWindowsHostStopWorker("exit", () =>
+    asWindowsHostStopWorker(() =>
       requestShutdownClaimReportingWithCause(
         "production",
         "restart",

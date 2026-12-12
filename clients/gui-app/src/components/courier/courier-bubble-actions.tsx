@@ -1,5 +1,12 @@
 import type { ReactNode } from "react";
-import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
+import {
+  Check,
+  Copy,
+  MessageSquarePlus,
+  MessagesSquare,
+  MoreHorizontal,
+  Reply,
+} from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { Button } from "@/components/ui/button";
@@ -21,18 +28,10 @@ import {
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
-import { setCourierReply } from "@/stores/courier/courier-reply-store";
-
-const COPIED_RESET_MS = 1600;
-
-function reportCopyError(): void {
-  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
-    title: "Could not copy to clipboard",
-    message: null,
-    code: null,
-    source: "Clipboard",
-  });
-}
+import {
+  setCourierReply,
+  type CourierQuotedMessage,
+} from "@/stores/courier/courier-reply-store";
 
 /** What the line under a bubble shows only while it is hovered or holds focus. */
 const HOVER_REVEAL =
@@ -99,6 +98,8 @@ export function CourierBubbleLine(props: {
     return (
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           person ? "flex-row-reverse self-end" : "self-start",
@@ -117,6 +118,8 @@ export function CourierBubbleLine(props: {
     <div className="relative h-0 w-full">
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           // Its time takes the in-flow line's place; the band reaches a
@@ -175,33 +178,58 @@ function CourierBubbleLineContent(props: {
   );
 }
 
+const COPIED_RESET_MS = 1600;
+
+function reportCopyError(): void {
+  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
+    title: "Could not copy to clipboard",
+    message: null,
+    code: null,
+    source: "Clipboard",
+  });
+}
+
 /**
- * What a bubble's More holds: its own items, copying the anchor's text, or
- * nothing, in which case the bubble draws no More at all.
+ * An entry of a bubble's More: copying the bubble's text, with whether a copy
+ * just landed.
  */
-export type CourierBubbleMoreContent =
-  | { readonly kind: "items"; readonly items: ReactNode }
-  | { readonly kind: "copy-anchor-text" }
-  | { readonly kind: "none" };
+export interface CourierBubbleMoreEntry {
+  readonly kind: "copy-text";
+  readonly copied: boolean;
+  readonly onCopy: () => void;
+}
+
+/** The More entry that copies `text` as plain text. */
+export function useCopyTextEntry(text: string): CourierBubbleMoreEntry {
+  const { copied, copy } = useClipboardCopy({
+    resetMs: COPIED_RESET_MS,
+    onSuccess: null,
+    onError: reportCopyError,
+  });
+  return {
+    kind: "copy-text",
+    copied,
+    onCopy: () => {
+      copy(text);
+    },
+  };
+}
 
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
- * reply with a quote that names `author`, start a thread from it or open the
- * one it has, and More as `more` says.
+ * reply with a quote that names `author` and carries `quoted`, so the reply's
+ * quote leads back to this bubble, start a thread from it or open the one it
+ * has, and the entries of its More.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
-  readonly more: CourierBubbleMoreContent;
+  readonly quoted: CourierQuotedMessage;
+  readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
   const { scope, anchor } = props;
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
-  const { copy } = useClipboardCopy({
-    resetMs: COPIED_RESET_MS,
-    onSuccess: null,
-    onError: reportCopyError,
-  });
   const hasThread = useEpicStore(
     (s) =>
       viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
@@ -214,7 +242,7 @@ export function CourierBubbleActions(props: {
         onClick={() => {
           setCourierReply(
             { hostId: scope.hostId, chatId: scope.chatId },
-            { author: props.author, text: anchor.text },
+            { author: props.author, text: anchor.text, quoted: props.quoted },
           );
           focusIntroComposer(scope.chatId);
         }}
@@ -229,40 +257,36 @@ export function CourierBubbleActions(props: {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
         >
-          <MessagesSquare className="size-3.5" aria-hidden />
+          {/* Touch shows no tooltip, so the icon alone tells opening the
+              thread (its own mark) from starting one. */}
+          {hasThread ? (
+            <MessagesSquare className="size-3.5" aria-hidden />
+          ) : (
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          )}
         </BubbleActionButton>
       ) : null}
-      {props.more.kind === "none" ? null : (
-        <CourierBubbleMore
-          items={
-            props.more.kind === "items" ? (
-              props.more.items
-            ) : (
-              <DropdownMenuItem
-                onSelect={() => {
-                  copy(anchor.text);
-                }}
-              >
-                Copy text
-              </DropdownMenuItem>
-            )
-          }
-        />
-      )}
+      <CourierBubbleMore entries={props.more} />
     </>
   );
 }
 
 /**
- * A bubble's More menu on its own. It is all a person's bubble offers while
- * the host has not accepted it: a reply's quote and a thread both point at a
+ * A bubble's More on its own. It is all a person's bubble offers while the
+ * host has not accepted it: a reply's quote and a thread both point at a
  * message in the conversation, and until it is accepted the message may never
- * be there.
+ * be there. With no entries it draws nothing, and an entry that can stand on
+ * its own is drawn as its own button in place of a menu that would hold only
+ * it.
  */
 export function CourierBubbleMore(props: {
-  readonly items: ReactNode;
+  readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  if (props.entries.length === 0) return null;
+  const alone =
+    props.entries.length === 1 ? soleEntryButton(props.entries[0], size) : null;
+  if (alone !== null) return alone;
   return (
     <DropdownMenu>
       <TooltipWrapper
@@ -277,8 +301,64 @@ export function CourierBubbleMore(props: {
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
-      <DropdownMenuContent align="start">{props.items}</DropdownMenuContent>
+      <DropdownMenuContent align="start">
+        {props.entries.map((entry) => (
+          <MoreMenuItem key={entry.kind} entry={entry} />
+        ))}
+      </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function MoreMenuItem(props: {
+  readonly entry: CourierBubbleMoreEntry;
+}): ReactNode {
+  switch (props.entry.kind) {
+    case "copy-text":
+      return (
+        <DropdownMenuItem onSelect={props.entry.onCopy}>
+          Copy text
+        </DropdownMenuItem>
+      );
+  }
+}
+
+/** The button an entry is drawn as when it is More's only one. */
+function soleEntryButton(
+  entry: CourierBubbleMoreEntry,
+  size: "icon" | "icon-xs",
+): ReactNode {
+  switch (entry.kind) {
+    case "copy-text":
+      return <CopyTextButton entry={entry} size={size} />;
+  }
+}
+
+/**
+ * Copies the bubble's text, showing a check while the copy has just landed,
+ * which a status beside it announces.
+ */
+function CopyTextButton(props: {
+  readonly entry: CourierBubbleMoreEntry;
+  readonly size: "icon" | "icon-xs";
+}): ReactNode {
+  return (
+    <>
+      <BubbleActionButton
+        label="Copy text"
+        size={props.size}
+        onClick={props.entry.onCopy}
+      >
+        {props.entry.copied ? (
+          <Check className="size-3.5" aria-hidden />
+        ) : (
+          <Copy className="size-3.5" aria-hidden />
+        )}
+      </BubbleActionButton>
+      <span className="sr-only" role="status">
+        {props.entry.copied ? "Copied" : ""}
+      </span>
+    </>
   );
 }
 

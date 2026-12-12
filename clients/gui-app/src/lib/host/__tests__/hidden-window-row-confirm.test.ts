@@ -38,6 +38,7 @@ import {
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/index";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
+import { SESSION_OPEN_ACK_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { buildRuntimeHostMessenger } from "@/lib/host/host-messenger";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -77,7 +78,11 @@ const BACKOFF_STEP_MS = 100;
 /**
  * As `until`, for a wait that rests on that backoff: the fake clock advances
  * one step with each turn. It stands still while a row confirmation is
- * pending, so the confirmation's ceiling is never what answers a wait.
+ * pending, so the confirmation's ceiling is never what answers a wait. The
+ * clock can pass the open's acknowledgement timeout while the relay is still
+ * encrypting its answer, so an open may be retried before the attach parks:
+ * the cases below assert on which bearer each open carries, not on how many
+ * unauthenticated opens came first.
  */
 async function untilAfterBackoff(
   confirmation: { readonly asked: number; readonly answered: number },
@@ -110,7 +115,13 @@ vi.mock(
   }),
 );
 
-const mintedHostToken = vi.hoisted(() => "relay-minted-host-token");
+const mintedHostToken = vi.hoisted(
+  () => (mint: number) => `relay-minted-host-token-${mint}`,
+);
+/** Asked for the number of each attach's mint, which runs after the row confirmation and before the handshake. */
+const mintHolder = vi.hoisted(() => ({
+  onMint: null as null | (() => number),
+}));
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/grant-client",
   async (importOriginal) => {
@@ -120,15 +131,18 @@ vi.mock(
       >();
     return {
       ...actual,
-      mintRelayPassWithHostTokenViaHttp: () =>
-        Promise.resolve({
+      mintRelayPassWithHostTokenViaHttp: () => {
+        const mint = mintHolder.onMint?.() ?? 0;
+        const grant = `grant-jws-${mint}`;
+        return Promise.resolve({
           kind: "ok" as const,
-          grant: { grant: "grant-jws", expiresInSeconds: 300 },
+          grant: { grant, expiresInSeconds: 300 },
           hostToken: {
-            token: mintedHostToken,
+            token: mintedHostToken(mint),
             expiresAtMs: Date.now() + 3_600_000,
           },
-        }),
+        });
+      },
     };
   },
 );
@@ -279,6 +293,7 @@ describe("a window's remote sign-in with the real host directory", () => {
     __setBrowserDocumentHiddenForTests(false);
     __resetDocumentVisibilitySubscribersForTests();
     relayHolder.factory = null;
+    mintHolder.onMint = null;
   });
 
   /**
@@ -300,7 +315,14 @@ describe("a window's remote sign-in with the real host directory", () => {
       confirm: (attach: RowConfirmationAttach) => Promise<unknown>,
     ) => void;
     /** The confirmation the attach asked for: how often, and how many of those answered. */
-    readonly confirmation: { asked: number; answered: number };
+    readonly confirmation: {
+      asked: number;
+      answered: number;
+      /** The monotonic time the confirmation began: its ceiling is measured from it. */
+      askedAt: number;
+    };
+    /** The host token each mint returned, and how many mints there were when the confirmation answered. */
+    readonly mints: { readonly tokens: string[]; atAnswer: number | null };
     /** What happened, in order: each registry read asked and answered, and each open the relay decided. */
     readonly events: string[];
   }> {
@@ -310,6 +332,15 @@ describe("a window's remote sign-in with the real host directory", () => {
     const events: string[] = [];
     releasedHost(relay, events);
     relayHolder.factory = relay.factory;
+    const mints: { readonly tokens: string[]; atAnswer: number | null } = {
+      tokens: [],
+      atAnswer: null,
+    };
+    // Each mint's host token is its own, so the open that presents it names the attach that minted it.
+    mintHolder.onMint = () => {
+      mints.tokens.push(mintedHostToken(mints.tokens.length));
+      return mints.tokens.length - 1;
+    };
     const rowOwnedBy = (owner: RemoteHostDirectoryEntry["owner"]) =>
       personalRow(hostId, relay, owner);
     const host = new MockRunnerHost({
@@ -333,7 +364,7 @@ describe("a window's remote sign-in with the real host directory", () => {
       readonly read: number;
       readonly resolve: (outcome: RemoteHostFetchOutcome) => void;
     }> = [];
-    const confirmation = { asked: 0, answered: 0 };
+    const confirmation = { asked: 0, answered: 0, askedAt: 0 };
     let reads = 0;
     const directory = new HostDirectoryService({
       authContextId: () => USER_ID,
@@ -375,6 +406,7 @@ describe("a window's remote sign-in with the real host directory", () => {
       },
       rowOwnedBy,
       confirmation,
+      mints,
       events,
       call: (confirm) => {
         callThroughMessenger({
@@ -382,8 +414,10 @@ describe("a window's remote sign-in with the real host directory", () => {
           resolveTarget: (id) => directory.findById(id),
           confirm: (attach) => {
             confirmation.asked += 1;
+            confirmation.askedAt = performance.now();
             return confirm(attach).finally(() => {
               confirmation.answered += 1;
+              mints.atAnswer = mints.tokens.length;
             });
           },
           disposers,
@@ -398,23 +432,95 @@ describe("a window's remote sign-in with the real host directory", () => {
     setup.push();
   }
 
+  /** The grants minted when the attach parked on its confirmation. */
+  interface Parked {
+    readonly mints: number;
+  }
+
   /**
    * The redial's attach has asked for the row confirmation and is parked on
-   * it: it reads its open only once that answers, so nothing past the host-only
-   * token's open can have been written while it is pending.
+   * it: it mints its grant, and reads its open, only once that answers. Opens
+   * of earlier attempts may still be arriving, so none is counted here; the
+   * parked attach's own open is told by the host token it presents.
    */
   async function attachParkedOnConfirmation(run: {
     readonly relay: FakeRelayHost;
+    readonly mints: { readonly tokens: readonly string[] };
     readonly confirmation: {
       readonly asked: number;
       readonly answered: number;
     };
-  }): Promise<void> {
+  }): Promise<Parked> {
     await untilAfterBackoff(run.confirmation, () =>
       expect(run.confirmation.asked).toBe(1),
     );
     expect(run.confirmation.answered).toBe(0);
-    expect(run.relay.openBearers).toEqual([""]);
+    // An open retried on the acknowledgement timeout is a probe too: none
+    // carries the sign-in while the confirmation is pending.
+    expectOnlyProbes(run.relay);
+    return { mints: run.mints.tokens.length };
+  }
+
+  /** The confirmation is unanswered and the attach has minted nothing since it parked. */
+  function expectStillParked(
+    run: {
+      readonly mints: { readonly tokens: readonly string[] };
+      readonly confirmation: { readonly answered: number };
+    },
+    parked: Parked,
+  ): void {
+    expect(run.confirmation.answered).toBe(0);
+    expect(run.mints.tokens).toHaveLength(parked.mints);
+  }
+
+  /** The fake clock turns while the confirmation's read is held: the parked attach starts nothing. */
+  async function holdAcrossClockTurn(
+    run: Parameters<typeof expectStillParked>[0],
+    parked: Parked,
+  ): Promise<void> {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expectStillParked(run, parked);
+  }
+
+  /** Every open so far presented the host-only token's empty bearer, and there is at least one. */
+  function expectOnlyProbes(relay: FakeRelayHost): void {
+    expect(relay.openBearers.length).toBeGreaterThan(0);
+    expect(relay.openBearers.every((bearer) => bearer === "")).toBe(true);
+  }
+
+  /**
+   * The sign-in was presented exactly once, and every other open was a probe.
+   * Opens of different sockets decode in no fixed order, so a probe of an
+   * earlier attempt may be read after the sign-in's.
+   */
+  function signInSentOnce(relay: FakeRelayHost): void {
+    const presented = relay.openBearers.filter((bearer) => bearer !== "");
+    expect(presented).toEqual([SIGN_IN]);
+  }
+
+  /**
+   * The attach that waited went on: it minted its grant after the answer, and
+   * its open was read. A sign-in open is that attach's own, since no earlier
+   * attempt could carry one; a probe is told by the host token it presents.
+   */
+  async function untilNextAttemptOpened(
+    run: {
+      readonly relay: FakeRelayHost;
+      readonly mints: {
+        readonly tokens: readonly string[];
+        readonly atAnswer: number | null;
+      };
+    },
+    opening: "probe" | "sign-in",
+  ): Promise<void> {
+    await until(() => {
+      const { atAnswer, tokens } = run.mints;
+      expect(atAnswer).not.toBeNull();
+      const next = tokens[atAnswer ?? 0];
+      expect(next).toBeDefined();
+      if (opening === "probe") expect(run.relay.openGrants).toContain(next);
+      else expect(run.relay.openBearers).toContain(SIGN_IN);
+    });
   }
 
   /** The window is visible, and `visibilitychange` has not reached the directory's listener yet. */
@@ -437,13 +543,34 @@ describe("a window's remote sign-in with the real host directory", () => {
     __setBrowserDocumentHiddenForTests(false);
     await until(() => expect(run.reads()).toBe(2));
     run.call(confirmRowWhenHidden(() => run.directory));
-    await until(() => expect(run.relay.openBearers).toHaveLength(1));
-    await attachParkedOnConfirmation(run);
+    const parked = await attachParkedOnConfirmation(run);
+    await holdAcrossClockTurn(run, parked);
 
     expect(run.reads()).toBe(2);
     run.answerRead({ kind: "hosts", entries: [run.rowOwnedBy(TEAM)] });
-    await until(() => expect(run.relay.openBearers).toHaveLength(2));
-    expect(run.relay.openBearers).toEqual(["", ""]);
+    await untilNextAttemptOpened(run, "probe");
+    expectOnlyProbes(run.relay);
+  }, 20_000);
+
+  it("does not send the sign-in after a retry when the confirmation returns a team row", async () => {
+    const run = await startWithDirectory("push");
+    skipPushWhileHidden(run);
+    run.relay.stallOpenIndex = 0;
+    run.call(confirmRowWhenHidden(() => run.directory));
+    await until(() => expect(run.relay.openBearers.length).toBeGreaterThan(0));
+    // The relay holds its answer to the first open past the time the open
+    // waits for it, so the attach retries the host-only token's open.
+    await vi.advanceTimersByTimeAsync(SESSION_OPEN_ACK_TIMEOUT_MS);
+    const parked = await attachParkedOnConfirmation(run);
+    // The stalled open's attach and its retry both minted before the attach parked.
+    expect(parked.mints).toBeGreaterThan(1);
+    // Wait for the relay to finish with the stalled open; the retry may already have closed its connection.
+    await run.relay.releaseStalledOpens();
+    await holdAcrossClockTurn(run, parked);
+
+    run.answerRead({ kind: "hosts", entries: [run.rowOwnedBy(TEAM)] });
+    await untilNextAttemptOpened(run, "probe");
+    expectOnlyProbes(run.relay);
   }, 20_000);
 
   it("starts the one read itself when the window is visible but the listener has not yet run, and waits for it", async () => {
@@ -455,11 +582,12 @@ describe("a window's remote sign-in with the real host directory", () => {
     await untilAfterBackoff(run.confirmation, () =>
       expect(run.reads()).toBe(2),
     );
-    await attachParkedOnConfirmation(run);
+    const parked = await attachParkedOnConfirmation(run);
+    await holdAcrossClockTurn(run, parked);
 
     run.answerRead({ kind: "hosts", entries: [run.rowOwnedBy(TEAM)] });
-    await until(() => expect(run.relay.openBearers).toHaveLength(2));
-    expect(run.relay.openBearers).toEqual(["", ""]);
+    await untilNextAttemptOpened(run, "probe");
+    expectOnlyProbes(run.relay);
   }, 20_000);
 
   it("follows a read that started before its confirmation with one more read, after it and never beside it, and sends the sign-in once that one answers", async () => {
@@ -468,11 +596,10 @@ describe("a window's remote sign-in with the real host directory", () => {
     const running = run.directory.refresh();
     await until(() => expect(run.reads()).toBe(2));
     run.call(confirmRowWhenHidden(() => run.directory));
-    await until(() => expect(run.relay.openBearers).toHaveLength(1));
-    await attachParkedOnConfirmation(run);
+    const parked = await attachParkedOnConfirmation(run);
     // The running read began before this confirmation: it cannot answer it,
     // and no second read starts beside it.
-    await vi.advanceTimersByTimeAsync(1_000);
+    await holdAcrossClockTurn(run, parked);
     expect(run.reads()).toBe(2);
 
     run.answerRead({
@@ -483,13 +610,14 @@ describe("a window's remote sign-in with the real host directory", () => {
     // The one that follows starts after it settled; the sign-in still waits.
     await until(() => expect(run.reads()).toBe(3));
     expect(run.confirmation.answered).toBe(0);
-    expect(run.relay.openBearers).toEqual([""]);
+    expectStillParked(run, parked);
+    expectOnlyProbes(run.relay);
     run.answerRead({
       kind: "hosts",
       entries: [run.rowOwnedBy({ kind: "user", id: USER_ID })],
     });
-    await until(() => expect(run.relay.openBearers).toHaveLength(2));
-    expect(run.relay.openBearers).toEqual(["", SIGN_IN]);
+    await untilNextAttemptOpened(run, "sign-in");
+    signInSentOnce(run.relay);
     expect(run.reads()).toBe(3);
     // The sign-in went out after the follow-up read settled, never before it.
     expectInOrder(run.events, [
@@ -507,7 +635,8 @@ describe("a window's remote sign-in with the real host directory", () => {
     await untilAfterBackoff(run.confirmation, () =>
       expect(run.reads()).toBe(2),
     );
-    await attachParkedOnConfirmation(run);
+    const parked = await attachParkedOnConfirmation(run);
+    await holdAcrossClockTurn(run, parked);
     // Another reader asks while the confirmation's own read runs.
     const refreshing = run.directory.refresh();
     expect(run.reads()).toBe(2);
@@ -517,8 +646,8 @@ describe("a window's remote sign-in with the real host directory", () => {
       entries: [run.rowOwnedBy({ kind: "user", id: USER_ID })],
     });
     await refreshing;
-    await until(() => expect(run.relay.openBearers).toHaveLength(2));
-    expect(run.relay.openBearers).toEqual(["", SIGN_IN]);
+    await untilNextAttemptOpened(run, "sign-in");
+    signInSentOnce(run.relay);
     expect(run.reads()).toBe(2);
     expectInOrder(run.events, ["read 2 answered", "sign-in open"]);
   }, 20_000);
@@ -528,9 +657,13 @@ describe("a window's remote sign-in with the real host directory", () => {
     run.call(confirmRowWhenHidden(() => run.directory));
 
     await untilAfterBackoff(run.confirmation, () =>
-      expect(run.relay.openBearers).toHaveLength(2),
+      expect(run.relay.openBearers).toContain(SIGN_IN),
     );
-    expect(run.relay.openBearers).toEqual(["", SIGN_IN]);
+    signInSentOnce(run.relay);
+    // The sign-in followed a host-only token's probe, and a confirmation that
+    // answered without a read.
+    expect(run.relay.openBearers).toContain("");
+    expect(run.confirmation.answered).toBe(1);
     expect(run.reads()).toBe(1);
   }, 20_000);
 
@@ -542,13 +675,13 @@ describe("a window's remote sign-in with the real host directory", () => {
     __setBrowserDocumentHiddenForTests(false);
     await until(() => expect(run.reads()).toBe(2));
     run.call(confirmRowWhenHidden(() => run.directory));
-    await until(() => expect(run.relay.openBearers).toHaveLength(1));
-    await attachParkedOnConfirmation(run);
+    const parked = await attachParkedOnConfirmation(run);
+    await holdAcrossClockTurn(run, parked);
 
     expect(run.reads()).toBe(2);
     run.answerRead({ kind: "hosts", entries: [run.rowOwnedBy(TEAM)] });
-    await until(() => expect(run.relay.openBearers).toHaveLength(2));
-    expect(run.relay.openBearers).toEqual(["", ""]);
+    await untilNextAttemptOpened(run, "probe");
+    expectOnlyProbes(run.relay);
   }, 20_000);
 
   it.each([
@@ -563,14 +696,22 @@ describe("a window's remote sign-in with the real host directory", () => {
       await untilAfterBackoff(run.confirmation, () =>
         expect(run.reads()).toBe(2),
       );
+      const parked = await attachParkedOnConfirmation(run);
       if (pastCeiling) {
+        // A millisecond short of the ceiling, measured from the confirmation's
+        // own start, the attach is still parked.
+        const ceilingAt = run.confirmation.askedAt + ROW_CONFIRM_CEILING_MS;
+        await vi.advanceTimersByTimeAsync(ceilingAt - 1 - performance.now());
+        expect(run.confirmation.answered).toBe(0);
+        expectStillParked(run, parked);
         run.events.push("ceiling passed");
-        await vi.advanceTimersByTimeAsync(ROW_CONFIRM_CEILING_MS);
+        await vi.advanceTimersByTimeAsync(1);
       } else {
         run.answerRead({ kind: "failed" });
       }
 
-      await until(() => expect(run.relay.openBearers).toEqual(["", SIGN_IN]));
+      await untilNextAttemptOpened(run, "sign-in");
+      signInSentOnce(run.relay);
       expect(hostDoorStateFor(run.hostId)).toBeNull();
       if (pastCeiling) {
         // Only the ceiling released the attach: the read never answered.

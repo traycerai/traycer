@@ -19,6 +19,7 @@
  * makes this a second list rather than a second copy of the first: History
  * already lists titles above.
  */
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   useCallback,
   useId,
@@ -294,6 +295,11 @@ function HistoryMessageHitsBody(props: {
 }): ReactNode {
   const { hostId, onOpen, onRowKeyDown, renderExpansion, status, taskTitles } =
     props;
+  if (status.kind === "computer-needed") {
+    return (
+      <ComputerNeededState testId="history-message-hits-computer-needed" />
+    );
+  }
   if (status.kind === "loading") {
     return (
       <div className="flex px-3 py-1.5">
@@ -361,6 +367,7 @@ function chatCountLabel(count: number, more: boolean): string {
 function messageCountProjection(
   status: ChatSearchMessageHitsStatus,
 ): HistoryCount {
+  if (status.kind === "computer-needed") return null;
   const projection = projectSearchCount(
     status.kind === "ready"
       ? {

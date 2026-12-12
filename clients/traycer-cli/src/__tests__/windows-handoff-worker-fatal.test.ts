@@ -13,10 +13,6 @@ const state = vi.hoisted(() => ({
   commandExit: 0,
   command: "host restart" as "host restart" | "host update",
   fatalOnRefusal: false,
-  holdPublication: false,
-  entered: Promise.withResolvers<void>(),
-  release: Promise.withResolvers<void>(),
-  finishCalled: Promise.withResolvers<void>(),
 }));
 vi.mock("../service/windows-host-stop", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../service/windows-host-stop")>()),
@@ -27,17 +23,13 @@ vi.mock("../service/windows-host-stop", async (importOriginal) => ({
   ) => {
     try {
       const worker = await import("../host/windows-host-stop-handoff");
-      const outcome = await worker.asWindowsHostStopWorker("exit", async () => {
+      const outcome = await worker.asWindowsHostStopWorker(async () => {
         const result = await execute({
           kind: "host",
           command: state.command,
           args: state.args ?? state.command.split(" "),
           cwd: process.cwd(),
         });
-        if (state.holdPublication) {
-          state.entered.resolve();
-          await state.release.promise;
-        }
         return result;
       });
       state.done.resolve(outcome);
@@ -90,8 +82,6 @@ async function runBody() {
       exitCode: 7,
     });
   }
-  if (state.holdPublication)
-    return { data: { restarted: true }, human: "finished", exitCode: 0 };
   await new Promise<void>((resolve) =>
     setImmediate(() => {
       const handler = process
@@ -123,8 +113,6 @@ vi.mock("../commands/host-update", () => ({
 const originalArgv = [...process.argv];
 const originalExit = process.exitCode;
 afterEach(() => {
-  vi.useRealTimers();
-  state.holdPublication = false;
   state.args = null;
   state.updateBuilderCalls = 0;
   process.argv = originalArgv;
@@ -147,7 +135,6 @@ it("a handed-off forced update with no baked ML-DSA key fails before its update 
     "update",
     "--force",
     "--require-mldsa-host-update",
-    "--json",
   ];
   state.updateBuilderCalls = 0;
   state.fatalOnRefusal = false;
@@ -190,11 +177,10 @@ it("a handed-off forced update with no baked ML-DSA key fails before its update 
 
     await expect(state.done.promise).resolves.toMatchObject({
       exitCode: 1,
-      error: {
-        code: "E_HOST_VERIFY_FAILED",
-        message:
-          "This CLI cannot verify the host update. Update the Traycer CLI and try again.",
-      },
+      errorMessage:
+        "This CLI cannot verify the host update. Update the Traycer CLI and try again.",
+      noRelaunch: false,
+      text: null,
     });
     expect(state.updateBuilderCalls).toBe(0);
     expect(state.calls).toEqual([]);
@@ -232,14 +218,14 @@ it.each([0, 1])(
     expect(state.calls).toEqual(["stop", "start"]);
     expect(outcome).toMatchObject({
       exitCode: code,
-      error: null,
-      data: { restarted: true },
-      text: ["finished"],
+      errorMessage: null,
+      noRelaunch: false,
+      text: "finished",
     });
   },
 );
 
-it("preserves the typed refusal when a fatal follows the command failure", async () => {
+it("keeps the refusal message when a fatal follows the command failure", async () => {
   vi.resetModules();
   state.done = Promise.withResolvers<unknown>();
   state.calls = [];
@@ -261,75 +247,8 @@ it("preserves the typed refusal when a fatal follows the command failure", async
 
   await expect(state.done.promise).resolves.toMatchObject({
     exitCode: 7,
-    error: {
-      code: "E_HOST_BUSY",
-      message: "busy refusal",
-      details: { session: "active" },
-    },
+    errorMessage: "busy refusal",
+    noRelaunch: false,
+    text: null,
   });
 });
-
-it.each([false, true])(
-  "worker publication defers normal drain, fatal: %s",
-  async (fatal) => {
-    vi.useFakeTimers();
-    vi.resetModules();
-    vi.doMock("../runner/exit", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("../runner/exit")>();
-      return {
-        ...actual,
-        finishAndExit: (code: number) => {
-          state.finishCalled.resolve();
-          return actual.finishAndExit(code);
-        },
-      };
-    });
-    state.done = Promise.withResolvers<unknown>();
-    state.entered = Promise.withResolvers<void>();
-    state.release = Promise.withResolvers<void>();
-    state.finishCalled = Promise.withResolvers<void>();
-    state.calls = [];
-    state.command = "host restart";
-    state.commandExit = 0;
-    state.fatalOnRefusal = false;
-    state.holdPublication = true;
-    state.before = [
-      ...process.listeners("uncaughtException"),
-      ...process.listeners("unhandledRejection"),
-    ];
-    process.exitCode = undefined;
-    process.argv = [
-      process.execPath,
-      "traycer",
-      "--windows-host-stop-worker",
-      "77777777-7777-4777-8777-777777777777",
-    ];
-    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    const exit = vi
-      .spyOn(process, "exit")
-      .mockImplementation((() => undefined) as never);
-    await import("../index");
-    await state.entered.promise;
-    if (fatal) {
-      const handler = process
-        .listeners("uncaughtException")
-        .find((listener) => !state.before.includes(listener));
-      if (handler === undefined)
-        throw new Error("worker did not install fatal handler");
-      handler(new Error("fatal during publication"), "uncaughtException");
-    }
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(exit).not.toHaveBeenCalled();
-    if (fatal) {
-      await vi.advanceTimersByTimeAsync(10 * 60_000 - 15_000 - 1);
-      expect(exit).not.toHaveBeenCalled();
-    }
-    state.release.resolve();
-    await state.done.promise;
-    await state.finishCalled.promise;
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(exit).toHaveBeenCalledWith(fatal ? 1 : 0);
-    vi.doUnmock("../runner/exit");
-  },
-);

@@ -138,6 +138,8 @@ interface CommentFrameSizing {
 
 export function HtmlArtifactCommentSurface(
   props: CommentFrameSizing & {
+    readonly draftOwner: string;
+    readonly commentCardId?: string;
     readonly epicId: string;
     readonly artifactId: string;
     readonly artifactTitle: string;
@@ -167,6 +169,8 @@ export function HtmlArtifactCommentSurface(
 ) {
   return (
     <CanvasSelectionProvider
+      draftOwner={props.draftOwner}
+      commentCardId={props.commentCardId}
       epicId={props.epicId}
       artifactId={props.artifactId}
       artifactTitle={props.artifactTitle}

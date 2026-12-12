@@ -1,5 +1,6 @@
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 /**
  * The visibility RPC's method name, shared by the capability gate and the
@@ -14,30 +15,43 @@ export const SET_CLOUD_CHAT_VISIBILITY_METHOD = "epic.setCloudChatVisibility";
 export const SET_CHAT_SHARING_DEFAULT_METHOD = "epic.setChatSharingDefault";
 
 /**
- * Whether the per-chat Share / Make private affordance should be offered.
+ * Whether the per-chat Share / Make private affordance is offered, and how:
  *
- * `epic.setCloudChatVisibility` is registered OFF the released floor with
- * `degrade: { kind: "unsupported" }`, so a host predating it negotiates the
- * method away rather than failing the handshake — and the row-menu entry
- * disappears on such a host instead of offering an action that cannot work.
+ * - `"available"`: the session's host answers `epic.setCloudChatVisibility`.
+ * - `"disabled"`: Traycer cloud serves the task and does not answer it. The
+ *   entry is shown, not pressable, like the other controls that need a
+ *   computer there.
+ * - `"hidden"`: a computer that predates the method. It is registered OFF the
+ *   released floor with `degrade: { kind: "unsupported" }`, so such a host
+ *   negotiates it away rather than failing the handshake, and the entry is not
+ *   offered at all.
  *
  * Scoped to the surrounding Epic session's owning host, matching
  * `useEpicSetCloudChatVisibility`. The sidebar is a sibling of the canvas and
  * therefore sits outside every tile-level `TabHostProvider`; its writes belong
  * to the same host that owns the Epic stream.
  *
- * Fails closed while the host's manifest is still unknown - see
+ * Fails closed while a computer's manifest is still unknown - see
  * {@link useHostSupportsMethod}.
  */
-export function useCloudChatVisibilitySupported(): boolean {
+export type CloudChatVisibilitySupport = "available" | "disabled" | "hidden";
+
+export function useCloudChatVisibilitySupport(): CloudChatVisibilitySupport {
   const epicHostId = useEpicSessionHostId();
-  return useHostSupportsMethod(epicHostId, SET_CLOUD_CHAT_VISIBILITY_METHOD);
+  const supported = useHostSupportsMethod(
+    epicHostId,
+    SET_CLOUD_CHAT_VISIBILITY_METHOD,
+  );
+  const servedByCloud = useServedByCloud();
+  if (supported) return "available";
+  return servedByCloud ? "disabled" : "hidden";
 }
 
 /**
  * Whether the sharing panel's "My agents" master toggle should be offered.
  *
- * Same degrade / hide-never-error rule as {@link useCloudChatVisibilitySupported},
+ * Same degrade / hide-never-error rule as {@link useCloudChatVisibilitySupport}'s
+ * hidden arm,
  * for `epic.setChatSharingDefault`. The sharing panel is also outside every
  * tile-level `TabHostProvider`, so this checks the Epic session host.
  */

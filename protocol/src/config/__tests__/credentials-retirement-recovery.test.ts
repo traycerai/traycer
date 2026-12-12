@@ -1,5 +1,7 @@
 import {
   awaitCredentialReserve,
+  awaitCredentialsLockRelease,
+  gateCredentialsReserveFill,
   retirementFault,
 } from "./credentials-retirement-fs.fixture";
 import {
@@ -16,6 +18,7 @@ import {
   type StoredCredentials,
 } from "../credentials";
 import { withCredentialsLock } from "../credentials-lock";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import {
   credentialAccountHash,
@@ -26,6 +29,8 @@ import {
   credentialsMutationFixture,
   CREDS,
   isWindows,
+  PRODUCTION_LOCK_WAIT_MS,
+  PRODUCTION_RETIREMENT_READ_WAIT_MS,
 } from "./credentials-mutation-fixture";
 
 describe("credentials mutation store", () => {
@@ -33,7 +38,11 @@ describe("credentials mutation store", () => {
   const { seedSignedIn } = fixture;
 
   function makeStore() {
-    return fixture.makeStore(async () => ({ kind: "network-error" }), 500, 15);
+    return fixture.makeStore(
+      async () => ({ kind: "network-error" }),
+      PRODUCTION_LOCK_WAIT_MS,
+      15,
+    );
   }
 
   // Released stores recover the pending core delete before writing a successor
@@ -42,11 +51,21 @@ describe("credentials mutation store", () => {
     next: StoredCredentials,
     replace: boolean,
   ): Promise<void> {
+    expect(await tryReleasedWrite(next, replace, PRODUCTION_LOCK_WAIT_MS)).toBe(
+      true,
+    );
+  }
+
+  async function tryReleasedWrite(
+    next: StoredCredentials,
+    replace: boolean,
+    waitMs: number,
+  ): Promise<boolean> {
     const result = await withCredentialsLock(
       {
         lockPath: fixture.lockPath,
         reason: "released writer",
-        waitMs: 500,
+        waitMs,
         pollIntervalMs: 10,
         signal: null,
       },
@@ -78,7 +97,7 @@ describe("credentials mutation store", () => {
         });
       },
     );
-    expect(result.acquired).toBe(true);
+    return result.acquired;
   }
 
   it.each([
@@ -94,7 +113,7 @@ describe("credentials mutation store", () => {
     "reconciles a released writer after the named sign-out's %s boundary",
     async (phase, completed) => {
       const store = makeStore();
-      await seedSignedIn(store);
+      await awaitCredentialReserve(fixture, () => seedSignedIn(store));
       if (phase === "prepare-replacement") {
         const core = await readSidecar(fixture.metaPath);
         if (core.kind !== "present") throw new Error("Missing core WAL");
@@ -131,9 +150,9 @@ describe("credentials mutation store", () => {
         phase === "journal" || phase === "prepare-io" || prepareFailed,
       );
       if (phase === "unlink") {
-        await expect(store.readAccountRetirements(500)).rejects.toThrow(
-          "unresolved",
-        );
+        await expect(
+          store.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+        ).rejects.toThrow("unresolved");
         expect(await store.read()).toEqual(CREDS);
       }
       const successor = { ...CREDS, token: "released-successor" };
@@ -142,7 +161,11 @@ describe("credentials mutation store", () => {
       await releasedWrite(successor, phase !== "prepare-rotation");
       if (phase === "prepare-replacement") await releasedWrite(successor, true);
       const restarted = makeStore();
-      expect(await restarted.readAccountRetirements(500)).toEqual({
+      expect(
+        await restarted.readAccountRetirements(
+          PRODUCTION_RETIREMENT_READ_WAIT_MS,
+        ),
+      ).toEqual({
         receipts: completed
           ? [
               expect.objectContaining({
@@ -159,6 +182,112 @@ describe("credentials mutation store", () => {
       ).toBe(false);
     },
   );
+
+  it("waits for a gated reserve fill before a released unlink-boundary writer", async () => {
+    const store = makeStore();
+    await awaitCredentialReserve(fixture, () => seedSignedIn(store));
+    rmSync(`${fixture.credentialsPath}.reserve.0`, { force: true });
+    const gate = gateCredentialsReserveFill(fixture.credentialsPath);
+    retirementFault.credentialsPath = fixture.credentialsPath;
+    retirementFault.metaPath = fixture.metaPath;
+    retirementFault.journalPath = credentialsRetirementsPath(
+      fixture.credentialsPath,
+    );
+    retirementFault.phase = "unlink";
+    let lockReleased: Promise<void> | undefined;
+    try {
+      expect((await store.signOut(null, undefined)).outcome).toBe(
+        "commit-failed",
+      );
+      retirementFault.phase = "";
+      await gate.waitForEntry();
+      expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
+        "credentials-reserve",
+      );
+
+      expect(
+        await tryReleasedWrite(
+          { ...CREDS, token: "blocked-released-writer" },
+          true,
+          0,
+        ),
+      ).toBe(false);
+
+      // Register the production reserve-lock release witness before releasing
+      // the real filler held at its first reserve-piece sync.
+      lockReleased = awaitCredentialsLockRelease(
+        { lockPath: fixture.lockPath },
+        async () => {},
+      );
+      gate.release();
+      await lockReleased;
+      expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+        true,
+      );
+      await releasedWrite(
+        { ...CREDS, token: "recovered-released-writer" },
+        true,
+      );
+    } finally {
+      retirementFault.phase = "";
+      if (gate.hasEntered() && lockReleased === undefined)
+        lockReleased = awaitCredentialsLockRelease(
+          { lockPath: fixture.lockPath },
+          async () => {},
+        );
+      gate.release();
+      gate.clear();
+      if (lockReleased !== undefined) await lockReleased;
+    }
+  });
+
+  it("sees a reserve completed after the last lock release", async () => {
+    // Another process can finish the fill after the final lock release, with no lock taken.
+    await awaitCredentialReserve(fixture, async () => {
+      const released = await withCredentialsLock(
+        {
+          lockPath: fixture.lockPath,
+          reason: "released writer",
+          waitMs: PRODUCTION_LOCK_WAIT_MS,
+          pollIntervalMs: 10,
+          signal: null,
+        },
+        async () => {},
+      );
+      expect(released.acquired).toBe(true);
+      for (let index = 0; index < 16; index += 1) {
+        writeFileSync(
+          `${fixture.credentialsPath}.reserve.${index}`,
+          Buffer.alloc(64 * 1024),
+        );
+      }
+    });
+
+    expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+      true,
+    );
+    expect(existsSync(fixture.lockPath)).toBe(false);
+  });
+
+  it("sees a reserve completed by a fill whose lock release is refused", async () => {
+    // A fill that cannot unlink its lock leaves the lock file behind but the reserve is whole.
+    retirementFault.lockUnlinkRefusals = 3;
+    try {
+      makeStore();
+      await awaitCredentialReserve(fixture, async () => {});
+
+      expect(existsSync(fixture.lockPath)).toBe(true);
+      expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
+        "credentials-reserve",
+      );
+      expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+        true,
+      );
+    } finally {
+      retirementFault.lockUnlinkRefusals = 0;
+      rmSync(fixture.lockPath, { force: true });
+    }
+  });
 
   it.each(["malformed", "missing", "rollback"] as const)(
     "holds a published retirement with %s core evidence",
@@ -181,19 +310,25 @@ describe("credentials mutation store", () => {
       const published = readFileSync(fixture.metaPath, "utf8");
       // A valid pending core and explicit absence are needed on this path.
       writeFileSync(fixture.credentialsPath, "{");
-      await expect(store.readAccountRetirements(500)).rejects.toThrow(
-        "unresolved",
-      );
+      await expect(
+        store.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+      ).rejects.toThrow("unresolved");
       rmSync(fixture.credentialsPath);
       if (damage === "missing") rmSync(fixture.metaPath);
       else
         writeFileSync(fixture.metaPath, damage === "malformed" ? "{" : before);
       const restarted = makeStore();
-      await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
-        "unresolved",
-      );
+      await expect(
+        restarted.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+      ).rejects.toThrow("unresolved");
       writeFileSync(fixture.metaPath, published);
-      expect((await restarted.readAccountRetirements(500)).receipts).toEqual([
+      expect(
+        (
+          await restarted.readAccountRetirements(
+            PRODUCTION_RETIREMENT_READ_WAIT_MS,
+          )
+        ).receipts,
+      ).toEqual([
         expect.objectContaining({
           accountHash: credentialAccountHash(CREDS.user.id),
         }),
@@ -231,9 +366,9 @@ describe("credentials mutation store", () => {
     ).toBe(false);
     writeFileSync(fixture.metaPath, before);
     const restarted = makeStore();
-    await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
-      "unresolved",
-    );
+    await expect(
+      restarted.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+    ).rejects.toThrow("unresolved");
     await releasedWrite(CREDS, true);
     await releasedWrite(CREDS, true);
     expect(JSON.parse(readFileSync(fixture.metaPath, "utf8"))).toMatchObject({
@@ -241,9 +376,9 @@ describe("credentials mutation store", () => {
       pending: null,
     });
     expect(await restarted.read()).toEqual(CREDS);
-    await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
-      "unresolved",
-    );
+    await expect(
+      restarted.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+    ).rejects.toThrow("unresolved");
     expect(readFileSync(journalPath, "utf8")).toBe(prepared);
   });
 
@@ -285,7 +420,10 @@ describe("credentials mutation store", () => {
         pending: null,
       });
       if (handoff === "after") await releasedWrite(released, false);
-      expect((await next.readAccountRetirements(500)).receipts).toEqual([
+      expect(
+        (await next.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS))
+          .receipts,
+      ).toEqual([
         expect.objectContaining({
           accountHash: credentialAccountHash(CREDS.user.id),
         }),
@@ -318,14 +456,18 @@ describe("credentials mutation store", () => {
         "accountRetirement",
       );
       expect(existsSync(fixture.credentialsPath)).toBe(false);
-      await expect(store.readAccountRetirements(500)).rejects.toThrow(
-        "unresolved",
-      );
+      await expect(
+        store.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+      ).rejects.toThrow("unresolved");
     } finally {
       retirementFault.reportMalformedAfterUnlink = false;
     }
     expect(
-      (await makeStore().readAccountRetirements(500)).receipts,
+      (
+        await makeStore().readAccountRetirements(
+          PRODUCTION_RETIREMENT_READ_WAIT_MS,
+        )
+      ).receipts,
     ).toHaveLength(1);
   });
 
@@ -384,9 +526,9 @@ describe("credentials mutation store", () => {
         expect(firstPublished).toEqual({ ...promoted, pending: null });
         expect(await store.read()).toBeNull();
         const restarted = makeStore();
-        await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
-          "directory sync failed",
-        );
+        await expect(
+          restarted.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+        ).rejects.toThrow("directory sync failed");
         expect((await restarted.signIn(successor, false, null)).outcome).toBe(
           "applied",
         );
@@ -401,10 +543,14 @@ describe("credentials mutation store", () => {
         retirementFault.failPromotionSync = false;
       }
       const firstReader = makeStore();
-      const history = await firstReader.readAccountRetirements(500);
+      const history = await firstReader.readAccountRetirements(
+        PRODUCTION_RETIREMENT_READ_WAIT_MS,
+      );
       expect(history).toEqual(promoted);
       expect(firstPublished).toEqual({ ...history, pending: null });
-      expect(await store.readAccountRetirements(500)).toEqual(history);
+      expect(
+        await store.readAccountRetirements(PRODUCTION_RETIREMENT_READ_WAIT_MS),
+      ).toEqual(history);
       expect(
         (await firstReader.observe(CREDS.token)).retirementHistory,
       ).toEqual(history);
@@ -426,7 +572,9 @@ describe("credentials mutation store", () => {
     await releasedWrite({ ...CREDS, token: "released-sign-in" }, true);
     await releasedWrite({ ...CREDS, token: "released-rotate" }, false);
     const observer = makeStore();
-    const history = await observer.readAccountRetirements(500);
+    const history = await observer.readAccountRetirements(
+      PRODUCTION_RETIREMENT_READ_WAIT_MS,
+    );
     expect(removed.accountRetirement).toBeDefined();
     expect(history.receipts).toEqual([removed.accountRetirement]);
   });

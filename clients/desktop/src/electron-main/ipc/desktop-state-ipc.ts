@@ -6,7 +6,7 @@ import {
   removeRemotePartitions,
   renewRemotePartitionWriterId,
 } from "../browser-view/remote-network/remote-partition-store";
-import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
+import { landingStagingShown } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
@@ -46,20 +46,12 @@ export interface DesktopStateIpcBridge {
   readonly perWindowState?: LandingPreferenceWindows;
   pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
   selectionSnapshot?(): SelectionAuthoritySnapshot | null;
-  onSelectionPlacementChanged?(listener: () => void): () => void;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
   readonly authTokenStore?: Partial<
-    Pick<
-      FileTokenStore,
-      | "onCredentialRemoved"
-      | "onCredentialAbsent"
-      | "onAccountRetirements"
-      | "get"
-      | "subscribe"
-    >
+    Pick<FileTokenStore, "onCredentialRemoved" | "get" | "subscribe">
   >;
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
@@ -225,32 +217,15 @@ export function registerDesktopStateIpc(
       }),
     );
     if (retirements !== null) {
-      const staging = service.trackLandingStaging(
-        retirements,
-        reconcileLandingPlacement(
+      service.setLandingStagingPlacement(
+        landingStagingShown(
           windows,
           (windowId) => bridge.windowRegistry.getRecordById(windowId) !== null,
           () => bridge.selectionSnapshot?.() ?? null,
         ),
       );
-      bridge.windowRegistry.on("change", staging.reconcile);
-      windows.on("change", staging.reconcile);
-      const stopAuthority = bridge.onSelectionPlacementChanged?.(
-        staging.reconcile,
-      );
       bridge.disposeFns.push(
-        staging.dispose,
-        () => bridge.windowRegistry.off("change", staging.reconcile),
-        () => windows.off("change", staging.reconcile),
-        () => stopAuthority?.(),
-        service.onChange((change) => {
-          if (
-            change.kind === "record" &&
-            service.routeOf(change.id.key)?.members?.kind ===
-              "surface-host-selection"
-          )
-            staging.reconcile();
-        }),
+        service.trackMirroredDraftRetirements(retirements),
       );
     }
   }
@@ -488,10 +463,10 @@ export function registerDesktopStateIpc(
     },
   );
 
-  const endRemovedCredential = (
-    { accountId, token }: RemovedAccountCredentials,
-    retired: boolean,
-  ): void => {
+  const endRemovedCredential = ({
+    accountId,
+    token,
+  }: RemovedAccountCredentials): void => {
     bridge.authSession.fenceRemovedToken(token);
     const live = bridge.authSession.get();
     const committedToken =
@@ -503,7 +478,7 @@ export function registerDesktopStateIpc(
       accountId,
       token,
       committedToken,
-      retired,
+      retired: true,
     });
     if (ended) return;
     accounts.retire(accountId);
@@ -520,12 +495,10 @@ export function registerDesktopStateIpc(
   };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
     (removed) => {
-      const receipt = removed.accountRetirement;
       void service
         .retireAccount({
-          requestId: receipt?.id ?? randomUUID(),
+          requestId: randomUUID(),
           accountId: removed.accountId,
-          retirementId: receipt?.id,
           legacyEmail: removed.legacyEmail,
           accepted: (firstNotice) => {
             const before = accounts.current();
@@ -533,9 +506,8 @@ export function registerDesktopStateIpc(
               bridge.fanOut(RunnerHostEvent.authAccountRetired, {
                 accountId: removed.accountId,
                 legacyEmail: removed.legacyEmail,
-                ...(receipt === undefined ? {} : { retirementId: receipt.id }),
               });
-            endRemovedCredential(removed, true);
+            endRemovedCredential(removed);
             if (firstNotice && accounts.current() === before)
               accounts.retire(removed.accountId);
           },
@@ -543,23 +515,8 @@ export function registerDesktopStateIpc(
         .catch(logRetirementFailure);
     },
   );
-  const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
-    (previous) => endRemovedCredential(previous, false),
-  );
-  const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
-    (history) => {
-      void service
-        .observeAccountRetirements(history)
-        .catch(logRetirementFailure);
-    },
-  );
-  for (const unsubscribe of [
-    unsubscribeRemoval,
-    unsubscribeAbsence,
-    unsubscribeReceipts,
-  ]) {
-    if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
-  }
+  if (unsubscribeRemoval !== undefined)
+    bridge.disposeFns.push(unsubscribeRemoval);
   bridge.disposeFns.push(
     service.onAccountFence((fence) => {
       if (fence.kind === "retirement") {

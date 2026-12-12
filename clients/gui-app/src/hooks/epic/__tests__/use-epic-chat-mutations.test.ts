@@ -285,7 +285,7 @@ function hostUnreachable(method: string): RetryableTransportError {
 }
 
 const UNKNOWN_OUTCOME_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 
 function aborted(
   method: string,

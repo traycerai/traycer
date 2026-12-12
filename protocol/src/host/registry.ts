@@ -45,6 +45,7 @@ import {
   chatSubscribeV150,
   chatSubscribeV151,
   chatSubscribeV152,
+  chatSubscribeV153,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1071,6 +1072,10 @@ import {
   epicDeletedArtifactsListV20,
   epicDeletedArtifactsReadV20,
   epicDeletedArtifactsReviveV20,
+  epicKeptFilesListV10,
+  epicKeptFilesReadV10,
+  epicKeptFilesRemoveV10,
+  epicKeptFilesRestoreV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
   epicArtifactVersionSettingsSetRetentionPolicyV10,
@@ -10858,6 +10863,58 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "epic.keptFiles.list": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesListV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.restore": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesRestoreV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.keptFiles.remove": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicKeptFilesRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.artifactVersionSettings.get": {
     1: {
       latestMinor: 0,
@@ -17175,7 +17232,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 52,
+      latestMinor: 53,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17415,6 +17472,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.52: a tool call's `quotedPersonMessage` and the snapshot's
         // person-write answer with `personWriteChanged` (stripped below).
         52: { contract: chatSubscribeV152 },
+        // @1.53: a tool call's `personReaction`, the bot's reaction to one of
+        // the person's messages (stripped below).
+        53: { contract: chatSubscribeV153 },
       },
     },
   },

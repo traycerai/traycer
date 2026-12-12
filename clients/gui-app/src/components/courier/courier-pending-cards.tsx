@@ -170,48 +170,56 @@ function CourierQuestionBody(props: CourierQuestionProps) {
     <CourierCard tone="waiting" shape="card" testId="courier-question-list">
       <WaitingForYou />
       <div className="flex flex-col gap-2 p-3">
-        <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
-          {question.question}
-        </h3>
-        {question.options.map((option, index) => (
-          <Button
-            key={option.label}
-            type="button"
-            variant="card-row"
-            size="card-row"
-            className="w-full"
-            disabled={disabled}
-            onClick={() => {
-              pick(option, index);
-            }}
-          >
-            <OptionKey index={index} />
-            <span className="flex min-w-0 flex-col">
-              <span className="whitespace-normal text-foreground">
-                {option.label}
+        {/* The card grows up from the message box, so a long list is bounded
+            and scrolls, as the classic question card's body does, while Skip
+            stays put. */}
+        <div
+          data-native-scrollbar="true"
+          className="flex min-h-0 max-h-[min(55dvh,36rem)] flex-col gap-2 overflow-y-auto overscroll-contain"
+        >
+          <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
+            {question.question}
+          </h3>
+          {question.options.map((option, index) => (
+            <Button
+              key={option.label}
+              type="button"
+              variant="card-row"
+              size="card-row"
+              className="w-full"
+              disabled={disabled}
+              onClick={() => {
+                pick(option, index);
+              }}
+            >
+              <OptionKey index={index} />
+              <span className="flex min-w-0 flex-col">
+                <span className="whitespace-normal text-foreground">
+                  {option.label}
+                </span>
+                {option.description === null ||
+                option.description === option.label ? null : (
+                  <small className="whitespace-normal text-ui-xs text-muted-foreground">
+                    {option.description}
+                  </small>
+                )}
               </span>
-              {option.description === null ||
-              option.description === option.label ? null : (
-                <small className="whitespace-normal text-ui-xs text-muted-foreground">
-                  {option.description}
-                </small>
-              )}
-            </span>
-          </Button>
-        ))}
-        {somethingElse ? (
-          <Button
-            type="button"
-            variant="card-row"
-            size="card-row"
-            className="w-full"
-            disabled={disabled}
-            onClick={props.onSomethingElse}
-          >
-            <OptionKey index={question.options.length} />
-            <span className="text-muted-foreground">Something else</span>
-          </Button>
-        ) : null}
+            </Button>
+          ))}
+          {somethingElse ? (
+            <Button
+              type="button"
+              variant="card-row"
+              size="card-row"
+              className="w-full"
+              disabled={disabled}
+              onClick={props.onSomethingElse}
+            >
+              <OptionKey index={question.options.length} />
+              <span className="text-muted-foreground">Something else</span>
+            </Button>
+          ) : null}
+        </div>
         <div className="flex justify-end">
           <Button
             type="button"

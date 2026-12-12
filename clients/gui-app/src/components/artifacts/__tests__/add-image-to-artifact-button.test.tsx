@@ -13,6 +13,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { artifactImageFinishResponseFixtures } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
 import { AddImageToArtifactButton } from "@/components/artifacts/add-image-to-artifact-button";
@@ -53,6 +55,7 @@ const prepareRemote = vi.hoisted(() =>
   ),
 );
 const commit = vi.hoisted(() => vi.fn());
+
 const abort = vi.hoisted(() => vi.fn());
 
 const releaseArtifactBody = vi.hoisted(() => vi.fn());
@@ -71,6 +74,7 @@ vi.mock(
     >()),
     useArtifactImageOperations: () => ({
       supported: true,
+      client: bound.binding?.hostClient ?? null,
       prepareBytes,
       prepareRemote,
       commit,
@@ -224,7 +228,7 @@ describe("AddImageToArtifactButton", () => {
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
     await waitFor(() => {
-      expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+      expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     });
     expect(prepareBytes).toHaveBeenCalledTimes(1);
     expect(imageNodeCount()).toBe(1);
@@ -264,10 +268,17 @@ describe("AddImageToArtifactButton", () => {
     expect(screen.queryByText("Report")).toBeNull();
   });
 
-  it("rolls back the Y node when finish rejects mid-sequence", async () => {
-    commit.mockRejectedValueOnce(
-      new Error("The artifact image could not be committed."),
+  it("rolls back the Y node when finish is refused mid-sequence", async () => {
+    const refusal = HostRpcError.fromWireEnvelope(
+      {
+        code: "FORBIDDEN",
+        message: "The artifact image could not be committed.",
+      },
+      "finish-image-refused",
+      "epic.finishArtifactImage",
     );
+    markTargetAnswer(refusal);
+    commit.mockRejectedValueOnce(refusal);
     renderWithQuery(
       <AddImageToArtifactButton
         source={{ kind: "client", url: "blob:http://localhost/img" }}
@@ -283,7 +294,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be committed/i)).toBeTruthy();
     expect(imageNodeCount()).toBe(0);
-    expect(commit).toHaveBeenCalledWith("artifact-a", "op-client");
+    expect(commit).toHaveBeenCalledWith(null, "artifact-a", "op-client", 0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
   });
 
@@ -311,7 +322,7 @@ describe("AddImageToArtifactButton", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("rolls back and surfaces unknown-operation", async () => {
+  it("removes the inserted node and shows the error when the server loses the operation", async () => {
     commit.mockResolvedValueOnce(
       artifactImageFinishResponseFixtures.commit.unknownOperation,
     );
@@ -328,37 +339,9 @@ describe("AddImageToArtifactButton", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
 
-    expect(await screen.findByText(/no longer available/i)).toBeTruthy();
-    expect(commit).toHaveBeenCalledTimes(1);
-    expect(imageNodeCount()).toBe(0);
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-client");
-  });
-
-  it("rolls back after bounded not-yet-converged retries", async () => {
-    commit.mockResolvedValue(
-      artifactImageFinishResponseFixtures.commit.notYetConverged,
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The artifact image operation is no longer available.",
     );
-    renderWithQuery(
-      <AddImageToArtifactButton
-        source={{ kind: "client", url: "blob:http://localhost/img" }}
-        alt="from chat"
-        className={undefined}
-      />,
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /add image to artifact/i }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
-
-    expect(
-      await screen.findByText(
-        /could not be committed/i,
-        {},
-        { timeout: 3_000 },
-      ),
-    ).toBeTruthy();
-    expect(commit).toHaveBeenCalledTimes(7);
     expect(imageNodeCount()).toBe(0);
   });
 
@@ -384,6 +367,7 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/could not be fetched/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalledWith(
+      null,
       "https://cdn.example.com/shot.png",
     );
     expect(imageNodeCount()).toBe(0);
@@ -410,9 +394,53 @@ describe("AddImageToArtifactButton", () => {
 
     expect(await screen.findByText(/not available for editing/i)).toBeTruthy();
     expect(prepareRemote).toHaveBeenCalled();
-    expect(abort).toHaveBeenCalledWith("artifact-a", "op-remote");
+    expect(abort).toHaveBeenCalledWith(null, "artifact-a", "op-remote");
     expect(imageNodeCount()).toBe(0);
     expect(releaseArtifactBody).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back without sending an abort under a new sign-in", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const held = Promise.withResolvers<never>();
+      commit.mockReturnValueOnce(held.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <AddImageToArtifactButton
+            source={{ kind: "client", url: "blob:http://localhost/img" }}
+            alt="from chat"
+            className={undefined}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /add image to artifact/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+      await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+      expect(prepareBytes).toHaveBeenCalledWith(
+        signIn.binding.hostClient,
+        expect.any(Uint8Array),
+      );
+      expect(commit).toHaveBeenCalledWith(
+        signIn.binding.hostClient,
+        "artifact-a",
+        "op-client",
+        0,
+      );
+      expect(imageNodeCount()).toBe(1);
+      await signIn.switchTo("user-b");
+      held.reject(new Error("connection lost"));
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(imageNodeCount()).toBe(0);
+      expect(abort).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("sends no commit and appends no image once the sign-in ended while the prepare was held", async () => {

@@ -35,6 +35,7 @@ import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+  CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
@@ -65,11 +66,13 @@ import {
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
   OPEN_AUTHZ_SESSION_GRANT_VERSION,
   type EncodeMuxFrameInput,
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
+import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
   wasRequestNotSent,
@@ -808,6 +811,43 @@ function currentHostRpcManifests(): {
   }
   return { floor, optional };
 }
+
+describe("the methods a computer's session records from its handshake", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  it("are every method the ack lists, the ones the pool never serves included", async () => {
+    const relay = new FakeRelayHost();
+    relay.floorRpcManifest = currentHostRpcManifests().floor;
+    const session = new RemoteSession({
+      ...buildSessionOptions(
+        relay,
+        new MutableBearerLease("fake-host-token", "user-1"),
+        null,
+      ),
+      rpcRegistry: hostRpcRegistry,
+    });
+    try {
+      session.start();
+      await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+      const recorded = getNegotiatedHostMethods("host-1");
+      if (recorded === null) throw new Error("the handshake recorded nothing");
+      for (const method of [
+        "terminal.create",
+        "epic.renameChat",
+        "agent.sendMessage",
+        "epic.listTasks",
+        "host.status",
+      ]) {
+        expect(recorded.has(method), method).toBe(true);
+      }
+    } finally {
+      session.close();
+    }
+  });
+});
 
 describe("RemoteSession client identity", () => {
   beforeEach(() => {
@@ -2011,6 +2051,158 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     } finally {
       session.close();
     }
+  });
+
+  describe("a retryable per-stream FATAL on a pending request", () => {
+    const READ_UNAVAILABLE = {
+      code: "TASK_READ_UNAVAILABLE",
+      reason: "task re-checked mid-write",
+      retryable: true,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    } as const;
+
+    async function setup(
+      capabilities: string[],
+      key: string | null,
+      maxRetries: number,
+    ) {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = capabilities;
+      relay.skipUnaryAutoRespond = true;
+      relay.unaryResult = { binding: null, missingWorktreePaths: [] };
+      const session = await readySession(relay, null, null);
+      const messenger = createRetryingMessenger(
+        new RemoteHostMessenger(session),
+        {
+          maxRetries,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: async () => undefined,
+          random: () => 0,
+        },
+      );
+      const options: HostRequestOptions = {
+        idempotencyKey: key,
+        authority: {
+          endpoint: {
+            hostId: "host-1",
+            websocketUrl: "wss://relay.test/attach",
+          },
+          bearer: new MutableBearerLease("valid-token", "user-1"),
+          abortSignal: new AbortController().signal,
+        },
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      };
+      const call = messenger.request(
+        "worktree.getBinding",
+        BINDING_PARAMS,
+        options,
+      );
+      const settled = call.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const failArrival = async (n: number): Promise<void> => {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests.length).toBeGreaterThanOrEqual(n),
+          WAIT,
+        );
+        const streamId = relay.unaryRequests[n - 1]?.streamId;
+        if (streamId === undefined) throw new Error("no REQUEST recorded");
+        await relay.sendStreamFatal(streamId, READ_UNAVAILABLE);
+      };
+      return { relay, session, settled, failArrival };
+    }
+
+    it("resends a keyed request with the same key through the real session messenger", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        1,
+      );
+      try {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests).toHaveLength(1),
+          WAIT,
+        );
+        relay.skipUnaryAutoRespond = false;
+        await failArrival(1);
+        await expect(settled).resolves.toEqual({
+          value: { binding: null, missingWorktreePaths: [] },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          "write-key",
+          "write-key",
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("rejects an unkeyed request with the FATAL's details and sends it once", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        null,
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests).toHaveLength(1);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("sends a key the host did not advertise unkeyed, and does not resend it", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [],
+        "write-key",
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          null,
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("ends a keyed request after the retry budget as possibly applied", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        2,
+      );
+      try {
+        await failArrival(1);
+        await failArrival(2);
+        await failArrival(3);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(mayHaveReachedHost(outcome.error)).toBe(true);
+        expect(relay.unaryRequests).toHaveLength(3);
+      } finally {
+        session.close();
+      }
+    });
   });
 
   it("keeps an unmarked membership refusal a plain HostRpcError", async () => {
@@ -9716,10 +9908,337 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         expect(session.streamReopenStateForTests()).toEqual({
           timers: 0,
           attempts: 0,
+          capacityStreaks: 0,
         });
       } finally {
         session.close();
       }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  // A capacity FATAL puts a stream in the re-open regime with an entry in
+  // BOTH ledgers; every later way a stream ends must empty them.
+  const CAPACITY_FATAL: FatalErrorDetails = {
+    code: "EPIC_NOT_FOUND",
+    reason: "pool replica at capacity",
+    retryable: true,
+    taskUnavailable: "capacity",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+  const noReopenState = { timers: 0, attempts: 0, capacityStreaks: 0 };
+
+  it(
+    "clears the per-stream retry state when an inbound frame of the reopened stream fails",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds.length).toBeGreaterThan(1),
+          WAIT,
+        );
+        const reopenedId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        expect(session.streamReopenStateForTests()).toEqual({
+          timers: 0,
+          attempts: 1,
+          capacityStreaks: 1,
+        });
+
+        // A final chunk with no CHUNK_FIRST before it: the reassembler
+        // rejects it and the session fails this stream alone.
+        const orphanFinalChunk = await relay.encryptFrame({
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: reopenedId,
+          seq: 2,
+          qos: QosClass.INTERACTIVE,
+          chunked: true,
+          chunkFirst: false,
+          chunkLast: true,
+          compressed: false,
+          json: null,
+          binary: new Uint8Array([1, 2, 3]),
+        });
+        relay.deliverToClient(orphanFinalChunk);
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host without tunnel streams",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_TUNNEL_STREAMS];
+      const tunnelStreamRegistry = defineVersionedStreamRpcRegistry({
+        "loopbackTunnel.openForSession": {
+          1: {
+            latestMinor: 0,
+            versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
+          },
+        },
+      });
+      relay.streamManifest = buildStreamManifest(
+        tunnelStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: tunnelStreamRegistry,
+      });
+      const stream = session.subscribe("loopbackTunnel.openForSession", {
+        port: 3000,
+        address: "localhost",
+      });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        // The host the session redials no longer advertises tunnel streams.
+        relay.openAckCapabilities = [];
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host that no longer serves the stream's method",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        relay.streamManifest = {};
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  async function measureCapacityFatalReopenDelays(
+    fatals: readonly FatalErrorDetails[],
+    signal: AbortSignal,
+    stableMsBeforeFatal: ReadonlyMap<number, number>,
+  ): Promise<number[]> {
+    const finishNoise = beginFakeNoiseClock();
+    const jitterPin = vi.spyOn(Math, "random").mockReturnValue(1);
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("valid-token", "user-1");
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) {
+      throw new Error("expected RemoteSession stream to signal backoff");
+    }
+    let framesDelivered = 0;
+    stream.onServerFrame(() => {
+      framesDelivered += 1;
+    });
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    const settleUntil = async (condition: () => boolean): Promise<void> => {
+      while (!condition()) {
+        signal.throwIfAborted();
+        await advanceNoiseClock(0);
+      }
+    };
+    try {
+      await settleUntil(() => relay.subscribeStreamIds.length === 1);
+      const delays: number[] = [];
+      for (const fatal of fatals) {
+        const streamId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        const expectedFrames = framesDelivered + 1;
+        await relay.sendStreamFrame(
+          streamId,
+          { kind: "snapshot", hasBinaryPayload: false },
+          null,
+          QosClass.INTERACTIVE,
+        );
+        await settleUntil(() => framesDelivered === expectedFrames);
+
+        const stableMs = stableMsBeforeFatal.get(delays.length) ?? 0;
+        for (let elapsed = 0; elapsed < stableMs; elapsed += 1000) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(1000);
+        }
+
+        const expectedBackoffs = backoffs + 1;
+        const expectedSubscribes = relay.subscribeStreamIds.length + 1;
+        await relay.sendStreamFatal(streamId, fatal);
+        await settleUntil(() => backoffs === expectedBackoffs);
+
+        const armedAt = Date.now();
+        while (relay.subscribeStreamIds.length < expectedSubscribes) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(50);
+        }
+        delays.push(Date.now() - armedAt);
+      }
+      expect(relay.errors).toEqual([]);
+      return delays;
+    } finally {
+      stream.close();
+      session.close();
+      jitterPin.mockRestore();
+      await finishNoise();
+    }
+  }
+
+  it(
+    "climbs the per-stream reopen backoff across consecutive capacity fatals even when frames arrive in between",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+        new Map(),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "starts a new capacity streak once the re-opened stream stayed subscribed past the stable reset",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+        new Map([[3, RECONNECT_STABLE_RESET_MS + 1000]]),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+        RECONNECT_INITIAL_BACKOFF_MS,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "resets the capacity backoff climb when a non-capacity retryable fatal lands in between",
+    async ({ signal }) => {
+      const nonCapacityFatal: FatalErrorDetails = {
+        code: "EPIC_INIT_FAILED",
+        reason: "cloud unreachable while opening",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, nonCapacityFatal, CAPACITY_FATAL],
+        signal,
+        new Map(),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS,
+      ]);
     },
     TEST_BUDGET_MS,
   );
@@ -11901,6 +12420,31 @@ describe("RemoteSession profile refusal codes declaration", () => {
           lists
             ? expect.arrayContaining(code)
             : expect.not.arrayContaining(code),
+        );
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession task unavailable capability declaration", () => {
+  it(
+    "omits the capability from OPEN when readsTaskUnavailable is absent",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession(
+        buildSessionOptions(relay, lease, null),
+      );
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(relay.openCapabilities).toHaveLength(1);
+        expect(relay.openCapabilities[0]).toEqual(
+          expect.not.arrayContaining([CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]),
         );
       } finally {
         session.close();

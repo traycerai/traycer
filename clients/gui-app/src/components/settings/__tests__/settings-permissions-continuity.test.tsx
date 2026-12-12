@@ -36,6 +36,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -177,6 +178,22 @@ const STORED_ALLOW = "- Run the linter";
 const TYPED = "typed edit";
 const DRAFTED = "drafted rule";
 
+function renderWithSettingsProviders(ui: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  return render(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeTestProvider>{children}</HostRuntimeTestProvider>
+      </QueryClientProvider>
+    ),
+  });
+}
+
 beforeEach(() => {
   route.pathname = "/settings/permissions";
   route.mobile = false;
@@ -247,7 +264,9 @@ function expectEditKeptOnce(): void {
 
 describe("Rules edit across sections inside Settings", () => {
   it("modal: keeps the typed text and the consumed draft, each once, through another section", async () => {
-    const view = render(<SettingsModalContent section="permissions" />);
+    const view = renderWithSettingsProviders(
+      <SettingsModalContent section="permissions" />,
+    );
     await typeAndDeliverDraft();
 
     view.rerender(<SettingsModalContent section="providers" />);
@@ -259,8 +278,12 @@ describe("Rules edit across sections inside Settings", () => {
   });
 
   it("modal under StrictMode: an intent's draft is queued once", async () => {
-    // Armed BEFORE the mount, so the panel's layout effect that queues the
-    // draft is the one StrictMode runs twice with the same closure.
+    const modal = (section: "permissions" | "providers"): ReactNode => (
+      <StrictMode>
+        <SettingsModalContent section={section} />
+      </StrictMode>
+    );
+    const view = renderWithSettingsProviders(null);
     act(() => {
       armSettingsOpenIntent({
         section: "permissions",
@@ -270,12 +293,7 @@ describe("Rules edit across sections inside Settings", () => {
         resetToGeneral: false,
       });
     });
-    const modal = (section: "permissions" | "providers"): ReactNode => (
-      <StrictMode>
-        <SettingsModalContent section={section} />
-      </StrictMode>
-    );
-    const view = render(modal("permissions"));
+    view.rerender(modal("permissions"));
     await openRules();
 
     expect(occurrences(allowField().value, DRAFTED)).toBe(1);

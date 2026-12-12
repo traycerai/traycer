@@ -4,7 +4,6 @@ import {
 } from "./required-cooperative-stop";
 import { WINDOWS_EXACT_RUNNING_TASK_INSTANCES } from "./windows-task-instances";
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
-import { probeProcessLivenessAsync } from "@traycer/protocol/config/process-liveness";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { windowsSystemPath } from "../windows-system-path";
@@ -42,7 +41,7 @@ import {
   WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS,
   WINDOWS_SCHTASKS_CREATE_TIMEOUT_MS,
 } from "../spawn-edge-bounds";
-import { createCliLogger, type ILogger, type LogValue } from "../../logger";
+import { createCliLogger, type ILogger } from "../../logger";
 import { readCliManifest } from "../../manifest/cli-manifest";
 import {
   isShutdownClaimAddressedProcessError,
@@ -61,6 +60,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import {
   HOST_CAPABILITY_HOST_START_ADOPTION_V2,
+  HOST_CAPABILITY_HOST_START_RETRY,
   HOST_CAPABILITY_SERVICE_LABEL,
 } from "../../host/capabilities";
 import {
@@ -286,7 +286,6 @@ export function createWindowsController(
           definition,
           run,
           WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
-          false,
         );
         if (
           state === "disabled" ||
@@ -1055,7 +1054,6 @@ async function readRelaunchRegistration(
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
     WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
-    false,
   );
   return {
     registration:
@@ -1569,13 +1567,6 @@ function slotProcessIsAncestorOf(
   return ancestorsOf(pid, parents).some((ancestor) => slot.has(ancestor));
 }
 
-/** Most links of the caller's claimed parent chain one classification line names. */
-const CLASSIFICATION_LOG_LINKS = 8;
-
-/**
- * Logs one debug line (`diagnostics`, null where no CLI log may be written)
- * with every fact the verdict rests on, whichever way it returns.
- */
 export async function windowsHostStopTarget(
   label: ServiceLabel,
   pid: number,
@@ -1593,152 +1584,84 @@ export async function windowsHostStopTarget(
     pid,
   );
   const table = read.rows;
-  let facts: { readonly [key: string]: LogValue } = {
-    tableRows: null,
-    tableMiss: read.miss,
-  };
-  try {
-    if (table === null)
-      return {
-        ancestry: "unknown",
-        callerStartIdentity: null,
-        slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
-      };
-    const rows = new Map(table.map((row) => [row.processId, row]));
-    const parents = new Map(
-      table.map((row) => [
-        row.processId,
-        olderScannedParent(row, rows)?.processId ?? 0,
-      ]),
-    );
-    const ancestors = ancestorsOf(pid, parents);
-    const parent =
-      ancestors[0] === undefined ? undefined : rows.get(ancestors[0]);
-    const caller = rows.get(pid);
-    const callerStartIdentity = caller?.callerStartIdentity ?? null;
-    const hostIndex = metadata === null ? -1 : ancestors.indexOf(metadata.pid);
-    // An interpreter can match the slot by mentioning a path. Only the
-    // published process incarnation can identify the host through that match.
-    const identity: PublishedProcessIdentityVerdict | null =
-      metadata !== null && (hostIndex !== -1 || parent?.slot === true)
-        ? await getPublishedProcessIdentityVerdict(
-            metadata.pid,
-            metadata.processStartIdentity,
-          )
-        : null;
-    const hostConfirmed = identity === "current";
-    const direct =
-      hostIndex === 0 &&
-      (hostConfirmed ||
-        (parent?.slot === true && identity === "indeterminate"));
-    facts = {
-      tableRows: table.length,
-      tableMiss: null,
-      callerRow: caller !== undefined,
-      links: classificationLinks(pid, rows, metadata?.pid ?? null),
-      hostIndex,
-      parentSlot: parent?.slot ?? null,
-      identity,
-      identityRecorded:
-        metadata === null ? null : metadata.processStartIdentity !== null,
-      // The verdict folds a liveness read it could not settle into
-      // "indeterminate"; read again only then, to tell that apart from a
-      // start-time comparison that could not be made.
-      liveness:
-        diagnostics !== null &&
-        identity === "indeterminate" &&
-        metadata !== null
-          ? await probeProcessLivenessAsync(metadata.pid)
-          : null,
-    };
-    if (direct || (hostConfirmed && hostIndex !== -1)) {
-      return {
-        ancestry: direct ? "direct" : "indirect",
-        callerStartIdentity,
-        slotObserved: true,
-      };
-    }
-    // The scan itself has the slot paths in its command line. It is part of
-    // this caller's spared branch, not evidence of a live host to stop.
-    const slot = table.filter(
-      (row) =>
-        row.slot &&
-        row.processId !== pid &&
-        !ancestorsOf(row.processId, parents).includes(pid),
-    );
-    if (slot.length === 0) {
-      return metadata === null || publishedHostProcessGone(metadata)
-        ? null
-        : { ancestry: "unknown", callerStartIdentity, slotObserved: true };
-    }
-    if (!hostConfirmed && parent?.slot === true)
-      return {
-        ancestry: "slot-parent",
-        callerStartIdentity,
-        slotObserved: true,
-      };
-
-    const oldestPublished =
-      metadata === null ? Infinity : (rows.get(metadata.pid)?.created ?? 0);
-    const oldestSlot = slot.reduce(
-      (oldest, row) => Math.min(oldest, row.created),
-      oldestPublished,
-    );
-    const outside =
-      hostIndex === -1 &&
-      caller !== undefined &&
-      hasNoWindowsSlotAncestor(caller, rows, oldestSlot);
+  if (table === null)
+    diagnostics?.debug("Windows hand-off classification", {
+      scan: "unavailable",
+    });
+  if (table === null)
     return {
-      ancestry: outside ? "none" : "unknown",
+      ancestry: "unknown",
+      callerStartIdentity: null,
+      slotObserved: metadata !== null && !publishedHostProcessGone(metadata),
+    };
+  const rows = new Map(table.map((row) => [row.processId, row]));
+  const parents = new Map(
+    table.map((row) => [
+      row.processId,
+      olderScannedParent(row, rows)?.processId ?? 0,
+    ]),
+  );
+  const ancestors = ancestorsOf(pid, parents);
+  const parent =
+    ancestors[0] === undefined ? undefined : rows.get(ancestors[0]);
+  const caller = rows.get(pid);
+  const callerStartIdentity = caller?.callerStartIdentity ?? null;
+  const hostIndex = metadata === null ? -1 : ancestors.indexOf(metadata.pid);
+  // An interpreter can match the slot by mentioning a path. Only the
+  // published process incarnation can identify the host through that match.
+  const identity: PublishedProcessIdentityVerdict | null =
+    metadata !== null && (hostIndex !== -1 || parent?.slot === true)
+      ? await getPublishedProcessIdentityVerdict(
+          metadata.pid,
+          metadata.processStartIdentity,
+        )
+      : null;
+  const hostConfirmed = identity === "current";
+  const direct =
+    hostIndex === 0 &&
+    (hostConfirmed || (parent?.slot === true && identity === "indeterminate"));
+  if (direct || (hostConfirmed && hostIndex !== -1)) {
+    return {
+      ancestry: direct ? "direct" : "indirect",
       callerStartIdentity,
       slotObserved: true,
     };
-  } finally {
-    diagnostics?.debug("Windows hand-off classification", facts);
   }
-}
-
-/**
- * The caller's claimed parent chain as the scan saw it, link by link, up to
- * the published host: followed past an edge the classification rejects, so
- * the line shows which link failed and why.
- */
-function classificationLinks(
-  pid: number,
-  rows: ReadonlyMap<number, WindowsProcessTableRow>,
-  publishedPid: number | null,
-): LogValue[] {
-  const links: LogValue[] = [];
-  const seen = new Set<number>([pid]);
-  let child = rows.get(pid);
-  while (child !== undefined && links.length < CLASSIFICATION_LOG_LINKS) {
-    const claimed = child.claimedParentProcessId;
-    if (claimed === 0 || seen.has(claimed)) break;
-    seen.add(claimed);
-    const parent = rows.get(claimed);
-    links.push({
-      pid: child.processId,
-      parentPid: claimed,
-      parentPresent: parent !== undefined,
-      parentValidated: child.parentProcessId === claimed,
-      parentAge: parentAgeOf(child, parent),
-      parentSlot: parent?.slot ?? null,
-      parentPublishedHost: claimed === publishedPid,
-    });
-    if (claimed === publishedPid) break;
-    child = parent;
+  // The scan itself has the slot paths in its command line. It is part of
+  // this caller's spared branch, not evidence of a live host to stop.
+  const slot = table.filter(
+    (row) =>
+      row.slot &&
+      row.processId !== pid &&
+      !ancestorsOf(row.processId, parents).includes(pid),
+  );
+  if (slot.length === 0) {
+    return metadata === null || publishedHostProcessGone(metadata)
+      ? null
+      : { ancestry: "unknown", callerStartIdentity, slotObserved: true };
   }
-  return links;
-}
+  if (!hostConfirmed && parent?.slot === true)
+    return {
+      ancestry: "slot-parent",
+      callerStartIdentity,
+      slotObserved: true,
+    };
 
-function parentAgeOf(
-  child: WindowsProcessTableRow,
-  parent: WindowsProcessTableRow | undefined,
-): "older" | "equal" | "younger" | "unknown" {
-  if (parent === undefined || parent.created <= 0 || child.created <= 0)
-    return "unknown";
-  if (parent.created === child.created) return "equal";
-  return parent.created < child.created ? "older" : "younger";
+  const oldestPublished =
+    metadata === null ? Infinity : (rows.get(metadata.pid)?.created ?? 0);
+  const oldestSlot = slot.reduce(
+    (oldest, row) => Math.min(oldest, row.created),
+    oldestPublished,
+  );
+  const outside =
+    hostIndex === -1 &&
+    caller !== undefined &&
+    hasNoWindowsSlotAncestor(caller, rows, oldestSlot);
+  return {
+    ancestry: outside ? "none" : "unknown",
+    callerStartIdentity,
+    slotObserved: true,
+  };
 }
 
 function olderScannedParent(
@@ -1819,10 +1742,10 @@ export async function proveWindowsHandoffWorkerAncestry(
   hostHome: string,
   pid: number,
   run: ProcessRunner,
-): Promise<"outside-slot" | "no-live-slot" | null> {
+): Promise<boolean> {
   const { rows } = await readSlotProcessTable(hostHome, run, null);
   const scope = handoffSlotAncestry(rows, pid);
-  return scope === "inside-slot" ? null : scope;
+  return scope === "outside-slot" || scope === "no-live-slot";
 }
 
 function handoffSlotAncestry(
@@ -1906,7 +1829,7 @@ function onceOnly(callback: (() => void) | null): (() => void) | null {
 // not a mechanism - a process spawned after the snapshot is in no ordering of
 // this list, and what actually catches it is the victim carry-over below.
 // `TerminateProcess` on a parent leaves its children running, the VBS launcher
-// re-runs the host only on exit 75 (the refreshed-slot signal) and never after a
+// re-runs the host only on exit 75 or 80 and never after a
 // kill, and the CLI-side supervisor is already silenced by the stop intent
 // written before any of this.
 //
@@ -2916,7 +2839,6 @@ async function runTaskAndVerifyStart(
         definition,
         run,
         Math.min(WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS, deadline - Date.now()),
-        false,
       );
       if (state === "ready" && Date.now() < deadline) {
         ready = true;
@@ -3108,7 +3030,6 @@ async function readRegisteredTaskStartState(
   definition: string,
   run: ProcessRunner,
   timeoutMs: number,
-  requireRun: boolean,
 ): Promise<RegisteredTaskStartState> {
   if (timeoutMs <= 0) return "unknown";
   // RegisteredTask.State describes the task, including queued and running
@@ -3118,14 +3039,6 @@ async function readRegisteredTaskStartState(
   // ownership or IgnoreNew cannot authorize /Run after a task replacement.
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
-    // Ready can also precede the first launch. Read its run history before
-    // its state so a start between those reads cannot look like completion.
-    ...(requireRun
-      ? [
-          "$lastRun = $task.LastRunTime",
-          "if ($task.LastTaskResult -eq 0x41303 -or $null -eq $lastRun -or $lastRun -le [datetime]'1900-01-01') { exit 0 }",
-        ]
-      : []),
     "if (-not $task.Definition.Settings.AllowDemandStart) { [Console]::Out.Write('demand-disabled'); exit 0 }",
     "[Console]::Out.Write([int]$task.State)",
   ].join("\n");
@@ -3158,41 +3071,20 @@ async function readRegisteredTaskStartState(
   }
 }
 
-/** `active`: the exact task is queued or running; `unknown`: not established. */
-export type WindowsHandoffTaskState = "finished" | "active" | "unknown";
-
-export async function windowsHandoffTaskState(
+export async function windowsHandoffTaskInactive(
   id: string,
   xml: string,
   run: ProcessRunner,
-  requireRun: boolean,
-): Promise<WindowsHandoffTaskState> {
-  return readHandoffTaskState(
-    id,
-    xml,
-    run,
-    requireRun,
-    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
-  );
-}
-
-async function readHandoffTaskState(
-  id: string,
-  xml: string,
-  run: ProcessRunner,
-  requireRun: boolean,
-  timeoutMs: number,
-): Promise<WindowsHandoffTaskState> {
+): Promise<boolean> {
   const state = await readRegisteredTaskStartState(
     windowsHandoffTaskName(id),
     createHash("sha256").update(xml, "utf8").digest("hex"),
     run,
-    timeoutMs,
-    requireRun,
+    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
   );
-  if (state === "ready" || state === "disabled" || state === "demand-disabled")
-    return "finished";
-  return state === "running" || state === "queued" ? "active" : "unknown";
+  return (
+    state === "ready" || state === "disabled" || state === "demand-disabled"
+  );
 }
 
 function readExactWindowsTaskScript(
@@ -3469,26 +3361,13 @@ async function scanSlotProcessTable(
   ).rows;
 }
 
-/**
- * The scan, with why it gave no table. `miss` is debug output for the hand-off
- * classification only: classes, counts and timings, never a line of output or
- * a field's value.
- */
 async function readSlotProcessTable(
   hostHomes: string | readonly string[],
   run: ProcessRunner,
   callerPid: number | null,
-): Promise<
-  | {
-      readonly rows: readonly ScannedWindowsProcessTableRow[];
-      readonly miss: null;
-    }
-  | { readonly rows: null; readonly miss: { readonly [key: string]: LogValue } }
-> {
-  const started = performance.now();
-  let result: RunResult;
+): Promise<{ readonly rows: readonly ScannedWindowsProcessTableRow[] | null }> {
   try {
-    result = await run(
+    const result = await run(
       "powershell.exe",
       [
         "-NoProfile",
@@ -3506,60 +3385,11 @@ async function readSlotProcessTable(
           : { stdin: JSON.stringify(hostHomes.flatMap(slotHostProcessPaths)) }),
       },
     );
+    return { rows: parseProcessTableJson(result.stdout).rows };
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return {
-      rows: null,
-      miss: {
-        scan: "threw",
-        error: cause instanceof Error ? cause.name : "unknown",
-        elapsedMs: Math.round(performance.now() - started),
-      },
-    };
+    return { rows: null };
   }
-  const parsed = parseProcessTableJson(result.stdout);
-  if (parsed.refused === null) return { rows: parsed.rows, miss: null };
-  return {
-    rows: null,
-    miss: {
-      // A tolerant run resolves a start failure, a timeout and an overflowed
-      // buffer alike, as exit -1; the elapsed time and byte counts tell them apart.
-      scan:
-        result.exitCode === -1
-          ? "no-exit-status"
-          : result.exitCode === 0
-            ? "exited-zero"
-            : "exited-non-zero",
-      exitCode: result.exitCode,
-      elapsedMs: Math.round(performance.now() - started),
-      stdoutBytes: Buffer.byteLength(result.stdout, "utf8"),
-      stderrBytes: Buffer.byteLength(result.stderr, "utf8"),
-      stderr: classifyScanStderr(result.stderr),
-      ...parsed.refused,
-    },
-  };
-}
-
-function classifyScanStderr(stderr: string): string {
-  if (stderr.trim().length === 0) return "empty";
-  if (
-    /ParserError|ParseException|Unexpected token|Missing closing/iu.test(stderr)
-  )
-    return "parse-error";
-  if (/is not recognized as the name of a cmdlet/iu.test(stderr))
-    return "command-not-found";
-  if (/access (?:is )?denied/iu.test(stderr)) return "access-denied";
-  if (
-    /could not be loaded|cannot be loaded|could not load file or assembly/iu.test(
-      stderr,
-    )
-  )
-    return "module-load";
-  if (/language mode|constrainedlanguage/iu.test(stderr))
-    return "language-mode";
-  if (/invalid (?:class|namespace|query)|rpc server|0x800[47]/iu.test(stderr))
-    return "wmi";
-  return "other";
 }
 
 interface SlotProcessScanOptions {
@@ -3828,113 +3658,54 @@ type ScannedWindowsProcessTableRow = WindowsProcessTableRow & {
  * Empty output is `null` for the same reason: a real Win32_Process scan is
  * never empty, so nothing on stdout means the scan did not run.
  */
-function parseProcessTableJson(stdout: string):
-  | {
-      readonly rows: readonly ScannedWindowsProcessTableRow[];
-      readonly refused: null;
-    }
-  | {
-      readonly rows: null;
-      readonly refused: { readonly [key: string]: LogValue };
-    } {
-  const refuse = (refused: { readonly [key: string]: LogValue }) => ({
-    rows: null,
-    refused,
-  });
-  const trimmed = stdout.trim();
-  if (trimmed.length === 0) return refuse({ refusal: "empty" });
+function parseProcessTableJson(stdout: string): {
+  readonly rows: readonly ScannedWindowsProcessTableRow[] | null;
+} {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    if (stdout.trim().length === 0) return { rows: null };
+    parsed = JSON.parse(stdout);
   } catch {
-    return refuse({ refusal: "not-json" });
+    return { rows: null };
   }
-  // `ConvertTo-Json` on a pipeline still emits a bare object for a single row
-  // on Windows PowerShell 5.1 - accept both shapes, like the detail parser.
   const values = Array.isArray(parsed) ? parsed : [parsed];
   const rows: ScannedWindowsProcessTableRow[] = [];
-  const seenProcessIds = new Set<number>();
-  for (const [row, value] of values.entries()) {
-    if (value === null || typeof value !== "object")
-      return refuse({
-        refusal: "row-not-object",
-        row,
-        rowCount: values.length,
-      });
+  const seen = new Set<number>();
+  for (const value of values) {
+    if (value === null || typeof value !== "object") return { rows: null };
     const record = value as Record<string, unknown>;
-    const processId = record.ProcessId;
-    const parentProcessId = record.ParentProcessId;
-    const claimedParentProcessId = record.ClaimedParentProcessId;
-    const created = record.Created;
-    const callerStartIdentity = record.CallerStartIdentity;
-    const slot = record.Slot;
-    // Every id is accepted at zero and above. The table is unfiltered, so it
-    // legitimately contains pid 0 (the System Idle Process) and rows with no
-    // verified parent; rejecting either would fail the WHOLE parse on every
-    // real machine and silently refuse every stop on the machine.
-    // Deliberately NOT `isKillableProcessId` either: that also rejects our own
-    // pid, which is expected in the table too. What may be killed is the
-    // algebra's answer and the kill boundary's, not the parser's. `Created` is
-    // held to the same shape and reads 0 for "Windows reported no creation
-    // time", which the algebra treats as unusable rather than as age zero.
+    const {
+      ProcessId,
+      ParentProcessId,
+      ClaimedParentProcessId,
+      Created,
+      CallerStartIdentity,
+      Slot,
+    } = record;
     if (
-      !isProcessTableId(processId) ||
-      !isProcessTableId(parentProcessId) ||
-      !isProcessTableId(claimedParentProcessId) ||
-      !isProcessTableId(created) ||
-      typeof slot !== "boolean"
-    ) {
-      const field =
-        PROCESS_TABLE_ID_FIELDS.find(
-          (name) => !isProcessTableId(record[name]),
-        ) ?? "Slot";
-      return refuse({
-        refusal: "field",
-        row,
-        rowCount: values.length,
-        field,
-        shape: processTableValueShape(record[field]),
-      });
-    }
-    // A pid twice in one snapshot is not a table this code can reason over: the
-    // parent map, the child map and the age lookup would each silently keep a
-    // different one of the duplicates depending on iteration order, and the kill
-    // set would depend on which. `Get-CimInstance` cannot produce it, so a
-    // response that does is malformed - and malformed is refused whole, exactly
-    // like every other shape violation above.
-    if (seenProcessIds.has(processId))
-      return refuse({ refusal: "duplicate-pid", row, rowCount: values.length });
-    seenProcessIds.add(processId);
+      !isProcessTableId(ProcessId) ||
+      !isProcessTableId(ParentProcessId) ||
+      !isProcessTableId(ClaimedParentProcessId) ||
+      !isProcessTableId(Created) ||
+      typeof Slot !== "boolean" ||
+      seen.has(ProcessId)
+    )
+      return { rows: null };
+    seen.add(ProcessId);
     rows.push({
-      processId,
-      parentProcessId,
-      claimedParentProcessId,
-      created,
-      slot,
+      processId: ProcessId,
+      parentProcessId: ParentProcessId,
+      claimedParentProcessId: ClaimedParentProcessId,
+      created: Created,
+      slot: Slot,
       callerStartIdentity:
-        typeof callerStartIdentity === "string" &&
-        /^\d{1,20}$/u.test(callerStartIdentity)
-          ? callerStartIdentity
+        typeof CallerStartIdentity === "string" &&
+        /^\d{1,20}$/u.test(CallerStartIdentity)
+          ? CallerStartIdentity
           : null,
     });
   }
-  return { rows, refused: null };
-}
-
-const PROCESS_TABLE_ID_FIELDS = [
-  "ProcessId",
-  "ParentProcessId",
-  "ClaimedParentProcessId",
-  "Created",
-] as const;
-
-/** A refused field's kind, never its value. */
-function processTableValueShape(value: unknown): string {
-  if (value === undefined) return "missing";
-  if (value === null) return "null";
-  if (typeof value !== "number") return typeof value;
-  if (!Number.isInteger(value)) return "fraction";
-  return value < 0 ? "negative" : "integer";
+  return { rows };
 }
 
 /**
@@ -4783,6 +4554,15 @@ function buildHiddenHostLauncher(
   ]
     .map(quoteWindowsArg)
     .join(" ");
+  const retryCapabilityProbe = [
+    ...invocation,
+    "host",
+    "capabilities",
+    "--has",
+    HOST_CAPABILITY_HOST_START_RETRY,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
   return [
     "Option Explicit",
     "Dim shell",
@@ -4790,13 +4570,22 @@ function buildHiddenHostLauncher(
     "Dim commandLine",
     "Dim probeStatus",
     "Dim adoptionCapabilityStatus",
+    "Dim retryCapabilityStatus",
+    "Dim retryAllowed",
     "Dim fileSystem",
     "Dim nonceFile",
     "Dim nonceStatus",
     "Dim nonceStream",
     "Dim adoptionNonce",
     "Dim noncePattern",
+    "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
+    "attempts = 0",
+    "Do",
+    'nonceFile = ""',
+    "Set nonceStream = Nothing",
+    'adoptionNonce = ""',
+    "retryAllowed = False",
     `commandLine = ${quoteVbsString(commandLine)}`,
     "On Error Resume Next",
     `probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
@@ -4804,7 +4593,6 @@ function buildHiddenHostLauncher(
     "Err.Clear",
     "On Error Goto 0",
     "If probeStatus = 0 Then",
-    '  adoptionNonce = ""',
     "  On Error Resume Next",
     `  adoptionCapabilityStatus = shell.Run(${quoteVbsString(adoptionCapabilityProbe)}, 0, True)`,
     "  If Err.Number <> 0 Then adoptionCapabilityStatus = 1",
@@ -4812,9 +4600,11 @@ function buildHiddenHostLauncher(
     "  If adoptionCapabilityStatus = 0 Then",
     '    Set fileSystem = CreateObject("Scripting.FileSystemObject")',
     '    nonceFile = fileSystem.BuildPath(fileSystem.GetParentFolderName(WScript.ScriptFullName), "host-start-nonce-" & fileSystem.GetTempName)',
+    '    If Err.Number = 0 And nonceFile <> "" Then',
     `    nonceStatus = shell.Run(${quoteVbsString(adoptionNonceRedirectStart)} & Chr(34) & nonceFile & Chr(34) & " 2>NUL" & Chr(34), 0, True)`,
     "    If Err.Number = 0 And nonceStatus = 0 Then",
     "      Set nonceStream = fileSystem.OpenTextFile(nonceFile, 1)",
+    "      If Err.Number = 0 Then",
     // The CLI prints the nonce with a trailing newline. VBScript `Trim`
     // strips SPACES only, and a VBScript RegExp `$` (no Multiline) does not
     // match before a trailing LF, so `Trim(...)` alone left a 37-char string
@@ -4825,8 +4615,10 @@ function buildHiddenHostLauncher(
     // LF explicitly; `$(...)` does this for free on the POSIX launchers.
     '      adoptionNonce = Trim(Replace(Replace(nonceStream.ReadAll, vbCr, ""), vbLf, ""))',
     "      nonceStream.Close",
+    "      End If",
     "    End If",
     "    fileSystem.DeleteFile nonceFile, True",
+    "    End If",
     "  End If",
     "  Err.Clear",
     "  On Error Goto 0",
@@ -4836,6 +4628,17 @@ function buildHiddenHostLauncher(
     `    commandLine = ${quoteVbsString(labelledCommandLine)} & " --adoption-nonce " & Chr(34) & adoptionNonce & Chr(34)`,
     "  Else",
     `    commandLine = ${quoteVbsString(labelledCommandLine)}`,
+    "    If attempts < 2 Then",
+    "    On Error Resume Next",
+    `    retryCapabilityStatus = shell.Run(${quoteVbsString(retryCapabilityProbe)}, 0, True)`,
+    "    If Err.Number <> 0 Then retryCapabilityStatus = 1",
+    "    Err.Clear",
+    "    On Error Goto 0",
+    "    If retryCapabilityStatus = 0 Then",
+    '      commandLine = commandLine & " --launcher-retry"',
+    "      retryAllowed = True",
+    "    End If",
+    "    End If",
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
@@ -4848,13 +4651,11 @@ function buildHiddenHostLauncher(
     // launcher handles its own restart: bounded, because the refreshed slot
     // reports itself current on the very next run, so a second 75 in a row
     // means the refresh is NOT converging and looping on it would burn a
-    // ~100 MB copy per lap with the host never up.
-    "Dim attempts",
-    "attempts = 0",
-    "Do",
+    // ~100 MB copy per lap with the host never up. Exit 80 also retries so the
+    // launcher can read a nonce published after the previous invocation.
     "  exitCode = shell.Run(commandLine, 0, True)",
     "  attempts = attempts + 1",
-    "Loop While exitCode = 75 And attempts < 3",
+    "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
     "WScript.Quit exitCode",
     "",
   ].join("\r\n");
@@ -5222,7 +5023,6 @@ export function setWindowsTaskUserSidReaderForTests(
 async function resolveAccountSidViaPowerShell(
   account: string,
   timeoutMs: number,
-  decodeAsUtf8: true | undefined,
 ): Promise<string | null> {
   if (process.platform !== "win32") return null;
   let result: RunResult;
@@ -5239,7 +5039,6 @@ async function resolveAccountSidViaPowerShell(
         env: { ...process.env, TRAYCER_TASK_PRINCIPAL_ACCOUNT: account },
         cwd: undefined,
         timeoutMs,
-        ...(decodeAsUtf8 === true ? { decodeAsUtf8 } : {}),
         tolerateNonZeroExit: true,
       },
     );
@@ -5289,11 +5088,7 @@ function taskOwnershipDeps(
         : async (xml) =>
             (await recognizeWindowsTaskAction(label, xml)) !== null,
     resolveAccountSid: (account) =>
-      accountSidResolver(
-        account,
-        WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS,
-        undefined,
-      ),
+      accountSidResolver(account, WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS),
     taskHiddenFromCaller: (taskName) => taskHiddenProbe(taskName),
   };
 }
@@ -5553,17 +5348,12 @@ const SCHEDULED_TASK_XML_READ =
 export async function queryScheduledTaskXml(
   taskName: string,
 ): Promise<ScheduledTaskXmlQuery> {
-  return readScheduledTaskXml(
-    taskName,
-    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
-    undefined,
-  );
+  return readScheduledTaskXml(taskName, WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS);
 }
 
 async function readScheduledTaskXml(
   taskName: string,
   timeoutMs: number,
-  decodeAsUtf8: true | undefined,
 ): Promise<ScheduledTaskXmlQuery> {
   let result: RunBytesResult;
   try {
@@ -5574,7 +5364,6 @@ async function readScheduledTaskXml(
         env: { ...process.env, TRAYCER_TASK_NAME: taskName },
         cwd: undefined,
         timeoutMs,
-        ...(decodeAsUtf8 === true ? { decodeAsUtf8 } : {}),
       },
     );
   } catch (cause) {
@@ -6242,45 +6031,6 @@ export function windowsTaskRelocationDeps(): {
     queryTaskXml: windowsDefinitionDeps.queryTaskXml,
     predictCli: windowsDefinitionDeps.predictCli,
     ownership: taskOwnershipDeps(null),
-  };
-}
-
-/** Observation can use only the time left in the caller's Scheduler budget. */
-export function windowsHandoffTaskObservation(deadline: number): {
-  readonly ownership: WindowsTaskOwnershipDeps;
-  readonly state: (id: string, xml: string) => Promise<WindowsHandoffTaskState>;
-} {
-  const remaining = (): number => Math.floor(deadline - performance.now());
-  const run: ProcessRunner = (command, args, options) =>
-    runCommand(command, args, { ...options, decodeAsUtf8: true });
-  return {
-    ownership: {
-      recognizesAction: null,
-      // Only a positively read, owned task can prove an interruption.
-      taskHiddenFromCaller: () => Promise.resolve(false),
-      queryTaskXml: (name) => {
-        const timeoutMs = remaining();
-        if (timeoutMs <= 0)
-          return Promise.resolve({
-            kind: "failed",
-            reason: "observation timed out",
-          });
-        return windowsDefinitionDeps.queryTaskXml === queryScheduledTaskXml
-          ? readScheduledTaskXml(name, timeoutMs, true)
-          : windowsDefinitionDeps.queryTaskXml(name);
-      },
-      callerSid: () => {
-        const timeoutMs = remaining();
-        return timeoutMs > 0 ? taskUserSidReader(timeoutMs) : null;
-      },
-      resolveAccountSid: (account) => {
-        const timeoutMs = remaining();
-        return timeoutMs > 0
-          ? accountSidResolver(account, timeoutMs, true)
-          : Promise.resolve(null);
-      },
-    },
-    state: (id, xml) => readHandoffTaskState(id, xml, run, true, remaining()),
   };
 }
 

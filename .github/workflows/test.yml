@@ -1039,6 +1039,7 @@ jobs:
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
+            /^protocol\/src\/host\/courier\/person-reaction\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||

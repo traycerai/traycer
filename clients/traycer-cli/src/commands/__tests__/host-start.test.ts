@@ -106,6 +106,8 @@ import type {
   HostStartAdoptionGrant,
 } from "../../host/host-start-adoption";
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
+import { publishHostStartAdoption as publishAtHome } from "@traycer-clients/shared/host-start-adoption";
+import { withUpdateContender } from "@traycer-clients/shared/host-update";
 
 // The fake service controller writes real stop intent into the test directory.
 // Give it the same outside-cgroup admission on every machine.
@@ -8400,6 +8402,290 @@ describe("runHostStart - host-start adoption handoff", () => {
   });
 });
 
+describe("runHostStart - nonce-less service refusal", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+
+  it.each([
+    [null, 80],
+    ["stop", 0],
+    ["restart", 77],
+  ] as const)(
+    "honors stop %s with exit %i after admission",
+    async (stop, expected) => {
+      const home = hostHomeDir("production");
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: home,
+          reason: "nonce-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishAtHome(
+            capability,
+            home,
+            LABELLED_START.serviceLabel,
+            "terminal",
+          );
+          try {
+            const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+            let admissionFinished = false;
+            const sleep = vi.fn(async () => undefined);
+            await runUntilExit(
+              () =>
+                runHostStart(LABELLED_START, {
+                  ...deps,
+                  maxRelaunches: 2,
+                  sleep,
+                  hasStopIntent: async () => (admissionFinished ? stop : null),
+                  admitHostStartSpawn: async (...args) => {
+                    try {
+                      return await defaultRunHostStartDeps.admitHostStartSpawn(
+                        ...args,
+                      );
+                    } finally {
+                      admissionFinished = true;
+                    }
+                  },
+                }),
+              recorded,
+            );
+            expect(recorded.exited).toBe(expected);
+            if (expected === 80) {
+              expect(
+                recorded.loggerErrors.some(
+                  (entry) => entry.fields.exitCode === 80,
+                ),
+              ).toBe(true);
+            }
+            expect(recorded.spawnCalls).toHaveLength(0);
+            expect(
+              recorded.markers.filter((marker) => marker.phase === "starting"),
+            ).toHaveLength(1);
+            expect(sleep).not.toHaveBeenCalled();
+          } finally {
+            await lease.cancel();
+          }
+        },
+      );
+      expect(outcome.kind).toBe("ran");
+    },
+  );
+
+  it.each([
+    [false, 66, 1],
+    [true, 80, 0],
+  ] as const)(
+    "Windows retry promise %s exits %i",
+    async (launcherRetry, expected, sleeps) => {
+      const home = hostHomeDir("production");
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: home,
+          reason: "nonce-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishAtHome(
+            capability,
+            home,
+            LABELLED_START.serviceLabel,
+            "terminal",
+          );
+          try {
+            const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+            const sleep = vi.fn(async () => undefined);
+            await runUntilExit(
+              () =>
+                runHostStart(
+                  { ...LABELLED_START, launcherRetry },
+                  {
+                    ...withLifecyclePlatform(deps, "win32"),
+                    maxRelaunches: 1,
+                    sleep,
+                    admitHostStartSpawn:
+                      defaultRunHostStartDeps.admitHostStartSpawn,
+                  },
+                ),
+              recorded,
+            );
+            expect(recorded.exited).toBe(expected);
+            expect(sleep).toHaveBeenCalledTimes(sleeps);
+          } finally {
+            await lease.cancel();
+          }
+        },
+      );
+      expect(outcome.kind).toBe("ran");
+    },
+  );
+
+  it("keeps the old path after a child has run", async () => {
+    const home = hostHomeDir("production");
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: home,
+        reason: "nonce-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async (capability) => {
+        const lease = await publishAtHome(
+          capability,
+          home,
+          LABELLED_START.serviceLabel,
+          "terminal",
+        );
+        try {
+          const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+          const scripted = withScriptedAttempts(deps, [
+            { code: 9, signal: null },
+          ]);
+          const sleep = vi.fn(async () => undefined);
+          let admits = 0;
+          await runUntilExit(
+            () =>
+              runHostStart(LABELLED_START, {
+                ...scripted.deps,
+                maxRelaunches: 1,
+                sleep,
+                admitHostStartSpawn: async (...args) => {
+                  admits += 1;
+                  if (admits === 1)
+                    return { kind: "ran", result: await args[1]() };
+                  return defaultRunHostStartDeps.admitHostStartSpawn(...args);
+                },
+              }),
+            recorded,
+          );
+          expect(recorded.exited).toBe(66);
+          expect(recorded.spawnCalls).toHaveLength(1);
+          expect(recorded.lifecycleRecordWrites).toHaveLength(1);
+          expect(sleep).toHaveBeenCalledOnce();
+        } finally {
+          await lease.cancel();
+        }
+      },
+    );
+    expect(outcome.kind).toBe("ran");
+  });
+
+  it("keeps the first-attempt failure for a label-derived probe", async () => {
+    const home = hostHomeDir("production");
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: home,
+        reason: "nonce-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async (capability) => {
+        const lease = await publishAtHome(
+          capability,
+          home,
+          LABELLED_START.serviceLabel,
+          "terminal",
+        );
+        try {
+          const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+          const sleep = vi.fn(async () => undefined);
+          await runUntilExit(
+            () =>
+              runHostStart(LABELLED_START, {
+                ...deps,
+                sleep,
+                maxRelaunches: 1,
+                readLiveProbeContextForServiceLabel: async () => ({
+                  kind: "authorised",
+                  context: {
+                    transitionId: "transition-1",
+                    probeNonce: "nonce-1",
+                    serviceLabel: LABELLED_START.serviceLabel,
+                  },
+                }),
+                admitHostStartSpawn:
+                  defaultRunHostStartDeps.admitHostStartSpawn,
+              }),
+            recorded,
+          );
+          expect(recorded.exited).toBe(66);
+          expect(sleep).not.toHaveBeenCalled();
+        } finally {
+          await lease.cancel();
+        }
+      },
+    );
+    expect(outcome.kind).toBe("ran");
+  });
+
+  it.each(["mismatched nonce", "different label", "malformed proof"])(
+    "keeps the relaunch path for %s",
+    async (scenario) => {
+      const home = hostHomeDir("production");
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: home,
+          reason: "nonce-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishAtHome(
+            capability,
+            home,
+            LABELLED_START.serviceLabel,
+            "terminal",
+          );
+          try {
+            if (scenario === "malformed proof") {
+              writeFileSync(join(home, ".host-start-adoption.json"), "{}");
+            }
+            const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+            const sleep = vi.fn(async () => undefined);
+            const options = {
+              ...LABELLED_START,
+              serviceLabel:
+                scenario === "different label"
+                  ? "other-label"
+                  : LABELLED_START.serviceLabel,
+              adoptionNonce:
+                scenario === "mismatched nonce"
+                  ? "11111111-1111-4111-8111-111111111111"
+                  : null,
+            };
+            await runUntilExit(
+              () =>
+                runHostStart(options, {
+                  ...deps,
+                  maxRelaunches: 1,
+                  sleep,
+                  admitHostStartSpawn:
+                    defaultRunHostStartDeps.admitHostStartSpawn,
+                }),
+              recorded,
+            );
+            expect(recorded.exited).toBe(66);
+            expect(
+              recorded.markers.filter((marker) => marker.phase === "starting"),
+            ).toHaveLength(2);
+            expect(sleep).toHaveBeenCalledOnce();
+          } finally {
+            await lease.cancel();
+            rmSync(join(home, ".host-start-adoption.json"), { force: true });
+          }
+        },
+      );
+      expect(outcome.kind).toBe("ran");
+    },
+  );
+});
+
 describe("runHostStart - published supervisor records", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
 
@@ -9682,12 +9968,8 @@ describe("runHostStart - run-state removal scope and successor inheritance", () 
 // ---------------------------------------------------------------- lifecycle admission gate
 
 /**
- * Models `defaultRunDeps.admitHostStartSpawn` (host-start.ts:671-716) exactly
- * enough to exercise the relaunch gate re-ask: `handoff.consumed ?? ` a call to the SAME consume
- * fake the lifecycle gate itself uses; a non-absent/non-grant result throws
- * (host-start.ts:690-692); a grant honours `onGranted` and runs; `absent`
- * just runs. The park rule is asked only by the gate
- * (`lifecycle-admission.ts`), never by this callback - which is the bug.
+ * Models the consume handoff needed by the lifecycle gate tests. Refusals
+ * throw a generic error; the nonce-required exit uses production admission.
  */
 function modeledAdmitHostStartSpawn(
   consumeAdoptionFake: RunHostStartDeps["lifecycle"]["consumeAdoption"],

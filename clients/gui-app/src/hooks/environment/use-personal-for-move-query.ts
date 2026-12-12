@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import {
   readPersonalForMove,
-  type PersonalForMove,
+  type PersonalForMoveRead,
 } from "@traycer-clients/shared/environment/personal-for-move";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -19,7 +19,7 @@ import {
 /** Read afresh per sheet, never kept or refetched: the plan is drawn against this one read. */
 export function usePersonalForMoveQuery(
   enabled: boolean,
-): UseQueryResult<PersonalForMove | null> {
+): UseQueryResult<PersonalForMoveRead | null> {
   const cloud = useEnvironmentCloud();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -29,11 +29,11 @@ export function usePersonalForMoveQuery(
     // `cloud` is the sign-in of the viewer the key already names; adding it
     // would refetch on its identity alone.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    queryOptions<PersonalForMove | null>({
+    queryOptions<PersonalForMoveRead | null>({
       queryKey: environmentQueryKeys.personalForMove(viewerId),
       meta: signInReadMeta(
         viewerId,
-        (answer: PersonalForMove | null) => answer === null,
+        (answer: PersonalForMoveRead | null) => answer === null,
       ),
       queryFn: () => (cloud === null ? null : readPersonalForMove(cloud())),
       enabled: enabled && cloud !== null && viewerId.length > 0 && authorized,

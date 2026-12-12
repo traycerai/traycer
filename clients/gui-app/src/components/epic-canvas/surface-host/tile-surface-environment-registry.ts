@@ -151,6 +151,13 @@ export interface TileSurfaceServices {
    * the phone shell's two tiles.
    */
   readonly mobileOpenTarget: MobileTileOpenTarget | null;
+  /**
+   * The chat the phone's header names from the publishing slot's location
+   * (`MobileHeaderChatContext`): a hosted chat renders outside the tile that
+   * decides it. `null` everywhere but the phone shell's tile in the header
+   * form.
+   */
+  readonly mobileHeaderChatId: string | null;
 }
 
 export interface ReadyTileSurfaceEnvironment {

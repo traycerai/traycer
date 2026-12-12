@@ -144,6 +144,11 @@ interface SendDriver {
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
+    /**
+     * The host holds a message an agent sent this chat as a pending queue
+     * item before it runs it.
+     */
+    agentQueueAdded: (messageId: string) => void;
     earlierTurnEnded: () => void;
     setupCreating: (messageId: string) => void;
     /** Streams `tokens` words into the reply, one per `intervalMs`. */
@@ -693,6 +698,25 @@ const driver: SendDriver = {
     },
     queueRemoved: () => {
       queued = [];
+      emitQueue();
+    },
+    agentQueueAdded: (messageId) => {
+      queued = [
+        ...queued,
+        {
+          ...queuedItem(messageId, "A note from another agent"),
+          sender: {
+            type: "agent",
+            harnessId: "claude",
+            agentId: "agent-test-runner",
+            displayName: "Test runner",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          },
+          delivery: "next_turn",
+          status: "pending",
+        },
+      ];
       emitQueue();
     },
     earlierTurnEnded: () => {

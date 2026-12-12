@@ -108,7 +108,6 @@ const harness = vi.hoisted(() => {
     openTeam: vi.fn<(hostId: string) => { readonly close: () => void }>(),
     closeTeam: vi.fn(),
     place: vi.fn(),
-    controlUnavailable: null as string | null,
     realActivation: false,
     originCurrent: true,
     originGeneration: 0,
@@ -161,7 +160,6 @@ const harness = vi.hoisted(() => {
 
 vi.mock("@/lib/host", () => {
   const auth = {
-    sandboxControlUnavailableReason: () => harness.controlUnavailable,
     environmentCloud: () => {
       const originGeneration = harness.originGeneration;
       return {
@@ -242,7 +240,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({
     auth: {
-      sandboxControlUnavailableReason: () => harness.controlUnavailable,
       listSandboxes: harness.listSandboxes,
       runSandboxVerb: harness.runSandboxVerb,
       chosenSignIn: () => ({
@@ -364,6 +361,8 @@ function renderActionsWithOrigin(
           place={harness.place}
           watchPlacement={null}
           originatingChatHostId={options.originatingChatHostId}
+          releaseNamedHostOnConnect={null}
+          afterSandboxReady={null}
         />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -446,7 +445,6 @@ beforeEach(() => {
     warm: 0,
     coldCreateMeasuredMs: 60_000,
   });
-  harness.controlUnavailable = null;
   harness.originCurrent = true;
   harness.originGeneration = 0;
   harness.defaults.mockReset();
@@ -2154,21 +2152,6 @@ describe("PoolComposerActions", () => {
     await waitFor(() => expect(harness.events).toEqual(["attach-succeeded"]));
     expect(harness.createSandbox).not.toHaveBeenCalled();
     expect(harness.toastError).not.toHaveBeenCalled();
-  });
-
-  it("shows only Connect a computer when the build cannot use sandbox control", () => {
-    harness.controlUnavailable = "Unavailable in this build";
-    renderActions("epic-team");
-
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Start a sandbox" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Host: none selected" }),
-    ).toBeNull();
   });
 
   it("opens the existing Add host flow from Connect a computer", () => {
