@@ -3195,6 +3195,94 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      { fold: "before-hint", finalWidth: 600.75, adjustment: -50 },
+      { fold: "after-hint", finalWidth: 600.75, adjustment: -50 },
+      { fold: "before-hint", finalWidth: 599.625, adjustment: -290 },
+      { fold: "after-hint", finalWidth: 599.625, adjustment: -50 },
+    ])(
+      `${file} folds verified formerly unverified growth $fold, final width $finalWidth`,
+      ({ fold, finalWidth, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 400, undefined);
+        apply(ctx, "r7", 400, 600);
+        if (fold === "before-hint")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 400, 600.375);
+        if (fold === "after-hint")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, finalWidth);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 790;
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it(`${file} retains the verified width across an extra unverified same-size report before a fold`, () => {
+      const { apply, update, prepare, adjustments, state, ctx } =
+        widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+      const row = ctx.viewRefs.get(1)?.current;
+      if (!row) throw new Error("missing reader row");
+      row.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+      const scroller = document.createElement("div");
+      scroller.scrollTop = 780;
+      scroller.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+      Object.assign(state, {
+        scroll: 780,
+        refScroller: {
+          current: {
+            getScrollableNode: () => scroller,
+            getCurrentScrollOffset: () => scroller.scrollTop,
+          },
+        },
+      });
+      apply(ctx, "r7", 400, undefined);
+      apply(ctx, "r7", 400, 600);
+      apply(ctx, "r7", 400, undefined);
+      apply(ctx, "r7", 400, 600.375);
+      update(ctx, { startIndex: 7, scrollVelocity: 0 });
+      apply(ctx, "r7", 240, 600.75);
+      const pass = prepare(ctx);
+      expect(pass).toBeDefined();
+      state.positions[7] = 550;
+      state.positions[8] = 790;
+      pass?.();
+      expect(adjustments).toEqual([-50]);
+      expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+      const nextPass = prepare(ctx);
+      expect(nextPass).toBeDefined();
+      nextPass?.();
+      expect(adjustments).toEqual([-50]);
+    });
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
@@ -3441,7 +3529,12 @@ recheckReaderAnchor(ctx);`,
         pending: state.edgeAnchorRetake,
       };
 
-      const beforeReset = { ...anchor };
+      const beforeReset = {
+        ...anchor,
+        foldedStableCross: 600 as number | undefined,
+        foldedHintCross: 600.375 as number | undefined,
+        foldedExtent: 400 as number | undefined,
+      };
       state.edgeAnchor = beforeReset;
       renderedWidth = 300;
       state.edgeAnchorRetake = undefined;
@@ -3454,6 +3547,11 @@ recheckReaderAnchor(ctx);`,
       state.mvcpAnchorLock = resetLock;
       reset(ctx);
       expect(resetLock.pendingWidthReflow).toBeUndefined();
+      expect([
+        beforeReset.foldedStableCross,
+        beforeReset.foldedHintCross,
+        beforeReset.foldedExtent,
+      ]).toEqual([undefined, undefined, undefined]);
       runRetakeFrame();
       expect(timers.size).toBe(0);
       const resetResult = {
