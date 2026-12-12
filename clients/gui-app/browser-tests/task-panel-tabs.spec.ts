@@ -23,7 +23,6 @@ const TABS = [
   ["bots", "Bots"],
   ["agents", "Agents"],
   ["artifacts", "Artifacts"],
-  ["skills", "Skills"],
   ["threads", "Threads"],
   ["changes", "Changes"],
   ["open", "Open"],
