@@ -101,7 +101,12 @@ export async function isPublishedHostEndpointReachable(
       pid,
       startIdentity,
       probe,
-      undefined,
+      // An endpoint that did not answer is never `available`, so its identity
+      // read (a child process) cannot change this answer and is skipped.
+      (query) =>
+        query.answered
+          ? readIdentityVerdictNow(query)
+          : Promise.resolve("indeterminate"),
     )) === "available"
   );
 }

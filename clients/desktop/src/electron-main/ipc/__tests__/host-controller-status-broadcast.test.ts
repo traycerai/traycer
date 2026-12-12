@@ -2,7 +2,10 @@ import { createServer } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../../host/host-endpoint-check-timeout";
-import type { LocalHostEndpointQuestion } from "../../host/local-host-endpoint";
+import {
+  probeLocalHostEndpoint,
+  type LocalHostEndpointQuestion,
+} from "../../host/local-host-endpoint";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type {
   HostControllerStatus,
@@ -197,8 +200,13 @@ type FakeHostController = IpcHostController & {
   getStatusError: Error | null;
   /** The deadline each read names; `null` unless a test sets one. */
   expiresAtMs: number | null;
-  /** How long a read takes to answer; it reports what it saw when it began. */
-  readLatencyMs: number;
+  /**
+   * The endpoint a read probes after it has taken its status, as the real
+   * read does: an unanswered probe costs its whole budget and nothing follows
+   * it (the identity step is skipped), an answered one costs nothing here. It
+   * reports what it saw when it began. `null`: the read is instant.
+   */
+  readProbesUrl: string | null;
   files: readonly string[];
   readCount(): number;
   emitStatusInputsChanged(): void;
@@ -222,7 +230,7 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
     status: fakeStatus(null, null),
     getStatusError: null,
     expiresAtMs: null,
-    readLatencyMs: 0,
+    readProbesUrl: null,
     files: [],
     readCount(): number {
       return statusReads;
@@ -234,10 +242,12 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
       statusReads += 1;
       if (base.getStatusError !== null) throw base.getStatusError;
       const read = { status: base.status, expiresAtMs: base.expiresAtMs };
-      if (base.readLatencyMs > 0) {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, base.readLatencyMs);
-        });
+      if (base.readProbesUrl !== null) {
+        await probeLocalHostEndpoint(
+          base.readProbesUrl,
+          { kind: "upgrade" },
+          HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+        );
       }
       return read;
     },
@@ -899,7 +909,7 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
 
   it("publishes a host that starts hanging just after a check as unreachable within 5 s, and not before the next check plus both probe budgets", async () => {
     const hostController = fakeHostController(false);
-    hostController.readLatencyMs = HOST_ENDPOINT_CHECK_TIMEOUT_MS;
+    hostController.readProbesUrl = HOST_URL;
     publishReachable(hostController, true);
     const bridge = fakeBridge(hostController);
     bridge.host.snapshot = snapshotAt(HOST_URL);
