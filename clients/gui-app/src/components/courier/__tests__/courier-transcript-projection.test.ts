@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  botGreetingMessageId,
+  COURIER_PERSON_RECIPIENT,
+} from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   courierLiftedSendCard,
@@ -351,5 +354,81 @@ describe("projectCourierTranscript: the agent's own prose", () => {
       },
     ]);
     expect(courierSegmentTime(segments[0])).toBe(1);
+  });
+});
+
+describe("projectCourierTranscript: a new bot's greeting turn", () => {
+  const FAILED: MessageSegment = {
+    id: "failed",
+    kind: "error",
+    message: "The model could not be reached.",
+    recoverable: false,
+    code: null,
+    failure: null,
+  };
+  const NOTICE: MessageSegment = {
+    id: "shell-gate-unchecked:c1",
+    kind: "provider_notice",
+    status: "completed",
+    noticeKind: "harness_message",
+    tone: "warning",
+    title: "Command ran unchecked",
+    message: "Traycer did not check this command before it ran: python",
+    details: [],
+    receipt: null,
+    parentId: null,
+  };
+
+  /** The greeting instruction, the bot's turn, then the person's reply and its answer. */
+  function greetingChat(
+    greetingTurn: ReadonlyArray<MessageSegment>,
+  ): ReadonlyArray<ChatMessage> {
+    return [
+      {
+        ...makeMessage(0, "user"),
+        id: botGreetingMessageId("chat-1"),
+        content: "Greet the person.",
+      },
+      {
+        ...makeMessage(1, "assistant"),
+        segments: [...greetingTurn],
+        manualRungAnchorId: FAILED.id,
+        completedAt: 2,
+      },
+      { ...makeMessage(2, "user"), content: "hello" },
+      {
+        ...makeMessage(3, "assistant"),
+        segments: [FAILED],
+        manualRungAnchorId: FAILED.id,
+        completedAt: 4,
+      },
+    ];
+  }
+
+  it("drops the greeting row and a greeting turn that carries only an error or a notice, and keeps the same error in a later turn", () => {
+    expect(
+      drawn(greetingChat([FAILED, NOTICE])),
+    ).toEqual(["person: hello", "failed: error"]);
+  });
+
+  it("keeps a greeting turn that sent the person something, without the greeting row", () => {
+    expect(
+      drawn(
+        greetingChat([
+          sendToPerson({
+            id: "send-hello",
+            message: "Hi, I'm here.",
+            status: "completed",
+            parentId: null,
+          }),
+          FAILED,
+        ]),
+      ),
+    ).toEqual([
+      "send-hello: Hi, I'm here.",
+      "failed: error",
+      "person: hello",
+      "failed: error",
+    ]);
   });
 });
