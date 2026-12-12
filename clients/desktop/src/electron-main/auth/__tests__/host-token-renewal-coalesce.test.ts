@@ -148,6 +148,7 @@ function testHostLifecycle(): IpcHostLifecycle {
     reloadSnapshotFromDisk: async () => null,
     noteEndpointAnswered: () => undefined,
     ensureWatcherInstalled: () => undefined,
+    onLifecycleRecordsChanged: () => () => undefined,
     getRecentLogTail: async () => null,
   };
 }
