@@ -340,6 +340,35 @@ describe("openTaskChat", () => {
         useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
       ).toBeUndefined();
     });
+
+    it("opens in its own task's side pane for a target on the active tab of another task, and leaves that task alone", () => {
+      viewport.twoTilesFit = true;
+      const tabA = openTask();
+      const tabB = useEpicCanvasStore
+        .getState()
+        .openEpicTab("task-other", "Other task");
+      useEpicCanvasStore.getState().openBotsPaneTileInTab(tabB, {
+        ...BOT_A,
+        id: "other-bot",
+        instanceId: "inst-other-bot",
+      });
+      expect(useEpicCanvasStore.getState().activeTabId).toBe(tabB);
+      const otherCanvas = canvasOf(tabB);
+      const otherSlots =
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId;
+
+      openTaskChat(TASK_ID, "chat-a", { tabId: tabB, slot: "secondary" });
+
+      expect(paneLayout(canvasOf(tabA))).toEqual([
+        { role: "bots", tabs: [BOT_A.id] },
+        { role: "threads", tabs: ["chat-a"] },
+      ]);
+      expect(canvasOf(tabB)).toBe(otherCanvas);
+      expect(
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabB],
+      ).toBe(otherSlots[tabB]);
+      expect(otherSlots[tabB]).toBeUndefined();
+    });
   });
 });
 
