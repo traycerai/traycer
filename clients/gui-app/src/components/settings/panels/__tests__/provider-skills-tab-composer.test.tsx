@@ -5,6 +5,7 @@ import type {
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseDocument } from "yaml";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 
 // A host from before environments: `use-skill-environment-route.test.tsx` has
@@ -192,6 +193,25 @@ describe("<ProviderSkillsTab /> entry points", () => {
       screen.getAllByRole("button", { name: /^Add (a )?skill$/ }).length,
     ).toBe(2);
     expect(screen.getByRole("button", { name: "Add a skill" })).toBeDefined();
+  });
+
+  // The example starts with the opening fence and its frontmatter ends at the
+  // first closing fence line.
+  it("shows an example whose frontmatter parses as a skill with the values it displays", () => {
+    skillMocks.createScopes = ["global"];
+    renderTab();
+
+    const example = document.querySelector("pre")?.textContent ?? "";
+    const frontmatter = example.split("---")[1] ?? "";
+    const document_ = parseDocument(frontmatter, { merge: true });
+
+    expect(document_.errors).toEqual([]);
+    expect(document_.warnings).toEqual([]);
+    expect(document_.toJS()).toMatchObject({
+      name: "review-pr",
+      description:
+        "Reviews a pull request for bugs. Use when asked to review code or a diff.",
+    });
   });
 
   it("opens the composer from the empty state's Add a skill button", () => {
