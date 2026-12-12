@@ -279,6 +279,8 @@ export class MobilePushRegistration {
    * request in flight.
    */
   private registrationsStarting = 0;
+  /** Strict sends still owed after the timer fires, including permission waits. */
+  private strictSendsStarting = 0;
   /**
    * Native's own request for a registration, made while one was starting or
    * in flight: decided once that one's answer is recorded, or once it ends
@@ -712,6 +714,10 @@ export class MobilePushRegistration {
         this.scheduledRegistration?.reason === "retry"
       )
         this.cancelScheduledRegistration();
+      // A rejected handoff stays pending while it can still recover on
+      // its own. Once spent, Settings must offer Retry.
+      if (spent && answer?.failure === "registration-error")
+        this.setRegistrationState("failed");
       return;
     }
     this.nativeRetry = {
@@ -1131,6 +1137,7 @@ export class MobilePushRegistration {
     const confirmations = this.nativeConfirmations;
     const retry = this.nativeRetry;
     this.registrationsStarting += 1;
+    if (reason === "strict") this.strictSendsStarting += 1;
     try {
       if ((await tokenStore.get()) === null) return;
       if (!permissionKnownGranted) {
@@ -1177,6 +1184,7 @@ export class MobilePushRegistration {
       this.setRegistrationState("failed");
       reportPushRegistrationFailure("registration-error");
     } finally {
+      if (reason === "strict") this.strictSendsStarting -= 1;
       this.registrationsStarting -= 1;
       this.settleHeldNativeAsk();
     }
@@ -1331,8 +1339,21 @@ export class MobilePushRegistration {
             return;
           const { generation, handoff } = provider;
           if (generation === null) {
-            // Native does not hold this address yet: no stamp can carry it.
-            nativeRetryFor = { incarnation, generation, answer: null };
+            // An edit or recovery can still owe a send for this address.
+            // Charge the try, but let that send decide the visible result.
+            // A strict send is counted through its own await as well.
+            const superseded =
+              this.strictSendsStarting > (reason === "strict" ? 1 : 0) ||
+              this.registrationDeferred ||
+              this.scheduledRegistration?.reason === "strict" ||
+              this.wantedRegistrationKey() !== key;
+            nativeRetryFor = {
+              incarnation,
+              generation,
+              answer: superseded
+                ? null
+                : { failure: "registration-error", terminal: false },
+            };
             return;
           }
           const mutedBefore = this.nativeMuted.get(userId);

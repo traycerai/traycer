@@ -595,8 +595,15 @@ final class PushBindingStoreTests: XCTestCase {
 
     func testForbiddenRemoveOnTheSameUnconfirmedCandidateKeepsItsJournalAndRetries() throws {
         for channel in RemoveChannel.allCases {
-            let (fixture, candidate) = try closeWithUnansweredCandidate("forbidden-\(channel)")
+            let (fixture, candidate) = try openFixtureWithUnansweredCandidate("forbidden-\(channel)")
+            let readsBeforeClose = fixture.environment.credentials.installationReadCounts[fixture.account, default: 0]
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            drain(fixture.store)
+            let readsAfterClose = fixture.environment.credentials.installationReadCounts[fixture.account, default: 0]
+            XCTAssertEqual(readsAfterClose - readsBeforeClose, 1)
             let sent = try sendRemove(fixture, channel: channel)
+            let readsAfterExplicitCopy = fixture.environment.credentials.installationReadCounts[fixture.account, default: 0]
+            XCTAssertEqual(readsAfterExplicitCopy - readsAfterClose, channel == .background ? 1 : 0)
             try assertSentOnCandidate(sent, candidate, fixture)
             let before = fixture.environment.transport.backgroundCount
 
@@ -605,6 +612,33 @@ final class PushBindingStoreTests: XCTestCase {
 
             try assertRetriedOnTheCandidate(fixture, channel: channel, since: before, candidate: candidate)
         }
+    }
+
+    func testRecheckedCandidateRefusalReachesHandoffBeforeAFailedCharge() throws {
+        let (fixture, candidate) = try closeWithUnansweredCandidate("recheck-candidate-save")
+        let store = fixture.store
+        let transport = fixture.environment.transport
+        let sent = try sendRemove(fixture, channel: .foreground)
+        try assertSentOnCandidate(sent, candidate, fixture)
+        let required = RequiredCounter(store, drain: drain)
+        let demands = required.count
+        let background = transport.backgroundCount
+        fixture.environment.credentials.failingReadsByAccount[fixture.account] = 1
+        sent.answer(403, nil)
+        XCTAssertTrue(transport.waitForRefusalReadCount(1))
+        fixture.environment.state.failNextSave()
+        XCTAssertTrue(transport.runRefusalRead(at: 0))
+        drainWake(store)
+        drain(store)
+
+        // Preparing the candidate copy requests registration. Only the
+        // actual charge needs a save, and a failed charge cannot dispatch.
+        XCTAssertEqual(required.count, demands + 1)
+        XCTAssertEqual(transport.backgroundCount, background)
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(store)), 0)
+        store.testFlush(edge: false, viaBackground: true)
+        drain(store)
+        try assertRetriedOnTheCandidate(fixture, channel: .foreground, since: background, candidate: candidate)
     }
 
     func testForbiddenRemoveOnTheUnconfirmedCandidateSurvivesRelaunchAndSpendsItsBudget() throws {
@@ -1137,17 +1171,18 @@ final class PushBindingStoreTests: XCTestCase {
                 let backgroundStart = fixture.environment.transport.backgroundCount
                 let foregroundStart = fixture.environment.transport.foregroundCount
                 let required = RequiredCounter(fixture.store, drain: drain)
-                let demanded = expectation(description: "changed candidate requests registration")
-                fixture.store.setRegistrationRequired { demanded.fulfill() }
-                drain(fixture.store)
+                let demandBefore = required.count
+                let observed = expectation(description: "handoff reads the replacement item")
+                fixture.environment.credentials.nextSuccessfulRead = (fixture.account, observed)
                 let replacement = Data([0]) + Data(repeating: channel == .foreground ? 52 : 53, count: 32)
                 try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
-                fixture.environment.credentials.failingReads = failingReads
+                fixture.environment.credentials.failingReadsByAccount[fixture.account] = failingReads
 
                 sent.answer(503, nil)
-                wait(for: [demanded], timeout: 3)
-
-                required.install(on: fixture.store, drain: drain)
+                wait(for: [observed], timeout: 5)
+                drainWake(fixture.store)
+                drain(fixture.store)
+                XCTAssertGreaterThan(required.count, demandBefore)
                 let held = try stateSnapshot(fixture.store)
                 XCTAssertEqual(removeCount(in: held), 1)
                 XCTAssertEqual(
@@ -1169,6 +1204,507 @@ final class PushBindingStoreTests: XCTestCase {
                 XCTAssertTrue(try secretHeaderHash(header) == candidate)
                 XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
             }
+        }
+    }
+
+    func testTransientCurrentBearerlessForbiddenSettlementRechecksTheSameItemForBothChannels() throws {
+        for channel in RemoveChannel.allCases {
+            let fixture = try openRegisterFixture(suffix: "transient-current-403-\(channel)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            let confirmedHash = try fixture.environment.credentials.installationSecretHash(account: fixture.account)
+            let sent = try sendRemove(fixture, channel: channel)
+            let foreground = fixture.environment.transport.foregroundCount
+            let background = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(fixture.store, drain: drain)
+            let read = expectation(description: "delayed recheck reads this installation account")
+            fixture.environment.credentials.nextSuccessfulRead = (fixture.account, read)
+            fixture.environment.credentials.failingReadsByAccount[fixture.account] = 1
+
+            sent.answer(403, nil)
+            XCTAssertTrue(fixture.environment.transport.waitForRefusalReadCount(1))
+            XCTAssertTrue(fixture.environment.transport.runRefusalRead(at: 0))
+            wait(for: [read], timeout: 3)
+            drainWake(fixture.store)
+            drain(fixture.store)
+
+            XCTAssertEqual(fixture.environment.transport.scheduledRefusalReadDelays, [1])
+            XCTAssertEqual(required.count, 1)
+            XCTAssertEqual(fixture.environment.transport.foregroundCount, foreground)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, background)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(fixture.store))),
+                           channel == .background ? 1 : 0)
+            let unconfirmed = try XCTUnwrap(
+                try fixture.environment.credentials.readInstallation(account: fixture.account))
+            XCTAssertEqual(unconfirmed.first, 0)
+            XCTAssertTrue(sha256Hex(Data(unconfirmed.dropFirst())) == confirmedHash)
+        }
+    }
+
+    func testPersistentTransientForbiddenSettlementReadRequestsRegistrationAfterThreeTimedRechecks() throws {
+        for channel in RemoveChannel.allCases {
+            let fixture = try openRegisterFixture(suffix: "persistent-current-403-\(channel)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            let confirmedHash = try fixture.environment.credentials.installationSecretHash(account: fixture.account)
+            let sent = try sendRemove(fixture, channel: channel)
+            let foreground = fixture.environment.transport.foregroundCount
+            let background = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(fixture.store, drain: drain)
+            fixture.environment.credentials.failingReadAccounts.insert(fixture.account)
+            sent.answer(403, nil)
+
+            for index in 0..<3 {
+                XCTAssertTrue(fixture.environment.transport.waitForRefusalReadCount(1))
+                XCTAssertEqual(fixture.environment.transport.scheduledRefusalReadDelays,
+                               Array([1.0, 2.0, 4.0].prefix(index + 1)))
+                XCTAssertTrue(fixture.environment.transport.runRefusalRead(at: 0))
+                drain(fixture.store)
+                XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+                XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(fixture.store))),
+                               channel == .background ? 1 : 0)
+                if index < 2 { XCTAssertEqual(required.count, 0) }
+            }
+            XCTAssertEqual(fixture.environment.transport.scheduledRefusalReadDelays, [1, 2, 4])
+
+            drainWake(fixture.store)
+            drain(fixture.store)
+            XCTAssertEqual(required.count, 1)
+            XCTAssertEqual(fixture.environment.transport.foregroundCount, foreground)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, background)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            fixture.environment.credentials.failingReadAccounts.remove(fixture.account)
+            let unchanged = try XCTUnwrap(
+                try fixture.environment.credentials.readInstallation(account: fixture.account))
+            XCTAssertEqual(unchanged.first, 1)
+            XCTAssertTrue(sha256Hex(Data(unchanged.dropFirst())) == confirmedHash)
+        }
+    }
+
+    func testSpentEightAttemptForbiddenJournalDoesNotCreateASecondScopedCleanup() throws {
+        let (environment, store, account, key, authenticated) = try keptBearerRemoveFixture("persistent-403-auth")
+        try completeInitialCleanupAsClosed(authenticated, environment: environment, store: store)
+        let foregroundBefore = environment.transport.foregroundCount
+        let backgroundBefore = environment.transport.backgroundCount
+        for _ in 0..<8 {
+            store.testFlush(edge: false, viaBackground: true)
+        }
+        drain(store)
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 8)
+        let signed = try XCTUnwrap(environment.transport.waitForBackgroundRequest(
+            after: backgroundBefore + 7, key: key))
+        let required = RequiredCounter(store, drain: drain)
+        environment.credentials.failingReadAccounts.insert(account)
+        deliverForbidden(signed.record, store: store)
+        runThreeRefusalReads(environment: environment, store: store)
+        drainWake(store)
+        XCTAssertEqual(required.count, 1)
+        XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore + 8)
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 8)
+    }
+
+    func testCurrentBackgroundRefusalKeepsScopedCleanupEligibleWhenReadsOrHandoffSaveFail() throws {
+        enum Failure { case persistentRead, firstReadThenCharge }
+        for failure in [Failure.persistentRead, .firstReadThenCharge] {
+            let (environment, store, account, key, initial) = try keptBearerRemoveFixture("eligible-403-\(failure)")
+            let authorization = try XCTUnwrap(initial.request.value(forHTTPHeaderField: "Authorization"))
+            let initialStamp = try XCTUnwrap(binding(of: initial.request)["stamp"] as? String)
+            try completeInitialCleanupAsClosed(initial, environment: environment, store: store)
+
+            let backgroundBefore = environment.transport.backgroundCount
+            store.testFlush(edge: false, viaBackground: true)
+            drain(store)
+            let signed = try XCTUnwrap(environment.transport.waitForBackgroundRequest(
+                after: backgroundBefore, key: key))
+            XCTAssertTrue(signed.record.request.value(forHTTPHeaderField: "Authorization") == nil)
+            XCTAssertNotNil(signed.record.request.value(forHTTPHeaderField: "x-push-installation-secret"))
+            let foregroundBefore = environment.transport.foregroundCount
+            let required = RequiredCounter(store, drain: drain)
+            let expectedDemand: Int
+            switch failure {
+            case .persistentRead:
+                environment.credentials.failingReadAccounts.insert(account)
+                deliverForbidden(signed.record, store: store)
+                runThreeRefusalReads(environment: environment, store: store)
+                expectedDemand = 1
+            case .firstReadThenCharge:
+                environment.credentials.failingReadsByAccount[account] = 1
+                deliverForbidden(signed.record, store: store)
+                XCTAssertTrue(environment.transport.waitForRefusalReadCount(1))
+                XCTAssertEqual(environment.transport.scheduledRefusalReadDelays, [1])
+
+                let itemRead = expectation(description: "delayed refusal reads the unchanged installation item")
+                environment.credentials.nextSuccessfulRead = (account: account, observed: itemRead)
+                environment.state.failNextSave()
+                XCTAssertTrue(environment.transport.runRefusalRead(at: 0))
+                wait(for: [itemRead], timeout: 3)
+                drain(store)
+                expectedDemand = 0
+            }
+
+            XCTAssertEqual(required.count, expectedDemand)
+            XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore + 1)
+            let cleanup = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+                after: foregroundBefore, path: "/api/v3/user/push-tokens/remove"))
+            XCTAssertTrue(cleanup.request.value(forHTTPHeaderField: "Authorization") == authorization)
+            XCTAssertTrue(cleanup.request.value(forHTTPHeaderField: "x-push-installation-secret") == nil)
+            XCTAssertTrue((try binding(of: cleanup.request)["stamp"] as? String) == initialStamp)
+            XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore + 1)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+            XCTAssertEqual(removeAttempts(in: try stateSnapshot(store)), 1)
+
+            // A notification registered on the store queue must still be pending
+            // when the next main-queue turn observes the held cleanup.
+            let wake = expectation(description: "wake completes after cleanup")
+            let checkpoint = expectation(description: "wake observer installed")
+            store.testWakeDrained {
+                do {
+                    let state = try self.stateSnapshot(store)
+                    XCTAssertEqual(self.removeCount(in: state), 0)
+                } catch {
+                    XCTFail("could not read the journal at wake completion")
+                }
+                wake.fulfill()
+            }
+            store.testDrain { DispatchQueue.main.async { checkpoint.fulfill() } }
+            wait(for: [checkpoint], timeout: 3)
+            environment.transport.completeForeground(
+                at: cleanup.index, status: 200,
+                body: try answer(outcome: "applied", incarnation: 1))
+            wait(for: [wake], timeout: 3)
+            XCTAssertEqual(required.count, expectedDemand)
+            XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore + 1)
+        }
+    }
+
+    func testSameStoreBootResetsRetryStepForAuthenticatedRequestAlreadyInFlight() throws {
+        let (environment, store, account, _, initial) = try keptBearerRemoveFixture(
+            "boot-authenticated-request-in-flight")
+        let authorization = try XCTUnwrap(initial.request.value(forHTTPHeaderField: "Authorization"))
+        try completeInitialCleanupAsClosed(initial, environment: environment, store: store)
+        let start = environment.transport.foregroundCount
+        store.testFlush(edge: false, viaBackground: false)
+        drain(store)
+        let second = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+            after: start, path: "/api/v3/user/push-tokens/remove"))
+        XCTAssertTrue(second.request.value(forHTTPHeaderField: "Authorization") == authorization)
+
+        _ = try boot(store, origin: currentOrigin)
+        let backgroundBefore = environment.transport.backgroundCount
+        environment.credentials.failingReadAccounts.insert(account)
+        environment.transport.completeForeground(at: second.index, status: 503, body: nil)
+        drain(store)
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [30])
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 0)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+
+        XCTAssertTrue(environment.transport.runForegroundRetry(at: 0))
+        drain(store)
+        let retry = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+            after: second.index + 1, path: "/api/v3/user/push-tokens/remove"))
+        XCTAssertTrue(retry.request.value(forHTTPHeaderField: "Authorization") == authorization)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore)
+    }
+
+    func testSameStoreBootResetsRetryStepForAnAuthenticatedSendAfterBearerlessInFlight() throws {
+        let (environment, store, account, _, initial) = try keptBearerRemoveFixture(
+            "boot-bearerless-request-in-flight")
+        try completeInitialCleanupAsClosed(initial, environment: environment, store: store)
+        let bearerAccount = try keptBearerAccount(store)
+        let authorization = try XCTUnwrap(initial.request.value(forHTTPHeaderField: "Authorization"))
+        let bearer = try XCTUnwrap(environment.credentials.readBearer(account: bearerAccount))
+        environment.credentials.deleteBearer(account: bearerAccount)
+
+        let bearerlessStart = environment.transport.foregroundCount
+        store.testFlush(edge: false, viaBackground: false)
+        drain(store)
+        let bearerless = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+            after: bearerlessStart, path: "/api/v3/user/push-tokens/remove"))
+        XCTAssertTrue(bearerless.request.value(forHTTPHeaderField: "Authorization") == nil)
+        XCTAssertTrue(bearerless.request.value(forHTTPHeaderField: "x-push-installation-secret") != nil)
+        let backgroundBeforeBoot = environment.transport.backgroundCount
+
+        _ = try boot(store, origin: currentOrigin)
+        drain(store)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBeforeBoot)
+        try environment.credentials.putBearer(bearer, account: bearerAccount)
+        environment.transport.completeForeground(
+            at: bearerless.index, status: 200,
+            body: try answer(outcome: "closed", incarnation: 1))
+        drain(store)
+
+        let authenticatedStart = environment.transport.foregroundCount
+        store.testFlush(edge: false, viaBackground: false)
+        drain(store)
+        let authenticated = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+            after: authenticatedStart, path: "/api/v3/user/push-tokens/remove"))
+        XCTAssertTrue(authenticated.request.value(forHTTPHeaderField: "Authorization") == authorization)
+        XCTAssertTrue(authenticated.request.value(forHTTPHeaderField: "x-push-installation-secret") == nil)
+
+        let backgroundBeforePreparation = environment.transport.backgroundCount
+        environment.credentials.failingReadAccounts.insert(account)
+        environment.transport.completeForeground(at: authenticated.index, status: 503, body: nil)
+        drain(store)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBeforePreparation)
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [30])
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 0)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+    }
+
+    func testPersistentForbiddenReadCannotDuplicateAnAlreadyRunningScopedCleanup() throws {
+        let (environment, store, account, key, initial) = try keptBearerRemoveFixture("persistent-403-in-flight")
+        let foregroundBefore = environment.transport.foregroundCount
+        let backgroundBefore = environment.transport.backgroundCount
+        store.testFlush(edge: false, viaBackground: true)
+        drain(store)
+        let signed = try XCTUnwrap(environment.transport.waitForBackgroundRequest(
+            after: backgroundBefore, key: key))
+        let required = RequiredCounter(store, drain: drain)
+        environment.credentials.failingReadAccounts.insert(account)
+        deliverForbidden(signed.record, store: store)
+        runThreeRefusalReads(environment: environment, store: store)
+
+        XCTAssertEqual(required.count, 1)
+        XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore + 1)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+
+        drainWake(store)
+        try completeInitialCleanupAsClosed(initial, environment: environment, store: store)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+        XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore)
+    }
+
+    func testPersistentBackgroundForbiddenReadWithoutAReadableBearerDoesNotCreateAuthenticatedCleanup() throws {
+        let (environment, store, account, key, initial) = try keptBearerRemoveFixture("persistent-403-no-bearer")
+        try completeInitialCleanupAsClosed(initial, environment: environment, store: store)
+        let bearerAccount = try keptBearerAccount(store)
+        environment.credentials.deleteBearer(account: bearerAccount)
+        let foregroundBefore = environment.transport.foregroundCount
+        let backgroundBefore = environment.transport.backgroundCount
+        store.testFlush(edge: false, viaBackground: true)
+        drain(store)
+        let signed = try XCTUnwrap(environment.transport.waitForBackgroundRequest(
+            after: backgroundBefore, key: key))
+        let required = RequiredCounter(store, drain: drain)
+        environment.credentials.failingReadAccounts.insert(account)
+        deliverForbidden(signed.record, store: store)
+        runThreeRefusalReads(environment: environment, store: store)
+        drainWake(store)
+
+        XCTAssertEqual(required.count, 1)
+        XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore + 1)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 1)
+    }
+
+    func testHeldRegisterAnswerOnlyReopensTheCurrentLoginOnLegacyClose() throws {
+        enum Change { case current, rotated, closed, pending }
+        let cases: [(Change, Bool)] = [
+            (.rotated, false), (.closed, false), (.pending, false),
+            (.current, true), (.rotated, true), (.pending, true),
+        ]
+        for (scenario, legacyClose) in cases {
+            let fixture = try openRegisterFixture(suffix: "late-register-\(scenario)")
+            let held = try holdRegister(fixture)
+            let beforeConfirmation = confirmationId(in: try stateSnapshot(fixture.store))
+
+            switch scenario {
+            case .current:
+                break
+            case .rotated:
+                _ = try providerToken("provider-rotated-\(scenario)", store: fixture.store)
+            case .closed:
+                try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            case .pending:
+                fixture.environment.state.failNextSave()
+                XCTAssertThrowsError(try closeLogin(
+                    store: fixture.store, bootId: fixture.bootId, commitSeq: 2))
+            }
+            drain(fixture.store)
+
+            let foregroundBeforeAnswer = fixture.environment.transport.foregroundCount
+            let backgroundBeforeAnswer = fixture.environment.transport.backgroundCount
+            let rowsBeforeAnswer = removeCount(in: try stateSnapshot(fixture.store))
+            let reply: Data
+            if legacyClose {
+                reply = try JSONSerialization.data(withJSONObject: [
+                    "v": 1, "outcome": "closed", "closedReason": "legacy",
+                    "incarnation": fixture.incarnation,
+                    "prefRevision": try registrationPrefRevision(held.request),
+                    "bindingRevision": try registrationBindingRevision(held.request),
+                ] as [String: Any])
+            } else {
+                reply = try answer(
+                    outcome: "applied", incarnation: fixture.incarnation,
+                    secretHash: held.secretHash,
+                    prefRevision: try registrationPrefRevision(held.request),
+                    bindingRevision: try registrationBindingRevision(held.request))
+            }
+            fixture.environment.transport.completeForeground(at: held.index, status: 200, body: reply)
+            wait(for: [held.completion], timeout: 3)
+            drain(fixture.store)
+
+            guard case .success(let result)? = held.outcome.result else {
+                XCTFail("delayed native registration did not complete")
+                continue
+            }
+            XCTAssertEqual(result["confirmed"] as? Bool, false)
+            let after = try stateSnapshot(fixture.store)
+            if scenario == .current {
+                XCTAssertEqual(result["reopen"] as? Bool, true)
+                let reopened = try XCTUnwrap(result["incarnation"] as? Int64)
+                XCTAssertGreaterThan(reopened, fixture.incarnation)
+                let active = try XCTUnwrap(after["active"] as? [String: Any])
+                XCTAssertEqual(active["incarnation"] as? Int64, reopened)
+            } else {
+                XCTAssertEqual(result["reopen"] as? Bool, false)
+                XCTAssertTrue(result["incarnation"] is NSNull)
+            }
+            XCTAssertTrue(try fixture.environment.credentials.readInstallation(account: fixture.account) == held.originalItem)
+            XCTAssertTrue(confirmationId(in: after) == beforeConfirmation)
+            XCTAssertEqual(removeCount(in: after), rowsBeforeAnswer)
+            XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundBeforeAnswer)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, backgroundBeforeAnswer)
+        }
+    }
+
+    func testConfirmationDuringTimedForbiddenRecheckMakesSameItemRefusalStale() throws {
+        let fixture = try openRegisterFixture(suffix: "same-item-reconfirmed-during-recheck")
+        let environment = fixture.environment
+        let store = fixture.store
+        _ = try registerAndConfirm(
+            store: store, environment: environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        let original = try XCTUnwrap(confirmationId(in: stateSnapshot(store)))
+        let item = try XCTUnwrap(environment.credentials.readInstallation(account: fixture.account))
+        try closeLogin(store: store, bootId: fixture.bootId, commitSeq: 2)
+        let key = try removeKey(in: stateSnapshot(store), origin: currentOrigin)
+        let sent = try sendRemove(fixture, channel: .background)
+        let required = RequiredCounter(store, drain: drain)
+        environment.credentials.failingReadsByAccount[fixture.account] = 1
+        sent.answer(403, nil)
+        XCTAssertTrue(environment.transport.waitForRefusalReadCount(1))
+
+        let incarnation = try openLogin(
+            store: store, bootId: fixture.bootId, commitSeq: 3,
+            userId: "new-user", familyId: "new-family")
+        let before = environment.transport.backgroundCount
+        _ = try registerAndConfirm(
+            store: store, environment: environment, incarnation: incarnation,
+            generation: fixture.generation, bearer: "synthetic-reconfirmed-bearer")
+        let current = try XCTUnwrap(confirmationId(in: stateSnapshot(store)))
+        XCTAssertTrue(current != original)
+        XCTAssertTrue(try environment.credentials.readInstallation(account: fixture.account) == item)
+        XCTAssertTrue(environment.transport.backgroundKeys(after: before) == [key])
+
+        // A newer confirmation invalidates the timer before it rereads the item.
+        let reads = environment.credentials.installationReadCounts[fixture.account, default: 0]
+        let foreground = environment.transport.foregroundCount
+        XCTAssertTrue(environment.transport.runRefusalRead(at: 0))
+        drainWake(store)
+        XCTAssertEqual(environment.credentials.installationReadCounts[fixture.account, default: 0], reads)
+        XCTAssertEqual(required.count, 0)
+        XCTAssertTrue(confirmationId(in: try stateSnapshot(store)) == current)
+        XCTAssertEqual(environment.transport.foregroundCount, foreground)
+        XCTAssertTrue(environment.transport.backgroundKeys(after: before) == [key])
+        XCTAssertTrue(try removeKey(in: stateSnapshot(store), origin: currentOrigin) == key)
+    }
+
+    func testColdForegroundRetryUsesDurableBackgroundStepForItsDelayAndFinalAttempt() throws {
+        for backgroundCopies in [1, 7] {
+            let (environment, originalStore, account, key, initial) = try keptBearerRemoveFixture(
+                "cold-mixed-step-\(backgroundCopies)")
+            try completeInitialCleanupAsClosed(initial, environment: environment, store: originalStore)
+
+            let backgroundBefore = environment.transport.backgroundCount
+            for offset in 0..<backgroundCopies {
+                originalStore.testFlush(edge: false, viaBackground: true)
+                drain(originalStore)
+                _ = try XCTUnwrap(environment.transport.waitForBackgroundRequest(
+                    after: backgroundBefore + offset, key: key))
+            }
+            XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(originalStore))), backgroundCopies)
+
+            let coldStore = environment.makeStore()
+            XCTAssertEqual(removeCount(in: try stateSnapshot(coldStore)), 1)
+            let foregroundBefore = environment.transport.foregroundCount
+            coldStore.testFlush(edge: false, viaBackground: false)
+            drain(coldStore)
+            let first = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+                after: foregroundBefore, path: "/api/v3/user/push-tokens/remove"))
+            let authorization = try XCTUnwrap(first.request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertTrue(authorization.hasPrefix("Bearer "))
+            XCTAssertTrue(first.request.value(forHTTPHeaderField: "x-push-installation-secret") == nil)
+
+            environment.credentials.failingReadAccounts.insert(account)
+            environment.transport.completeForeground(at: first.index, status: 503, body: nil)
+            drain(coldStore)
+            let expectedDelay: TimeInterval = backgroundCopies == 1 ? 30 : 1920
+            XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [expectedDelay])
+            XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(coldStore))), backgroundCopies)
+
+            XCTAssertTrue(environment.transport.runForegroundRetry(at: 0))
+            drain(coldStore)
+            let last = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+                after: first.index + 1, path: "/api/v3/user/push-tokens/remove"))
+            XCTAssertTrue(last.request.value(forHTTPHeaderField: "Authorization") == authorization)
+            XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore + 2)
+            if backgroundCopies == 7 {
+                environment.transport.completeForeground(at: last.index, status: 503, body: nil)
+                drain(coldStore)
+                XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [1920])
+                XCTAssertEqual(environment.transport.foregroundCount, foregroundBefore + 2)
+            }
+            XCTAssertEqual(removeCount(in: try stateSnapshot(coldStore)), 1)
+            XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(coldStore))), backgroundCopies)
+        }
+    }
+
+    func testAReplacementBetweenTransientForbiddenRechecksMakesTheOlderRefusalStale() throws {
+        for channel in RemoveChannel.allCases {
+            let fixture = try openRegisterFixture(suffix: "superseded-current-403-\(channel)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            let original = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+            let originalHash = sha256Hex(Data(original.dropFirst()))
+            let sent = try sendRemove(fixture, channel: channel)
+            let foreground = fixture.environment.transport.foregroundCount
+            let background = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(fixture.store, drain: drain)
+            fixture.environment.credentials.failingReadsByAccount[fixture.account] = 2
+            sent.answer(403, nil)
+
+            XCTAssertTrue(fixture.environment.transport.waitForRefusalReadCount(1))
+            XCTAssertTrue(fixture.environment.transport.runRefusalRead(at: 0))
+            drain(fixture.store)
+            XCTAssertTrue(fixture.environment.transport.waitForRefusalReadCount(1))
+            let replacement = Data([0]) + Data(repeating: channel == .foreground ? 61 : 62, count: 32)
+            try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
+            let replacementRead = expectation(description: "recheck observes replacement under this account")
+            fixture.environment.credentials.nextSuccessfulRead = (fixture.account, replacementRead)
+            XCTAssertTrue(fixture.environment.transport.runRefusalRead(at: 0))
+            wait(for: [replacementRead], timeout: 3)
+            drainWake(fixture.store)
+            drain(fixture.store)
+
+            XCTAssertEqual(required.count, 0)
+            XCTAssertEqual(fixture.environment.transport.scheduledRefusalReadDelays, [1, 2])
+            XCTAssertEqual(fixture.environment.transport.foregroundCount, foreground)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, background)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            let readable = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+            XCTAssertTrue(sha256Hex(Data(readable.dropFirst())) == sha256Hex(Data(replacement.dropFirst())))
+            XCTAssertTrue(sha256Hex(Data(readable.dropFirst())) != originalHash)
         }
     }
 
@@ -1199,6 +1735,59 @@ final class PushBindingStoreTests: XCTestCase {
             body: try answer(outcome: "applied", incarnation: 1))
         drain(store)
         XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 0)
+    }
+
+    func testAuthenticatedForegroundRetriesStopAtEightSendsWithoutChargingAnUnsentBackgroundCopy() throws {
+        let (environment, store, account, _, initial) = try keptBearerRemoveFixture("foreground-retry-budget")
+        environment.credentials.failingReadAccounts.insert(account)
+        let backgroundStart = environment.transport.backgroundCount
+        let delays: [TimeInterval] = [30, 60, 120, 240, 480, 960, 1920]
+        var currentIndex = initial.index
+
+        for attempt in 0..<8 {
+            environment.transport.completeForeground(at: currentIndex, status: 503, body: nil)
+            drain(store)
+            if attempt < 7 {
+                XCTAssertTrue(environment.transport.waitForForegroundRetryCount(1))
+                XCTAssertTrue(environment.transport.runForegroundRetry(at: 0))
+                drain(store)
+                let next = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+                    after: currentIndex + 1, path: "/api/v3/user/push-tokens/remove"))
+                currentIndex = next.index
+            }
+        }
+
+        XCTAssertEqual(environment.transport.foregroundCount, initial.index + 8)
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, delays)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+        XCTAssertEqual(try XCTUnwrap(removeAttempts(in: stateSnapshot(store))), 0)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundStart)
+    }
+
+    func testForegroundRetryCallbackDoesNotSendAfterBackgroundAttemptsBecomeExhausted() throws {
+        let (environment, store, _, _, initial) = try keptBearerRemoveFixture("foreground-retry-background-spent")
+        environment.transport.completeForeground(at: initial.index, status: 503, body: nil)
+        drain(store)
+        XCTAssertTrue(environment.transport.waitForForegroundRetryCount(1))
+
+        let foreground = environment.transport.foregroundCount
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [30])
+        store.testFlush(edge: false, viaBackground: true)
+        drain(store)
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(store)), 2)
+        XCTAssertTrue(environment.transport.runForegroundRetry(at: 0))
+        drain(store)
+        XCTAssertEqual(environment.transport.foregroundCount, foreground)
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [30, 60])
+
+        for _ in 2..<8 { store.testFlush(edge: false, viaBackground: true) }
+        drain(store)
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(store)), 8)
+        XCTAssertTrue(environment.transport.runForegroundRetry(at: 0))
+        drain(store)
+        XCTAssertEqual(environment.transport.foregroundCount, foreground)
+        XCTAssertEqual(environment.transport.scheduledForegroundRetryDelays, [30, 60])
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(store)), 8)
     }
 
     /// Without any usable installation secret nothing is released into nothing:
@@ -1264,6 +1853,43 @@ final class PushBindingStoreTests: XCTestCase {
         XCTAssertTrue(authenticated.request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
         let key = try removeKey(in: stateSnapshot(store), origin: currentOrigin)
         return (environment, store, account, key, authenticated)
+    }
+
+    private func completeInitialCleanupAsClosed(
+        _ initial: (index: Int, request: URLRequest, task: MemoryPushBindingTask),
+        environment: TestEnvironment, store: PushBindingStore
+    ) throws {
+        let backgroundBefore = environment.transport.backgroundCount
+        environment.transport.completeForeground(
+            at: initial.index, status: 200,
+            body: try answer(outcome: "closed", incarnation: 1))
+        drain(store)
+        XCTAssertEqual(environment.transport.foregroundCount, initial.index + 1)
+        XCTAssertEqual(environment.transport.backgroundCount, backgroundBefore)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 1)
+    }
+
+    private func deliverForbidden(
+        _ record: ControlledPushBindingTransport.BackgroundRecord, store: PushBindingStore
+    ) {
+        store.testDeliverBackground(
+            description: record.task.taskDescription,
+            request: record.request,
+            responseURL: record.request.url,
+            status: 403,
+            body: nil)
+        drain(store)
+    }
+
+    private func runThreeRefusalReads(environment: TestEnvironment, store: PushBindingStore) {
+        for index in 0..<3 {
+            XCTAssertTrue(environment.transport.waitForRefusalReadCount(1))
+            XCTAssertEqual(environment.transport.scheduledRefusalReadDelays,
+                           Array([1.0, 2.0, 4.0].prefix(index + 1)))
+            XCTAssertTrue(environment.transport.runRefusalRead(at: 0))
+            drain(store)
+        }
+        XCTAssertEqual(environment.transport.scheduledRefusalReadDelays, [1, 2, 4])
     }
 
     /// The next remove copy, on either session, after a stale answer.
@@ -2356,6 +2982,12 @@ final class PushBindingStoreTests: XCTestCase {
         store.testDrain { completion.fulfill() }
         wait(for: [completion], timeout: 3)
     }
+
+    private func drainWake(_ store: PushBindingStore) {
+        let completion = expectation(description: "push binding wake drained")
+        store.testWakeDrained { completion.fulfill() }
+        wait(for: [completion], timeout: 5)
+    }
 }
 
 private struct ParsedPushTaskDescription {
@@ -2563,22 +3195,34 @@ private final class MemoryPushBindingCredentials: PushBindingCredentials {
     private var bearers: [String: String] = [:]
     /// Reads that fail like a Keychain status error before the item is read.
     var failingReads = 0
+    var failingReadsByAccount: [String: Int] = [:]
     /// Accounts whose reads or adds fail like a Keychain status error.
     var failingReadAccounts: Set<String> = []
     var failingAddAccounts: Set<String> = []
     var failingUpdateAccounts: Set<String> = []
     private(set) var addedAccounts: [String] = []
     private(set) var updatedAccounts: [String] = []
+    private(set) var installationReadCounts: [String: Int] = [:]
+    var nextSuccessfulRead: (account: String, observed: XCTestExpectation)?
 
     func readInstallation(account: String) throws -> Data? {
         lock.lock()
         defer { lock.unlock() }
+        installationReadCounts[account, default: 0] += 1
         if failingReadAccounts.contains(account) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
+        if let remaining = failingReadsByAccount[account], remaining > 0 {
+            failingReadsByAccount[account] = remaining - 1
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
         }
         if failingReads > 0 {
             failingReads -= 1
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
+        if let next = nextSuccessfulRead, account == next.account {
+            nextSuccessfulRead = nil
+            next.observed.fulfill()
         }
         return installations[account]
     }
@@ -2660,6 +3304,82 @@ private final class ControlledPushBindingTransport: PushBindingTransport {
     private var foregroundRecords: [ForegroundRecord] = []
     private var answeredForeground: Set<Int> = []
     private var backgroundRecords: [BackgroundRecord] = []
+    private var foregroundRetries: [(delay: TimeInterval, retry: () -> Void)] = []
+    private var refusalReads: [(delay: TimeInterval, retry: () -> Void)] = []
+    private var foregroundRetryHistory: [TimeInterval] = []
+    private var refusalReadHistory: [TimeInterval] = []
+
+    func scheduleForegroundRetry(after delay: TimeInterval, _ retry: @escaping () -> Void) {
+        condition.lock()
+        foregroundRetries.append((delay, retry))
+        foregroundRetryHistory.append(delay)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func scheduleRefusalRead(after delay: TimeInterval, _ retry: @escaping () -> Void) {
+        condition.lock()
+        refusalReads.append((delay, retry))
+        refusalReadHistory.append(delay)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    var scheduledForegroundRetryDelays: [TimeInterval] {
+        condition.lock()
+        defer { condition.unlock() }
+        return foregroundRetryHistory
+    }
+
+    var scheduledRefusalReadDelays: [TimeInterval] {
+        condition.lock()
+        defer { condition.unlock() }
+        return refusalReadHistory
+    }
+
+    func runForegroundRetry(at index: Int) -> Bool {
+        condition.lock()
+        guard foregroundRetries.indices.contains(index) else {
+            condition.unlock()
+            return false
+        }
+        let retry = foregroundRetries.remove(at: index).retry
+        condition.unlock()
+        retry()
+        return true
+    }
+
+    func runRefusalRead(at index: Int) -> Bool {
+        condition.lock()
+        guard refusalReads.indices.contains(index) else {
+            condition.unlock()
+            return false
+        }
+        let retry = refusalReads.remove(at: index).retry
+        condition.unlock()
+        retry()
+        return true
+    }
+
+    func waitForForegroundRetryCount(_ count: Int, timeout: TimeInterval = 3) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while foregroundRetries.count < count {
+            if !condition.wait(until: deadline) { return false }
+        }
+        return true
+    }
+
+    func waitForRefusalReadCount(_ count: Int, timeout: TimeInterval = 3) -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while refusalReads.count < count {
+            if !condition.wait(until: deadline) { return false }
+        }
+        return true
+    }
 
     var foregroundCount: Int {
         condition.lock()

@@ -881,6 +881,32 @@ async function expectBoundedBackoff(
   expect(read()).toBe(initial + 8 * perAttempt);
 }
 
+async function holdFinalProviderHandoff(
+  input: Setup,
+  token: string,
+): Promise<Deferred<{ readonly generation: number }>> {
+  const { binding } = input;
+  const calls = () =>
+    binding.providerTokens.filter((value) => value === token).length;
+  binding.rejectedProviderTokens.add(token);
+  input.plugin.emitRegistration(token);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls()).toBe(2);
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** attempt);
+    expect(calls()).toBe(3 + attempt);
+  }
+
+  const last = deferred<{ readonly generation: number }>();
+  binding.providerTokenGates.set(token, last.promise);
+  await vi.advanceTimersByTimeAsync(30_000 * 2 ** 7);
+  expect(calls()).toBe(10);
+  expect(input.push.registrationState()).toBe("pending");
+  binding.providerTokenGates.delete(token);
+  binding.rejectedProviderTokens.delete(token);
+  return last;
+}
+
 afterEach(() => {
   captureFailure.mockReset();
   vi.useRealTimers();
@@ -4047,10 +4073,55 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(input.registers).toEqual([]);
   });
 
-  it("spends the same bounded budget without a report when the provider handoff keeps failing", async () => {
+  it.each([
+    ["a fresh provider address", "provider-token-two", false],
+    ["the existing Settings retry", "provider-token", true],
+  ] as const)(
+    "reports an exhausted provider handoff once and recovers through %s",
+    async (_scenario, token, settingsRetry) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      binding.rejectedProviderTokens.add("provider-token");
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(binding.providerTokens).toHaveLength(2);
+      expect(input.push.registrationState()).toBe("pending");
+      expect(await failures()).toEqual([]);
+
+      await expectBoundedBackoff(() => binding.providerTokens.length, 1);
+      expect(binding.nativeRegisters).toEqual([]);
+      expect(input.push.registrationState()).toBe("failed");
+      expect(await failures()).toEqual(["registration-error"]);
+
+      binding.rejectedProviderTokens.clear();
+      if (settingsRetry) {
+        const requestsBefore = input.plugin.registerCalls;
+        await input.push.retryRegistration();
+        expect(input.plugin.registerCalls).toBe(requestsBefore + 1);
+      }
+      input.plugin.emitRegistration(token);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(input.push.registrationState()).toBe("registered");
+      expect(
+        binding.nativeRegisters.map(({ generation }) => generation),
+      ).toEqual([1]);
+      expect(await failures()).toEqual(["registration-error"]);
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it("lets a strict Settings edit supersede a rejected final provider handoff without a stale report", async () => {
     vi.useFakeTimers();
+    const failures = recordPushFailures();
     const binding = new FakeBinding([]);
-    binding.rejectedProviderTokens.add("provider-token");
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
@@ -4058,16 +4129,130 @@ describe("MobilePushRegistration native registration consumer", () => {
       removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
-    input.plugin.emitRegistration("provider-token");
+    const finalHandoff = await holdFinalProviderHandoff(
+      input,
+      "provider-token",
+    );
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    finalHandoff.reject(new Error("final provider handoff failed"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(binding.providerTokens).toHaveLength(2);
 
-    await expectBoundedBackoff(() => binding.providerTokens.length, 1);
-
-    expect(binding.providerTokens).toHaveLength(10);
-    expect(binding.nativeRegisters).toEqual([]);
+    expect(await failures()).toEqual([]);
     expect(input.push.registrationState()).toBe("pending");
-    expect(captureFailure).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(binding.nativeRegisters).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input.push.registrationState()).toBe("registered");
+
+    expect(binding.nativeRegisters.map(({ generation }) => generation)).toEqual(
+      [1],
+    );
+    expect(binding.edits).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    expect(await failures()).toEqual([]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it.each([
+    ["confirmation", "registered", []],
+    ["HTTP 400", "failed", ["rejected"]],
+    ["handoff rejection", "failed", ["registration-error"]],
+  ] as const)(
+    "lets a strict edit awaiting permission decide the result after the last provider retry (%s)",
+    async (outcome, state, reports) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      const finalHandoff = await holdFinalProviderHandoff(
+        input,
+        "provider-token",
+      );
+
+      // The edit still owes a send even though its key matches again.
+      await input.push.setMutedSeverities("user-a", ["done"]);
+      await input.push.setMutedSeverities("user-a", []);
+      const permission = holdPermission(input);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await permission.started;
+      finalHandoff.reject(new Error("final provider handoff failed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(input.push.registrationState()).toBe("pending");
+      expect(await failures()).toEqual([]);
+      expect(binding.nativeRegisters).toEqual([]);
+
+      if (outcome === "handoff rejection") {
+        binding.rejectedProviderTokens.add("provider-token");
+      } else if (outcome === "HTTP 400") {
+        binding.nativeRegisterQueue.push(
+          nativeRegisterResult({
+            token: "provider-token",
+            mutedSeverities: [],
+            result: { kind: "rejected" },
+            confirmed: false,
+          }),
+        );
+      }
+
+      const decided = deferred<void>();
+      const listener = input.push.onRegistrationChange(() => {
+        if (input.push.registrationState() !== "pending")
+          decided.resolve(undefined);
+      });
+      permission.release();
+      await decided.promise;
+      listener.dispose();
+      expect(input.push.registrationState()).toBe(state);
+      expect(await failures()).toEqual(reports);
+      expect(binding.edits).toEqual([
+        { incarnation: 7, userId: "user-a", set: ["done"] },
+        { incarnation: 7, userId: "user-a", set: [] },
+      ]);
+
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+      expect(binding.providerTokens).toHaveLength(11);
+      expect(binding.nativeRegisters).toHaveLength(
+        outcome === "handoff rejection" ? 0 : 1,
+      );
+      expect(await failures()).toEqual(reports);
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it("keeps a rejected final provider handoff silent when sign-out supersedes it", async () => {
+    vi.useFakeTimers();
+    const failures = recordPushFailures();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token-one");
+    const finalHandoff = await holdFinalProviderHandoff(
+      input,
+      "provider-token-two",
+    );
+    await input.source.signOut();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.transitions).toHaveLength(2);
+    finalHandoff.reject(new Error("stale final provider handoff failed"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(
+      binding.providerTokens.filter((token) => token === "provider-token-two"),
+    ).toHaveLength(10);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    expect(await failures()).toEqual([]);
     expect(input.registers).toEqual([]);
   });
 

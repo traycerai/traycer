@@ -456,8 +456,9 @@ final class PushBindingStore {
     }
 
     synchronized void setRegistrationRequired(Runnable listener) {
+        if (registrationRequired == listener) return;
         registrationRequired = listener;
-        if (registrationRequested) requestRegistration();
+        if (registrationRequested) listener.run();
     }
 
     synchronized void clearRegistrationRequired(Runnable listener) {
@@ -465,8 +466,10 @@ final class PushBindingStore {
     }
 
     private void requestRegistration() {
-        registrationRequested = registrationRequired == null;
-        if (!registrationRequested) registrationRequired.run();
+        // A post to a bridge can outlive that bridge. Only a matching
+        // confirmation retires the demand for a replacement listener.
+        registrationRequested = true;
+        if (registrationRequired != null) registrationRequired.run();
     }
 
     private static boolean isLocalHttp(String origin) {
@@ -799,9 +802,8 @@ final class PushBindingStore {
     }
 
     private Object[] ack(PendingRegister pending, JSONObject now, int status, Answer answer) throws BindingException {
-        JSONObject activeNow = now.optJSONObject("active");
-        boolean current = pending != null && activeNow != null && activeNow.optLong("incarnation") == pending.incarnation &&
-            now.optLong("tokenGeneration") == pending.generation && stampedItemCurrent(pending);
+        boolean current = pending != null && registerCurrent(now, pending.incarnation, pending.generation) &&
+            stampedItemCurrent(pending);
         boolean confirmed = false;
         if (current && pending.acknowledgementValid && pending.origin.equals(trustedOrigin) && pending.installationId.equals(state().optString("installationId")) &&
             status >= 200 && status < 300 && answer != null && answer.incarnation == pending.incarnation &&
@@ -1030,14 +1032,25 @@ final class PushBindingStore {
         }
         boolean unreadable = false;
         for (Iterator<String> it = keys.iterator(); it.hasNext();) {
+            String key = it.next();
             try {
-                if (!sendable(s, it.next(), snapshot)) it.remove();
+                if (!sendable(s, key, snapshot)) it.remove();
             } catch (BindingException error) {
+                requestRegistrationForLostItem(key, error);
                 unreadable = true;
                 it.remove();
             }
         }
         return new DueKeys(keys, unreadable);
+    }
+
+    // Eligibility may skip the item when a scoped bearer is stored, then
+    // preparation needs it if the bearer cannot open. Keep the OS recheck
+    // for either credential becoming readable again.
+    private void requestRegistrationForLostItem(String key, BindingException error) {
+        if (error instanceof UnusableSecretException && key.startsWith(REMOVE_KEY) && !registrationRequested) {
+            requestRegistration();
+        }
     }
 
     /** Whether `key` is still this job's to send and has sends left. */
@@ -1061,9 +1074,12 @@ final class PushBindingStore {
                 try {
                     resolveRemoveRefusals(s, key);
                 } catch (BindingException error) {
-                    // A recovered bearer can settle this row independently.
-                    // preparedEligible still blocks an unauthenticated fallback.
-                    if (!scopedBearer || spent) throw error;
+                    // A spent row keeps its decision for the next reset,
+                    // without keeping the job alive by itself.
+                    if (spent) return false;
+                    // A scoped bearer can settle the row independently.
+                    // preparedEligible still blocks a bearerless fallback.
+                    if (!scopedBearer) throw error;
                 }
             }
             if (spent) return false;
@@ -1121,6 +1137,7 @@ final class PushBindingStore {
                 if (run.stopped) return false;
                 confirmationAtSend = confirmation;
             } catch (BindingException error) {
+                requestRegistrationForLostItem(key, error);
                 LOG.log(Level.WARNING, "push binding job could not prepare a request", error);
                 return false;
             }
