@@ -27,10 +27,10 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
-  type OpenEpicStoreHandle,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
