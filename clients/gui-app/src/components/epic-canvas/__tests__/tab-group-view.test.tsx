@@ -464,6 +464,10 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
         ? actual.useExistingChatSessionHandle(...args)
         : null,
     useChatSessionHandle: () => null,
+    useChatTileSessionBinding: () => ({
+      binding: null,
+      retryOwnerProbe: null,
+    }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
     // every other tile reads the real record, which holds nothing here.
