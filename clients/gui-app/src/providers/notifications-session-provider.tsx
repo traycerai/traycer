@@ -48,6 +48,7 @@ import {
   servesCloudNotificationPartition,
   useHeldNotificationFeedMode,
   useNotificationFeedModeFor,
+  type NegotiatedNotificationFeedMode,
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import {
@@ -164,24 +165,11 @@ function cloudLaneFromPeer(
 function composeNotificationFeedMode(
   cloudOnly: boolean,
   cloudFeedSupport: StreamMethodSupport | null,
-  negotiated: NotificationFeedMode,
-): NotificationFeedMode {
+  negotiated: NegotiatedNotificationFeedMode,
+): NegotiatedNotificationFeedMode {
   if (!cloudOnly) return negotiated;
+  if (cloudFeedSupport === "unknown") return "undecided";
   return cloudFeedSupport === "supported" ? "cloud" : "local";
-}
-
-/**
- * The support `useHeldNotificationFeedMode` holds on: `unknown` while either
- * stream input of the mode is not yet re-negotiated. A cloud-only session has
- * no local projection, and `null` (no client) is never held.
- */
-function feedModeHoldSupport(
-  cloudOnly: boolean,
-  cloudFeedSupport: StreamMethodSupport | null,
-  localFeedSupport: StreamMethodSupport | null,
-): StreamMethodSupport | null {
-  if (cloudOnly || cloudFeedSupport === null) return cloudFeedSupport;
-  return localFeedSupport === "unknown" ? "unknown" : cloudFeedSupport;
 }
 
 /** The host whose sign-in a cloud feed's auth error recovers. */
@@ -352,13 +340,11 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     bellHostId,
     cachedCloudFeedVersion,
   );
-  // Raw negotiation state, read beside the mode: `unknown` marks a client
-  // whose handshake has not landed. The published mode HOLDS the previously
-  // decided one through that beat (see `useHeldNotificationFeedMode`), so the
-  // session body's stream transition and every context consumer - the
-  // `home: "local"` partition selector on unary calls above all - decide on
-  // the same value rather than the body holding privately while the context
-  // reports a raw `local`.
+  // The cloud-only composition reads support directly: `unknown` marks a
+  // client whose handshake has not landed. The published mode holds the
+  // previously decided one through that beat (see
+  // `useHeldNotificationFeedMode`), so the session body's stream transition and
+  // every context consumer decide on the same value.
   const cloudFeedSupport = useStreamMethodSupportFor(
     cloudFeedStreamClient,
     "host.notifications.cloudFeed.subscribe",
@@ -369,28 +355,14 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     cloudFeedSupport === "unknown" && cachedCloudFeedVersion !== null
       ? "supported"
       : cloudFeedSupport;
-  // The local projection is a stream input of the mode too. Another session
-  // reconnecting on the serving client clears that client's support for every
-  // method, so `feed.subscribe` reads `unknown` (version `null`) until its
-  // next acknowledged open: not yet re-negotiated, not a downgrade.
-  const localFeedSupport = useStreamMethodSupportFor(
-    servingStreamClient,
-    "host.notifications.feed.subscribe",
-  );
   const composedFeedMode = composeNotificationFeedMode(
     cloudOnly,
     heldCloudFeedSupport,
     negotiatedFeedMode,
   );
-  const holdSupport = feedModeHoldSupport(
-    cloudOnly,
-    heldCloudFeedSupport,
-    localFeedSupport,
-  );
   const { mode: notificationFeedMode, settling: notificationFeedModeSettling } =
     useHeldNotificationFeedMode(
       composedFeedMode,
-      holdSupport,
       // The hold is per serving host: a switch to another host settles to
       // that host's own negotiation instead of carrying the previous host's
       // mode.

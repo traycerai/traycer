@@ -1,6 +1,7 @@
 import { stableTestHostRequesterForEntry } from "@/lib/host/test-support/stable-host-requester";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,7 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -37,6 +39,12 @@ import {
   type ParamsOf,
   type StreamMethodSupport,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClient,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { stageNotificationPartitionFloors as stageSharedNotificationPartitionFloors } from "./notification-partition-floors";
 import { COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS } from "@/lib/notifications/notification-indicator-cache";
@@ -181,51 +189,121 @@ vi.mock("@/lib/host", () => ({
 // streams on, so the `For` variants take that client as an argument instead of
 // reaching for the app-wide binding. The app-wide pair is still exported for
 // the surfaces that legitimately use it, so both stay mocked here.
-vi.mock("@/lib/host/stream-runtime-context", () => ({
-  useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) => {
-    if (streamState.useClientSupport) {
-      return streamState.client?.getMethodSupport(method) ?? null;
-    }
-    if (method === "notifications.subscribe") {
-      return streamState.notificationsRoomSupport;
-    }
-    return streamState.cloudFeedSupport;
-  },
-  useStreamMethodSchemaVersion: (
-    method: keyof HostStreamRpcRegistry & string,
-  ) => {
-    if (streamState.useClientSupport) {
-      return streamState.client?.getMethodSchemaVersion(method) ?? null;
-    }
-    return method === "host.notifications.cloudFeed.subscribe"
-      ? { major: 1, minor: 2 }
-      : { major: 1, minor: 2 };
-  },
-  useStreamMethodSupportFor: (
+vi.mock("@/lib/host/stream-runtime-context", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const supportSnapshots = new WeakMap<
+    object,
+    Map<string, StreamMethodSupport | null>
+  >();
+  const versionSnapshots = new WeakMap<
+    object,
+    Map<string, SchemaVersion | null>
+  >();
+  const useClientSupportSnapshot = (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
-  ) => {
-    if (streamState.useClientSupport) {
-      return client?.getMethodSupport(method) ?? null;
-    }
-    if (method === "notifications.subscribe") {
-      return streamState.notificationsRoomSupport;
-    }
-    return streamState.cloudFeedSupport;
-  },
-  useStreamMethodSchemaVersionFor: (
+  ): StreamMethodSupport | null => {
+    const read = (): StreamMethodSupport | null => {
+      if (client === null) return null;
+      const next = client.getMethodSupport(method);
+      let values = supportSnapshots.get(client);
+      if (values === undefined) {
+        values = new Map();
+        supportSnapshots.set(client, values);
+      }
+      const previous = values.get(method);
+      if (previous === next) return previous;
+      values.set(method, next);
+      return next;
+    };
+    return useSyncExternalStore(
+      (listener) => client?.subscribeMethodSupport(listener) ?? (() => {}),
+      read,
+      read,
+    );
+  };
+  const useClientVersionSnapshot = (
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
-  ) => {
-    if (otherOriginTestState.enabled) return otherOriginTestState.version;
-    if (streamState.useClientSupport) {
-      return client?.getMethodSchemaVersion(method) ?? null;
-    }
-    return method === "host.notifications.cloudFeed.subscribe"
-      ? { major: 1, minor: 2 }
-      : { major: 1, minor: 2 };
-  },
-}));
+  ): SchemaVersion | null => {
+    const read = (): SchemaVersion | null => {
+      if (client === null) return null;
+      const next = client.getMethodSchemaVersion(method);
+      let values = versionSnapshots.get(client);
+      if (values === undefined) {
+        values = new Map();
+        versionSnapshots.set(client, values);
+      }
+      const previous = values.get(method);
+      if (
+        previous !== undefined &&
+        previous !== null &&
+        next !== null &&
+        previous.major === next.major &&
+        previous.minor === next.minor
+      ) {
+        return previous;
+      }
+      if (previous === next) return previous;
+      values.set(method, next);
+      return next;
+    };
+    return useSyncExternalStore(
+      (listener) => client?.subscribeMethodSupport(listener) ?? (() => {}),
+      read,
+      read,
+    );
+  };
+  return {
+    useStreamMethodSupport: (method: keyof HostStreamRpcRegistry & string) => {
+      const liveSupport = useClientSupportSnapshot(
+        streamState.useClientSupport ? streamState.client : null,
+        method,
+      );
+      if (streamState.useClientSupport) return liveSupport;
+      if (method === "notifications.subscribe") {
+        return streamState.notificationsRoomSupport;
+      }
+      return streamState.cloudFeedSupport;
+    },
+    useStreamMethodSchemaVersion: (
+      method: keyof HostStreamRpcRegistry & string,
+    ) => {
+      const liveVersion = useClientVersionSnapshot(
+        streamState.useClientSupport ? streamState.client : null,
+        method,
+      );
+      if (streamState.useClientSupport) return liveVersion;
+      return { major: 1, minor: 2 };
+    },
+    useStreamMethodSupportFor: (
+      client: WsStreamClient<HostStreamRpcRegistry> | null,
+      method: keyof HostStreamRpcRegistry & string,
+    ) => {
+      const liveSupport = useClientSupportSnapshot(
+        streamState.useClientSupport ? client : null,
+        method,
+      );
+      if (streamState.useClientSupport) return liveSupport;
+      if (method === "notifications.subscribe") {
+        return streamState.notificationsRoomSupport;
+      }
+      return streamState.cloudFeedSupport;
+    },
+    useStreamMethodSchemaVersionFor: (
+      client: WsStreamClient<HostStreamRpcRegistry> | null,
+      method: keyof HostStreamRpcRegistry & string,
+    ) => {
+      const liveVersion = useClientVersionSnapshot(
+        streamState.useClientSupport ? client : null,
+        method,
+      );
+      if (otherOriginTestState.enabled) return otherOriginTestState.version;
+      if (streamState.useClientSupport) return liveVersion;
+      return { major: 1, minor: 2 };
+    },
+  };
+});
 
 // Per the G8 decision the provider binds to the LOCAL host, not the app-wide
 // active one, so these two hooks replace `useAddressableHostId` +
@@ -526,6 +604,108 @@ function NotificationFeedModeProbe(): ReactNode {
   return (
     <output data-testid="notification-feed-mode">{`${mode}:${settling}`}</output>
   );
+}
+
+interface StubSocketHarness {
+  readonly factory: IStreamWebSocketFactory;
+  readonly sockets: StubStreamWebSocket[];
+}
+
+function socketMethod(socket: StubStreamWebSocket): string {
+  const frame = JSON.parse(socket.textSent[1] ?? "{}") as { method?: unknown };
+  return typeof frame.method === "string" ? frame.method : "";
+}
+
+function acknowledgeSocketWithout(
+  socket: StubStreamWebSocket,
+  omittedMethods: readonly string[],
+): void {
+  socket.fireOpen();
+  const open = JSON.parse(socket.textSent[0] ?? "{}") as {
+    manifest?: Record<string, { major: number; minor: number }>;
+  };
+  const manifest = { ...(open.manifest ?? {}) };
+  for (const method of omittedMethods) delete manifest[method];
+  socket.fireText({ kind: "openAck", manifest });
+}
+
+async function renderRealFeedModeClient(): Promise<{
+  readonly accountId: string;
+  readonly factory: StubSocketHarness;
+  readonly client: WsStreamClient<HostStreamRpcRegistry>;
+  readonly queryClient: QueryClient;
+  readonly view: RenderResult;
+}> {
+  const accountId = `feed-mode-real-${Date.now()}-${Math.random()}`;
+  const factory = makeStubSocketFactory();
+  const client = makeStubSocketStreamClient(factory.factory);
+  const queryClient = new QueryClient();
+  hostState.id = mockLocalHostEntry.hostId;
+  streamState.client = client;
+  streamState.useClientSupport = true;
+  const replicaAddress = notificationFeedReplicaAddress(
+    accountId,
+    mockLocalHostEntry.hostId,
+  );
+  if (replicaAddress === null) {
+    throw new Error("Expected the serving host's replica address");
+  }
+  await viewReplicaStore.warm(accountId);
+  viewReplicaStore.write(
+    notificationFeedReplicaService,
+    replicaAddress,
+    {
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      cloudFeedVersion: { major: 1, minor: 2 },
+    },
+    { observedAt: Date.now(), sourceGeneration: 1 },
+  );
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NotificationsSessionProvider>
+        <NotificationFeedModeProbe />
+      </NotificationsSessionProvider>
+    </QueryClientProvider>,
+  );
+  act(() => {
+    resetAuth("signed-in", accountId, "alice@example.com");
+  });
+  await waitFor(() => {
+    expect(factory.sockets.length).toBeGreaterThanOrEqual(2);
+  });
+  await completeProviderFeedHandshakes(factory);
+  await waitFor(() => {
+    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+      "cloud:false",
+    );
+  });
+  return { accountId, factory, client, queryClient, view };
+}
+
+async function completeProviderFeedHandshakes(
+  factory: StubSocketHarness,
+): Promise<void> {
+  for (;;) {
+    const pending = factory.sockets.filter(
+      (socket) => socket.textSent.length < 2,
+    );
+    for (const socket of pending) completeHandshake(socket);
+    const methods = new Set(factory.sockets.map(socketMethod));
+    if (
+      methods.has("host.notifications.feed.subscribe") &&
+      methods.has("host.notifications.cloudFeed.subscribe")
+    ) {
+      return;
+    }
+    const observedCount = factory.sockets.length;
+    await waitFor(() => {
+      expect(
+        factory.sockets.length > observedCount ||
+          factory.sockets.some((socket) => socket.textSent.length < 2),
+      ).toBe(true);
+    });
+  }
 }
 
 interface ControlledStream {
@@ -1737,20 +1917,109 @@ describe("<NotificationsSessionProvider />", () => {
     __resetOriginStreamNotServedForTests();
   });
 
-  it("holds cloud feed mode while the serving client's method support is cleared", async () => {
-    const accountId = `feed-mode-reconnect-${Date.now()}`;
-    const streamClient = new MockWsStreamClient();
+  it("keeps settled cloud mode when a sibling session reconnects", async () => {
+    const { client, factory } = await renderRealFeedModeClient();
+    const sibling = client.subscribe("host.notifications.subscribe", {
+      filter: "all",
+      initialLimit: 1,
+    });
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThanOrEqual(3),
+    );
+    const siblingSocket = factory.sockets.at(-1);
+    if (siblingSocket === undefined) throw new Error("Missing sibling socket");
+    completeHandshake(siblingSocket);
+
+    const socketCountBeforeReconnect = factory.sockets.length;
+    act(() => siblingSocket.fireClose(1006, "sibling disconnected"));
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      ),
+    );
+    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+      "cloud:false",
+    );
+    const redial = factory.sockets.at(-1);
+    if (redial === undefined) throw new Error("Missing sibling redial");
+    act(() => completeHandshake(redial));
+    await waitFor(() => {
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "cloud:false",
+      );
+    });
+    sibling.close();
+  });
+
+  it("keeps cloud mode settled when a sibling is disposed before its redial acknowledges", async () => {
+    const { client, factory } = await renderRealFeedModeClient();
+    const sibling = client.subscribe("host.notifications.subscribe", {
+      filter: "all",
+      initialLimit: 1,
+    });
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThanOrEqual(3),
+    );
+    const siblingSocket = factory.sockets.at(-1);
+    if (siblingSocket === undefined) throw new Error("Missing sibling socket");
+    completeHandshake(siblingSocket);
+    const socketCountBeforeReconnect = factory.sockets.length;
+    act(() => siblingSocket.fireClose(1006, "sibling disconnected"));
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      ),
+    );
+
+    act(() => sibling.close());
+    await waitFor(() => {
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "cloud:false",
+      );
+    });
+  });
+
+  it("holds cloud mode as settling while its own feed session reconnects", async () => {
+    const { factory } = await renderRealFeedModeClient();
+    const localFeedSockets = factory.sockets.filter(
+      (socket) => socketMethod(socket) === "host.notifications.feed.subscribe",
+    );
+    if (localFeedSockets.length === 0)
+      throw new Error("Missing local feed socket");
+    const socketCountBeforeReconnect = factory.sockets.length;
+    act(() => {
+      for (const socket of localFeedSockets) {
+        socket.fireClose(1006, "feed disconnected");
+      }
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "cloud:true",
+      );
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      );
+    });
+    act(() => {
+      for (const redial of factory.sockets.slice(socketCountBeforeReconnect)) {
+        completeHandshake(redial);
+      }
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "cloud:false",
+      );
+    });
+  });
+
+  it("selects local when cloud feed is unsupported while the local feed is unanswered", async () => {
+    const accountId = `feed-mode-unsupported-${Date.now()}`;
+    const factory = makeStubSocketFactory();
+    const client = makeStubSocketStreamClient(factory.factory);
     const queryClient = new QueryClient();
-    let methodsAvailable = true;
     hostState.id = mockLocalHostEntry.hostId;
-    streamState.client = streamClient;
+    streamState.client = client;
     streamState.useClientSupport = true;
-    vi.spyOn(streamClient, "getMethodSupport").mockImplementation(() =>
-      methodsAvailable ? "supported" : "unknown",
-    );
-    vi.spyOn(streamClient, "getMethodSchemaVersion").mockImplementation(() =>
-      methodsAvailable ? { major: 1, minor: 2 } : null,
-    );
     const replicaAddress = notificationFeedReplicaAddress(
       accountId,
       mockLocalHostEntry.hostId,
@@ -1769,57 +2038,66 @@ describe("<NotificationsSessionProvider />", () => {
       },
       { observedAt: Date.now(), sourceGeneration: 1 },
     );
-    expect(
-      viewReplicaStore.read(notificationFeedReplicaService, replicaAddress)
-        ?.page.cloudFeedVersion,
-    ).toEqual({ major: 1, minor: 2 });
-
-    const view = render(
+    render(
       <QueryClientProvider client={queryClient}>
         <NotificationsSessionProvider>
           <NotificationFeedModeProbe />
         </NotificationsSessionProvider>
       </QueryClientProvider>,
     );
+    act(() => resetAuth("signed-in", accountId, "alice@example.com"));
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThanOrEqual(2),
+    );
+    await completeProviderFeedHandshakes(factory);
+    const localFeedSockets = factory.sockets.filter(
+      (socket) => socketMethod(socket) === "host.notifications.feed.subscribe",
+    );
+    if (localFeedSockets.length === 0)
+      throw new Error("Missing local feed socket");
+    const socketCountBeforeReconnect = factory.sockets.length;
     act(() => {
-      resetAuth("signed-in", accountId, "alice@example.com");
+      for (const socket of localFeedSockets) {
+        socket.fireClose(1006, "feed disconnected");
+      }
     });
     await waitFor(() => {
-      expect(streamClient.subscribedMethods).toContain(
-        "host.notifications.feed.subscribe",
-      );
       expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
-        "cloud:false",
+        "cloud:true",
       );
     });
-
-    act(() => {
-      methodsAvailable = false;
-      view.rerender(
-        <QueryClientProvider client={queryClient}>
-          <NotificationsSessionProvider>
-            <NotificationFeedModeProbe />
-          </NotificationsSessionProvider>
-        </QueryClientProvider>,
-      );
-    });
-    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
-      "cloud:true",
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      ),
     );
-
-    act(() => {
-      methodsAvailable = true;
-      view.rerender(
-        <QueryClientProvider client={queryClient}>
-          <NotificationsSessionProvider>
-            <NotificationFeedModeProbe />
-          </NotificationsSessionProvider>
-        </QueryClientProvider>,
+    const cloudProbe = client.subscribe(
+      "host.notifications.cloudFeed.subscribe",
+      {},
+    );
+    await waitFor(() =>
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect + 1,
+      ),
+    );
+    const cloudSocket = factory.sockets.at(-1);
+    if (cloudSocket === undefined)
+      throw new Error("Missing cloud probe socket");
+    act(() =>
+      acknowledgeSocketWithout(cloudSocket, [
+        "host.notifications.cloudFeed.subscribe",
+        "host.notifications.feed.subscribe",
+      ]),
+    );
+    await waitFor(() => {
+      expect(
+        client.getMethodSchemaVersion("host.notifications.feed.subscribe"),
+      ).toBeNull();
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "local:false",
       );
     });
-    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
-      "cloud:false",
-    );
+    cloudProbe.close();
   });
 
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {

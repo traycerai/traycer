@@ -16,10 +16,15 @@ const cloudFeedSupport = vi.hoisted<{ value: StreamMethodSupport | null }>(
   () => ({ value: null }),
 );
 const readsByMethod = vi.hoisted(() => new Map<string, string>());
-const feedVersions = vi.hoisted(() => ({
-  cloud: { major: 1, minor: 2 },
-  local: { major: 1, minor: 2 },
-}));
+const feedVersions = vi.hoisted(
+  (): {
+    cloud: SchemaVersion | null;
+    local: SchemaVersion | null;
+  } => ({
+    cloud: { major: 1, minor: 2 },
+    local: { major: 1, minor: 2 },
+  }),
+);
 
 /**
  * The UNARY half of the negotiation, which is a separate transport from the two
@@ -185,10 +190,15 @@ describe("useNotificationFeedMode", () => {
     );
 
     expect(hook.result.current).toBe("local");
+    // Not yet re-negotiated: no version on either stream input and no verdict.
     cloudFeedSupport.value = "unknown";
+    feedVersions.cloud = null;
+    feedVersions.local = null;
     hook.rerender();
-    expect(hook.result.current).toBe("local");
+    expect(hook.result.current).toBe("undecided");
     cloudFeedSupport.value = "supported";
+    feedVersions.cloud = { major: 1, minor: 2 };
+    feedVersions.local = { major: 1, minor: 2 };
     hook.rerender();
     expect(hook.result.current).toBe("cloud");
     cloudFeedSupport.value = "unsupported";
@@ -398,9 +408,8 @@ describe("useNotificationFeedMode", () => {
 
   it("answers the cloud-projection floor from the replica's cached version while the live negotiation is unknown", () => {
     cloudFeedSupport.value = "unknown";
-    // The live read is a version the floor refuses: only the cache can make
-    // this resolve to the cloud projection.
-    feedVersions.cloud = { major: 1, minor: 0 };
+    // No live cloud version: only the cache can answer the cloud projection.
+    feedVersions.cloud = null;
 
     expect(
       renderHook(() =>
@@ -410,6 +419,17 @@ describe("useNotificationFeedMode", () => {
     expect(
       renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
         .result.current,
+    ).toBe("undecided");
+  });
+
+  it("prefers a live version the floor refuses over the replica's cached one", () => {
+    cloudFeedSupport.value = "unknown";
+    feedVersions.cloud = { major: 1, minor: 0 };
+
+    expect(
+      renderHook(() =>
+        useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 2 }),
+      ).result.current,
     ).toBe("local");
   });
 
@@ -425,11 +445,30 @@ describe("useNotificationFeedMode", () => {
 
   it("does not let a cached version below the floor select the cloud projection", () => {
     cloudFeedSupport.value = "unknown";
+    feedVersions.cloud = null;
 
     expect(
       renderHook(() =>
         useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 0 }),
       ).result.current,
     ).toBe("local");
+  });
+
+  it("answers local while another input is unanswered once any input is known to fail", () => {
+    cloudFeedSupport.value = "supported";
+    feedVersions.local = null;
+    const hook = renderHook(() =>
+      useNotificationFeedModeFor(null, null, HOST_ID, null),
+    );
+    expect(hook.result.current).toBe("undecided");
+
+    feedVersions.cloud = { major: 1, minor: 0 };
+    hook.rerender();
+    expect(hook.result.current).toBe("local");
+
+    feedVersions.cloud = { major: 1, minor: 2 };
+    unaryVersions.list = null;
+    hook.rerender();
+    expect(hook.result.current).toBe("local");
   });
 });
