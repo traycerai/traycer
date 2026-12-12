@@ -14,7 +14,6 @@ import {
   openThread,
   threadPreviewLine,
   threadPreviewTitle,
-  withoutInlineMarks,
 } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -178,10 +177,7 @@ function ThreadRow(props: {
       chatId: thread.chat.id,
     })?.newest ?? null;
   const newestText = threadPreviewTitle(
-    useMentionNamesInText(
-      threadPreviewLine(newest?.text ?? ""),
-      withoutInlineMarks,
-    ),
+    useMentionNamesInText(threadPreviewLine(newest?.text ?? ""), "dropped"),
   );
   const inFront = useInFrontOnCanvas([thread.chat.id]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);

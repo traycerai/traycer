@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import {
   mentionedEpicIds,
   mentionNamesInText,
+  type MentionLineMarks,
   type MentionNameLookup,
 } from "@/lib/composer/mentions/mention-names-in-text";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
@@ -11,14 +12,13 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
  * `text`, a message's plain text, with each mention in it read as its name
- * (`mentionNamesInText`), from the tasks open in this window, and the text
- * around the names passed through `outside` when given. It follows a rename,
- * and a task that opens or closes. `outside` must keep its identity across
- * renders.
+ * (`mentionNamesInText`), from the tasks open in this window, with markdown's
+ * marks `kept` or `dropped` around them. It follows a rename, and a task that
+ * opens or closes.
  */
 export function useMentionNamesInText(
   text: string,
-  outside: ((text: string) => string) | null,
+  marks: MentionLineMarks,
 ): string {
   const epicIdsKey = mentionedEpicIds(text).join(" ");
   const subscribe = useCallback(
@@ -49,8 +49,8 @@ export function useMentionNamesInText(
     [epicIdsKey],
   );
   const getSnapshot = useCallback(
-    () => mentionNamesInText(text, OPEN_TASK_NAMES, outside),
-    [outside, text],
+    () => mentionNamesInText(text, OPEN_TASK_NAMES, marks),
+    [marks, text],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

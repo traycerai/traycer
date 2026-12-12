@@ -13,6 +13,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
   beginPendingChatCreation,
@@ -120,7 +121,8 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
 /**
  * A message's first line with text in it, without the mark that starts a
  * heading, quote or list item. The marks inside the line stay, for
- * `withoutInlineMarks` to take out around whatever must keep them.
+ * `mentionNamesInText` to take out around the mentions and `@` words they
+ * must not touch.
  */
 export function threadPreviewLine(text: string): string {
   return (
@@ -131,14 +133,9 @@ export function threadPreviewLine(text: string): string {
           .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
           .trim(),
       )
-      .find((candidate) => withoutInlineMarks(candidate).trim().length > 0) ??
+      .find((candidate) => withoutMarkdownMarks(candidate).trim().length > 0) ??
     ""
   );
-}
-
-/** Text without markdown's bold, italic, code and strike marks. */
-export function withoutInlineMarks(text: string): string {
-  return text.replace(/[*_`~]/g, "");
 }
 
 /** A preview line cut to a tab's width. */

@@ -15,7 +15,6 @@ import {
   threadPreviewLine,
   threadPreviewTitle,
   viewersThreadAt,
-  withoutInlineMarks,
 } from "@/lib/bots-in-tasks/start-thread";
 import { cn } from "@/lib/utils";
 import {
@@ -126,7 +125,7 @@ function ThreadChipNewest(props: {
   const newest = props.summary.newest;
   const newestLine = useMentionNamesInText(
     threadPreviewLine(newest?.text ?? ""),
-    withoutInlineMarks,
+    "dropped",
   );
   if (newest === null) {
     return props.summary.count === 0 ? (

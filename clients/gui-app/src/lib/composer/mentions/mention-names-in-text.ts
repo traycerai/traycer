@@ -1,5 +1,4 @@
 import { createLegacyMentionAttachment } from "@/lib/composer/mentions/legacy";
-import { MENTION_TOKEN_REGEX } from "@/lib/composer/segments";
 
 /**
  * The names a task open in this window gives the things a mention points at,
@@ -12,6 +11,33 @@ export interface MentionNameLookup {
 }
 
 /**
+ * What a line does with markdown's inline marks (`*`, `_`, `~`, backtick):
+ * `kept` as written, as a quote strip shows a message's text, or `dropped`,
+ * as a thread's preview reads it.
+ */
+export type MentionLineMarks = "kept" | "dropped";
+
+/** `text` without markdown's inline marks. */
+export function withoutMarkdownMarks(text: string): string {
+  return text.replace(/[*_~`]/gu, "");
+}
+
+/**
+ * A token: `@` and what runs to the next space, after a space, the line's
+ * start or an opening bracket or quote, and after any opening marks, which
+ * are not the token's (`**@chat:<task>/<chat>**`). The body's chip parser
+ * (`MENTION_TOKEN_REGEX`) takes only a space or the line's start before `@`;
+ * a sent message's chip comes from its mention node, not from this text.
+ */
+const TOKEN = /(^|[\s([{"'“‘])([*_~`]*)@([^\s@]+)(?=\s|$)/gu;
+
+/**
+ * What closes around an `@` word that is no mention: the sentence's
+ * punctuation and markdown's closing marks.
+ */
+const WORD_CLOSING = /[*_~`.,;:!?)\]}"'’”]*$/u;
+
+/**
  * `text` with each mention written into it as its token (`@chat:<task>/<chat>`),
  * as a message's plain text holds one, read as the name its chip shows instead:
  * `@` and the agent's, task's or artifact's title, a pull request's or issue's
@@ -19,26 +45,22 @@ export interface MentionNameLookup {
  * known here reads as what it is (`@agent`), never as an id. Only a token whose
  * kind its prefix names is read: any other `@` word, a file or folder among
  * them, stays as written. Punctuation that ends the sentence after a token
- * stays as text. `outside`, when given, rewrites everything but the names: the
- * text around them, and an `@` word that is not a mention.
+ * stays as text. With `marks` dropped, the marks around a name or an `@` word
+ * go and the name or word itself is never touched.
  */
 export function mentionNamesInText(
   text: string,
   lookup: MentionNameLookup,
-  outside: ((text: string) => string) | null,
+  marks: MentionLineMarks,
 ): string {
-  const plain = outside ?? ((part: string) => part);
+  const plain =
+    marks === "dropped" ? withoutMarkdownMarks : (part: string) => part;
   if (!text.includes("@")) return plain(text);
   let result = "";
   let from = 0;
-  for (const match of text.matchAll(MENTION_TOKEN_REGEX)) {
+  for (const match of text.matchAll(TOKEN)) {
     const start = match.index + match[1].length;
-    const mention = mentionText(match[2], lookup);
-    const written =
-      mention === null
-        ? plain(`@${match[2]}`)
-        : `@${mention.name}${plain(mention.trailing)}`;
-    result += `${plain(text.slice(from, start))}${written}`;
+    result += `${plain(text.slice(from, start))}${plain(match[2])}${tokenText(match[3], lookup, plain)}`;
     from = match.index + match[0].length;
   }
   return result + plain(text.slice(from));
@@ -48,8 +70,8 @@ export function mentionNamesInText(
 export function mentionedEpicIds(text: string): ReadonlyArray<string> {
   if (!text.includes("@")) return [];
   const ids = new Set<string>();
-  for (const match of text.matchAll(MENTION_TOKEN_REGEX)) {
-    const path = match[2];
+  for (const match of text.matchAll(TOKEN)) {
+    const path = match[3];
     if (recordWord(path) === null) continue;
     for (const token of [path, withoutTrailingText(path)]) {
       const mention = createLegacyMentionAttachment(token);
@@ -57,6 +79,22 @@ export function mentionedEpicIds(text: string): ReadonlyArray<string> {
     }
   }
   return [...ids];
+}
+
+/**
+ * A token as the line shows it: a mention as its name, with the text after
+ * it through `plain`; any other `@` word as written, only what closes around
+ * it through `plain`.
+ */
+function tokenText(
+  path: string,
+  lookup: MentionNameLookup,
+  plain: (text: string) => string,
+): string {
+  const mention = mentionText(path, lookup);
+  if (mention !== null) return `@${mention.name}${plain(mention.trailing)}`;
+  const closing = WORD_CLOSING.exec(path)?.[0] ?? "";
+  return `@${path.slice(0, path.length - closing.length)}${plain(closing)}`;
 }
 
 /**
@@ -80,10 +118,11 @@ const RECORD_WORDS: Readonly<Record<string, string>> = {
 };
 
 /**
- * A record's id is minted from letters, digits, `-` and `_`, so anything else
- * at its token's end is the sentence's, and so is a possessive `'s`.
+ * What may follow a record's id in the sentence: punctuation, a possessive
+ * `'s`, and markdown's closing marks, `_` among them. An id can hold `_`, so
+ * this is taken off only when the id as written names no record.
  */
-const RECORD_TRAILING_TEXT = /(?:['’]s|[^A-Za-z0-9_-])+$/u;
+const RECORD_TRAILING_TEXT = /(?:['’]s|[^A-Za-z0-9-])+$/u;
 
 /** A GitHub token ends at its reference's number; its name is `repo#12`. */
 const GITHUB_TOKEN = /^github-(?:pr|issue):\S*?([^/\s]+#\d+)/u;

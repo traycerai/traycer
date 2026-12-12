@@ -20,6 +20,5 @@ export {
   startFreshThread,
   threadPreviewLine,
   threadPreviewTitle,
-  withoutInlineMarks,
   type BotThreadAnchor,
 } from "./start-thread";
