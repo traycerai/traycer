@@ -82,8 +82,8 @@ export function TaskBotsSearchField(props: {
   const inputRef = useRef<HTMLInputElement>(null);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  // With no list heading under it, the box keeps the heading's room from
-  // the first row.
+  // Under the column's panel header the box starts the list: nothing above
+  // it to tuck under, and a box pulled up would sit over the first row.
   const headingless = use(ListNamedByPanelHeaderContext);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An empty box leaves Escape to whatever holds the panel. The phone's
@@ -98,9 +98,10 @@ export function TaskBotsSearchField(props: {
     // Held at the top of the panel's scroller, over the rows scrolled under
     // it, in the surface it sits on.
     <div
+      data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 -mt-1.5 pt-1.5",
-        headingless ? "pb-2" : "pb-1",
+        "sticky top-0 z-10 pt-1.5 pb-1",
+        !headingless && "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
