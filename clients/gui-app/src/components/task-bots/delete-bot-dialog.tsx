@@ -23,16 +23,23 @@ export function useBotDeleteRefusal(
   bot: ChatProjection,
   last: boolean,
 ): string | null {
-  const everyMemberOwn = useEpicStore((state) =>
-    agentSubtreeDeleteIds(state.tree, bot.id).every(
+  const members = useEpicStore((state) => {
+    const ids = agentSubtreeDeleteIds(state.tree, bot.id);
+    // The bot is its own subtree's last id; with no tree row yet there is
+    // nothing the delete could name.
+    if (ids.length === 0) return "loading";
+    return ids.every(
       (id) =>
         Object.hasOwn(state.chats.byId, id) &&
         state.chats.byId[id].ownedByViewer,
-    ),
-  );
+    )
+      ? "own"
+      : "shared";
+  });
   if (last) return LAST_BOT_REASON;
   if (!bot.ownedByViewer) return "Only the bot's owner can delete it.";
-  if (!everyMemberOwn) return "Someone else has a chat under this bot.";
+  if (members === "loading") return "It is still loading.";
+  if (members === "shared") return "Someone else has a chat under this bot.";
   return null;
 }
 
