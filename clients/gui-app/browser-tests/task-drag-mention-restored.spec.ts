@@ -42,7 +42,7 @@ interface ChipSummary {
 
 interface TaskDragProbe {
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
-  readonly editorChips: (tileInstanceId: string) => ReadonlyArray<string>;
+  readonly editorText: (tileInstanceId: string) => string;
   readonly select: (chatId: string) => void;
   readonly dragging: () => boolean;
   readonly reset: () => void;
@@ -97,12 +97,9 @@ function draftOf(
   );
 }
 
-function editorChips(
-  page: Page,
-  tileId: string,
-): Promise<ReadonlyArray<string>> {
+function editorText(page: Page, tileId: string): Promise<string> {
   return page.evaluate(
-    (id) => window.__taskDragProbe?.editorChips(id) ?? [],
+    (id) => window.__taskDragProbe?.editorText(id) ?? "",
     tileId,
   );
 }
@@ -175,8 +172,8 @@ async function dragTo(
 /** Nothing landed anywhere, in either editor or either saved draft. */
 async function expectNothingAnywhere(page: Page): Promise<void> {
   await nextFrames(page, 2);
-  expect(await editorChips(page, RELEASE_TILE_ID)).toEqual([]);
-  expect(await editorChips(page, RUNNER_TILE_ID)).toEqual([]);
+  expect(await editorText(page, RELEASE_TILE_ID)).toBe("");
+  expect(await editorText(page, RUNNER_TILE_ID)).toBe("");
   expect(await draftOf(page, BOT_ID)).toEqual([]);
   expect(await draftOf(page, OTHER_BOT_ID)).toEqual([]);
 }
@@ -193,7 +190,7 @@ async function expectRunnerEditorUntouched(
       name: /^Ask anything/,
     }),
   ).toBeVisible();
-  expect(await editorChips(page, RUNNER_TILE_ID)).toEqual([]);
+  expect(await editorText(page, RUNNER_TILE_ID)).toBe("");
   expect(await draftOf(page, OTHER_BOT_ID)).toEqual([]);
   await picture(page, testInfo, name);
 }
@@ -209,12 +206,12 @@ test("Build runner's tab onto the visible box lands in Release helper's editor o
     },
   });
   await expect
-    .poll(() => editorChips(page, RELEASE_TILE_ID))
-    .toEqual([OTHER_BOT_NAME]);
+    .poll(() => editorText(page, RELEASE_TILE_ID))
+    .toBe(OTHER_BOT_NAME);
   await expect
     .poll(() => draftOf(page, BOT_ID))
     .toMatchObject([{ contextType: "chat", key: OTHER_BOT_ID }]);
-  expect(await editorChips(page, RUNNER_TILE_ID)).toEqual([]);
+  expect(await editorText(page, RUNNER_TILE_ID)).toBe("");
   expect(await draftOf(page, OTHER_BOT_ID)).toEqual([]);
   await expectRunnerEditorUntouched(
     page,

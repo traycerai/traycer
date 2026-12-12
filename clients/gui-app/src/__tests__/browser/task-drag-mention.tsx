@@ -110,8 +110,8 @@ interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
-  /** The labels of the chips in the editor a tab's record holds, live or restored. */
-  readonly editorChips: (tileInstanceId: string) => ReadonlyArray<string>;
+  /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
+  readonly editorText: (tileInstanceId: string) => string;
   /** Brings a chat's tab to the front of the one pane that holds both. */
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
@@ -537,14 +537,15 @@ function paneTabNames(): ReadonlyArray<ReadonlyArray<string>> {
   );
 }
 
-function editorChips(tileInstanceId: string): ReadonlyArray<string> {
+function editorText(tileInstanceId: string): string {
   const record = document.querySelector(
     `[data-testid="stable-tile-surface-record-${tileInstanceId}"]`,
   );
-  if (record === null) return [];
-  return Array.from(record.querySelectorAll("[data-composer-mention]")).map(
-    (chip) => chip.textContent ?? "",
-  );
+  if (record === null) return "";
+  return Array.from(record.querySelectorAll(".ProseMirror"))
+    .map((editor) => editor.textContent ?? "")
+    .join("")
+    .trim();
 }
 
 function selectTab(chatId: string): void {
@@ -1120,7 +1121,7 @@ export function Column(): ReactNode {
       mentions: mentionedChatIds,
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
-      editorChips,
+      editorText,
       select: selectTab,
       panes: paneTabNames,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
