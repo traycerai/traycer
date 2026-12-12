@@ -33,6 +33,10 @@ import {
   appendQuoteToDraft,
 } from "../../quote/append-quote-to-draft";
 
+import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
+import { requestComposerMention } from "@/lib/composer/composer-mention-request";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
+import { chatMention } from "./chat-mention-fixture";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import {
   ComposerPromptEditor,
@@ -64,8 +68,16 @@ const NO_FILE_DROPS: IFileDropHost = {
 function ChatDraftWithAttachHarness(props: {
   readonly chatId: string;
   readonly put: ComposerFileRoute["put"];
+  /** Whether the box takes a chip another chat left for it; absent: none. */
+  readonly takesMention?: boolean;
+  /** The host of the tab: a draft another host owns forks at its first edit. */
+  readonly tabHostId?: string;
 }) {
-  const { chatId, put } = props;
+  const { chatId, put, takesMention, tabHostId } = props;
+  const authority = useChatComposerDraftAuthority({
+    address: epic1Chat(chatId),
+    tabHostId: tabHostId ?? "host-1",
+  });
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const draft = useChatComposerDraft({
@@ -73,6 +85,7 @@ function ChatDraftWithAttachHarness(props: {
     hostId: "host-1",
     editorRef,
     editorReadyTick,
+    takesMention,
     chatTitle: null,
     epicTitle: null,
   });
@@ -109,7 +122,10 @@ function ChatDraftWithAttachHarness(props: {
         hasPastedImageBytes={null}
         ingestPastedComposerImages={null}
         stabilizeImageAttachmentCaret={false}
-        onDocumentChange={draft.handleDocumentChange}
+        onDocumentChange={(content, selection) => {
+          authority.noteEdit();
+          draft.handleDocumentChange(content, selection);
+        }}
         onAuthoredDocumentChange={() => {
           recordComposerAuthoredEdit(epic1Chat(chatId));
         }}
@@ -1311,5 +1327,113 @@ describe("useChatComposerDraft facts across chats", () => {
     );
     expect(b.result.current.draftHasText).toBe(true);
     expect(b.result.current.draftHasImages).toBe(false);
+  });
+});
+
+describe("a chip another chat left, taken while the box is busy or synced", () => {
+  it("keeps a file still being read, which uploads once", async () => {
+    const chatId = "task-mention-held-file";
+    const address = epic1Chat(chatId);
+    const put = okPut();
+    await act(async () => {
+      await applyIncomingDraftDocument(
+        composerHostDocument({
+          draftId: "chat-draft-held-file",
+          chatId,
+          revision: 1,
+          content: doc("body"),
+          selection: { from: 2, to: 2 },
+        }),
+      );
+    });
+    const { container } = render(
+      <ChatDraftWithAttachHarness chatId={chatId} put={put} takesMention />,
+    );
+    const editable = await screen.findByRole("textbox", { name: "test" });
+    const editor = editorOf(editable);
+    const fileInput =
+      container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (fileInput === null) throw new Error("toolbar file picker missing");
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const held = new File(["held attachment"], "held.pdf", {
+      type: "application/pdf",
+    });
+    const readHeld = held.arrayBuffer.bind(held);
+    Object.defineProperty(held, "arrayBuffer", {
+      value: async () => {
+        reading.resolve();
+        await release.promise;
+        return readHeld();
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.change(fileInput, { target: { files: [held] } });
+    await reading.promise;
+
+    try {
+      act(() => {
+        requestComposerMention(address, chatMention("worker-1"));
+      });
+      await waitFor(() => {
+        expect(JSON.stringify(editor.getJSON())).toContain("worker-1");
+      });
+    } finally {
+      release.resolve();
+    }
+
+    await waitFor(() => {
+      expect(JSON.stringify(editor.getJSON())).toContain("held.pdf");
+    });
+    expect(JSON.stringify(editor.getJSON())).toContain("worker-1");
+    await waitFor(() => expect(put).toHaveBeenCalledOnce());
+  });
+
+  it("forks a draft another host owns as the person's own edit and saves it under the fresh id, with no typing", async () => {
+    const chatId = "task-mention-synced-fork";
+    const address = epic1Chat(chatId);
+    const original = composerHostDocument({
+      draftId: "chat-draft-synced-a",
+      chatId,
+      revision: 1,
+      content: doc("body"),
+      selection: { from: 2, to: 2 },
+    });
+    await act(async () => {
+      await applyIncomingDraftDocument(original);
+    });
+    const edits: string[] = [];
+    setDraftLocalEditListener((draftId) => {
+      edits.push(draftId);
+    });
+    try {
+      render(
+        <ChatDraftWithAttachHarness
+          chatId={chatId}
+          put={okPut()}
+          takesMention
+          tabHostId="host-2"
+        />,
+      );
+      await screen.findByRole("textbox", { name: "test" });
+      expect(readComposerDraftSnapshot(address).draftId).toBe(original.draftId);
+
+      act(() => {
+        requestComposerMention(address, chatMention("worker-1"));
+      });
+
+      await waitFor(() => {
+        expect(readComposerDraftSnapshot(address).draftId).not.toBe(
+          original.draftId,
+        );
+      });
+      const forked = readComposerDraftSnapshot(address);
+      expect(forked.supersedes).toBe(original.draftId);
+      // Saved under the fresh id only: the fork and the chip's content each say so.
+      expect(edits.length).toBeGreaterThan(0);
+      expect(new Set(edits)).toEqual(new Set([forked.draftId]));
+    } finally {
+      setDraftLocalEditListener(null);
+    }
   });
 });

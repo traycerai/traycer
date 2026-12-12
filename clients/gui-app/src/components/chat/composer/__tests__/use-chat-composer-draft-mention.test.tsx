@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
-  COMPOSER_MENTION_FOCUS_MS,
   COMPOSER_MENTION_LIFETIME_MS,
   requestComposerMention,
   takeComposerMention,
@@ -12,34 +11,27 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import { chatMention } from "./chat-mention-fixture";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { editorOf } from "./composer-editor-dom-support";
 
 const EPIC_ID = "epic-1";
 const BOT = { epicId: EPIC_ID, chatId: "bot-1" };
 const OTHER_BOT = { epicId: EPIC_ID, chatId: "bot-2" };
-const CHIP: JsonContent = {
-  type: "mention",
-  attrs: { contextType: "chat", epicId: EPIC_ID, chatId: "worker-1" },
-};
+const CHIP = chatMention("worker-1");
 
 function paragraph(...inline: JsonContent[]): JsonContent {
   return { type: "doc", content: [{ type: "paragraph", content: inline }] };
 }
 
-function box(
-  chatId: string,
-  takesMention: boolean,
-  editorRef: { current: ComposerPromptEditorHandle | null },
-): ReactNode {
+function box(chatId: string, takesMention: boolean): ReactNode {
   return (
     <ComposerDraftEditorHarness
       key={chatId}
       chatId={chatId}
       epicId={EPIC_ID}
       hostId="host-1"
-      editorRef={editorRef}
+      editorRef={{ current: null }}
       selectionRef={{ current: null }}
       isActive={false}
       onReady={null}
@@ -67,6 +59,12 @@ function editor() {
   return { input, tiptap: editorOf(input) };
 }
 
+async function editorShown(): Promise<void> {
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   useComposerDraftStore.setState({ drafts: {} });
@@ -81,7 +79,7 @@ afterEach(() => {
 });
 
 describe("a message box takes the chip another chat left for it", () => {
-  it("at once when it shows and can be written in: the chip goes after what was typed, with the caret after it and the box focused", async () => {
+  it("at once when it shows and can be written in: after what was typed, the caret after it, the box focused", async () => {
     useComposerDraftStore
       .getState()
       .replaceDraft(
@@ -91,25 +89,24 @@ describe("a message box takes the chip another chat left for it", () => {
       );
     requestComposerMention(BOT, CHIP);
 
-    render(box(BOT.chatId, true, { current: null }));
+    render(box(BOT.chatId, true));
 
     await vi.waitFor(() => {
       expect(chipsIn(draftOf(BOT))).toBe(1);
     });
     const { input, tiptap } = editor();
-    expect(tiptap.getText()).toContain("Please look at");
-    expect(
-      draftOf(BOT).content?.[0]?.content?.map((node) => node.type),
-    ).toEqual(["text", "text", "mention", "text"]);
+    const line = tiptap.state.doc.child(0);
+    expect(line.childCount).toBe(3);
+    expect(line.child(0).text).toBe("Please look at ");
+    expect(line.child(1).type.name).toBe("mention");
+    expect(line.child(2).text).toBe(" ");
     expect(tiptap.state.selection.from).toBe(tiptap.state.doc.content.size - 1);
     expect(document.activeElement).toBe(input);
   });
 
   it("when it is left while the box is already showing", async () => {
-    render(box(BOT.chatId, true, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    render(box(BOT.chatId, true));
+    await editorShown();
 
     act(() => {
       requestComposerMention(BOT, CHIP);
@@ -121,10 +118,8 @@ describe("a message box takes the chip another chat left for it", () => {
   });
 
   it("once, so a second identical chip is not added", async () => {
-    render(box(BOT.chatId, true, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    render(box(BOT.chatId, true));
+    await editorShown();
 
     act(() => {
       requestComposerMention(BOT, CHIP);
@@ -144,7 +139,7 @@ describe("a message box takes the chip another chat left for it", () => {
     requestComposerMention(BOT, CHIP);
     vi.setSystemTime(Date.now() + COMPOSER_MENTION_LIFETIME_MS - 1000);
 
-    render(box(BOT.chatId, true, { current: null }));
+    render(box(BOT.chatId, true));
 
     await vi.waitFor(() => {
       expect(chipsIn(draftOf(BOT))).toBe(1);
@@ -155,12 +150,10 @@ describe("a message box takes the chip another chat left for it", () => {
     requestComposerMention(BOT, CHIP);
     vi.setSystemTime(Date.now() + COMPOSER_MENTION_LIFETIME_MS + 1);
 
-    render(box(BOT.chatId, true, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    render(box(BOT.chatId, true));
+    await editorShown();
 
-    expect(chipsIn(draftOf(BOT))).toBe(0);
+    expect(chipsIn(editor().tiptap.getJSON())).toBe(0);
   });
 
   it("not while it is not one the person can write in, and then once it is, within the lifetime", async () => {
@@ -170,13 +163,11 @@ describe("a message box takes the chip another chat left for it", () => {
     const before = draftOf(BOT);
     requestComposerMention(BOT, CHIP);
 
-    const view = render(box(BOT.chatId, false, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    const view = render(box(BOT.chatId, false));
+    await editorShown();
     expect(draftOf(BOT)).toEqual(before);
 
-    view.rerender(box(BOT.chatId, true, { current: null }));
+    view.rerender(box(BOT.chatId, true));
 
     await vi.waitFor(() => {
       expect(chipsIn(draftOf(BOT))).toBe(1);
@@ -186,29 +177,23 @@ describe("a message box takes the chip another chat left for it", () => {
   it("never, for a box that cannot be written in, which leaves the chip to lapse", async () => {
     requestComposerMention(BOT, CHIP);
 
-    const view = render(box(BOT.chatId, false, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    const view = render(box(BOT.chatId, false));
+    await editorShown();
     vi.setSystemTime(Date.now() + COMPOSER_MENTION_LIFETIME_MS + 1);
-    view.rerender(box(BOT.chatId, true, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    view.rerender(box(BOT.chatId, true));
+    await editorShown();
 
-    expect(chipsIn(draftOf(BOT))).toBe(0);
+    expect(chipsIn(editor().tiptap.getJSON())).toBe(0);
     expect(takeComposerMention(BOT)).toBeNull();
   });
 
   it("not for the chip of another chat, which stays waiting", async () => {
     requestComposerMention(BOT, CHIP);
 
-    render(box(OTHER_BOT.chatId, true, { current: null }));
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-    });
+    render(box(OTHER_BOT.chatId, true));
+    await editorShown();
 
-    expect(chipsIn(draftOf(OTHER_BOT))).toBe(0);
+    expect(chipsIn(editor().tiptap.getJSON())).toBe(0);
     expect(takeComposerMention(BOT)).toEqual(CHIP);
   });
 
@@ -218,80 +203,32 @@ describe("a message box takes the chip another chat left for it", () => {
     other.focus();
     requestComposerMention(BOT, CHIP);
 
-    render(box(BOT.chatId, true, { current: null }));
+    render(box(BOT.chatId, true));
 
     await vi.waitFor(() => {
       expect(chipsIn(draftOf(BOT))).toBe(1);
     });
     expect(document.activeElement).toBe(other);
-    // Not focused, the chip is in the box as it shows, the caret after it.
-    const { tiptap } = editor();
-    expect(chipsIn(tiptap.getJSON())).toBe(1);
-    expect(tiptap.state.selection.from).toBe(tiptap.state.doc.content.size - 1);
     other.remove();
   });
 
-  describe("a box built again just after it took the chip", () => {
-    let counter = 0;
-    /** A chat of its own, so no earlier test's window is still open for it. */
-    function freshBot() {
-      counter += 1;
-      return { epicId: EPIC_ID, chatId: `bot-rebuilt-${String(counter)}` };
-    }
-
-    /** Takes the chip and the focus, then drops the box: its editor is gone. */
-    async function takeThenDrop(bot: { epicId: string; chatId: string }) {
-      requestComposerMention(bot, CHIP);
-      const view = render(box(bot.chatId, true, { current: null }));
-      await vi.waitFor(() => {
-        expect(chipsIn(draftOf(bot))).toBe(1);
-      });
-      expect(document.activeElement).toBe(editor().input);
-      view.rerender(<div />);
-      expect(document.querySelector("[data-composer-editor]")).toBeNull();
-      return view;
-    }
-
-    it("takes the focus back while nothing holds it, with no second chip", async () => {
-      const bot = freshBot();
-      const view = await takeThenDrop(bot);
-
-      view.rerender(box(bot.chatId, true, { current: null }));
-
-      await vi.waitFor(() => {
-        expect(document.activeElement).toBe(editor().input);
-      });
-      expect(chipsIn(draftOf(bot))).toBe(1);
-      expect(takeComposerMention(bot)).toBeNull();
+  it("and leaves a caret the person placed alone when the box is built again within the lifetime", async () => {
+    requestComposerMention(BOT, CHIP);
+    const view = render(box(BOT.chatId, true));
+    await vi.waitFor(() => {
+      expect(chipsIn(draftOf(BOT))).toBe(1);
     });
-
-    it("does not take the focus from another element", async () => {
-      const bot = freshBot();
-      const view = await takeThenDrop(bot);
-      const other = document.createElement("input");
-      document.body.append(other);
-      other.focus();
-
-      view.rerender(box(bot.chatId, true, { current: null }));
-      await vi.waitFor(() => {
-        expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-      });
-
-      expect(document.activeElement).toBe(other);
-      other.remove();
+    act(() => {
+      editor().tiptap.commands.setTextSelection(1);
     });
+    expect(editor().tiptap.state.selection.from).toBe(1);
+    (document.activeElement as HTMLElement | null)?.blur();
 
-    it("does not take the focus after the window has passed", async () => {
-      const bot = freshBot();
-      const view = await takeThenDrop(bot);
-      vi.setSystemTime(Date.now() + COMPOSER_MENTION_FOCUS_MS + 1);
+    view.rerender(<div />);
+    view.rerender(box(BOT.chatId, true));
+    await editorShown();
 
-      view.rerender(box(bot.chatId, true, { current: null }));
-      await vi.waitFor(() => {
-        expect(document.querySelector("[data-composer-editor]")).not.toBeNull();
-      });
-
-      expect(document.activeElement).toBe(document.body);
-    });
+    expect(editor().tiptap.state.selection.from).toBe(1);
+    expect(document.activeElement).not.toBe(editor().input);
   });
 });

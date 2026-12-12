@@ -4,9 +4,9 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   chatProjection,
   coolAllEpics,
@@ -14,6 +14,11 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { takeComposerMention } from "@/lib/composer/composer-mention-request";
+import type { MentionAttachment } from "@/lib/composer/types";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -85,7 +90,7 @@ function openChatIds(): ReadonlyArray<string> {
   );
 }
 
-function chipFor(chatId: string): JsonContent | null {
+function chipFor(chatId: string): MentionAttachment | null {
   return takeComposerMention({ epicId: EPIC_ID, chatId });
 }
 
@@ -94,6 +99,7 @@ afterEach(() => {
   coolAllEpics();
   takeComposerMention({ epicId: EPIC_ID, chatId: RELEASE_ID });
   takeComposerMention({ epicId: EPIC_ID, chatId: BUILD_ID });
+  resetHostOlderThanDataRefusalsForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
 });
 
@@ -105,7 +111,7 @@ describe("Message <bot>", () => {
     fireEvent.click(screen.getByTestId("message-bot-primary"));
 
     expect(chipFor(BUILD_ID)).toBeNull();
-    expect(chipFor(RELEASE_ID)?.attrs).toMatchObject({
+    expect(chipFor(RELEASE_ID)).toMatchObject({
       contextType: "chat",
       epicId: EPIC_ID,
       chatId: WORKER_ID,
@@ -121,13 +127,12 @@ describe("Message <bot>", () => {
     });
     fireEvent.click(screen.getByRole("menuitem", { name: "Build runner" }));
     // The pick runs once the menu is gone.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => {
+      expect(openChatIds()).toEqual([BUILD_ID]);
     });
 
     expect(chipFor(RELEASE_ID)).toBeNull();
-    expect(chipFor(BUILD_ID)?.attrs).toMatchObject({ chatId: WORKER_ID });
-    expect(openChatIds()).toEqual([BUILD_ID]);
+    expect(chipFor(BUILD_ID)).toMatchObject({ chatId: WORKER_ID });
   });
 
   it("offers only the person's own live bots: not a teammate's, an archived one or one being moved", () => {
@@ -168,6 +173,70 @@ describe("Message <bot>", () => {
         .getAllByTestId("message-bot-menu-item")
         .map((item) => item.getAttribute("data-chat-id")),
     ).toEqual([BUILD_ID]);
+  });
+
+  it("does not offer, or make the default, an own bot whose computer refuses the task's store, so it would open as a read-only copy", () => {
+    const refused = chat("bot-refused", "Refused helper", {
+      chatKind: "bot",
+      hostId: "host-refused",
+      createdAt: 0,
+    });
+    act(() => {
+      recordHostOlderThanDataRefusal({
+        hostId: "host-refused",
+        epicId: EPIC_ID,
+        hostVersion: null,
+        now: 1,
+      });
+    });
+    mount([
+      refused,
+      RELEASE,
+      BUILD,
+      { ...WORKER, parentId: "bot-refused", hostId: "host-refused" },
+    ]);
+
+    expect(primaryLabel()).toBe("Message Release helper");
+    fireEvent.keyDown(screen.getByTestId("message-bot-more"), {
+      key: "ArrowDown",
+    });
+    expect(
+      screen
+        .getAllByTestId("message-bot-menu-item")
+        .map((item) => item.getAttribute("data-chat-id")),
+    ).toEqual([BUILD_ID]);
+  });
+
+  it("leaves no chip and opens no tab for a bot archived while the menu closed", async () => {
+    mount([RELEASE, BUILD, { ...WORKER, parentId: RELEASE_ID }]);
+    const task = getOpenEpicRegistry().peek(EPIC_ID);
+    if (task === null) throw new Error("task not warm");
+    fireEvent.keyDown(screen.getByTestId("message-bot-more"), {
+      key: "ArrowDown",
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Build runner" }));
+    // Archived after the pick, before the menu is gone and the pick runs.
+    act(() => {
+      task.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BUILD_ID]: { ...state.chats.byId[BUILD_ID], archivedAt: 500 },
+          },
+        },
+      }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("message-bot-menu")).toBeNull();
+    });
+
+    expect(chipFor(BUILD_ID)).toBeNull();
+    expect(openChatIds()).toEqual([]);
   });
 
   it("shows no button for a worker the task holds no record of", () => {
