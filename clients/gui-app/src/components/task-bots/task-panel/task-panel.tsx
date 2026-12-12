@@ -36,6 +36,7 @@ import {
 import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
+import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -130,8 +131,9 @@ function keepOpen(): void {}
 /**
  * The panel's row is the person's rail: one tab per panel in their rail
  * order, those they switched off under its More, as the phone's tab switcher
- * lists them. The shown panel is the task's active one, which the desktop
- * column shares; until one is chosen, the rail's first.
+ * lists them, under the tile last open beside the one on screen. The shown
+ * panel is the task's active one, which the desktop column shares; until one
+ * is chosen, the rail's first.
  */
 function TaskPanelBody(props: {
   readonly epicId: string;
@@ -139,6 +141,7 @@ function TaskPanelBody(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const handle = useOpenEpicHandle();
+  const close = useTaskPanelDrawerClose() ?? keepOpen;
   const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
@@ -189,6 +192,11 @@ function TaskPanelBody(props: {
             onValueChange={select}
             className="min-h-0 flex-1 gap-0"
           >
+            <SwitcherLastTileRow
+              epicId={epicId}
+              tabId={tabId}
+              onClose={close}
+            />
             <div ref={tabRow} className="shrink-0 border-b border-border/60">
               <SwitcherCategoryTabs
                 categories={categories}

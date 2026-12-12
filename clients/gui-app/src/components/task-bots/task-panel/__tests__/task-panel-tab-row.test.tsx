@@ -20,6 +20,8 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -27,7 +29,6 @@ import {
 } from "@/stores/layout/layout-store";
 import { railFromPanelIdOrder } from "@/lib/layout/rail";
 import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 
@@ -95,9 +96,9 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderPanel(): ReturnType<typeof render> {
+function renderPanel(close: () => void): ReturnType<typeof render> {
   return render(
-    <TaskPanelDrawerContext value={() => undefined}>
+    <TaskPanelDrawerContext value={close}>
       {/* A More view's body is a sidebar panel, which reads the snapshot. */}
       <SnapshotLoadingProvider
         value={{ snapshotLoaded: true, snapshotFetchError: null }}
@@ -128,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   coolAllEpics();
   queryClient.clear();
@@ -185,7 +187,7 @@ describe("the phone drawer's tab row", () => {
       },
     });
 
-    renderPanel();
+    renderPanel(vi.fn());
 
     expect(rowPanelIds().slice(0, 2)).toEqual(["artifacts", "bots"]);
   });
@@ -194,7 +196,7 @@ describe("the phone drawer's tab row", () => {
     useLayoutStore.getState().setRegionValues("railSharing", {
       shown: "hidden",
     });
-    renderPanel();
+    renderPanel(vi.fn());
     expect(rowPanelIds()).not.toContain("sharing");
 
     const user = userEvent.setup();
@@ -208,19 +210,19 @@ describe("the phone drawer's tab row", () => {
     useLayoutStore.getState().setRegionValues("railSharing", {
       shown: "hidden",
     });
-    const first = renderPanel();
+    const first = renderPanel(vi.fn());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More categories" }));
     await user.click(await screen.findByRole("menuitem", { name: "Sharing" }));
     first.unmount();
 
-    renderPanel();
+    renderPanel(vi.fn());
 
     expectShownPanel("sharing", "Sharing");
   });
 
   it("opens a task with no chosen panel on the rail's first panel", () => {
-    renderPanel();
+    renderPanel(vi.fn());
 
     expect(rowPanelIds()[0]).toBe("bots");
     expectShownPanel("bots", "Bots");
@@ -229,7 +231,7 @@ describe("the phone drawer's tab row", () => {
   it("honours the panel the task has chosen, the default Workers included", () => {
     useLeftPanelStore.getState().setActivePanelId(tabId, "chats");
 
-    renderPanel();
+    renderPanel(vi.fn());
 
     expectShownPanel("chats", "Workers");
   });
@@ -242,7 +244,7 @@ describe("the phone drawer's tab row", () => {
       "retired-panel",
     );
 
-    renderPanel();
+    renderPanel(vi.fn());
 
     expectShownPanel("bots", "Bots");
   });
@@ -253,7 +255,7 @@ describe("the phone drawer's tab row", () => {
     });
     useLeftPanelStore.getState().setActivePanelId(tabId, "sharing");
 
-    renderPanel();
+    renderPanel(vi.fn());
 
     expectShownPanel("sharing", "Sharing");
   });
@@ -288,7 +290,7 @@ describe("the phone drawer's tab row", () => {
     it("is for the artifact on screen even while the canvas has no active pane", () => {
       seedTiles([specTile(1)], null);
 
-      renderPanel();
+      renderPanel(vi.fn());
 
       expect(
         screen.getByRole("tabpanel", { name: "Comments" }).textContent,
@@ -309,11 +311,200 @@ describe("the phone drawer's tab row", () => {
         "pane-A",
       );
 
-      renderPanel();
+      renderPanel(vi.fn());
 
       expect(
         screen.getByRole("tabpanel", { name: "Comments" }).textContent,
       ).toContain("Open an artifact to read its comments.");
+    });
+  });
+
+  describe("the tile last open", () => {
+    function spec(n: number): EpicCanvasTileRef {
+      return {
+        id: `spec-${n}`,
+        instanceId: `inst-${n}`,
+        type: "spec",
+        name: `Release plan ${n}`,
+        hostId: "host-a",
+      };
+    }
+
+    /** One pane holding two specs, the first on screen. */
+    function seedTwoTiles(secondOnScreenSlot: boolean): void {
+      const tiles = [spec(1), spec(2)];
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [tabId]: {
+            root: {
+              kind: "pane",
+              id: "pane-A",
+              tabInstanceIds: ["inst-1", "inst-2"],
+              activeTabId: "inst-1",
+              previewTabId: null,
+              activationHistory: ["inst-1"],
+            },
+            activePaneId: "pane-A",
+            tilesByInstanceId: { "inst-1": tiles[0], "inst-2": tiles[1] },
+            sizesByGroupId: {},
+          },
+        },
+      });
+      if (secondOnScreenSlot) {
+        useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+          instanceId: "inst-2",
+          transient: false,
+        });
+      }
+    }
+
+    function shownInstanceId(): string | undefined {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      return canvas === undefined
+        ? undefined
+        : selectMobileTile(canvas)?.ref.instanceId;
+    }
+
+    it("heads the drawer with the hidden second tile, and a tap brings it back, trades places and closes the drawer", async () => {
+      seedTwoTiles(true);
+      const close = vi.fn();
+      renderPanel(close);
+
+      const row = screen.getByTestId("switcher-last-tile");
+      expect(row.textContent).toContain("Release plan 2");
+      expect(row.textContent).toContain("Last open");
+      expect(shownInstanceId()).toBe("inst-1");
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-2");
+      expect(
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
+      ).toEqual({ instanceId: "inst-1", transient: false });
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    /** One pane holding `tiles` in order, `activeId` on screen. */
+    function seedPane(
+      tiles: ReadonlyArray<EpicCanvasTileRef>,
+      activeId: string,
+      secondary: { readonly instanceId: string; readonly transient: boolean },
+    ): void {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [tabId]: {
+            root: {
+              kind: "pane",
+              id: "pane-A",
+              tabInstanceIds: tiles.map((tile) => tile.instanceId),
+              activeTabId: activeId,
+              previewTabId: null,
+              activationHistory: [activeId],
+            },
+            activePaneId: "pane-A",
+            tilesByInstanceId: Object.fromEntries(
+              tiles.map((tile) => [tile.instanceId, tile]),
+            ),
+            sizesByGroupId: {},
+          },
+        },
+      });
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, secondary);
+    }
+
+    function named(
+      id: string,
+      instanceId: string,
+      name: string,
+    ): EpicCanvasTileRef {
+      return { id, instanceId, type: "spec", name, hostId: "host-a" };
+    }
+
+    function paneInstances(): ReadonlyArray<string> {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      return canvas?.root?.kind === "pane" ? canvas.root.tabInstanceIds : [];
+    }
+
+    function secondarySlot() {
+      return useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId];
+    }
+
+    it("brings back the tab the row names when an earlier tab holds a copy of its content", async () => {
+      seedPane(
+        [
+          named("spec-notes", "extra", "Rollout notes"),
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-plan",
+        { instanceId: "inst-notes", transient: false },
+      );
+      renderPanel(vi.fn());
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-notes");
+      expect(secondarySlot()).toEqual({
+        instanceId: "inst-plan",
+        transient: false,
+      });
+    });
+
+    it("keeps a preview in the second slot open and in front when an earlier tab holds a copy of it", async () => {
+      seedPane(
+        [
+          named("spec-plan", "extra", "Release plan"),
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-notes",
+        { instanceId: "inst-plan", transient: true },
+      );
+      renderPanel(vi.fn());
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-plan");
+      expect(paneInstances()).toEqual(["extra", "inst-notes", "inst-plan"]);
+    });
+
+    it("clears the slot and keeps the drawer open when the tab was closed between drawing the row and the tap", async () => {
+      seedPane(
+        [
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-notes",
+        { instanceId: "inst-plan", transient: false },
+      );
+      const close = vi.fn();
+      renderPanel(close);
+      // The tab goes before the tap lands: nothing can be brought forward.
+      vi.spyOn(
+        useEpicCanvasStore.getState(),
+        "prepareSetActiveTileTabFocusTarget",
+      ).mockReturnValue(null);
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-notes");
+      expect(secondarySlot()).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it("draws no row while the task has no second tile", () => {
+      seedTwoTiles(false);
+      renderPanel(vi.fn());
+
+      expect(screen.queryByTestId("switcher-last-tile")).toBeNull();
     });
   });
 });

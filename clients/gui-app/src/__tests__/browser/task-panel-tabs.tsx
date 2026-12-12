@@ -471,6 +471,43 @@ if (PAGE_PARAMS.get("showall") === "1") {
     shown: "shown",
   });
 }
+// `?lastopen=1` leaves two artifact tiles open on the phone, one on screen and
+// the other with no room: the drawer heads its list with that one.
+if (PAGE_PARAMS.get("lastopen") === "1") {
+  const tile = (artifactId: string, name: string, instanceId: string) => ({
+    id: artifactId,
+    instanceId,
+    type: "spec" as const,
+    name,
+    hostId: HOST_ID,
+  });
+  const onScreen = tile("task-panel-tabs-notes", "Rollout notes", "inst-notes");
+  const lastOpen = tile("task-panel-tabs-plan", "Release plan", "inst-plan");
+  useEpicCanvasStore.setState({
+    canvasByTabId: {
+      [VIEW_TAB_ID]: {
+        root: {
+          kind: "pane",
+          id: "pane-A",
+          tabInstanceIds: [onScreen.instanceId, lastOpen.instanceId],
+          activeTabId: onScreen.instanceId,
+          previewTabId: null,
+          activationHistory: [onScreen.instanceId],
+        },
+        activePaneId: "pane-A",
+        tilesByInstanceId: {
+          [onScreen.instanceId]: onScreen,
+          [lastOpen.instanceId]: lastOpen,
+        },
+        sizesByGroupId: {},
+      },
+    },
+  });
+  useEpicCanvasStore.getState().setMobileSecondaryTile(VIEW_TAB_ID, {
+    instanceId: lastOpen.instanceId,
+    transient: false,
+  });
+}
 if (PAGE_PARAMS.get("rail") === "artifacts-first") {
   const order = [
     "artifacts",

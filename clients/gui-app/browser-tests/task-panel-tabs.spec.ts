@@ -311,4 +311,17 @@ test.describe("phone drawer pictures, 390 wide, dark theme", () => {
     await nextFrames(page, 4);
     await picture(page, testInfo, "drawer-more-menu-open-dark-390");
   });
+
+  test("picture: the tile last open heads the drawer", async ({
+    page,
+  }, testInfo) => {
+    await openDrawer(page, "&lastopen=1&theme=dark");
+    await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+
+    const row = page.getByTestId("switcher-last-tile");
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("Release plan");
+    await expect(row).toContainText("Last open");
+    await picture(page, testInfo, "drawer-last-open-dark-390");
+  });
 });
