@@ -11406,6 +11406,10 @@ describe("forced host update verifies a registry archive before apply", () => {
         runUpdate({ force: true, registryClient }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+        details: {
+          sourceLabel: `${baseUrl}/archive.minisig.mldsa`,
+          detail: "missing",
+        },
       });
       expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
       expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
