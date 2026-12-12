@@ -56,7 +56,9 @@ vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => {
         get: (target, key) => {
           if (key === "peek") return peekOpenEpicMock;
           const member: unknown = Reflect.get(target, key);
-          return typeof member === "function" ? member.bind(target) : member;
+          if (typeof member !== "function") return member;
+          return (...args: ReadonlyArray<unknown>): unknown =>
+            Reflect.apply(member, target, args);
         },
       });
     },
