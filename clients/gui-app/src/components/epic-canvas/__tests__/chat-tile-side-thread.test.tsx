@@ -1,6 +1,7 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 import {
   submitCapture,
@@ -23,7 +24,10 @@ import {
 } from "./chat-tile-queue-edit-harness";
 
 const BOT_ID = "bot-side-thread";
-const EMPTY_CONTENT = { type: "doc", content: [{ type: "paragraph" }] };
+const EMPTY_CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph" }],
+};
 
 const startThreadMocks = vi.hoisted(() => ({
   sideConversationOf: vi.fn<() => SideConversation>(),
@@ -43,7 +47,7 @@ beforeEach(() => {
 });
 afterEach(cleanUpQueueEditTileTest);
 
-async function askSideQuestion(content: unknown): Promise<boolean> {
+async function askSideQuestion(content: JsonContent): Promise<boolean> {
   chatHarness.teardown();
   chatHarness.install("owner", [
     queuedPromptItem("queue-untouched", QUEUED_CONTENT),
@@ -60,7 +64,7 @@ async function askSideQuestion(content: unknown): Promise<boolean> {
   act(() => {
     accepted = onSideChat({
       command: "btw",
-      content: content as typeof SIDE_CHAT_CONTENT,
+      content,
       settings: QUEUED_SETTINGS,
     });
   });
