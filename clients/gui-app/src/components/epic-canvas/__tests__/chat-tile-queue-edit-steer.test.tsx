@@ -312,9 +312,9 @@ describe("chat-tile queue edit in a bot's chat", () => {
 /**
  * `startSideChatFromComposer` (chat-tile.tsx): `/btw` from a queue-row edit
  * must release the edit it started - the "Editing" pill clears SYNCHRONOUSLY
- * on accept (matching the composer's own immediate draft clear), and the
- * queue item captured at that moment is cancelled only once the create
- * actually SUCCEEDS. Cancellation reads the value captured at accept time,
+ * on accept (the composer keeps the question until the side chat is made),
+ * and the queue item captured at that moment is cancelled only once the
+ * create actually SUCCEEDS. Cancellation reads the value captured at accept time,
  * never a live read of `editingQueueItemId` in the success callback, so a
  * delayed success can never clobber a NEW edit started while the create was
  * still pending.

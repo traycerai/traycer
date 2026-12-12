@@ -143,6 +143,8 @@ export function doc(...inline: JsonContent[]): JsonContent {
  * test reads what the composer still holds.
  */
 export function mountComposer(content: JsonContent) {
+  /** What the tile answered each submit, a promise while its create is out. */
+  const answers: Array<boolean | Promise<boolean>> = [];
   const address = epic1Chat(CHAT_ARTIFACT.id);
   useComposerDraftStore.getState().setSnapshot(address, content, null);
   const editor = createFakeComposerPromptEditorHandle({
@@ -199,7 +201,9 @@ export function mountComposer(content: JsonContent) {
       onSideChat: (input: ChatComposerSideChatInput) => {
         const onSideChat = submitCapture.onSideChat;
         if (onSideChat === null) throw new Error("tile wired no onSideChat");
-        return onSideChat(input);
+        const answer = onSideChat(input);
+        answers.push(answer);
+        return answer;
       },
       targetHostId: null,
       queueEditTargetId: null,
@@ -212,6 +216,16 @@ export function mountComposer(content: JsonContent) {
     submit: () => {
       act(() => {
         hook.result.current.submitDraft("enter");
+      });
+    },
+    /** The composer is taken down, as ending a queue edit replaces it. */
+    unmount: () => {
+      hook.unmount();
+    },
+    /** Every answer the tile gave has settled, and the composer has acted on it. */
+    settled: async () => {
+      await act(async () => {
+        await Promise.all(answers.map((answer) => Promise.resolve(answer)));
       });
     },
     /** What the composer still holds: its draft and its editor's document. */

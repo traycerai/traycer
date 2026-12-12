@@ -1,6 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
@@ -15,6 +15,7 @@ import {
   CHAT_ARTIFACT,
   chatIsClassic,
   cleanUpQueueEditTileTest,
+  editingPillQueueItemId,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
@@ -84,13 +85,6 @@ function taskUpdatingError(): HostRpcError {
   });
 }
 
-async function settle(): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
 describe("/btw whose create is out", () => {
   it.each([
     ["a thread of the bot", 6],
@@ -108,7 +102,7 @@ describe("/btw whose create is out", () => {
         reply.reject(taskUpdatingError());
         await reply.promise.catch(() => undefined);
       });
-      await settle();
+      await composer.settled();
 
       expect(composer.editor.clears).toEqual([]);
       expect(composer.heldDraft()).toEqual(ASKED);
@@ -126,7 +120,7 @@ describe("/btw whose create is out", () => {
       reply.resolve({ chatId: "thread-1", initialTurnStarted: true });
       await reply.promise;
     });
-    await settle();
+    await composer.settled();
 
     expect(composer.editor.clears).toHaveLength(1);
     expect(readComposerDraftSnapshot(composer.address).content).not.toEqual(
@@ -149,13 +143,13 @@ describe("/btw whose create is out", () => {
       reply.resolve({ chatId: "thread-1", initialTurnStarted: true });
       await reply.promise;
     });
-    await settle();
+    await composer.settled();
 
     expect(composer.editor.clears).toEqual([]);
     expect(composer.heldDraft()).toEqual(EDITED);
   });
 
-  it("asks once when Enter is pressed again while the first create is out", async () => {
+  it("asks once when Enter is pressed again while the first create is out: the tile refuses it", async () => {
     await mountSideChatTile("bot", 6, true);
     const composer = mountComposer(ASKED);
 
@@ -164,6 +158,56 @@ describe("/btw whose create is out", () => {
 
     expect(createChatCapture.calls).toHaveLength(1);
   });
+});
+
+describe("/btw asked while a queued message is edited", () => {
+  const QUEUED_ID = "queue-untouched";
+
+  async function askWhileEditing() {
+    await mountSideChatTile("bot", 6, true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    await waitFor(() => {
+      expect(editingPillQueueItemId()).toBe(QUEUED_ID);
+    });
+    const first = mountComposer(ASKED);
+    first.submit();
+    // Ending the edit replaces the composer; its question is still in the box.
+    await waitFor(() => {
+      expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
+    });
+    first.unmount();
+    return mountComposer(ASKED);
+  }
+
+  it("asks once when the retained question is submitted again from the replaced composer", async () => {
+    const second = await askWhileEditing();
+
+    second.submit();
+    await second.settled();
+
+    expect(createChatCapture.calls).toHaveLength(1);
+    expect(second.heldDraft()).toEqual(ASKED);
+  });
+
+  it.each(["accepts", "refuses"] as const)(
+    "asks again once the first create settles and the host %s it",
+    async (outcome) => {
+      const second = await askWhileEditing();
+
+      await act(async () => {
+        const { reply } = createChatCapture.calls[0];
+        if (outcome === "accepts") reply.resolve({ chatId: "thread-1" });
+        else reply.reject(taskUpdatingError());
+        await reply.promise.catch(() => undefined);
+      });
+      await second.settled();
+      second.submit();
+
+      expect(createChatCapture.calls).toHaveLength(2);
+    },
+  );
 });
 
 describe("a bare /btw in a bot's chat on the desktop", () => {
