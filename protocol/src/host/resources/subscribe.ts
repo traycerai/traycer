@@ -700,6 +700,43 @@ export const resourcesSubscribeV16 = defineStreamRpcContract({
   clientFrameSchema: resourcesSubscribeClientFrameSchemaV15,
 });
 
+/** Guest-wide load, when the sandbox host authorizes this subscriber. */
+export const guestResourceSnapshotSchema = lazySchema(() =>
+  z.object({
+    sampledAt: z.number().nonnegative(),
+    cpuPercent: z.number().min(0).max(100).nullable(),
+    memoryUsedBytes: z.number().int().nonnegative().nullable(),
+    memoryTotalBytes: z.number().int().positive().nullable(),
+  }),
+);
+export type GuestResourceSnapshotWire = z.infer<
+  typeof guestResourceSnapshotSchema
+>;
+
+const resourcesProjectionFieldsV17 = {
+  ...resourcesProjectionFieldsV16,
+  guest: lazySchema(() => guestResourceSnapshotSchema.optional()),
+} as const;
+
+export const resourcesSubscribeServerFrameSchemaV17 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("snapshot"), ...resourcesProjectionFieldsV17 }),
+    z.object({ kind: z.literal("update"), ...resourcesProjectionFieldsV17 }),
+    z.object({ kind: z.literal("pong"), hasBinaryPayload: z.literal(false) }),
+  ]),
+);
+export type ResourcesSubscribeServerFrameV17 = z.infer<
+  typeof resourcesSubscribeServerFrameSchemaV17
+>;
+
+export const resourcesSubscribeV17 = defineStreamRpcContract({
+  method: "resources.subscribe",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  openRequestSchema: resourcesSubscribeOpenRequestV11Schema,
+  serverFrameSchema: resourcesSubscribeServerFrameSchemaV17,
+  clientFrameSchema: resourcesSubscribeClientFrameSchemaV15,
+});
+
 // ── `resources.kill@1.0` — unary ────────────────────────────────────────────
 // Terminates the entire process subtree beneath each requested pid (graceful
 // SIGTERM, then SIGKILL escalation for survivors). Brand-new method, NOT on the

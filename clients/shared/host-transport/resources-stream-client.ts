@@ -21,11 +21,14 @@ import {
   type ResourcesSubscribeServerFrameV14,
   type ResourcesSubscribeServerFrameV15,
   type ResourcesSubscribeServerFrameV16,
+  type ResourcesSubscribeServerFrameV17,
+  type GuestResourceSnapshotWire,
   resourcesSubscribeServerFrameSchemaV12,
   resourcesSubscribeServerFrameSchemaV13,
   resourcesSubscribeServerFrameSchemaV14,
   resourcesSubscribeServerFrameSchemaV15,
   resourcesSubscribeServerFrameSchemaV16,
+  resourcesSubscribeServerFrameSchemaV17,
 } from "@traycer/protocol/host/resources/subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -66,6 +69,7 @@ export interface ResourcesProjectionPayload {
   readonly other: OtherResourceSnapshotWireV15 | null | undefined;
   /** Aggregate-only usage hidden by authorization/scope; @1.5+ only. */
   readonly restricted: RestrictedResourceSnapshotWireV15 | null | undefined;
+  readonly guest?: GuestResourceSnapshotWire;
 }
 
 export type ResourcesStreamScope =
@@ -348,7 +352,8 @@ export class ResourcesStreamClient {
       | ResourcesSubscribeServerFrameV13
       | ResourcesSubscribeServerFrameV14
       | ResourcesSubscribeServerFrameV15
-      | ResourcesSubscribeServerFrameV16 = parsed.data;
+      | ResourcesSubscribeServerFrameV16
+      | ResourcesSubscribeServerFrameV17 = parsed.data;
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onSnapshot(toPayload(frame));
@@ -368,6 +373,9 @@ export class ResourcesStreamClient {
 
 /** The one schema the negotiated minor promises; `@1.6+` reads as `@1.6`. */
 function parseAtMinor(envelope: StreamFrameEnvelope, minor: number) {
+  if (minor >= 7) {
+    return resourcesSubscribeServerFrameSchemaV17.safeParse(envelope);
+  }
   if (minor >= 6) {
     return resourcesSubscribeServerFrameSchemaV16.safeParse(envelope);
   }
@@ -388,6 +396,8 @@ function parseAtMinor(envelope: StreamFrameEnvelope, minor: number) {
 
 /** Only for a frame that beats its own handshake - see `handleServerFrame`. */
 function parseNewestFirst(envelope: StreamFrameEnvelope) {
+  const v17 = resourcesSubscribeServerFrameSchemaV17.safeParse(envelope);
+  if (v17.success) return v17;
   const v16 = resourcesSubscribeServerFrameSchemaV16.safeParse(envelope);
   if (v16.success) return v16;
   const v15 = resourcesSubscribeServerFrameSchemaV15.safeParse(envelope);
@@ -408,7 +418,8 @@ function toPayload(
     | ResourcesSubscribeServerFrameV13
     | ResourcesSubscribeServerFrameV14
     | ResourcesSubscribeServerFrameV15
-    | ResourcesSubscribeServerFrameV16,
+    | ResourcesSubscribeServerFrameV16
+    | ResourcesSubscribeServerFrameV17,
     { kind: "snapshot" | "update" }
   >,
 ): ResourcesProjectionPayload {
@@ -441,6 +452,9 @@ function toPayload(
           : normalizeOther(frame.other)
         : undefined,
     restricted: "restricted" in frame ? frame.restricted : undefined,
+    ...("guest" in frame && frame.guest !== undefined
+      ? { guest: frame.guest }
+      : {}),
   };
 }
 

@@ -4,10 +4,10 @@ import { spawnAckSentryTags } from "../host/spawn-ack-tags";
 import { errorFromUnknown } from "../logger";
 import { withBoundedWaitProgress } from "./bounded-wait-progress";
 import {
-  CLI_ERROR_CODES,
   type CliError,
   CommandCancelled,
   EXPECTED_CLI_ERROR_CODES,
+  processFatalCommandError,
   toCliError,
 } from "./errors";
 import {
@@ -77,6 +77,14 @@ export type CommandFn = (ctx: CommandContext) => Promise<CommandResult>;
 export async function runCommand(
   fn: CommandFn,
   flags: RawRunnerFlags,
+): Promise<void> {
+  await runCommandWithExit(fn, flags, finishAndExit);
+}
+
+export async function runCommandWithExit(
+  fn: CommandFn,
+  flags: RawRunnerFlags,
+  finish: (code: number) => Promise<void>,
 ): Promise<void> {
   const runtime = resolveRuntimeContext(flags, readonlyEnv());
   if (runtime.json) {
@@ -163,7 +171,7 @@ export async function runCommand(
     // Sentry client is still live. `finishAndExit` flushes the first and shuts
     // down the second before letting the loop end - see exit.ts for why the
     // process no longer tears itself down here.
-    await finishAndExit(cliErr.exitCode);
+    await finish(cliErr.exitCode);
     return;
   }
   markCommandSettled();
@@ -193,12 +201,9 @@ export async function runCommand(
     if (result.human !== null) {
       output.human(result.human);
     }
-    output.emitError(
-      CLI_ERROR_CODES.UNEXPECTED,
-      "the CLI process failed while this command was running",
-      { commandExitCode: result.exitCode, commandResult: result.data },
-    );
-    await finishAndExit(1);
+    const error = processFatalCommandError(result);
+    output.emitError(error.code, error.message, error.details);
+    await finish(error.exitCode);
     return;
   }
   runtime.logger.info("CLI command completed", {
@@ -215,7 +220,7 @@ export async function runCommand(
   // first - that is the flush the `host available --include-pre-releases`
   // truncation turned on, and it is unrelated to the teardown abort the rest
   // of that helper addresses. See std-write.ts and exit.ts.
-  await finishAndExit(result.exitCode);
+  await finish(result.exitCode);
 }
 
 // Reports a failure the classification above let through, once per kind per
