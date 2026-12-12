@@ -34,6 +34,11 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { TaskPanel } from "../task-panel";
 
@@ -219,6 +224,8 @@ afterEach(() => {
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useAgentActivityStore.setState({ byHost: new Map() });
+  __resetHostNotificationsStoreForTests();
   act(() => {
     useAppLocalNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().deactivateIdentity();
@@ -366,5 +373,182 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
       { wrapper: Providers },
     );
     expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+  });
+});
+
+/** `hostId` reports `turn` as in a turn and `background` as working with none. */
+function hostReportsActivity(
+  hostId: string,
+  turn: ReadonlyArray<string>,
+  background: ReadonlyArray<string>,
+): void {
+  act(() => {
+    useAgentActivityStore.setState((state) => {
+      const next = new Map(state.byHost);
+      next.set(hostId, {
+        servedBy: null,
+        connectionStatus: "open",
+        cloudSyncStatus: null,
+        byEpic: new Map([
+          [
+            EPIC_ID,
+            {
+              working: new Set([...turn, ...background]),
+              turn: new Set(turn),
+              doing: new Map<string, string>(),
+            },
+          ],
+        ]),
+        stateFrameSeenThisEpoch: true,
+        settled: true,
+      });
+      return { byHost: next };
+    });
+  });
+}
+
+function renderMenu(tabId: string): void {
+  render(
+    <MobileOpenTabsMenu
+      epicId={EPIC_ID}
+      tabId={tabId}
+      trigger={<button type="button">Open tabs</button>}
+      control={null}
+    />,
+    { wrapper: Providers },
+  );
+}
+
+function warmTaskWithWorkers(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Deploy checker",
+      parentId: null,
+      chatKind: "bot",
+      hostId: HOST_A,
+      updatedAt: 1,
+    }),
+    ...["w1", "w2", "w3"].map((id) =>
+      chatProjection(id, {
+        title: `Worker ${id}`,
+        chatKind: "agent",
+        parentId: BOT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+    ),
+  ]);
+}
+
+describe("a bot's marks in the phone's open-tabs menu", () => {
+  it("says Working with no worker count while its workers run, and Waiting while they only wait", async () => {
+    warmTaskWithWorkers();
+    hostReportsActivity(HOST_A, ["w1", "w2", "w3"], []);
+    renderMenu(openTaskWithChatTile(HOST_A));
+
+    const menu = await openMenu();
+    expect(within(menu).getByText("Working")).toBeTruthy();
+    expect(menu.textContent).not.toMatch(/worker/i);
+    cleanup();
+
+    hostReportsActivity(HOST_A, [], ["w1", "w2"]);
+    renderMenu(openTaskWithChatTile(HOST_A));
+    const waiting = await openMenu();
+    expect(within(waiting).getByText("Waiting")).toBeTruthy();
+    expect(waiting.textContent).not.toMatch(/worker/i);
+  });
+
+  it.each([
+    ["Working", [BOT_ID], []],
+    ["Waiting", [], [BOT_ID]],
+  ] as const)(
+    "keeps a hostless bot's failed thread on host A's tile beside %s, and hides it on host B's",
+    async (word, turn, background) => {
+      const threadId = "c-thread";
+      warmEpic(EPIC_ID, [
+        chatProjection(BOT_ID, {
+          title: "Deploy checker",
+          parentId: null,
+          chatKind: "bot",
+          hostId: null,
+          updatedAt: 1,
+        }),
+        chatProjection(threadId, {
+          title: "Why the deploy failed",
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          hostId: HOST_A,
+          updatedAt: 2,
+        }),
+      ]);
+      hostReportsFailure(HOST_A, threadId);
+      hostReportsActivity(HOST_A, turn, background);
+
+      renderMenu(openTaskWithChatTile(HOST_B));
+      const onB = await openMenu();
+      expect(within(onB).getByText(word)).toBeTruthy();
+      expect(within(onB).queryByText("Failed")).toBeNull();
+      cleanup();
+      act(() => {
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+
+      renderMenu(openTaskWithChatTile(HOST_A));
+      const onA = await openMenu();
+      expect(within(onA).getByText(word)).toBeTruthy();
+      expect(within(onA).getByText("Failed")).toBeTruthy();
+    },
+  );
+
+  it("shows Failed beside Working for the bot's own failure on a tile of its host", async () => {
+    warmTask();
+    hostReportsFailure(HOST_A, BOT_ID);
+    hostReportsActivity(HOST_A, [BOT_ID], []);
+    renderMenu(openTaskWithChatTile(HOST_A));
+
+    const menu = await openMenu();
+    expect(within(menu).getByText("Working")).toBeTruthy();
+    expect(within(menu).getByText("Failed")).toBeTruthy();
+  });
+
+  it("shows Needs you beside the activity for a bot that waits on the person", async () => {
+    warmTask();
+    act(() => {
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: {
+          entries: [
+            {
+              id: "approval-1",
+              updatedAt: 10,
+              readAt: null,
+              kind: "approval.requested",
+              sourceRef: "approval-1",
+              severity: "needs_action",
+              outcome: null,
+              resolvedAt: null,
+              epicId: EPIC_ID,
+              chatId: BOT_ID,
+              payload: {
+                kind: "approval",
+                epicId: EPIC_ID,
+                chatId: BOT_ID,
+                chatTitle: "Deploy checker",
+                taskTitle: "Task",
+                approvalId: "approval-1",
+              },
+            },
+          ],
+          nextCursor: null,
+        },
+        summary: { unreadCount: 1, attentionCount: 0 },
+      });
+    });
+    hostReportsActivity(HOST_A, [BOT_ID], []);
+    renderMenu(openTaskWithChatTile(HOST_A));
+
+    const menu = await openMenu();
+    expect(within(menu).getByText("Working")).toBeTruthy();
+    expect(within(menu).getByTestId("bot-needs-you-label")).toBeTruthy();
   });
 });
