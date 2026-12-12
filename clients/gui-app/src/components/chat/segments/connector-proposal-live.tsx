@@ -225,10 +225,18 @@ function connectorReadMissing(error: unknown): boolean {
   );
 }
 
-interface ConnectPlacement {
+/**
+ * The committed proposal a press is bound to. A new object replaces it when
+ * the placement, the proposal's block or catalogue id, its dismissal, or the
+ * read-only verdict changes, which retires every press holding the old one.
+ * The press's own busy state is not part of it.
+ */
+interface CommittedProposal {
   readonly hostId: string | null;
   readonly environmentId: string | null;
   readonly binding: object | null;
+  readonly catalogueId: string;
+  readonly eligible: boolean;
 }
 
 export function ConnectorProposalLive(props: {
@@ -281,18 +289,29 @@ export function ConnectorProposalLive(props: {
     environment.kind === "environment" ? environment.environmentId : null;
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
-  const placementRef = useRef<ConnectPlacement | null>(null);
+  const committedRef = useRef<CommittedProposal | null>(null);
+  const { blockId, catalogueId, dismissed } = props;
   useLayoutEffect(() => {
-    const committed: ConnectPlacement = {
+    const committed: CommittedProposal = {
       hostId: placementHostId,
       environmentId,
       binding,
+      catalogueId,
+      eligible: !dismissed && !readOnly,
     };
-    placementRef.current = committed;
+    committedRef.current = committed;
     return () => {
-      if (placementRef.current === committed) placementRef.current = null;
+      if (committedRef.current === committed) committedRef.current = null;
     };
-  }, [placementHostId, environmentId, binding]);
+  }, [
+    placementHostId,
+    environmentId,
+    binding,
+    blockId,
+    catalogueId,
+    dismissed,
+    readOnly,
+  ]);
   const queryClient = useQueryClient();
   const connectorServices = useConnectorServices(environmentId);
   const services = proposalServicesOf(environmentId, connectorServices);
@@ -358,9 +377,10 @@ export function ConnectorProposalLive(props: {
       authorized,
       client: queryClient,
     });
-    const placement = placementRef.current;
+    const committed = committedRef.current;
     if (
-      placement === null ||
+      committed === null ||
+      !committed.eligible ||
       auth === null ||
       cloud === null ||
       connectDisabled ||
@@ -371,12 +391,12 @@ export function ConnectorProposalLive(props: {
       throw new Error("Could not connect.");
     }
     const current = (): boolean =>
-      continuation.current() && placementRef.current === placement;
+      continuation.current() && committedRef.current === committed;
     connectingRef.current = true;
     setConnecting(true);
     return {
       continuation,
-      catalogueId: props.catalogueId,
+      catalogueId: committed.catalogueId,
       connect,
       current,
       cloud,

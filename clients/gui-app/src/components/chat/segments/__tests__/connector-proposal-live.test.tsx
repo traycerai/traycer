@@ -18,6 +18,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
@@ -231,6 +232,9 @@ interface LiveRender {
   readonly queryClient: QueryClient;
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
   moveHost(hostId: string): void;
+  dismissPrimary(): void;
+  makeReadOnly(): void;
+  replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
 }
@@ -264,12 +268,17 @@ function renderLive(props: {
   const hostHolder: { hostId: string | undefined } = {
     hostId: props.transcriptHostId,
   };
-  const shown = { primary: true };
-  const proposal = (blockId: string): ReactNode => (
+  const shown = {
+    primary: true,
+    primaryBlockId: props.blockId ?? BLOCK_ID,
+    primaryDismissed: false,
+    readOnly: false,
+  };
+  const proposal = (blockId: string, dismissed: boolean): ReactNode => (
     <ConnectorProposalLive
       blockId={blockId}
       catalogueId={CATALOGUE_ID}
-      dismissed={false}
+      dismissed={dismissed}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
@@ -281,12 +290,16 @@ function renderLive(props: {
         <ChatTileSessionContext
           value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
         >
-          <TranscriptHost hostId={hostHolder.hostId}>
-            {shown.primary ? proposal(props.blockId ?? BLOCK_ID) : null}
-            {props.peerBlockId === undefined
-              ? null
-              : proposal(props.peerBlockId)}
-          </TranscriptHost>
+          <ChatStatusReadOnlyContext value={shown.readOnly}>
+            <TranscriptHost hostId={hostHolder.hostId}>
+              {shown.primary
+                ? proposal(shown.primaryBlockId, shown.primaryDismissed)
+                : null}
+              {props.peerBlockId === undefined
+                ? null
+                : proposal(props.peerBlockId, false)}
+            </TranscriptHost>
+          </ChatStatusReadOnlyContext>
         </ChatTileSessionContext>
       </OwnEnvironmentAuthProvider>
     </QueryClientProvider>
@@ -300,6 +313,18 @@ function renderLive(props: {
     },
     moveHost(hostId: string): void {
       hostHolder.hostId = hostId;
+      rendered.rerender(tree());
+    },
+    dismissPrimary(): void {
+      shown.primaryDismissed = true;
+      rendered.rerender(tree());
+    },
+    makeReadOnly(): void {
+      shown.readOnly = true;
+      rendered.rerender(tree());
+    },
+    replacePrimaryBlock(blockId: string): void {
+      shown.primaryBlockId = blockId;
       rendered.rerender(tree());
     },
     unmount(): void {
@@ -452,6 +477,45 @@ function expectConnectArguments(
   );
   if (row === undefined) throw new Error("expected the rendered connector row");
   expect(input.actionSnapshot).toBe(row.actionSnapshot);
+}
+
+interface HeldConnect {
+  readonly connect: UnifiedConnectorConnect;
+  entered(): Promise<void>;
+  /** Lets the held Connect continue; true when its guard still admits a send. */
+  release(): Promise<boolean>;
+}
+
+function holdConnect(environmentId: string): HeldConnect {
+  const gate = deferred<void>();
+  const entered = deferred<void>();
+  let run: Promise<boolean> | null = null;
+  const connect: UnifiedConnectorConnect = (input) => {
+    expect(input.environmentId).toBe(environmentId);
+    expect(input.current()).toBe(true);
+    const held = gate.promise.then(() => input.current());
+    run = held;
+    entered.resolve();
+    return held.then(() => undefined);
+  };
+  return {
+    connect,
+    async entered(): Promise<void> {
+      await act(async () => {
+        await entered.promise;
+      });
+    },
+    async release(): Promise<boolean> {
+      const held = run;
+      if (held === null) throw new Error("Connect was not entered");
+      let admitted = false;
+      await act(async () => {
+        gate.resolve();
+        admitted = await held;
+      });
+      return admitted;
+    },
+  };
 }
 
 function expectNoUrlOrReason(): void {
@@ -1628,6 +1692,70 @@ describe("ConnectorProposalLive", () => {
     });
     expect(opened).toBe(false);
     expectNoUrlOrReason();
+  });
+
+  it("keeps a held Connect current while its own press is busy", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(await held.release()).toBe(true);
+  });
+
+  it("retires a held Connect when another window dismisses the proposal", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.dismissPrimary();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(await held.release()).toBe(false);
+  });
+
+  it("retires a held Connect when the chat becomes read-only", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.makeReadOnly();
+    expect(await held.release()).toBe(false);
+  });
+
+  it("retires a held Connect when the card shows another proposal block", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.replacePrimaryBlock("block-2");
+    expect(await held.release()).toBe(false);
   });
 
   it("connects the named team computer, not the session host", async () => {
