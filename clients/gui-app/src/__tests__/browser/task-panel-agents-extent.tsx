@@ -60,6 +60,10 @@ const NOW = Date.now();
 const DAY_MS = 24 * 60 * 60 * 1000;
 const widthOracleMode =
   new URLSearchParams(window.location.search).get("widthOracle") === "1";
+const oraclePaneWidth =
+  new URLSearchParams(window.location.search).get("oraclePaneWidth") === "100"
+    ? "100px"
+    : "64px";
 const virtualOnlyMode =
   new URLSearchParams(window.location.search).get("mode") === "virtual-only";
 const oracleWidthParam = new URLSearchParams(window.location.search).get(
@@ -642,7 +646,7 @@ function TeammateRows(props: {
         <div
           data-extent-pane="virtual"
           className="h-[460px] w-[360px] overflow-auto px-2"
-          style={widthOracleMode ? { width: "64px" } : undefined}
+          style={widthOracleMode ? { width: oraclePaneWidth } : undefined}
         >
           <TaskPanelCanvasScreenProvider>
             <TaskPanelAgentsTab
@@ -660,7 +664,7 @@ function TeammateRows(props: {
             style={{
               height: widthOracleMode ? "10000000px" : "1000000px",
               visibility: "hidden",
-              width: widthOracleMode ? "64px" : undefined,
+              width: widthOracleMode ? oraclePaneWidth : undefined,
             }}
           >
             <TaskPanelCanvasScreenProvider>

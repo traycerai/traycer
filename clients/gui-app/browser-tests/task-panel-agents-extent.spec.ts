@@ -44,6 +44,7 @@ interface PendingScrollWitness {
   readonly labelsMeasuredAtScrollIn: number;
   readonly directionalScrollSteps: number;
   readonly scrollTopAfterPendingScrollIn: number | null;
+  readonly widthDuringPendingScrollIn: number;
   readonly targetIntersectsAfterPendingScrollIn: boolean;
   readonly scrollTopImmediatelyAfterScrollOut: number;
   readonly scrollTopAfterScrollOut: number | null;
@@ -148,6 +149,26 @@ async function waitForMatchingWidths(page: Page): Promise<void> {
       virtual.scrollWidth === reference.scrollWidth
     );
   });
+}
+
+async function observeLongTasks(page: Page): Promise<void> {
+  const available = await page.evaluate(() => {
+    if (!PerformanceObserver.supportedEntryTypes.includes("longtask"))
+      return false;
+    const entries: LongTaskDiagnostic[] = [];
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries())
+        entries.push({
+          startTime: entry.startTime,
+          duration: entry.duration,
+          name: entry.name,
+        });
+    });
+    observer.observe({ type: "longtask", buffered: true });
+    window.__taskPanelLongTaskTrace = { available: true, observer, entries };
+    return true;
+  });
+  expect(available).toBe(true);
 }
 
 async function waitForRevisionMeasurements(
@@ -609,7 +630,14 @@ async function waitForVirtualCoverage(page: Page): Promise<void> {
         )
           .map((row) => row.getBoundingClientRect())
           .filter((row) => row.top < bottom && row.bottom > top);
-        return visible.some((row) => row.bottom >= bottom - 1);
+        visible.sort((a, b) => a.top - b.top);
+        let coveredThrough = top;
+        for (const row of visible) {
+          if (row.top > coveredThrough + 1) return false;
+          coveredThrough = Math.max(coveredThrough, row.bottom);
+          if (coveredThrough >= bottom - 1) return true;
+        }
+        return false;
       }),
     )
     .toBe(true);
@@ -989,39 +1017,40 @@ test("virtual Agents extent equals the full list and retains width through label
   const restoredOracleWidths = (await extentSnapshot(page, null)).widths;
   expect(restoredOracleWidths[0]).toBe(restoredOracleWidths[1]);
 
-  await page.evaluate(() => {
-    const available =
-      PerformanceObserver.supportedEntryTypes.includes("longtask");
-    if (!available) {
-      window.__taskPanelLongTaskTrace = {
-        available: false,
-        observer: null,
-        entries: [],
-      };
-      return;
-    }
-    const entries: LongTaskDiagnostic[] = [];
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries())
-        entries.push({
-          startTime: entry.startTime,
-          duration: entry.duration,
-          name: entry.name,
-        });
-    });
-    observer.observe({ type: "longtask", buffered: true });
-    window.__taskPanelLongTaskTrace = { available, observer, entries };
-  });
+  await observeLongTasks(page);
 
   const labelBenchmarks = await measureFullListLabels(page);
 
-  const cloudTargetId = "task-panel-extent-agent-3000";
+  await page.setViewportSize({ width: 800, height: 2_260 });
+  await page.goto(
+    `${fixture("task-panel-agents-extent")}?widthOracle=1&oraclePaneWidth=100`,
+  );
+  await page.waitForFunction(
+    () => window.__taskPanelAgentsExtent?.ready === true,
+  );
+  await expect
+    .poll(() => referenceCloudRows.count())
+    .toBe(probe.cloudAgentCount);
+  await waitForMatchingWidths(page);
+  await virtualScrollport.evaluate((element) => {
+    element.style.height = "2160px";
+  });
+
+  const cloudTargetId = "task-panel-extent-agent-0030";
   await scrollRowByDirection(page, cloudTargetId);
   const pendingTarget = page.locator(
     `[data-extent-pane="virtual"] [data-chat-id="${cloudTargetId}"]`,
   );
   await scrollRowOutOfVirtualRange(page, cloudTargetId);
   await expect(pendingTarget).toHaveCount(0);
+  const pendingStart = await horizontalGeometry(page);
+  expect(pendingStart.reference.client).toBe(100);
+  expect(pendingStart.virtual.client).toBe(100);
+  expect(pendingStart.reference.width).toBeGreaterThan(
+    pendingStart.reference.client,
+  );
+  expect(pendingStart.virtual.width).toBe(pendingStart.reference.width);
+  const widthBeforePending = pendingStart.reference.width;
   const targetPositionBeforeRevision = await page.evaluate((chatId) => {
     const scrollport = document.querySelector<HTMLElement>(
       '[data-extent-pane="virtual"]',
@@ -1168,6 +1197,7 @@ test("virtual Agents extent equals the full list and retains width through label
                 JSON.stringify({ directionalScrollSteps, state }),
             );
           const scrollTopAfterPendingScrollIn = scrollport.scrollTop;
+          const widthDuringPendingScrollIn = scrollport.scrollWidth;
           current.scrollVirtualTo(scrollTopBeforeRevision, 40);
           const scrollTopImmediatelyAfterScrollOut = scrollport.scrollTop;
           let scrolledOut = readViewport();
@@ -1195,6 +1225,7 @@ test("virtual Agents extent equals the full list and retains width through label
             labelsMeasuredAtScrollIn: coverageDuringPendingWindow,
             directionalScrollSteps,
             scrollTopAfterPendingScrollIn,
+            widthDuringPendingScrollIn,
             targetIntersectsAfterPendingScrollIn: state.targetIntersects,
             scrollTopImmediatelyAfterScrollOut,
             scrollTopAfterScrollOut: scrolledOut.scrollTop,
@@ -1239,10 +1270,13 @@ test("virtual Agents extent equals the full list and retains width through label
     3_594,
   );
   expect(pendingScrollWitness.directionalScrollSteps).toBeGreaterThan(0);
-  expect(pendingScrollWitness.targetIndexBeforeRevision).toBeGreaterThan(1_000);
+  expect(pendingScrollWitness.targetIndexBeforeRevision).toBeGreaterThan(25);
   expect(pendingScrollWitness.scrollTopBeforeRevision).toBeGreaterThan(0);
   expect(pendingScrollWitness.targetIntersectsAfterPendingScrollIn).toBe(true);
   expect(pendingScrollWitness.scrollTopAfterPendingScrollIn).toBeGreaterThan(0);
+  expect(
+    pendingScrollWitness.widthDuringPendingScrollIn,
+  ).toBeGreaterThanOrEqual(widthBeforePending);
   expect(pendingScrollWitness.scrollTopImmediatelyAfterScrollOut).toBe(
     pendingScrollWitness.scrollTopBeforeRevision,
   );
@@ -1271,7 +1305,21 @@ test("virtual Agents extent equals the full list and retains width through label
     { polling: "raf", timeout: 20_000 },
   );
   await waitForMatchingWidths(page);
-  await assertNoWidthLoss(page, scrollingRevision);
+  const pendingSnapshot = await extentSnapshot(page, scrollingRevision);
+  const lastBatchFinishedAt = Math.max(
+    ...pendingSnapshot.measurementBatches
+      .filter(
+        (batch) =>
+          batch.revision === scrollingRevision && batch.pane === "virtual",
+      )
+      .map((batch) => batch.finishedAt),
+  );
+  const pendingFrames = pendingSnapshot.frames.filter(
+    (frame) => frame.at < lastBatchFinishedAt,
+  );
+  expect(pendingFrames.length).toBeGreaterThan(0);
+  for (const frame of pendingFrames)
+    expect(frame.virtualWidth).toBeGreaterThanOrEqual(widthBeforePending);
 
   const report = {
     cloudAgentRows: probe.cloudAgentCount,
@@ -1290,6 +1338,13 @@ test("virtual Agents extent equals the full list and retains width through label
     scrollDuringBatch: {
       revision: scrollingRevision,
       exercised: pendingScrollWitness.measuredLabelsDuringPendingWindow < 3_594,
+      clientWidth: pendingStart.virtual.client,
+      widthBeforePending,
+      widthDuringPendingScrollIn:
+        pendingScrollWitness.widthDuringPendingScrollIn,
+      minimumPendingWidth: Math.min(
+        ...pendingFrames.map((frame) => frame.virtualWidth),
+      ),
       directionalScrollSteps: pendingScrollWitness.directionalScrollSteps,
       labelsMeasuredDuringPendingWindow:
         pendingScrollWitness.measuredLabelsDuringPendingWindow,
@@ -1409,7 +1464,7 @@ test("horizontal scroll survives font and width changes with real overflow", asy
   });
 });
 
-test("a tall virtual Agents window survives a 300% font at both ends", async ({
+test("a tall virtual Agents window keeps its top row through a bottom font change", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -1464,6 +1519,21 @@ test("a tall virtual Agents window survives a 300% font at both ends", async ({
     .toBe("15px");
   await scrollToBottom(page, "task-panel-extent-agent-3593");
   await waitForVirtualCoverage(page);
+  const beforeBottomFontChange = await virtual.evaluate((element) => {
+    const top = element.getBoundingClientRect().top + element.clientTop;
+    const row = Array.from(
+      element.querySelectorAll<HTMLElement>("[data-row-key]"),
+    )
+      .filter((shell) => shell.getBoundingClientRect().bottom > top)
+      .sort(
+        (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+      )
+      .at(0);
+    if (row === undefined || row.dataset.rowKey === undefined)
+      throw new Error("No row intersects the viewport top");
+    const bounds = row.getBoundingClientRect();
+    return { key: row.dataset.rowKey, offset: bounds.top - top };
+  });
   await page.evaluate(() =>
     window.__taskPanelAgentsExtent?.fontChange("Extent Wide Sans", 20),
   );
@@ -1472,6 +1542,29 @@ test("a tall virtual Agents window survives a 300% font at both ends", async ({
       page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
     )
     .toBe("20px");
+  // This is the virtual pane's anchor invariant during a font change.
+  await expect
+    .poll(() =>
+      virtual.evaluate((element, before) => {
+        const top = element.getBoundingClientRect().top + element.clientTop;
+        const row = Array.from(
+          element.querySelectorAll<HTMLElement>("[data-row-key]"),
+        )
+          .filter((shell) => shell.getBoundingClientRect().bottom > top)
+          .sort(
+            (a, b) =>
+              a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+          )
+          .at(0);
+        return (
+          element.scrollTop > 0 &&
+          row !== undefined &&
+          row.dataset.rowKey === before.key &&
+          Math.abs(row.getBoundingClientRect().top - top - before.offset) <= 1
+        );
+      }, beforeBottomFontChange),
+    )
+    .toBe(true);
   await waitForVirtualCoverage(page);
   expect(errors).toEqual([]);
   await expect(virtual).toBeVisible();
@@ -1537,29 +1630,7 @@ test("real label measurement timings at benchmark sizes", async ({
         .count(),
     )
     .toBe(probe.cloudAgentCount);
-  await page.evaluate(() => {
-    const available =
-      PerformanceObserver.supportedEntryTypes.includes("longtask");
-    if (!available) {
-      window.__taskPanelLongTaskTrace = {
-        available: false,
-        observer: null,
-        entries: [],
-      };
-      return;
-    }
-    const entries: LongTaskDiagnostic[] = [];
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries())
-        entries.push({
-          startTime: entry.startTime,
-          duration: entry.duration,
-          name: entry.name,
-        });
-    });
-    observer.observe({ type: "longtask", buffered: true });
-    window.__taskPanelLongTaskTrace = { available, observer, entries };
-  });
+  await observeLongTasks(page);
 
   const measurements: Array<{
     readonly requestedLabels: number;
@@ -1942,29 +2013,7 @@ test("virtual-only 3594-label update preserves its separately measured full-list
     .toBeGreaterThanOrEqual(150);
   await nextFrames(page, 2);
 
-  await page.evaluate(() => {
-    const available =
-      PerformanceObserver.supportedEntryTypes.includes("longtask");
-    if (!available) {
-      window.__taskPanelLongTaskTrace = {
-        available: false,
-        observer: null,
-        entries: [],
-      };
-      return;
-    }
-    const entries: LongTaskDiagnostic[] = [];
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries())
-        entries.push({
-          startTime: entry.startTime,
-          duration: entry.duration,
-          name: entry.name,
-        });
-    });
-    observer.observe({ type: "longtask", buffered: true });
-    window.__taskPanelLongTaskTrace = { available, observer, entries };
-  });
+  await observeLongTasks(page);
 
   const { revision, newDistinctLabels, widthAtRevisionStart } =
     await page.evaluate(() => {
@@ -2112,7 +2161,6 @@ test("virtual-only 3594-label update preserves its separately measured full-list
         overlappingLongTaskMs,
         batchLongTaskIntervals,
         sampledFrames: frames.length,
-        monotonicScrollWidth: true,
       };
     },
     {
@@ -2128,7 +2176,6 @@ test("virtual-only 3594-label update preserves its separately measured full-list
     ...Array.from({ length: 7 }, () => 512),
     10,
   ]);
-  expect(result.monotonicScrollWidth).toBe(true);
   expect(result.longTaskObservationAvailable).toBe(true);
   console.warn(
     "Virtual-only 3594-label extent benchmark",
@@ -2189,29 +2236,7 @@ test("virtual-only 2048 and 2560 label generations report isolated measurement c
     )
     .toBeGreaterThanOrEqual(150);
   await nextFrames(page, 2);
-  await page.evaluate(() => {
-    const available =
-      PerformanceObserver.supportedEntryTypes.includes("longtask");
-    if (!available) {
-      window.__taskPanelLongTaskTrace = {
-        available: false,
-        observer: null,
-        entries: [],
-      };
-      return;
-    }
-    const entries: LongTaskDiagnostic[] = [];
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries())
-        entries.push({
-          startTime: entry.startTime,
-          duration: entry.duration,
-          name: entry.name,
-        });
-    });
-    observer.observe({ type: "longtask", buffered: true });
-    window.__taskPanelLongTaskTrace = { available, observer, entries };
-  });
+  await observeLongTasks(page);
 
   const results: Array<{
     readonly requestedLabels: number;
