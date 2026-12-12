@@ -98,6 +98,87 @@ function externalFilesMessage(input: {
   });
 }
 
+function heldFileAttachment(id: string, fileName: string): JsonContent {
+  return {
+    type: "fileAttachment",
+    attrs: {
+      id,
+      hash: "ab".repeat(32),
+      fileName,
+      mediaType: "application/pdf",
+      size: 12,
+    },
+  };
+}
+
+function unavailableFile(id: string, fileName: string): JsonContent {
+  return {
+    type: "externalUnavailableAttachment",
+    attrs: {
+      id,
+      fileName,
+      mediaType: "application/octet-stream",
+      size: null,
+      availability: "unavailable",
+    },
+  };
+}
+
+function externalMixedAttachmentMessage(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number;
+  readonly displayName: string;
+}): UserRow {
+  return externalRow({
+    messageId: input.messageId,
+    timestamp: input.timestamp,
+    occurredAt: input.occurredAt,
+    late: true,
+    displayName: input.displayName,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            unavailableFile("missing-a", "report.pdf"),
+            heldFileAttachment("held-file", "kept.pdf"),
+            unavailableFile("missing-b", "notes.txt"),
+          ],
+        },
+      ],
+    },
+  });
+}
+
+function externalOrdinaryFilesMessage(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number;
+  readonly displayName: string;
+}): UserRow {
+  return externalRow({
+    messageId: input.messageId,
+    timestamp: input.timestamp,
+    occurredAt: input.occurredAt,
+    late: false,
+    displayName: input.displayName,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            heldFileAttachment("ordinary-a", "a.pdf"),
+            heldFileAttachment("ordinary-b", "b.pdf"),
+          ],
+        },
+      ],
+    },
+  });
+}
+
 function externalHeldFileMessage(input: {
   readonly messageId: string;
   readonly timestamp: number;
@@ -561,6 +642,47 @@ describe("rendered external messages", () => {
     expect(held?.content).toBe("");
     expect(
       courierThreadSummary(renderMessages([heldFile]), new Set(), true).newest
+        ?.text,
+    ).toBe("");
+  });
+
+  it("separates missing names around a held file in the thread preview", () => {
+    const admittedAt = 8_000;
+    const mixed = externalMixedAttachmentMessage({
+      messageId: "external-mixed-files",
+      timestamp: admittedAt,
+      occurredAt: 1_000,
+      displayName: "Ada",
+    });
+    const ordinary = externalOrdinaryFilesMessage({
+      messageId: "external-ordinary-files",
+      timestamp: admittedAt,
+      occurredAt: 1_000,
+      displayName: "Ada",
+    });
+
+    const rendered = renderMessages([mixed]);
+    const user = rendered.find((message) => message.role === "user");
+    expect(user?.content).toBe("report.pdf notes.txt");
+    expect(user?.sentAt).toBeUndefined();
+    expect(user?.createdAt).toBe(admittedAt);
+    expect(user?.externalMessage?.occurredAt).toBe(1_000);
+    const summary = courierThreadSummary(rendered, new Set(), true).newest;
+    expect(summary).toEqual({
+      author: "external",
+      sender: { userId: "", name: "Ada", avatarUrl: null },
+      text: "report.pdf notes.txt",
+      at: admittedAt,
+    });
+    if (summary === null) throw new Error("expected a thread summary");
+    expect(threadTitleFromText(summary.text)).toBe("report.pdf notes.txt");
+
+    const plain = renderMessages([ordinary]).find(
+      (message) => message.role === "user",
+    );
+    expect(plain?.content).toBe("");
+    expect(
+      courierThreadSummary(renderMessages([ordinary]), new Set(), true).newest
         ?.text,
     ).toBe("");
   });

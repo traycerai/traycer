@@ -9,8 +9,11 @@ import {
  * its atoms are spelled out: `@mentions` as their resolved paths, `/commands`
  * as their canonical names, quotes prefixed the way markdown quotes them, and
  * image or file attachments as nothing at all. An unavailable external file
- * is the filename the chip shows, with a space between adjacent names, because
- * that name is the only text the message has.
+ * is the filename the chip shows. A space separates projected attachment
+ * names when an unavailable file is on either side of that boundary, including
+ * when a held file between two missing files contributes nothing itself.
+ * Ordinary attachments, with no unavailable file beside them, still contribute
+ * nothing and gain no separator.
  *
  * This is the projection behind a sent message's `contentText`, a draft tab's
  * label, and the chat minimap's preview - so it is also the projection the
@@ -85,9 +88,9 @@ function unavailableAttachmentFileName(node: JsonContent): string {
 }
 
 /**
- * Inline children, with a space between adjacent unavailable files.
- * The old-client stream projection inserts that same space, so a preview
- * does not glue `report.pdf` and `notes.txt` into one word.
+ * Inline children. A held file emits nothing, but it is still an attachment
+ * boundary: `report.pdf`, a held `kept.pdf`, and `notes.txt` read as
+ * `report.pdf notes.txt`, not `report.pdfnotes.txt`.
  */
 function joinComposerPlainText(nodes: ReadonlyArray<JsonContent>): string {
   let text = "";
@@ -108,14 +111,37 @@ function composerPlainTextSeparator(
   node: JsonContent,
   textSoFar: string,
 ): string {
-  if (textSoFar.length === 0 || previous === null) return "";
-  if (
-    previous.type === "externalUnavailableAttachment" &&
-    node.type === "externalUnavailableAttachment"
-  ) {
-    return " ";
+  if (textSoFar.length === 0) return "";
+  return unavailableAttachmentBoundarySeparator(previous, node);
+}
+
+function isProjectedAttachment(node: JsonContent): boolean {
+  return (
+    node.type === "externalUnavailableAttachment" ||
+    node.type === "fileAttachment" ||
+    node.type === "imageAttachment"
+  );
+}
+
+/**
+ * A space at an attachment boundary when either side is an unavailable file.
+ * Two ordinary attachments do not get one: they still project to nothing.
+ */
+function unavailableAttachmentBoundarySeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+): string {
+  if (previous === null) return "";
+  if (!isProjectedAttachment(previous) || !isProjectedAttachment(node)) {
+    return "";
   }
-  return "";
+  if (
+    previous.type !== "externalUnavailableAttachment" &&
+    node.type !== "externalUnavailableAttachment"
+  ) {
+    return "";
+  }
+  return " ";
 }
 
 function blockquotePlainText(node: JsonContent): string {

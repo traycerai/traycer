@@ -1973,6 +1973,66 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  it("separates a held file from missing files when the whole message is copied", async () => {
+    const clipboard = installRichClipboardMock();
+    const kept = heldFileAttachment("held-file", "kept.pdf");
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            unavailableAttachment("missing-a", "report.pdf"),
+            kept,
+            unavailableAttachment("missing-b", "notes.txt"),
+          ],
+        },
+      ],
+    };
+
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: content,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "report.pdf kept.pdf notes.txt",
+      );
+      const html = await payload["text/html"].text();
+      expect(parseComposerClipboardHtml(html)).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "report.pdf" },
+              { type: "text", text: " " },
+              kept,
+              { type: "text", text: " " },
+              { type: "text", text: "notes.txt" },
+            ],
+          },
+        ],
+      });
+    } finally {
+      clipboard.restore();
+    }
+  });
+
   // The copy path resolves bytes through the CHAT attachment reader
   // (`useChatAttachmentByteReader`), not through a synchronous doc-map presence
   // pre-check: chat image bytes live on the chat plane now, so presence is not
@@ -2257,6 +2317,19 @@ const CHIP_COPY_EXAMPLE: JsonContent = {
     },
   ],
 };
+
+function heldFileAttachment(id: string, fileName: string): JsonContent {
+  return {
+    type: "fileAttachment",
+    attrs: {
+      id,
+      hash: "ab".repeat(32),
+      fileName,
+      mediaType: "application/pdf",
+      size: 12,
+    },
+  };
+}
 
 function unavailableAttachment(id: string, fileName: string): JsonContent {
   return {

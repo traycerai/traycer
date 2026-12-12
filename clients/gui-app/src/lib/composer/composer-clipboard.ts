@@ -229,8 +229,9 @@ function clipboardCompatibleContent(node: JsonContent): JsonContent {
 }
 
 /**
- * A space between adjacent unavailable files, the same break the old-client
- * stream projection inserts, so a paste does not glue the names together.
+ * A space at an attachment boundary when an unavailable file is on either
+ * side, so a paste does not glue `report.pdf`, a held `kept.pdf`, and
+ * `notes.txt` into one word. Two ordinary attachments get no extra space.
  */
 function clipboardCompatibleChildren(
   nodes: ReadonlyArray<JsonContent>,
@@ -238,11 +239,7 @@ function clipboardCompatibleChildren(
   const content: JsonContent[] = [];
   let previous: JsonContent | null = null;
   for (const child of nodes) {
-    if (
-      previous !== null &&
-      previous.type === "externalUnavailableAttachment" &&
-      child.type === "externalUnavailableAttachment"
-    ) {
+    if (unavailableAttachmentBoundarySeparator(previous, child) === " ") {
       content.push({ type: "text", text: " " });
     }
     content.push(clipboardCompatibleContent(child));
@@ -296,15 +293,35 @@ function clipboardInlineSeparator(
   node: JsonContent,
   separator: string,
 ): string {
-  if (
-    separator.length === 0 &&
-    previous !== null &&
-    previous.type === "externalUnavailableAttachment" &&
-    node.type === "externalUnavailableAttachment"
-  ) {
-    return " ";
+  if (separator.length === 0) {
+    return unavailableAttachmentBoundarySeparator(previous, node);
   }
   return separator;
+}
+
+function isProjectedAttachment(node: JsonContent): boolean {
+  return (
+    node.type === "externalUnavailableAttachment" ||
+    node.type === "fileAttachment" ||
+    node.type === "imageAttachment"
+  );
+}
+
+function unavailableAttachmentBoundarySeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+): string {
+  if (previous === null) return "";
+  if (!isProjectedAttachment(previous) || !isProjectedAttachment(node)) {
+    return "";
+  }
+  if (
+    previous.type !== "externalUnavailableAttachment" &&
+    node.type !== "externalUnavailableAttachment"
+  ) {
+    return "";
+  }
+  return " ";
 }
 
 function composerClipboardPlainTextFromNode(
