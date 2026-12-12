@@ -172,12 +172,6 @@ export interface ScreencastSession {
   readonly armedEpoch: number | null;
   readonly dialog: ScreencastDialog | null;
   readonly composing: boolean;
-  readonly textFieldRect: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  } | null;
   readonly canPasteToField: boolean;
   readonly preparePaste: ScreencastController["preparePaste"];
   readonly disarm: () => void;
@@ -919,10 +913,8 @@ export function useScreencastSession(
             !isWindowFocusRestore(document.activeElement),
         );
         if (claim !== null) send(claim);
-        controller.noteStreamResumed();
       }
       if (continuity === "continued") {
-        controller.noteStreamResumed();
         videoPlane.setSignalingHeld(false);
         if (!hostSilence.isSilent()) videoRecovery.current = null;
         patchStreamState((base) => {
@@ -937,7 +929,6 @@ export function useScreencastSession(
               };
         });
       } else if (continuity === "held") {
-        controller.noteStreamHeld();
         videoPlane.setSignalingHeld(true);
         videoRecovery.current = { owner: videoPlane, frame: null };
         patchStreamState((base) => ({
@@ -1236,6 +1227,7 @@ export function useScreencastSession(
       setVideoView(NO_VIDEO_VIEW);
       setVideoStats(null);
       controller.noteStreamLost(true);
+      controller.noteStreamDetached();
       opened.close();
     };
   }, [
@@ -1255,7 +1247,6 @@ export function useScreencastSession(
     tabId,
     viewerId,
     visible,
-    viewerId,
   ]);
 
   const sendViewport = useCallback((viewport: ScreencastViewportInput) => {
@@ -1571,7 +1562,9 @@ export function useScreencastSession(
   });
   useLayoutEffect(() => {
     inputHeldRef.current = inputHeld;
-  }, [inputHeld]);
+    if (inputHeld) controller.noteStreamHeld();
+    else controller.noteStreamResumed();
+  }, [controller, inputHeld]);
   return {
     refs,
     ...planeView,

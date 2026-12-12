@@ -482,10 +482,10 @@ function submitPromptAnswer(
   return prompt;
 }
 
-function imeInput(): HTMLInputElement {
+function imeInput(): HTMLTextAreaElement {
   const ime = screen.getByRole("textbox", { name: "Browser IME input" });
-  if (!(ime instanceof HTMLInputElement)) {
-    throw new Error("expected the browser IME input");
+  if (!(ime instanceof HTMLTextAreaElement)) {
+    throw new Error("expected the browser IME textarea");
   }
   return ime;
 }
@@ -512,7 +512,7 @@ function emitRevoked(
 /** Armed once, then revoked, so the IME keeps focus and nothing is in flight. */
 function focusedUnarmedIme(): {
   readonly stream: FakeStreamSession;
-  readonly ime: HTMLInputElement;
+  readonly ime: HTMLTextAreaElement;
 } {
   const stream = renderStreamTile();
   armPeekTile(stream);
@@ -726,7 +726,7 @@ describe("BrowserPeekTile", () => {
     const overlay = screen.getByRole("button", {
       name: "Browser screencast controls",
     });
-    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    const ime = imeInput();
 
     fireEvent.focus(overlay);
     fireEvent.focus(ime);
@@ -739,6 +739,9 @@ describe("BrowserPeekTile", () => {
         data: "a",
       }),
     );
+    ime.value = "a";
+    ime.setSelectionRange(1, 1);
+    fireEvent.select(ime);
 
     expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     expect(stream.sentFrames.filter((frame) => frame.kind === "arm")).toEqual(
@@ -749,7 +752,8 @@ describe("BrowserPeekTile", () => {
         (frame) =>
           frame.kind === "keyboard" ||
           frame.kind === "insertText" ||
-          frame.kind === "textEdit",
+          frame.kind === "textEdit" ||
+          frame.kind === "textSelect",
       ),
     ).toEqual([]);
   });

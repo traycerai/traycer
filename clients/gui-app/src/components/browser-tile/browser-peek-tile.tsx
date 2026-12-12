@@ -267,11 +267,7 @@ function useScreencastWatchOnly(
   useLayoutEffect(() => {
     if (!watchOnly) return;
     const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      (focused === refs.imeInputRef.current ||
-        focused === refs.imeSpareInputRef.current)
-    )
+    if (focused instanceof HTMLElement && focused === refs.imeInputRef.current)
       focused.blur();
   }, [watchOnly, refs]);
 }

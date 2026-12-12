@@ -297,6 +297,8 @@ export interface ScreencastController {
    * A focused touch field and its pending edits survive a redial.
    */
   readonly noteStreamLost: (redials: boolean) => void;
+  /** A deliberate subscription replacement must not resume field ownership. */
+  readonly noteStreamDetached: () => void;
   readonly noteStreamHeld: () => void;
   readonly noteStreamResumed: () => void;
   readonly noteCompositionCapability: (frame: CompositionCapability) => void;
@@ -454,6 +456,7 @@ type TextFocus = Extract<BrowserScreencastServerFrame, { kind: "textFocus" }>;
 type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
 type HeldFieldAction =
   | { readonly kind: "edit"; readonly seq: number }
+  | { readonly kind: "wait"; readonly seq: number }
   | { readonly kind: "input"; readonly frame: ScreencastInputFrame };
 
 type PressImeFocus = "current" | (() => void) | null;
@@ -804,7 +807,14 @@ export function createScreencastController(options: {
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
   let preserveFieldOnLoss = false;
+  let resumeField: {
+    readonly documentToken: string;
+    readonly targetToken: string;
+    readonly input: ScreencastTextControl;
+    readonly focusVersion: number;
+  } | null = null;
   let heldFieldActions: HeldFieldAction[] = [];
+  let restampResumedKeys = false;
   /**
    * What took the keyboard's composition target away, so that its text is not
    * sent when it commits: a page dialog, the toolbar, or a navigation of the
@@ -847,6 +857,7 @@ export function createScreencastController(options: {
     readonly startX: number;
     readonly startY: number;
     readonly localFocus: LocalTouchFocus;
+    readonly imeFocus: PressImeFocus;
     lastFrame: ScreencastPointerInput;
     moved: boolean;
   } | null = null;
@@ -1137,10 +1148,19 @@ export function createScreencastController(options: {
   // same ordered paths. Once a wheel's own animation frame sends it, that
   // continuous input remains droppable.
   const sendInput = (frame: ScreencastInputFrame): void => {
+    if (!inputEnabled) return;
+    if (
+      isReadRelease(frame) &&
+      heldFieldActions.length === 0 &&
+      fieldIsFocused()
+    ) {
+      sendWireInput(frame, null);
+      return;
+    }
     if (
       (frame.kind === "keyboard" || frame.kind === "insertText") &&
       fieldIsFocused() &&
-      fieldOutputBlocked()
+      shouldBufferFieldAction()
     ) {
       heldFieldActions.push({ kind: "input", frame });
       return;
@@ -1169,8 +1189,47 @@ export function createScreencastController(options: {
   const fieldIsFocused = (): boolean =>
     isCoarsePointer() && isKeyInput(document.activeElement);
 
+  const fieldTransportBlocked = (): boolean =>
+    !streamOpen ||
+    inputHeld ||
+    options.readInputHeld?.() === true ||
+    activeArmEpoch === null ||
+    !mirrorReadyToSend;
+
+  const fieldReadPending = (): boolean =>
+    fieldMirror
+      .unacknowledged()
+      .some(
+        (operation) =>
+          operation.kind === "textRead" && operation.editSeq <= lastSentEditSeq,
+      );
+
   const fieldOutputBlocked = (): boolean =>
-    !streamOpen || inputHeld || activeArmEpoch === null || !mirrorReadyToSend;
+    fieldTransportBlocked() || fieldReadPending();
+
+  const isReadRelease = (frame: ScreencastInputFrame): boolean =>
+    frame.kind === "keyboard" &&
+    frame.type === "keyUp" &&
+    !fieldTransportBlocked() &&
+    fieldReadPending();
+
+  const shouldBufferFieldAction = (): boolean =>
+    fieldOutputBlocked() ||
+    heldFieldActions.length !== 0 ||
+    (restampResumedKeys &&
+      captureMode === "jpeg" &&
+      presentedCastSequence() === null);
+
+  const isNavigationFrame = (frame: ScreencastInputFrame): boolean =>
+    frame.kind === "navigate" ||
+    frame.kind === "goBack" ||
+    frame.kind === "goForward" ||
+    frame.kind === "reload";
+
+  const hasQueuedNavigation = (): boolean =>
+    heldFieldActions.some(
+      (action) => action.kind === "input" && isNavigationFrame(action.frame),
+    );
 
   const dropHeldFieldActions = (): void => {
     for (const action of heldFieldActions) {
@@ -1183,7 +1242,60 @@ export function createScreencastController(options: {
           keyReleaseIdentity(action.frame.code, action.frame.key),
         );
     }
+    // A target change retires its edits but does not cancel a separate Go.
+    heldFieldActions = heldFieldActions.filter(
+      (action) => action.kind === "input" && isNavigationFrame(action.frame),
+    );
+    restampResumedKeys = false;
+  };
+
+  const needsResumedStamp = (
+    frame: ScreencastInputFrame,
+  ): frame is ScreencastKeyboardInput =>
+    restampResumedKeys && frame.kind === "keyboard" && frame.type !== "keyUp";
+
+  const flushHeldFieldActions = (
+    pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
+    sendEdit: (edit: TextFieldOperation) => void,
+  ): boolean => {
+    const held = heldFieldActions;
     heldFieldActions = [];
+    for (const [index, action] of held.entries()) {
+      if (fieldOutputBlocked()) {
+        if (action.kind === "input" && isReadRelease(action.frame)) {
+          sendWireInput(action.frame, null);
+          continue;
+        }
+        heldFieldActions.push(...held.slice(index));
+        return false;
+      }
+      if (action.kind === "wait") {
+        if (pendingBySequence.has(action.seq)) {
+          heldFieldActions.push(...held.slice(index));
+          return false;
+        }
+      } else if (action.kind === "input") {
+        let frame = action.frame;
+        if (needsResumedStamp(frame)) {
+          const sequence = presentedCastSequence();
+          if (captureMode === "jpeg" && sequence === null) {
+            heldFieldActions.push(...held.slice(index));
+            return false;
+          }
+          frame = {
+            ...frame,
+            castSequence: captureMode === "video" ? undefined : sequence,
+          };
+        }
+        sendInput(frame);
+      } else {
+        const edit = pendingBySequence.get(action.seq);
+        if (edit !== undefined) sendEdit(edit);
+      }
+    }
+    if (captureMode !== "jpeg" || presentedCastSequence() !== null)
+      restampResumedKeys = false;
+    return true;
   };
 
   const flushFieldEdits = (): void => {
@@ -1203,18 +1315,14 @@ export function createScreencastController(options: {
     for (const edit of pending) {
       if (firstHeldEdit?.kind === "edit" && edit.editSeq >= firstHeldEdit.seq)
         break;
+      if (fieldOutputBlocked()) return;
       sendEdit(edit);
     }
-    const held = heldFieldActions;
-    heldFieldActions = [];
-    for (const action of held) {
-      if (action.kind === "input") sendInput(action.frame);
-      else {
-        const edit = pendingBySequence.get(action.seq);
-        if (edit !== undefined) sendEdit(edit);
-      }
+    if (!flushHeldFieldActions(pendingBySequence, sendEdit)) return;
+    for (const edit of pending) {
+      if (fieldOutputBlocked()) return;
+      sendEdit(edit);
     }
-    for (const edit of pending) sendEdit(edit);
   };
 
   const readMirrorControl = (input: ScreencastTextControl): TextFieldValue => ({
@@ -1253,13 +1361,14 @@ export function createScreencastController(options: {
       selectionStart: selection.start,
       selectionEnd: selection.end,
     };
-    if (fieldOutputBlocked())
+    if (shouldBufferFieldAction())
       heldFieldActions.push({ kind: "edit", seq: operation.editSeq });
     flushFieldEdits();
   };
 
   const queueFieldSelection = (input: ScreencastTextControl): void => {
     if (
+      !inputEnabled ||
       !isMirroring() ||
       mirrorComposing ||
       mirrorValue === null ||
@@ -1283,6 +1392,7 @@ export function createScreencastController(options: {
   };
 
   const recordMirrorInput = (input: ScreencastTextControl): void => {
+    if (!inputEnabled) return;
     const before = beforeMirrorInput ?? mirrorValue;
     beforeMirrorInput = null;
     if (before === null) return;
@@ -1295,7 +1405,7 @@ export function createScreencastController(options: {
       mirrorWindowStart,
     );
     if (edit !== null) {
-      if (fieldOutputBlocked())
+      if (shouldBufferFieldAction())
         heldFieldActions.push({ kind: "edit", seq: edit.editSeq });
       const applied = applyTextFieldEdit(before, edit);
       mirrorValue = {
@@ -1344,7 +1454,20 @@ export function createScreencastController(options: {
   const fieldTargetChanged = (frame: TextField): boolean =>
     textField === null ||
     textField.documentToken !== frame.documentToken ||
-    textField.targetToken !== frame.targetToken;
+    textField.targetToken !== frame.targetToken ||
+    textField.mode !== frame.mode;
+
+  const resumeStillFocused = (): boolean =>
+    resumeField !== null &&
+    keyInput() === resumeField.input &&
+    document.activeElement === resumeField.input &&
+    localFocusVersion === resumeField.focusVersion;
+
+  const settleResumeFocus = (): void => {
+    if (resumeField === null) return;
+    if (!resumeStillFocused()) retireFieldMirror();
+    resumeField = null;
+  };
 
   const applyFieldValue = (
     input: ScreencastTextControl,
@@ -1369,21 +1492,47 @@ export function createScreencastController(options: {
     }
   };
 
-  const fieldContentChanged = (previous: TextField, next: TextField): boolean =>
-    previous.text !== next.text ||
-    previous.windowStart !== next.windowStart ||
-    previous.selectionStart !== next.selectionStart ||
-    previous.selectionEnd !== next.selectionEnd;
+  const applyFieldSnapshot = (
+    input: ScreencastTextControl,
+    frame: TextField,
+    value: TextFieldValue,
+    changed: boolean,
+  ): void => {
+    const before = readMirrorControl(input);
+    applyFieldAttributes(input, frame);
+    applyFieldValue(input, frame, value, changed);
+    if (
+      before.text !== input.value ||
+      before.selectionStart !== input.selectionStart ||
+      before.selectionEnd !== input.selectionEnd
+    )
+      pasteEditRevision += 1;
+  };
+
+  const prepareResumedKeys = (
+    resumingField: boolean,
+    changed: boolean,
+    matchedTail: boolean,
+    renumbered: ReadonlyMap<number, number> | null,
+  ): void => {
+    // Queued keys named the retired presentation. Only a confirmed resume of
+    // the same field may name a fresh frame when those unsent keys go out.
+    if (resumingField && !changed && matchedTail && renumbered !== null)
+      restampResumedKeys = true;
+  };
 
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
-    if (textField !== null && fieldContentChanged(textField, frame))
-      pasteEditRevision += 1;
+    const resumingField = resumeStillFocused();
+    settleResumeFocus();
     const changed = fieldTargetChanged(frame);
     if (!changed) flushFieldSelection();
     if (changed) {
+      setPendingKey(null);
       cancelFieldSelection();
       dropHeldFieldActions();
+      if (textField !== null && textField.mode !== frame.mode)
+        fieldMirror.reset(lastSentEditSeq);
       if (textField !== null && openComposition !== null)
         discardPageComposition();
       if (mirrorComposing) {
@@ -1403,6 +1552,7 @@ export function createScreencastController(options: {
     );
     const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
     const { value, renumbered, matchedTail } = reconciliation;
+    prepareResumedKeys(resumingField, changed, matchedTail, renumbered);
     if (renumbered !== null) {
       if (!matchedTail) dropHeldFieldActions();
       else {
@@ -1418,15 +1568,14 @@ export function createScreencastController(options: {
     }
     mirrorReadyToSend = true;
     const input = refs.imeInputRef.current;
-    if (input !== null && isCoarsePointer()) {
-      applyFieldAttributes(input, frame);
-      applyFieldValue(input, frame, value, changed);
-    }
+    if (input !== null && isCoarsePointer())
+      applyFieldSnapshot(input, frame, value, changed);
     flushFieldEdits();
     if (activeArmEpoch !== null) flushPendingInput();
   };
 
-  const disableFieldMirror = (): void => {
+  const retireFieldMirror = (): void => {
+    resumeField = null;
     const hadFieldMirror = textField?.mode === "mirrored";
     const hadComposition = mirrorComposing;
     if (hadComposition) {
@@ -1435,7 +1584,6 @@ export function createScreencastController(options: {
       mirrorComposing = false;
       listeners.onComposingChange(false);
     }
-    textFieldSupported = false;
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
     if (hadFieldMirror) dropHeldFieldActions();
@@ -1454,10 +1602,16 @@ export function createScreencastController(options: {
     }
     listeners.onTextFieldChange(null);
     if (hadComposition) endNativeComposition();
+    flushFieldEdits();
+  };
+
+  const disableFieldMirror = (): void => {
+    textFieldSupported = false;
+    retireFieldMirror();
   };
 
   const pasteText = (text: string): void => {
-    if (text === "" || activeDialog !== null) return;
+    if (!inputEnabled || text === "" || activeDialog !== null) return;
     if (isMirroring() && text.length > 4096) {
       toast.error("Clipboard text is too long to paste.");
       return;
@@ -1480,6 +1634,7 @@ export function createScreencastController(options: {
     const epoch = activeArmEpoch;
     const field = textField;
     if (
+      !inputEnabled ||
       !isMirroring() ||
       field === null ||
       field.targetToken === null ||
@@ -1498,6 +1653,7 @@ export function createScreencastController(options: {
     const selectionStart = input.selectionStart;
     const selectionEnd = input.selectionEnd;
     const controlUnchanged = (): boolean =>
+      inputEnabled &&
       input.value === value &&
       input.selectionStart === selectionStart &&
       input.selectionEnd === selectionEnd &&
@@ -1610,6 +1766,22 @@ export function createScreencastController(options: {
     for (const run of waiting) run();
   };
 
+  const resetFieldAfterArmLoss = (preserveKeyboard: boolean): void => {
+    if (preserveFieldOnLoss) return;
+    resumeField = null;
+    cancelFieldSelection();
+    if (!preserveKeyboard && isCoarsePointer()) closeTextKeyboard(null);
+    const legacyReady = !textFieldSupported || textField?.mode === "keys";
+    textField = null;
+    fieldMirror.reset(lastSentEditSeq);
+    heldFieldActions = [];
+    restampResumedKeys = false;
+    mirrorValue = null;
+    mirrorComposing = false;
+    mirrorReadyToSend = legacyReady;
+    listeners.onTextFieldChange(null);
+  };
+
   const resetLocalArmRefs = (preserveKeyboard: boolean): number | null => {
     cancelNativeTouch(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
@@ -1652,18 +1824,7 @@ export function createScreencastController(options: {
     } else {
       resetTextFocus();
     }
-    if (!preserveFieldOnLoss) {
-      cancelFieldSelection();
-      if (!preserveKeyboard && isCoarsePointer()) closeTextKeyboard(null);
-      const legacyReady = !textFieldSupported || textField?.mode === "keys";
-      textField = null;
-      fieldMirror.reset(lastSentEditSeq);
-      heldFieldActions = [];
-      mirrorValue = null;
-      mirrorComposing = false;
-      mirrorReadyToSend = legacyReady;
-      listeners.onTextFieldChange(null);
-    }
+    resetFieldAfterArmLoss(preserveKeyboard);
     settlePressWaiters();
     return armEpoch;
   };
@@ -1675,6 +1836,60 @@ export function createScreencastController(options: {
     pendingArmIsPreArm = kind === "preArm";
     gestureArmed = kind === "arm";
     return { kind, hasBinaryPayload: false, armEpoch: armEpochCounter };
+  };
+
+  const makeResumeArm = (focused: boolean): ScreencastArmRequest | null => {
+    const resume = resumeField;
+    const canResume =
+      focused &&
+      resume !== null &&
+      isMirroring() &&
+      resumeStillFocused() &&
+      textField?.documentToken === resume.documentToken &&
+      textField.targetToken === resume.targetToken;
+    if (!canResume) {
+      if (textField !== null && !mirrorReadyToSend) retireFieldMirror();
+      return null;
+    }
+    return {
+      ...newArmRequest("arm"),
+      kind: "arm",
+      resumeField: {
+        documentToken: resume.documentToken,
+        targetToken: resume.targetToken,
+      },
+    };
+  };
+
+  const rememberResumeField = (
+    redials: boolean,
+    wasStreamOpen: boolean,
+  ): void => {
+    if (resumeField !== null) return;
+    const input = keyInput();
+    const field = textField;
+    if (
+      redials &&
+      wasStreamOpen &&
+      activeArmEpoch !== null &&
+      gestureArmed &&
+      isMirroring() &&
+      field !== null &&
+      field.documentToken !== "" &&
+      field.documentToken.length <= 256 &&
+      field.targetToken !== null &&
+      field.targetToken !== "" &&
+      field.targetToken.length <= 256 &&
+      input !== null &&
+      document.activeElement === input
+    ) {
+      resumeField = {
+        documentToken: field.documentToken,
+        targetToken: field.targetToken,
+        input,
+        focusVersion: localFocusVersion,
+      };
+    }
   };
 
   const sendArmRequest = (kind: "arm" | "preArm"): void => {
@@ -2618,7 +2833,17 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
-    if (!inputEnabled || options.readInputHeld?.() === true) return;
+    if (!inputEnabled) return;
+    if (
+      isMirroring() &&
+      (heldFieldActions.length !== 0 ||
+        (fieldOutputBlocked() && fieldMirror.unacknowledged().length !== 0))
+    ) {
+      invalidateLegacyTextTarget("displaced");
+      heldFieldActions.push({ kind: "input", frame });
+      return;
+    }
+    if (options.readInputHeld?.() === true) return;
     invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
@@ -3314,6 +3539,7 @@ export function createScreencastController(options: {
         holder: focusedLocalElement(event.currentTarget.ownerDocument),
         version: localFocusVersion,
       },
+      imeFocus: composing ? commitCompositionForPress() : null,
       lastFrame: frame,
       moved: false,
     };
@@ -3371,7 +3597,11 @@ export function createScreencastController(options: {
     const focus =
       cancelled || moved
         ? {}
-        : focusTapFor(commitCompositionForPress(), true, touch.localFocus);
+        : focusTapFor(
+            touch.imeFocus ?? commitCompositionForPress(),
+            true,
+            touch.localFocus,
+          );
     sendNativeTouch({ ...frame, ...focus });
     nativeTouch = null;
     releaseCapturedPointer();
@@ -3516,8 +3746,28 @@ export function createScreencastController(options: {
     const key = pendingKey;
     setPendingKey(null);
     if (key === null) return;
+    if (
+      isMirroring() &&
+      fieldMirror
+        .unacknowledged()
+        .some((operation) => operation.editSeq <= lastSentEditSeq)
+    )
+      heldFieldActions.push({ kind: "wait", seq: lastSentEditSeq });
     forwardKeyDown(key.identity, key.down);
     sendInput(key.char);
+    const input = keyInput();
+    const before = beforeMirrorInput ?? mirrorValue;
+    if (isMirroring() && input !== null && before !== null) {
+      const after = readMirrorControl(input);
+      beforeMirrorInput = null;
+      const read = fieldMirror.read(before, after, mirrorWindowStart);
+      if (read !== null) {
+        if (shouldBufferFieldAction())
+          heldFieldActions.push({ kind: "edit", seq: read.editSeq });
+        mirrorValue = after;
+        flushFieldEdits();
+      }
+    }
   };
 
   const prepareKeyDown = (
@@ -3848,7 +4098,7 @@ export function createScreencastController(options: {
         mirrorValue,
         mirrorWindowStart,
       );
-      if (edit !== null && fieldOutputBlocked())
+      if (edit !== null && shouldBufferFieldAction())
         heldFieldActions.push({ kind: "edit", seq: edit.editSeq });
       mirrorValue = {
         ...mirrorValue,
@@ -3864,6 +4114,7 @@ export function createScreencastController(options: {
   const handleFieldInput = (
     event: ReactInputEvent<ScreencastTextControl>,
   ): boolean => {
+    if (!inputEnabled) return true;
     const native = event.nativeEvent;
     if (
       discardCompositionEnd &&
@@ -3920,6 +4171,7 @@ export function createScreencastController(options: {
     notePresentedFrame: (frame) => {
       if (frame.run < retiredBefore) return false;
       presentedFrame = frame;
+      if (restampResumedKeys) flushFieldEdits();
       return true;
     },
     retirePresentedFrame: retirePresentation,
@@ -3959,16 +4211,19 @@ export function createScreencastController(options: {
     noteStreamOpened: (focused) => {
       if (streamOpen) {
         preserveFieldOnLoss = fieldIsFocused();
-        resetLocalArmRefs(false);
+        rememberResumeField(true, true);
+        resetLocalArmRefs(preserveFieldOnLoss);
         listeners.onLocalArmCleared();
         preserveFieldOnLoss = false;
-        fieldMirror.expectNewSubscription();
+        fieldMirror.expectNewSubscription(lastSentEditSeq);
         mirrorReadyToSend = false;
         lastSentEditSeq = 0;
       }
       streamOpen = true;
       if (!inputEnabled) return null;
-      if (focused) return newArmRequest("arm");
+      const resumeArm = makeResumeArm(focused);
+      if (resumeArm !== null) return resumeArm;
+      if (focused || hasQueuedNavigation()) return newArmRequest("arm");
       if (desiredArmEpoch === null) return null;
       return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
     },
@@ -3994,12 +4249,19 @@ export function createScreencastController(options: {
       textFocusSupported = supported;
       // A key input focused before support was known (a legacy hand-off) did
       // not get its focus from a tap's answer.
-      if (followsPageTextFocus() && !hasPendingTextFocusTap())
+      if (
+        followsPageTextFocus() &&
+        !hasPendingTextFocusTap() &&
+        !resumeStillFocused()
+      )
         closeTextKeyboard(null);
     },
     hasTextFocusSupport: () => textFocusSupported === true,
     noteLocalFocusChange: () => {
+      const sameResumeFocus = resumeStillFocused();
       localFocusVersion += 1;
+      if (sameResumeFocus && resumeField !== null)
+        resumeField = { ...resumeField, focusVersion: localFocusVersion };
     },
     noteCompositionEnded: (frame) => {
       pendingInput = pendingInput.filter(
@@ -4031,13 +4293,18 @@ export function createScreencastController(options: {
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
       compositionCapability = null;
+      rememberResumeField(redials, wasStreamOpen);
       preserveFieldOnLoss =
-        redials && isCoarsePointer() && isKeyInput(document.activeElement);
+        redials &&
+        isCoarsePointer() &&
+        (isKeyInput(document.activeElement) || hasQueuedNavigation());
       if (!preserveFieldOnLoss) retireMirroredComposition();
       navUrl = null;
       navLoading = false;
       streamOpen = false;
       mirrorReadyToSend = false;
+      if (redials && wasStreamOpen)
+        fieldMirror.expectNewSubscription(lastSentEditSeq);
       lastSentEditSeq = 0;
       if (wasStreamOpen || !redials) {
         if (redials) {
@@ -4047,13 +4314,17 @@ export function createScreencastController(options: {
           clearLocalArm(false);
         }
       }
-      if (redials && wasStreamOpen) fieldMirror.expectNewSubscription();
       if (!preserveFieldOnLoss) {
         textFocusSupported = null;
         textFocusDocument = null;
         textFocusEditable = null;
       }
       preserveFieldOnLoss = false;
+    },
+    noteStreamDetached: () => {
+      if (resumeField !== null || textField?.mode === "mirrored")
+        retireFieldMirror();
+      resumeField = null;
     },
     noteArmed,
     afterPressReachesHost: (run) => {
@@ -4187,6 +4458,10 @@ export function createScreencastController(options: {
       sendOwedKeyUp(event, "outside");
     },
     handleBeforeInput: (event) => {
+      if (!inputEnabled && isKeyInput(event.target)) {
+        event.preventDefault();
+        return;
+      }
       if (handleFieldBeforeInput(event)) return;
       // The held key is about to become composed text, which reaches the page
       // when the composition ends.
@@ -4411,7 +4686,10 @@ export function createScreencastController(options: {
         releaseForwardedKeys(true);
       },
       onKeyDown: (event) => {
-        if (inputEnabled && options.readInputHeld?.() !== true)
+        if (
+          inputEnabled &&
+          (fieldIsFocused() || options.readInputHeld?.() !== true)
+        )
           onImeKeyDown(event);
       },
       onKeyUp: onImeKeyUp,
@@ -4502,7 +4780,6 @@ export function createScreencastController(options: {
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
-        if (!inputEnabled) return;
         if (handleFieldInput(event)) return;
         if (event.currentTarget === spentMirroredInput) {
           event.currentTarget.value = "";

@@ -120,7 +120,7 @@ export type ScreencastInputFrame =
   | StripInputEnvelope<
       Extract<
         BrowserScreencastClientFrame,
-        { readonly kind: "textEdit" | "textSelect" }
+        { readonly kind: "textEdit" | "textSelect" | "textRead" }
       >
     >
   | ScreencastNavInput;

@@ -32,7 +32,17 @@ interface TextFieldSelection {
   readonly selectionEnd: number;
 }
 
-export type TextFieldOperation = TextFieldEdit | TextFieldSelection;
+interface TextFieldRead {
+  readonly kind: "textRead";
+  readonly editSeq: number;
+  readonly documentToken: string;
+  readonly targetToken: string;
+}
+
+export type TextFieldOperation =
+  | TextFieldEdit
+  | TextFieldSelection
+  | TextFieldRead;
 
 export interface TextFieldValue {
   readonly text: string;
@@ -165,6 +175,8 @@ export class TextFieldMirror {
   private base: FieldState | null = null;
   private states: FieldState[] = [];
   private awaitingSnapshot = false;
+  private sentBeforeReconnect = 0;
+  private predictions = new Map<number, TextFieldEdit>();
 
   reset(lastSentSequence: number): void {
     this.documentToken = null;
@@ -173,10 +185,56 @@ export class TextFieldMirror {
     this.pending = [];
     this.base = null;
     this.states = [];
+    this.predictions.clear();
+    this.awaitingSnapshot = false;
+    this.sentBeforeReconnect = 0;
   }
 
-  expectNewSubscription(): void {
+  expectNewSubscription(lastSentSequence: number): void {
     this.awaitingSnapshot = true;
+    this.sentBeforeReconnect = lastSentSequence;
+  }
+
+  private reconcileNewSubscription(
+    snapshot: TextFieldSnapshot,
+    changed: boolean,
+  ): { renumbered: Map<number, number>; matchedTail: boolean } {
+    this.awaitingSnapshot = false;
+    const renumbered = new Map<number, number>();
+    const sentRead = this.pending.some(
+      (operation) =>
+        operation.kind === "textRead" &&
+        operation.editSeq <= this.sentBeforeReconnect,
+    );
+    let matched = changed
+      ? -1
+      : matchingPrefix(this.base, this.states, snapshot);
+    // Unsent operations cannot be reflected by the page, even if its new
+    // value happens to match their optimistic result.
+    const firstUnsent = this.pending.findIndex(
+      (operation) => operation.editSeq > this.sentBeforeReconnect,
+    );
+    if (matched >= 0 && firstUnsent >= 0)
+      matched = Math.min(matched, firstUnsent);
+    const matchedTail = !changed;
+    let tail: TextFieldOperation[] = [];
+    if (!changed && (sentRead || matched < 0))
+      tail = this.pending.filter(
+        (operation) => operation.editSeq > this.sentBeforeReconnect,
+      );
+    else if (!changed && matched >= 0) tail = this.pending.slice(matched);
+    const oldPredictions = this.predictions;
+    this.predictions = new Map();
+    this.pending = tail.map((operation, index) => {
+      const editSeq = index + 1;
+      renumbered.set(operation.editSeq, editSeq);
+      const prediction = oldPredictions.get(operation.editSeq);
+      if (prediction !== undefined)
+        this.predictions.set(editSeq, { ...prediction, editSeq });
+      return { ...operation, editSeq };
+    });
+    this.nextSequence = this.pending.length + 1;
+    return { renumbered, matchedTail };
   }
 
   reconcile(
@@ -202,21 +260,13 @@ export class TextFieldMirror {
     let renumbered: Map<number, number> | null = null;
     let matchedTail = true;
     if (this.awaitingSnapshot) {
-      this.awaitingSnapshot = false;
-      renumbered = new Map();
-      const matched = changed
-        ? -1
-        : matchingPrefix(this.base, this.states, snapshot);
-      matchedTail = this.pending.length === 0 || matched >= 0;
-      const tail = matched >= 0 ? this.pending.slice(matched) : [];
-      this.pending = tail.map((operation, index) => {
-        const editSeq = index + 1;
-        renumbered?.set(operation.editSeq, editSeq);
-        return { ...operation, editSeq };
-      });
-      this.nextSequence = this.pending.length + 1;
+      ({ renumbered, matchedTail } = this.reconcileNewSubscription(
+        snapshot,
+        changed,
+      ));
     } else if (changed) {
       this.pending = [];
+      this.predictions.clear();
       this.nextSequence = Math.max(
         lastSentSequence + 1,
         snapshot.appliedSeq + 1,
@@ -225,6 +275,9 @@ export class TextFieldMirror {
       this.pending = this.pending.filter(
         (edit) => edit.editSeq > snapshot.appliedSeq,
       );
+      for (const seq of this.predictions.keys()) {
+        if (seq <= snapshot.appliedSeq) this.predictions.delete(seq);
+      }
       this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
     }
     if (changed) {
@@ -237,7 +290,7 @@ export class TextFieldMirror {
     for (const operation of this.pending) {
       if (operation.kind === "textEdit")
         value = applyTextFieldEdit(value, operation);
-      else
+      else if (operation.kind === "textSelect")
         value = {
           ...value,
           selectionStart: local(operation.selectionStart),
@@ -245,9 +298,46 @@ export class TextFieldMirror {
           composingStart: null,
           composingEnd: null,
         };
+      else {
+        const prediction = this.predictions.get(operation.editSeq);
+        if (prediction !== undefined)
+          value = applyTextFieldEdit(value, prediction);
+      }
       this.states.push({ windowStart: snapshot.windowStart, value });
     }
     return { value, renumbered, matchedTail };
+  }
+
+  read(
+    before: TextFieldValue,
+    after: TextFieldValue,
+    windowStart: number,
+  ): TextFieldRead | null {
+    if (this.documentToken === null || this.targetToken === null) return null;
+    const { start, oldEnd, newEnd } = changedTextRange(before, after);
+    const read: TextFieldRead = {
+      kind: "textRead",
+      editSeq: this.nextSequence++,
+      documentToken: this.documentToken,
+      targetToken: this.targetToken,
+    };
+    const prediction: TextFieldEdit = {
+      kind: "textEdit",
+      editSeq: read.editSeq,
+      documentToken: read.documentToken,
+      targetToken: read.targetToken,
+      deleteBefore: Math.max(0, before.selectionEnd - start),
+      deleteAfter: Math.max(0, oldEnd - before.selectionEnd),
+      replaceComposing: false,
+      text: after.text.slice(start, newEnd),
+      composing: false,
+    };
+    if (this.pending.length === 0) this.base = { windowStart, value: before };
+    this.pending.push(read);
+    if (before.text !== after.text)
+      this.predictions.set(read.editSeq, prediction);
+    this.recordState(after, windowStart);
+    return read;
   }
 
   edit(
