@@ -21,7 +21,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   chatProjection,
   coolAllEpics,
@@ -39,14 +39,26 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useTeammateTaskBots } from "../use-teammate-task-bots";
 
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatList: vi.fn(),
-}));
-
 type CloudChatListResult = UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
   HostRpcError
 >;
+
+/** Only what the hook reads of the query. */
+type CloudChatListDouble = Pick<
+  CloudChatListResult,
+  "data" | "isError" | "dataUpdatedAt" | "isFetching"
+> & {
+  readonly refetch: (options: { readonly cancelRefetch: boolean }) => void;
+};
+
+const cloudChatList = vi.hoisted(() =>
+  vi.fn<(args: UseCloudChatListArgs) => CloudChatListDouble>(),
+);
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatList: cloudChatList,
+}));
 
 /** The clock the suite holds still: the moment the computer's manifest is first read. */
 const NOW = 1_000_000;
@@ -61,12 +73,12 @@ function listAnswersAt(
   answer: Pick<CloudChatListResult, "data" | "isError">,
   fetchedAt: number,
 ): void {
-  vi.mocked(useCloudChatList).mockReturnValue({
+  cloudChatList.mockReturnValue({
     ...answer,
     dataUpdatedAt: fetchedAt,
     isFetching: false,
     refetch,
-  } as unknown as CloudChatListResult);
+  });
 }
 
 /** The rows were fetched after the manifest was read: they state their kinds. */
@@ -307,7 +319,7 @@ describe("useTeammateTaskBots", () => {
     renderBots("task-1");
     renderBots("");
 
-    const calls = vi.mocked(useCloudChatList).mock.calls;
+    const calls = cloudChatList.mock.calls;
     expect(calls[0]?.[0]).toMatchObject({ taskId: "task-1", enabled: true });
     expect(calls[1]?.[0]).toMatchObject({ taskId: "", enabled: false });
   });

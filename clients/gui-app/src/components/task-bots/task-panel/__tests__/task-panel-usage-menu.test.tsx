@@ -49,13 +49,16 @@ const factory = vi.hoisted(() => ({ offered: false }));
 vi.mock("@/components/task-bots/factory-offer-dialog", async () => {
   const { DropdownMenuItem } = await import("@/components/ui/dropdown-menu");
   return {
-    useFactoryOfferShown: () => factory.offered,
     FactoryMenuItem: () =>
       factory.offered ? (
         <DropdownMenuItem>Make this task a factory</DropdownMenuItem>
       ) : null,
   };
 });
+
+vi.mock("@/components/task-bots/use-factory-offer-shown", () => ({
+  useFactoryOfferShown: () => factory.offered,
+}));
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,

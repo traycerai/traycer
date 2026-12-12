@@ -1,23 +1,14 @@
-import { createContext, use, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
-import type { TaskBotSummary } from "./task-bots-model";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { PanelFooter } from "./task-panel-parts";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-
-/**
- * What the task's bots surfaces read, computed once for the whole column: the
- * task's bots, the bot whose tab is in front, and the host serving the task.
- */
-export interface TaskRailBots {
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-  readonly sessionHostId: string;
-}
-
-export const TaskRailBotsContext = createContext<TaskRailBots | null>(null);
+import {
+  TaskRailBotsContext,
+  type TaskRailBots,
+} from "./task-rail-bots-context";
 
 function useTaskRailBots(): TaskRailBots {
   const value = use(TaskRailBotsContext);

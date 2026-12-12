@@ -76,13 +76,8 @@ export function cloudTaskAgents(input: {
   for (const chat of rows) {
     const key = cloudChatRowKey(chat.identity);
     const theirs = !chat.isOwnedByViewer;
-    const keyOf = (chatId: string): string =>
-      cloudChatRowKey({
-        taskId: chat.identity.taskId,
-        ownerUserId: chat.identity.ownerUserId,
-        chatId,
-      });
-    const { depth, parentId } = workedFor(chat, key, byKey, roles, keyOf);
+    const keyOf = (chatId: string): string => ownersRowKey(chat, chatId);
+    const { depth, parentId } = workedFor(chat, key, byKey, roles);
     const entry: CloudAgentRow = {
       key,
       chat,
@@ -165,6 +160,15 @@ function depthFirst(
   return ordered;
 }
 
+/** The row key of `chatId` under the same task and owner as `chat`. */
+function ownersRowKey(chat: CloudChatSummaryV13, chatId: string): string {
+  return cloudChatRowKey({
+    taskId: chat.identity.taskId,
+    ownerUserId: chat.identity.ownerUserId,
+    chatId,
+  });
+}
+
 /**
  * The chat an agent works for, read under its own owner: up through that
  * owner's agents to the first row that is not one, and from a thread to its
@@ -175,8 +179,8 @@ function workedFor(
   key: string,
   byKey: ReadonlyMap<string, CloudChatSummaryV13>,
   roles: ReadonlyMap<string, TaskChatRole>,
-  keyOf: (chatId: string) => string,
 ): { readonly depth: number; readonly parentId: string | null } {
+  const keyOf = (chatId: string): string => ownersRowKey(chat, chatId);
   let depth = 0;
   let parentId = chat.parentChatId;
   const seen = new Set<string>([key]);

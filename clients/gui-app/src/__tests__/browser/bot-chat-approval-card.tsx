@@ -123,28 +123,26 @@ function RevertQuestion(): ReactNode {
     dispatch({ type: "setRevertOnEditOpen", open: false });
   };
   return (
-    <>
-      <RevertOnEditDialog
-        open={state.revertOnEditOpen}
-        onOpenChange={(open) => {
-          dispatch({ type: "setRevertOnEditOpen", open });
-        }}
-        revertArtifacts={state.revertOnEditRevertArtifacts}
-        onRevertArtifactsChange={(revertArtifacts) => {
-          dispatch({ type: "setRevertOnEditRevertArtifacts", revertArtifacts });
-        }}
-        onRevert={(revertArtifacts) => {
-          revertCalls.push(revertArtifacts);
-          close();
-        }}
-        onDontRevert={() => {
-          revertCalls.push("keep");
-          close();
-        }}
-        artifactCount={2}
-        queuedCount={0}
-      />
-    </>
+    <RevertOnEditDialog
+      open={state.revertOnEditOpen}
+      onOpenChange={(open) => {
+        dispatch({ type: "setRevertOnEditOpen", open });
+      }}
+      revertArtifacts={state.revertOnEditRevertArtifacts}
+      onRevertArtifactsChange={(revertArtifacts) => {
+        dispatch({ type: "setRevertOnEditRevertArtifacts", revertArtifacts });
+      }}
+      onRevert={(revertArtifacts) => {
+        revertCalls.push(revertArtifacts);
+        close();
+      }}
+      onDontRevert={() => {
+        revertCalls.push("keep");
+        close();
+      }}
+      artifactCount={2}
+      queuedCount={0}
+    />
   );
 }
 

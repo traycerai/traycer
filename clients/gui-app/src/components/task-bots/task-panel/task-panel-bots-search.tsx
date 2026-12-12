@@ -51,11 +51,8 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
-import {
-  NotUpdatedLine,
-  TeammateLine,
-  useNotUpdatedWords,
-} from "./task-panel-teammate-rows";
+import { NotUpdatedLine, TeammateLine } from "./task-panel-teammate-rows";
+import { useNotUpdatedWords } from "./use-not-updated-words";
 import {
   useOpenCloudTaskChat,
   useTeammateChatLine,

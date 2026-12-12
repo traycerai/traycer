@@ -54,10 +54,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
-import {
-  FactoryMenuItem,
-  useFactoryOfferShown,
-} from "@/components/task-bots/factory-offer-dialog";
+import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
+import { useFactoryOfferShown } from "@/components/task-bots/use-factory-offer-shown";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
