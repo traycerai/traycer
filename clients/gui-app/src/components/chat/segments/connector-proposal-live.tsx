@@ -1,23 +1,27 @@
-import { use, useMemo, useRef, useState } from "react";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { use, useEffect, useMemo, useRef, useState } from "react";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import {
+  EnvironmentCloudError,
+  type EnvironmentCloud,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   useHostOwnEnvironment,
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import {
-  captureConnectorServicesContinuation,
+  captureRenderedConnectorServices,
   connectorServicesScopeKey,
-  connectorServicesViewAllowed,
+  retireConnectorServicesRead,
   useConnectorServices,
+  type ConnectorServicesAuth,
   type ConnectorServicesContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
@@ -180,6 +184,12 @@ function proposalConnectDisabled(
   return busy || view.kind !== "connect" || !view.connectEnabled;
 }
 
+function connectorReadMissing(error: unknown): boolean {
+  return (
+    error instanceof EnvironmentCloudError && error.kind === "not_readable"
+  );
+}
+
 export function ConnectorProposalLive(props: {
   readonly blockId: string;
   readonly catalogueId: string;
@@ -202,7 +212,6 @@ export function ConnectorProposalLive(props: {
     [binding, sessionHostId],
   );
   const environmentCloud = useEnvironmentCloud();
-  const viewerId = useCloudChatViewerId();
   const auth = binding?.auth ?? null;
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -229,6 +238,15 @@ export function ConnectorProposalLive(props: {
   const environment = livePlacement ? placed : injected;
   const environmentId =
     environment.kind === "environment" ? environment.environmentId : null;
+  const transcript = useMaybeChatTranscript();
+  const placementHostId = transcript === null ? null : transcript.hostId;
+  const placementHostRef = useRef(placementHostId);
+  const environmentRef = useRef(environmentId);
+  useEffect(() => {
+    placementHostRef.current = placementHostId;
+    environmentRef.current = environmentId;
+  }, [placementHostId, environmentId]);
+  const queryClient = useQueryClient();
   const connectorServices = useConnectorServices(environmentId);
   const services = proposalServicesOf(environmentId, connectorServices);
   const view = proposalCardView({
@@ -281,56 +299,78 @@ export function ConnectorProposalLive(props: {
     readonly continuation: ConnectorServicesContinuation;
     readonly catalogueId: string;
     readonly connect: UnifiedConnectorConnect;
+    readonly current: () => boolean;
+    readonly cloud: EnvironmentCloud;
+    readonly auth: ConnectorServicesAuth;
   } {
     const cloud = environmentCloud === null ? null : environmentCloud();
-    const viewAllowed = connectorServicesViewAllowed({
-      auth,
-      environmentId,
-      viewerId,
-    });
-    const continuation = captureConnectorServicesContinuation({
-      environmentId,
-      viewerId,
+    const continuation = captureRenderedConnectorServices({
+      answer: connectorServices.answer,
       auth,
       cloud,
       authorized,
+      client: queryClient,
     });
     if (
+      auth === null ||
+      cloud === null ||
       connectDisabled ||
       connect === null ||
-      !viewAllowed ||
       continuation === null ||
       connectingRef.current
     ) {
       throw new Error("Could not connect.");
     }
+    const hostAtPress = placementHostRef.current;
+    const current = (): boolean =>
+      continuation.current() &&
+      placementHostRef.current === hostAtPress &&
+      environmentRef.current === continuation.environmentId;
     connectingRef.current = true;
     setConnecting(true);
     return {
       continuation,
       catalogueId: props.catalogueId,
       connect,
+      current,
+      cloud,
+      auth,
     };
   }
 
   const connectPress = usePressCapturedMutation(captureConnectPress, {
     mutationFn: async (_input: void, captured, context) => {
       try {
-        if (!captured.continuation.current()) {
+        if (!captured.current()) {
           throw new Error("Could not connect.");
         }
         await Promise.resolve(
           captured.connect({
             environmentId: captured.continuation.environmentId,
             catalogueId: captured.catalogueId,
+            current: captured.current,
           }),
         );
+        if (!captured.current()) {
+          throw new Error("Could not connect.");
+        }
         await context.client.invalidateQueries({
           queryKey: connectorServicesScopeKey(
             captured.continuation.environmentId,
             captured.continuation.viewerId,
           ),
         });
+      } catch (error) {
+        if (connectorReadMissing(error)) {
+          retireConnectorServicesRead({
+            client: context.client,
+            auth: captured.auth,
+            cloud: captured.cloud,
+            environmentId: captured.continuation.environmentId,
+            viewerId: captured.continuation.viewerId,
+          });
+        }
+        throw error;
       } finally {
         connectingRef.current = false;
         setConnecting(false);

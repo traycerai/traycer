@@ -10,6 +10,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -23,6 +24,7 @@ import { ConnectorProposalLive } from "@/components/chat/segments/connector-prop
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
+  type UnifiedConnectorConnectInput,
 } from "@/components/chat/segments/connector-proposal-connect";
 import type {
   ProposalEnvironmentAnswer,
@@ -228,6 +230,7 @@ function heldBody(
 interface LiveRender {
   readonly queryClient: QueryClient;
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
+  moveHost(hostId: string): void;
 }
 
 function renderLive(props: {
@@ -255,14 +258,16 @@ function renderLive(props: {
   const holder: { binding: HostRuntimeBinding<HostRpcRegistry> } = {
     binding: props.binding ?? runtime.binding,
   };
-  const transcriptHostId = props.transcriptHostId;
+  const hostHolder: { hostId: string | undefined } = {
+    hostId: props.transcriptHostId,
+  };
   const tree = (): ReactNode => (
     <QueryClientProvider client={client}>
       <OwnEnvironmentAuthProvider binding={holder.binding}>
         <ChatTileSessionContext
           value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
         >
-          <TranscriptHost hostId={transcriptHostId}>
+          <TranscriptHost hostId={hostHolder.hostId}>
             <ConnectorProposalLive
               blockId={props.blockId ?? BLOCK_ID}
               catalogueId={CATALOGUE_ID}
@@ -281,6 +286,10 @@ function renderLive(props: {
     queryClient: client,
     rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void {
       holder.binding = binding;
+      rendered.rerender(tree());
+    },
+    moveHost(hostId: string): void {
+      hostHolder.hostId = hostId;
       rendered.rerender(tree());
     },
   };
@@ -394,6 +403,16 @@ function placementBinding(
   const built = buildEnvironmentClient({ hostId: WINDOW_HOST, handlers });
   recordNegotiatedHostMethods(WINDOW_HOST, methods);
   return { ...runtime.binding, hostClient: built.spine, hostId: WINDOW_HOST };
+}
+
+function expectConnectArguments(
+  calls: ReadonlyArray<readonly [UnifiedConnectorConnectInput]>,
+  environmentId: string,
+): void {
+  const input = calls[0][0];
+  expect(input.environmentId).toBe(environmentId);
+  expect(input.catalogueId).toBe(CATALOGUE_ID);
+  expect(typeof input.current).toBe("function");
 }
 
 function expectNoUrlOrReason(): void {
@@ -578,10 +597,62 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
-    expect(connect).toHaveBeenCalledWith({
-      environmentId: ENVIRONMENT_ID,
-      catalogueId: CATALOGUE_ID,
+    expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not connect when the sign-in era moves before the card rerenders", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
     });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    const signedIn = runtime;
+    if (signedIn === null) throw new Error("auth runtime was not started");
+    const era = signedIn.auth.currentAuthEra();
+    signedIn.auth.currentAuthEra = () => ({
+      identity: era.identity,
+      credentialGeneration: era.credentialGeneration + 1,
+    });
+    fireEvent.click(button);
+
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("drops Connect when the action's connector read is refused", async () => {
+    let reads = 0;
+    servicesRoute = () => {
+      reads += 1;
+      if (reads === 1) return jsonListed(CATALOGUE_ID, "disconnected");
+      return jsonResponse(404, { code: "environment_not_found" });
+    };
+    const connect: UnifiedConnectorConnect = () => {
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(servicesCalls.length).toBeGreaterThan(1);
+    });
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expectNoUrlOrReason();
   });
 
@@ -667,10 +738,7 @@ describe("ConnectorProposalLive", () => {
       expect(newer).toHaveBeenCalledTimes(1);
     });
     expect(older).not.toHaveBeenCalled();
-    expect(newer).toHaveBeenCalledWith({
-      environmentId: ENVIRONMENT_ID,
-      catalogueId: CATALOGUE_ID,
-    });
+    expectConnectArguments(newer.mock.calls, ENVIRONMENT_ID);
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
@@ -954,10 +1022,58 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
-    expect(connect).toHaveBeenCalledWith({
-      environmentId: PERSONAL_ID,
-      catalogueId: CATALOGUE_ID,
+    expectConnectArguments(connect.mock.calls, PERSONAL_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not open an environment after the transcript host moves during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(PERSONAL_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    serveDirectory(personalDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        return jsonResponse(200, { hosts: [windowHost] });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "owner" } });
+      }
+      return undefined;
     });
+    useAuthStore.setState({ shareableTeams: [] });
+    const live = renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: placementBinding(
+        {
+          "environment.status": () =>
+            environmentStatusFixture({ principal: { kind: "personal" } }),
+        },
+        ["environment.status"],
+      ),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.moveHost("host-moved");
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
     expectNoUrlOrReason();
   });
 
@@ -1005,10 +1121,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
-    expect(connect).toHaveBeenCalledWith({
-      environmentId: TEAM_B_ID,
-      catalogueId: CATALOGUE_ID,
-    });
+    expectConnectArguments(connect.mock.calls, TEAM_B_ID);
     expectNoUrlOrReason();
   });
 

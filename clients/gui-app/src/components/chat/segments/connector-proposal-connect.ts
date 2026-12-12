@@ -4,6 +4,8 @@ import { useSyncExternalStore } from "react";
 export interface UnifiedConnectorConnectInput {
   readonly environmentId: string;
   readonly catalogueId: string;
+  /** False once the rendered answer, its sign-in, or the transcript computer moved. */
+  readonly current: () => boolean;
 }
 
 export type UnifiedConnectorConnect = (

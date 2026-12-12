@@ -3,6 +3,7 @@ import {
   useQuery,
   useQueryClient,
   type Query,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
@@ -275,6 +276,116 @@ export function captureConnectorServicesContinuation(input: {
   };
 }
 
+/** The sign-in and cache entry a successful list was rendered from. */
+export interface ConnectorServicesAnswerScope {
+  readonly environmentId: string;
+  readonly viewerId: string;
+  readonly authInstance: number;
+  readonly generation: number;
+  readonly authzEpoch: number;
+  readonly authorized: boolean;
+}
+
+function renderedAnswerMatchesLive(
+  answer: ConnectorServicesAnswerScope,
+  auth: ConnectorServicesAuth,
+  authorized: boolean,
+): boolean {
+  const era = auth.currentAuthEra();
+  return (
+    authorized &&
+    answer.authorized &&
+    answer.viewerId.length > 0 &&
+    era.identity === answer.viewerId &&
+    era.credentialGeneration === answer.generation &&
+    answer.authzEpoch === authorizationEpoch &&
+    answer.authInstance === authInstanceKey(auth)
+  );
+}
+
+function renderedAnswerCached(
+  client: QueryClient,
+  answer: ConnectorServicesAnswerScope,
+): boolean {
+  const query = client.getQueryCache().find({
+    queryKey: connectorServicesKey({
+      environmentId: answer.environmentId,
+      viewerId: answer.viewerId,
+      authInstance: answer.authInstance,
+      generation: answer.generation,
+      authzEpoch: answer.authzEpoch,
+      authorized: answer.authorized,
+    }),
+    exact: true,
+  });
+  if (query === undefined || query.state.status !== "success") return false;
+  if (query.state.data === undefined) return false;
+  return !deniedAnswers.has(query);
+}
+
+/**
+ * Binds a click to the answer on screen. A newer sign-in sampled at press
+ * time is not that answer, so the click does not continue.
+ */
+export function captureRenderedConnectorServices(input: {
+  readonly answer: ConnectorServicesAnswerScope | null;
+  readonly auth: ConnectorServicesAuth | null;
+  readonly cloud: EnvironmentCloud | null;
+  readonly authorized: boolean;
+  readonly client: QueryClient;
+}): ConnectorServicesContinuation | null {
+  const answer = input.answer;
+  const auth = input.auth;
+  const cloud = input.cloud;
+  if (answer === null || auth === null || cloud === null) return null;
+  if (!renderedAnswerMatchesLive(answer, auth, input.authorized)) return null;
+  if (!renderedAnswerCached(input.client, answer)) return null;
+  const era: ConnectorServicesEra = {
+    authorized: true,
+    cloud,
+    auth,
+    viewerId: answer.viewerId,
+    generation: answer.generation,
+    authzEpoch: answer.authzEpoch,
+  };
+  if (
+    !connectorServicesEraCurrent(era) ||
+    environmentDenied(auth, answer.environmentId, answer.viewerId)
+  ) {
+    return null;
+  }
+  return {
+    environmentId: answer.environmentId,
+    viewerId: answer.viewerId,
+    current: () =>
+      connectorServicesEraCurrent(era) &&
+      renderedAnswerMatchesLive(answer, auth, input.authorized) &&
+      renderedAnswerCached(input.client, answer) &&
+      !environmentDenied(auth, answer.environmentId, answer.viewerId),
+  };
+}
+
+/** Drops a viewer's cached connector list and remembers the refusal. */
+export function retireConnectorServicesRead(input: {
+  readonly client: QueryClient;
+  readonly auth: object | null;
+  readonly cloud: EnvironmentCloud | null;
+  readonly environmentId: string;
+  readonly viewerId: string;
+}): void {
+  const auth = input.auth;
+  const cloud = input.cloud;
+  if (auth !== null && cloud !== null) {
+    const denied =
+      deniedEnvironments.get(auth) ?? new Map<string, EnvironmentCloud>();
+    denied.set(denialKey(input.environmentId, input.viewerId), cloud);
+    deniedEnvironments.set(auth, denied);
+  }
+  input.client.removeQueries({
+    queryKey: connectorServicesScopeKey(input.environmentId, input.viewerId),
+  });
+}
+
 /** A direct authn read; this key is not a host RPC. */
 function connectorServicesKey(identity: {
   readonly environmentId: string;
@@ -303,9 +414,30 @@ export function connectorServiceConnected(
   );
 }
 
+function renderedServicesAnswer(input: {
+  readonly environmentId: string | null;
+  readonly data: EnvironmentConnectorsResponse | undefined;
+  readonly viewerId: string;
+  readonly authInstance: number;
+  readonly generation: number;
+  readonly authzEpoch: number;
+  readonly authorized: boolean;
+}): ConnectorServicesAnswerScope | null {
+  if (input.environmentId === null || input.data === undefined) return null;
+  return {
+    environmentId: input.environmentId,
+    viewerId: input.viewerId,
+    authInstance: input.authInstance,
+    generation: input.generation,
+    authzEpoch: input.authzEpoch,
+    authorized: input.authorized,
+  };
+}
+
 /** A response may only enter the cache for the sign-in and environment that sent it. */
 export interface ConnectorServicesResult {
   readonly viewKey: string;
+  readonly answer: ConnectorServicesAnswerScope | null;
   readonly data: EnvironmentConnectorsResponse | undefined;
   readonly error: Error | null;
   readonly isPending: boolean;
@@ -443,6 +575,15 @@ export function useConnectorServices(
       deniedAnswers.has(query) &&
       (result.data === undefined || result.data.sequence === deniedSequence));
   const data = !authorized || accessRefused ? undefined : result.data?.value;
+  const answer = renderedServicesAnswer({
+    environmentId,
+    data,
+    viewerId,
+    authInstance: instance,
+    generation,
+    authzEpoch,
+    authorized,
+  });
   return {
     viewKey: JSON.stringify([
       environmentId,
@@ -451,6 +592,7 @@ export function useConnectorServices(
       authzEpoch,
       authorized,
     ]),
+    answer,
     data,
     error: result.error,
     isPending: result.isPending,
