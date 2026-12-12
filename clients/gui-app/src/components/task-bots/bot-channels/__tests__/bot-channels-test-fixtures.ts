@@ -23,6 +23,7 @@ import {
 import type {
   BotAvatarPublisher,
   BotAvatarStep,
+  BotPictureRead,
   StagedBotPicture,
 } from "@/hooks/bot-connectors/bot-avatar-sync";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -531,6 +532,12 @@ interface RecordingPublisher {
   readonly stageScript: Array<() => Promise<BotAvatarStep<StagedBotPicture>>>;
   /** The next commit calls' answers, in turn; past them a commit is done. */
   readonly commitScript: Array<() => Promise<BotAvatarStep<null>>>;
+  readonly reads: ConnectorBotKey[];
+  /**
+   * The next settings reads' answers, in turn; past them a read answers the
+   * last committed picture, at the revision the last stage was bound to.
+   */
+  readonly readScript: Array<() => Promise<BotAvatarStep<BotPictureRead>>>;
 }
 
 /** What a stage answers once it is done: a new picture and revision each time. */
@@ -546,6 +553,9 @@ export function createPublisher(): RecordingPublisher {
   const commits: RecordingPublisher["commits"] = [];
   const stageScript: RecordingPublisher["stageScript"] = [];
   const commitScript: RecordingPublisher["commitScript"] = [];
+  const reads: RecordingPublisher["reads"] = [];
+  const readScript: RecordingPublisher["readScript"] = [];
+  let committedPicture: string | null = null;
   const publisher: BotAvatarPublisher = {
     stage: (upload) => {
       stages.push({ bot: upload.bot, png: upload.png });
@@ -560,8 +570,32 @@ export function createPublisher(): RecordingPublisher {
       commits.push({ bot: request.bot, staged: request.staged });
       const next = commitScript.shift();
       if (next !== undefined) return next();
+      committedPicture = request.staged.pictureId;
       return Promise.resolve({ kind: "done", value: null });
     },
+    read: (request) => {
+      reads.push(request.bot);
+      const next = readScript.shift();
+      if (next !== undefined) return next();
+      return Promise.resolve({
+        kind: "done",
+        value: {
+          pictureId: committedPicture,
+          updatedAt:
+            stages.length === 0
+              ? null
+              : stagedPicture(stages.length).expectedUpdatedAt,
+        },
+      });
+    },
   };
-  return { publisher, stages, commits, stageScript, commitScript };
+  return {
+    publisher,
+    stages,
+    commits,
+    stageScript,
+    commitScript,
+    reads,
+    readScript,
+  };
 }

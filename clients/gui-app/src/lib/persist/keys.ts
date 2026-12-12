@@ -678,6 +678,13 @@ export const PERSIST_STORES = [
     leaf: "worktree-activity-cache",
     kind: "scoped",
   },
+  // `bot-avatar-pending:<identity>` — the bots' pictures on their way to the
+  // server for one account (bot-avatar-pending.ts), kept across a reload.
+  {
+    camelName: "botAvatarPending",
+    leaf: "bot-avatar-pending",
+    kind: "scoped",
+  },
   // `worktree-listing-cache:<hostId>` — the worktrees panel's base listing
   // snapshot (worktrees-listing-query.ts), host-scoped.
   {
@@ -704,6 +711,11 @@ if (catalogLeaves.size !== PERSIST_STORES.length) {
     "persist registry: two PERSIST_STORES entries share a leaf — leaves must be unique",
   );
 }
+
+// One account's bot pictures still on their way to the server. Keyed by the
+// account id alone: a record never resumes under another account.
+export const botAvatarPendingKey = (identity: string): string =>
+  scopedPersistKey(STORE_KEYS.botAvatarPending, scopeBucket(identity));
 
 export const tabRecoveryKey = (identity: string, windowId: string): string =>
   scopedPersistKey("tab-recovery", scopeBucket(identity), windowId);

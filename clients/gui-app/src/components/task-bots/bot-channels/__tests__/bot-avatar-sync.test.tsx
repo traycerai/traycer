@@ -10,6 +10,7 @@ import {
   DISABLED_SLACK,
   EDITABLE,
   ENABLED_SLACK,
+  STAMP,
   buttonNamed,
   createPublisher,
   createServer,
@@ -19,15 +20,25 @@ import {
   signIn,
   signOut,
   stagedPicture,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  keepBotPicture,
+  keptBotPictures,
+  type KeptBotPicture,
+} from "@/hooks/bot-connectors/bot-avatar-pending";
 import type {
+  BotAvatarPublisher,
   BotAvatarStep,
+  BotPictureRead,
   StagedBotPicture,
 } from "@/hooks/bot-connectors/bot-avatar-sync";
+import { botAvatarPendingKey } from "@/lib/persist";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
 type StageStep = BotAvatarStep<StagedBotPicture>;
 type CommitStep = BotAvatarStep<null>;
+type ReadStep = BotAvatarStep<BotPictureRead>;
 
 function stageRetry(): Promise<StageStep> {
   return Promise.resolve({ kind: "retry" });
@@ -61,6 +72,66 @@ function commitHeld(gate: Promise<void>): () => Promise<CommitStep> {
   return () => gate.then((): CommitStep => ({ kind: "done", value: null }));
 }
 
+function commitLost(): Promise<CommitStep> {
+  return Promise.reject(new Error("the answer was lost"));
+}
+
+function readAnswer(value: BotPictureRead): () => Promise<ReadStep> {
+  return () => Promise.resolve({ kind: "done", value });
+}
+
+/** A read that answers `value` once `gate` is released. */
+function readHeld(
+  gate: Promise<void>,
+  value: BotPictureRead,
+): () => Promise<ReadStep> {
+  return () => gate.then((): ReadStep => ({ kind: "done", value }));
+}
+
+/** A gate nothing releases: the step is on its way when the app goes away. */
+function never(): Promise<void> {
+  return new Promise<void>(() => undefined);
+}
+
+function audienceReads(server: Server): number {
+  return opsOf(server, "audience.get").length;
+}
+
+/** The pictures kept for user-1, as the next run would find them. */
+function kept(): readonly KeptBotPicture[] {
+  return keptBotPictures("user-1");
+}
+
+/**
+ * A first run: the section loads, then Connect publishes the saved mascot.
+ * The audience read has answered before Connect, so the look is saved against
+ * a known version, and the Connect's own refresh of the reads has answered.
+ */
+async function connectOnFirstRun(
+  server: Server,
+  publisher: BotAvatarPublisher,
+): Promise<void> {
+  const user = newUser();
+  mount(server, { ...EDITABLE, publisher });
+  await sectionLoaded();
+  await waitFor(() => {
+    expect(audienceReads(server)).toBe(1);
+  });
+  await advance(0);
+  await user.click(buttonNamed("Connect"));
+  await screen.findByText("Connected");
+  // The Connect's own refresh; a commit that lands at once refreshes again.
+  await waitFor(() => {
+    expect(audienceReads(server)).toBeGreaterThanOrEqual(2);
+  });
+}
+
+/** A reload: the page goes away and comes back with a new avatar wire. */
+function reload(server: Server, publisher: BotAvatarPublisher): void {
+  cleanup();
+  mount(server, { ...EDITABLE, publisher });
+}
+
 /** Moves the clock, and lets what it wakes run. */
 async function advance(milliseconds: number): Promise<void> {
   await act(async () => {
@@ -83,6 +154,7 @@ async function waitOutEveryRetry(): Promise<void> {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   vi.useFakeTimers({ shouldAdvanceTime: true });
   signIn("user-1");
 });
@@ -471,5 +543,219 @@ describe("a mascot saved while the bot is connected", () => {
 
     expect(avatar.stages).toEqual([]);
     expect(avatar.commits).toEqual([]);
+  });
+});
+
+describe("a picture kept across a reload", () => {
+  it("is kept before the settings write, with the staged picture and its revision", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const avatar = createPublisher();
+    let keptAtCommit: readonly KeptBotPicture[] = [];
+    avatar.commitScript.push(() => {
+      keptAtCommit = kept();
+      return Promise.resolve({ kind: "done", value: null });
+    });
+
+    await connectOnFirstRun(server, avatar.publisher);
+    await waitFor(() => {
+      expect(avatar.commits).toHaveLength(1);
+    });
+
+    expect(keptAtCommit).toHaveLength(1);
+    expect(keptAtCommit[0]).toMatchObject({
+      bot: BOT,
+      staged: stagedPicture(1),
+    });
+  });
+
+  it("is settled from the server's read after a reload that lost the commit's answer: the settings name it, so nothing is sent", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const first = createPublisher();
+    first.commitScript.push(commitHeld(never()));
+    await connectOnFirstRun(server, first.publisher);
+    await waitFor(() => {
+      expect(first.commits).toHaveLength(1);
+    });
+    const gate = Promise.withResolvers<void>();
+    const second = createPublisher();
+    second.readScript.push(
+      readHeld(gate.promise, {
+        pictureId: stagedPicture(1).pictureId,
+        updatedAt: "revision-after-commit",
+      }),
+    );
+
+    reload(server, second.publisher);
+    await sectionLoaded();
+    await waitFor(() => {
+      expect(audienceReads(server)).toBe(3);
+    });
+    await advance(0);
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(audienceReads(server)).toBe(4);
+    });
+    expect(second.reads).toEqual([BOT]);
+    expect(second.stages).toEqual([]);
+    expect(second.commits).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+
+  it("commits the same staged picture again when the settings are still at the revision it was staged against", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const first = createPublisher();
+    first.commitScript.push(commitHeld(never()));
+    await connectOnFirstRun(server, first.publisher);
+    await waitFor(() => {
+      expect(first.commits).toHaveLength(1);
+    });
+    const second = createPublisher();
+    second.readScript.push(
+      readAnswer({
+        pictureId: null,
+        updatedAt: stagedPicture(1).expectedUpdatedAt,
+      }),
+    );
+
+    reload(server, second.publisher);
+
+    await waitFor(() => {
+      expect(second.commits).toHaveLength(1);
+    });
+    expect(second.commits).toEqual([{ bot: BOT, staged: stagedPicture(1) }]);
+    expect(second.stages).toEqual([]);
+    await waitFor(() => {
+      expect(kept()).toEqual([]);
+    });
+  });
+
+  it("drops the picture, sending nothing, when the settings moved while the app was away", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const first = createPublisher();
+    first.commitScript.push(commitHeld(never()));
+    await connectOnFirstRun(server, first.publisher);
+    await waitFor(() => {
+      expect(first.commits).toHaveLength(1);
+    });
+    const second = createPublisher();
+    second.readScript.push(
+      readAnswer({ pictureId: "picture-elsewhere", updatedAt: "revision-9" }),
+    );
+
+    reload(server, second.publisher);
+    await waitFor(() => {
+      expect(second.reads).toHaveLength(1);
+    });
+    await advance(120_000);
+
+    expect(second.stages).toEqual([]);
+    expect(second.commits).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+
+  it("stages a picture whose stage never answered, against the revision it was saved at, then commits what that stage answered", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const first = createPublisher();
+    first.stageScript.push(stageHeld(never(), stagedPicture(1)));
+    await connectOnFirstRun(server, first.publisher);
+    await waitFor(() => {
+      expect(first.stages).toHaveLength(1);
+    });
+    expect(kept()).toHaveLength(1);
+    expect(kept()[0]).toMatchObject({
+      bot: BOT,
+      staged: null,
+      revision: STAMP,
+    });
+    const second = createPublisher();
+    second.readScript.push(readAnswer({ pictureId: null, updatedAt: STAMP }));
+
+    reload(server, second.publisher);
+
+    await waitFor(() => {
+      expect(second.commits).toHaveLength(1);
+    });
+    expect(second.stages).toEqual([{ bot: BOT, png: mascotPng(BLUE_LOOK) }]);
+    expect(second.commits).toEqual([{ bot: BOT, staged: stagedPicture(1) }]);
+  });
+
+  it("is never resumed under another account, and stays kept for its own", async () => {
+    keepBotPicture("user-1", {
+      bot: BOT,
+      look: BLUE_LOOK,
+      revision: "revision-1",
+      staged: stagedPicture(1),
+    });
+    const before = kept();
+    signIn("user-2");
+    const avatar = createPublisher();
+
+    mount(createServer({ channels: [DISABLED_SLACK] }), {
+      ...EDITABLE,
+      publisher: avatar.publisher,
+    });
+    await sectionLoaded();
+    await advance(120_000);
+
+    expect(before).toHaveLength(1);
+    expect(avatar.reads).toEqual([]);
+    expect(avatar.stages).toEqual([]);
+    expect(avatar.commits).toEqual([]);
+    expect(kept()).toEqual(before);
+  });
+
+  it("is forgotten when the person signs out, and the commit still on its way sends nothing further", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const avatar = createPublisher();
+    avatar.commitScript.push(commitHeld(gate.promise));
+    await connectOnFirstRun(server, avatar.publisher);
+    await waitFor(() => {
+      expect(avatar.commits).toHaveLength(1);
+    });
+    expect(window.localStorage.getItem(botAvatarPendingKey("user-1"))).not.toBe(
+      null,
+    );
+
+    signOut();
+    expect(window.localStorage.getItem(botAvatarPendingKey("user-1"))).toBe(
+      null,
+    );
+    gate.resolve();
+    await advance(120_000);
+
+    expect(avatar.stages).toHaveLength(1);
+    expect(avatar.commits).toHaveLength(1);
+    expect(avatar.reads).toEqual([]);
+    expect(window.localStorage.getItem(botAvatarPendingKey("user-1"))).toBe(
+      null,
+    );
+  });
+
+  it("is settled by a read when the commit's answer is lost in the same run: the settings name it, so it is committed once", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const avatar = createPublisher();
+    avatar.commitScript.push(commitLost);
+    avatar.readScript.push(
+      readAnswer({
+        pictureId: stagedPicture(1).pictureId,
+        updatedAt: "revision-after-commit",
+      }),
+    );
+
+    await connectOnFirstRun(server, avatar.publisher);
+    await waitFor(() => {
+      expect(avatar.commits).toHaveLength(1);
+    });
+    await advance(1_100);
+
+    await waitFor(() => {
+      expect(audienceReads(server)).toBe(3);
+    });
+    expect(avatar.reads).toEqual([BOT]);
+    expect(avatar.stages).toHaveLength(1);
+    expect(avatar.commits).toHaveLength(1);
+    expect(kept()).toEqual([]);
   });
 });
