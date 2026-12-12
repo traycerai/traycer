@@ -4,6 +4,7 @@ export {
   parseNotificationPayload,
   routeNotification,
   routeNotificationForHost,
+  withListedChatId,
   type ApprovalNotificationPayload,
   type ArtifactNotificationPayload,
   type ChatNotificationPayload,
@@ -14,6 +15,7 @@ export {
   type SessionNotificationPayload,
 } from "./payload";
 export {
+  listedNotificationEntryChatId,
   notificationEntitiesMatch,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,

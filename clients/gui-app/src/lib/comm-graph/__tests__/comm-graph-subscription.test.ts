@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { EpicCommunicationGraphEvent } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphSubscriptionManager,
@@ -118,6 +119,49 @@ describe("CommGraphSubscriptionManager", () => {
     expect(hostB?.snapshotBoundary).toEqual({ highestId: null });
     expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
     manager.dispose();
+  });
+
+  describe("a row naming an agent by its pre-cloud chat id", () => {
+    const senderWrittenId = `${"t".repeat(36)}-phase-conversation`;
+    const receiverWrittenId = `${"r".repeat(36)}-phase-conversation`;
+    const originWrittenId = `${"o".repeat(36)}-phase-conversation`;
+    const named = makeEvent({
+      id: 1,
+      timestamp: 10,
+      senderAgentId: senderWrittenId,
+      receiverAgentId: receiverWrittenId,
+      originChatId: originWrittenId,
+    });
+    const listed = {
+      senderAgentId: cloudChatIdOf(senderWrittenId),
+      receiverAgentId: cloudChatIdOf(receiverWrittenId),
+      originChatId: cloudChatIdOf(originWrittenId),
+    };
+
+    it("is held under its cloud id when it arrives in a snapshot", () => {
+      const { opened, opener } = createFakeOpener();
+      const manager = new CommGraphSubscriptionManager("epic-1", opener);
+      manager.attach();
+      manager.setHostIds(["host-a"]);
+
+      opened[0].handlers.onSnapshot([named], 1);
+
+      expect(manager.getSnapshot().events).toMatchObject([listed]);
+      manager.dispose();
+    });
+
+    it("is held under its cloud id when it arrives as an event", () => {
+      const { opened, opener } = createFakeOpener();
+      const manager = new CommGraphSubscriptionManager("epic-1", opener);
+      manager.attach();
+      manager.setHostIds(["host-a"]);
+
+      opened[0].handlers.onSnapshot([], null);
+      opened[0].handlers.onEvent(named);
+
+      expect(manager.getSnapshot().events).toMatchObject([listed]);
+      manager.dispose();
+    });
   });
 
   it("reports no arrival while hosts are only handing over history", () => {

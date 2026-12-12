@@ -8,6 +8,7 @@ import {
   type HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  listedNotificationEntryChatId,
   notificationEntityFromPayload,
   notificationPayloadBelongsToEntity,
   notificationPayloadBelongsToEpic,
@@ -411,7 +412,8 @@ function cloudIndicatorEntryIsWanted(
   wantedEpicIds: ReadonlySet<string>,
   wantedChatIds: ReadonlySet<string>,
 ): boolean {
-  const { epicId, chatId } = row.entry;
+  const { epicId } = row.entry;
+  const chatId = listedNotificationEntryChatId(row.entry.chatId);
   return (
     (epicId !== null && wantedEpicIds.has(epicId)) ||
     (chatId !== null && wantedChatIds.has(chatId))
@@ -484,7 +486,8 @@ function collectCloudIndicatorEntry(
       ? UNREAD_ROW_CONTRIBUTION
       : null,
   );
-  const { epicId, chatId } = entry;
+  const { epicId } = entry;
+  const chatId = listedNotificationEntryChatId(entry.chatId);
   if (epicId !== null && accumulator.wantedEpicIds.has(epicId)) {
     if (contribution !== null) {
       accumulator.epics[epicId] = mergeIndicatorFlags(

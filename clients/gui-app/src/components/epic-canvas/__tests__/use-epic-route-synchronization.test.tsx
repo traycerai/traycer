@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   act,
   fireEvent,
@@ -395,6 +396,7 @@ vi.mock("@/lib/epic-auto-open", async (importOriginal) => {
     return { kind: "record", record };
   };
   return {
+    ...actual,
     resolveAutoOpenTarget: (
       ...args: Parameters<typeof actual.resolveAutoOpenTarget>
     ) =>
@@ -3161,6 +3163,123 @@ describe("useEpicRouteSynchronization", () => {
       hook.rerender(intent);
 
       expect(openedTileIds()).toEqual(["chat-landing"]);
+    });
+  });
+
+  it("opens a >36-char optional pre-cloud chat via its cloud id once the list includes it", async () => {
+    await withRealCanvas("Optional long chat", async ({ tabId, mount }) => {
+      const longChatId = `${"t".repeat(36)}-phase-conversation`;
+      const cloudChatId = cloudChatIdOf(longChatId);
+      testState.useRealResolver = true;
+      testState.chatRecordListAuthoritative = false;
+      testState.records = [];
+      const focusedAt = 4_103;
+      markOptionalFocusRequest({
+        epicId: EPIC_ID,
+        artifactId: longChatId,
+        focusedAt,
+      });
+      const intent = coldFocusIntent(tabId, longChatId, focusedAt);
+      const hook = mount(intent);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+      testState.chatRecordListAuthoritative = true;
+      testState.records = [
+        landingRecord("chat-older", "chat"),
+        landingRecord(cloudChatId, "chat"),
+      ];
+      hook.rerender(intent);
+
+      expect(openedTileIds()).toEqual([cloudChatId]);
+    });
+  });
+
+  it("keeps >36-char non-chat spec/review focus raw for auto-open, lastFocusedArtifactId, and comment-thread reveal", async () => {
+    const longSpecId = `${"t".repeat(36)}-spec`;
+    testState.useRealResolver = true;
+    testState.records = [
+      landingRecord(longSpecId, "spec"),
+      landingRecord("chat-1", "chat"),
+    ];
+    testState.activeArtifactId = null;
+    const intent: EpicRouteFocusIntent = {
+      ...THREAD_FOCUS_INTENT,
+      focusedAt: 4_104,
+      focusArtifactId: longSpecId,
+      focusThreadId: "thread-long-spec",
+    };
+    const hook = renderHook(
+      (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
+      { initialProps: intent },
+    );
+
+    await waitFor(() => {
+      expect(openedTileIds()).toEqual([longSpecId]);
+    });
+
+    testState.activeArtifactId = longSpecId;
+    hook.rerender(intent);
+
+    await waitFor(() => {
+      expect(
+        testState.openEpicState.setLastFocusedArtifactId,
+      ).toHaveBeenCalledWith(longSpecId);
+      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
+        "thread-long-spec",
+      );
+      expect(useLeftPanelStore.getState().isCommentsPanelRevealed(TAB_ID)).toBe(
+        true,
+      );
+    });
+  });
+
+  it("resolves a >36-char pre-cloud chat focus to its cloud id for nested active matching and comment-thread reveal", async () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    testState.useRealResolver = true;
+    testState.nestedFocusEnabled = true;
+    testState.records = [landingRecord(cloudChatId, "chat")];
+    setSinglePaneCanvas(
+      "pane-long-chat",
+      [
+        {
+          id: cloudChatId,
+          instanceId: "tile-long-chat",
+          type: "chat",
+          name: "Phase chat",
+          hostId: "host-1",
+        },
+      ],
+      "tile-long-chat",
+    );
+    testState.activeArtifactId = cloudChatId;
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      {
+        initialProps: {
+          ...THREAD_FOCUS_INTENT,
+          focusedAt: 4_105,
+          focusArtifactId: longChatId,
+          focusThreadId: "thread-long-chat",
+          focusPaneId: "pane-long-chat",
+          focusTileInstanceId: "tile-long-chat",
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(
+        testState.openEpicState.setLastFocusedArtifactId,
+      ).toHaveBeenCalledWith(cloudChatId);
+      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
+        "thread-long-chat",
+      );
+      expect(useLeftPanelStore.getState().isCommentsPanelRevealed(TAB_ID)).toBe(
+        true,
+      );
     });
   });
 

@@ -37,6 +37,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   buildPayloadFromEvent,
   notificationEntityFromHostEntry,
+  withListedChatId,
   type NotificationPayload,
 } from "@/lib/notifications";
 import {
@@ -3191,7 +3192,9 @@ function payloadFromHostEntry(
     entry.kind,
     entry.payload,
   );
-  return known === null ? null : navigationPayloadFromKnown(known);
+  if (known === null) return null;
+  const payload = navigationPayloadFromKnown(known);
+  return payload === null ? null : withListedChatId(payload);
 }
 
 function requestKindOfHostEntry(

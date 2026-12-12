@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { buildEpicNodeTree } from "@/lib/artifacts/node-display";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import type { TreeNodeNested } from "@/lib/tree-types";
@@ -13,6 +14,36 @@ export interface AutoOpenRecord {
   readonly name: string;
   readonly type: EpicNodeKind;
   readonly hostId: string;
+}
+
+/**
+ * Find the record a focus id (`focusArtifactId` or persisted
+ * `lastFocusedArtifactId`) names. Matches exact `record.id === targetId` first
+ * so non-chat artifacts with >36-char ids (such as migrated v1 specs/reviews)
+ * are never hashed; falls back to `cloudChatIdOf(targetId)` only for `chat`
+ * records, so a pre-cloud long chat id still opens its cloud-keyed chat.
+ */
+export function findFocusRecord<
+  R extends { readonly id: string; readonly type: EpicNodeKind },
+>(records: ReadonlyArray<R>, targetId: string): R | undefined {
+  const exact = records.find((record) => record.id === targetId);
+  if (exact !== undefined) return exact;
+  const cloudId = cloudChatIdOf(targetId);
+  if (cloudId === targetId) return undefined;
+  return records.find(
+    (record) => record.type === "chat" && record.id === cloudId,
+  );
+}
+
+/**
+ * The record id `targetId` resolves to against `records`, or `targetId` itself
+ * when no matching record is present yet.
+ */
+export function resolveFocusArtifactId(
+  records: ReadonlyArray<{ readonly id: string; readonly type: EpicNodeKind }>,
+  targetId: string,
+): string {
+  return findFocusRecord(records, targetId)?.id ?? targetId;
 }
 
 /**
@@ -157,7 +188,7 @@ function findRequestedRecord(
   records: ReadonlyArray<AutoOpenRecord>,
   artifactId: string,
 ): AutoOpenTarget | null {
-  const match = records.find((record) => record.id === artifactId);
+  const match = findFocusRecord(records, artifactId);
   if (match === undefined) return null;
   if (!isRecordBackedEpicNodeKind(match.type)) return null;
   return {
@@ -174,7 +205,7 @@ function findLandingRecord(
   artifactId: string | null,
 ): AutoOpenTarget | null {
   if (artifactId === null) return null;
-  const match = records.find((record) => record.id === artifactId);
+  const match = findFocusRecord(records, artifactId);
   if (match === undefined) return null;
   if (!isOpenableEpicNodeKind(match.type)) return null;
   if (!isAutoOpenLandingKind(match.type)) return null;

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
@@ -2017,6 +2018,84 @@ describe("forwarded foreground display gate", () => {
     expect(toastCalls).toHaveLength(1);
     expect(playChime).toHaveBeenCalledOnce();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("normalizes >36-char pre-cloud entry.chatId in feedOccurrenceDisplay and suppresses fallback when focused in flight", async () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    focusChatTile("chat-other");
+    deliveringHostFeed();
+
+    const deferred = Promise.withResolvers<NotificationShowOutcome>();
+    const target = {
+      showNotification: vi.fn(
+        (_input: NotificationShowRequest) => deferred.promise,
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+
+    const displayPromise = displayHostChannelEmission(
+      [hostEntry("n-long-chat", longChatId, null)],
+      target,
+      "origin-host-1",
+    );
+
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    const request = target.showNotification.mock.calls[0][0];
+    expect(request.feedOccurrences?.[0]?.chatId).toBe(cloudChatId);
+
+    focusChatTile(cloudChatId);
+    deferred.resolve({
+      kind: "feed",
+      outcome: "undeliverable",
+      display: projectNotificationFeedDisplay(request.feedOccurrences ?? []),
+    });
+    await displayPromise;
+
+    expect(toastCalls).toHaveLength(0);
+    expect(target.playChime).not.toHaveBeenCalled();
+  });
+
+  it("suppresses a forwarded foreground relay occurrence whose >36-char chatId matches the focused cloud chat", () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    focusChatTile(cloudChatId);
+    deliveringHostFeed();
+    const playChime = vi.fn();
+
+    displayForwardedForegroundNotification(
+      {
+        title: "Agent",
+        body: "Agent • Stopped",
+        payload: null,
+        replaceKey: `host:chat:${cloudChatId}`,
+        deliveryKey: null,
+        feedSource: "host",
+        foregroundAppLocal: null,
+        feedOccurrences: [
+          relayOccurrence({
+            key: feedOccurrenceKey(
+              "origin-host-1",
+              "n-long-relay",
+              10,
+              "n-long-relay",
+            ),
+            replaceKey: `host:chat:${cloudChatId}`,
+            originHostId: "origin-host-1",
+            epicId: "epic-1",
+            chatId: longChatId,
+            chimeEventType: "done",
+            userId: null,
+          }),
+        ],
+      },
+      { playChime, onToastClick: vi.fn(), notifies: () => true },
+    );
+
+    expect(toastCalls).toHaveLength(0);
+    expect(playChime).not.toHaveBeenCalled();
   });
 });
 

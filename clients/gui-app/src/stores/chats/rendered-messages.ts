@@ -19,9 +19,12 @@ import type {
   BotFeedbackDraftProjection,
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
+  AgentMessageReceipt,
+  AgentMessageSend,
   BotSendReceipt,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -2043,7 +2046,8 @@ function buildForkedChatLinkMessages(
     // empty-string guard on one side only.
     const source = forkedChatLinkRowSource(event);
     if (source === null) return [];
-    const { sourceChatId, sourceHostId } = source;
+    const sourceChatId = cloudChatIdOf(source.sourceChatId);
+    const { sourceHostId } = source;
     const sourceChatTitle = source.sourceChatTitle ?? "Untitled agent";
     const id = forkedChatLinkRowId(event.eventId);
     return [
@@ -4130,7 +4134,7 @@ function agentSenderInfoFromSender(
 ): ChatMessageModel["agentSenderInfo"] {
   if (sender.type !== "agent") return null;
   return {
-    agentId: sender.agentId,
+    agentId: cloudChatIdOf(sender.agentId),
     senderTitle: sender.displayName,
     expectReply: sender.reply.expectsReply,
     responseId: sender.reply.expectsReply ? sender.reply.responseId : null,
@@ -5409,6 +5413,26 @@ function toolCallArtifactStamp(
 }
 
 /**
+ * A transcript names an agent by the id it was written under. One from before
+ * the cloud held the agent's chat (a v1 task chain's
+ * `<taskId>-phase-conversation`) is shown by its cloud id, the id it is listed
+ * under, so the peer lookups, jumps and comparisons below meet the live agent.
+ */
+function listedSend(send: AgentMessageSend | null): AgentMessageSend | null {
+  return send === null
+    ? null
+    : { ...send, receiverAgentId: cloudChatIdOf(send.receiverAgentId) };
+}
+
+function listedReceipt(
+  receipt: AgentMessageReceipt | null,
+): AgentMessageReceipt | null {
+  return receipt === null
+    ? null
+    : { ...receipt, receiverAgentId: cloudChatIdOf(receipt.receiverAgentId) };
+}
+
+/**
  * A tool block field the shallow parse path may hand over absent, as `null`,
  * normalizing older records that omit the field. Used for the agent-message
  * fields a sent-message card reads: each is defaulted `null` by the schema, and
@@ -5647,9 +5671,9 @@ const BLOCK_HANDLERS: {
     inputDetail: block.inputDetail,
     taskTodoItems: block.taskTodoItems,
     error: block.error,
-    agentMessageSend: absentAsNull(block.agentMessageSend),
+    agentMessageSend: listedSend(absentAsNull(block.agentMessageSend)),
     managedCommand: block.managedCommand,
-    agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
+    agentMessageReceipt: listedReceipt(absentAsNull(block.agentMessageReceipt)),
     agentMessageDelivery: absentAsNull(block.agentMessageDelivery),
     botSendReceipt: botSendReceiptOf(block.botSendReceipt),
     status: block.status,

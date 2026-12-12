@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import {
+  notificationEntityFromHostEntry,
+  notificationEntityFromPayload,
+} from "@/lib/notifications/notification-entity";
 import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
@@ -95,6 +100,58 @@ describe("merged notifications feed", () => {
       sessionId: undefined,
       artifactId: undefined,
     });
+  });
+
+  it("names a host entry's pre-cloud chat by its cloud id in its payload and its entity", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const entry: HostNotificationEntry = {
+      id: "approval",
+      updatedAt: 10,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: "approval-1",
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: writtenId,
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId: writtenId,
+        chatTitle: "Deploy checkout fix",
+        taskTitle: "Checkout notifications",
+        approvalId: "approval-1",
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toMatchObject({
+      kind: "approval",
+      chatId: cloudChatIdOf(writtenId),
+    });
+    expect(notificationEntityFromHostEntry(entry)).toEqual({
+      epicId: "epic-1",
+      chatId: cloudChatIdOf(writtenId),
+    });
+  });
+
+  it("names an app-local payload's pre-cloud chat by its cloud id in its entity, and a terminal id as written", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+
+    expect(
+      notificationEntityFromPayload({
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: writtenId,
+      }),
+    ).toEqual({ epicId: "epic-1", chatId: cloudChatIdOf(writtenId) });
+    expect(
+      notificationEntityFromPayload({
+        kind: "terminal",
+        epicId: "epic-1",
+        terminalId: writtenId,
+      }),
+    ).toEqual({ epicId: "epic-1", chatId: writtenId });
   });
 
   it("targets the terminal agent from TUI completion rows", () => {

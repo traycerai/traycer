@@ -122,7 +122,9 @@ import {
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import {
+  findFocusRecord,
   resolveAutoOpenTarget,
+  resolveFocusArtifactId,
   type AutoOpenLanding,
   type AutoOpenLandingChats,
   type AutoOpenRecord,
@@ -369,6 +371,14 @@ export function useEpicRouteSynchronization(
   );
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const activeArtifactRef = useActiveEpicArtifactRef(tabId);
+  const resolvedFocusArtifactId = resolveOptionalFocusArtifactId(
+    records,
+    focusArtifactId,
+  );
+  const resolvedPersistedFocus = resolveNullableFocusArtifactId(
+    records,
+    persistedFocus,
+  );
   // The explicit request, as a bare id or as an agent's public id, which then
   // names an address (see `RouteFocusRequest`).
   const {
@@ -376,7 +386,7 @@ export function useEpicRouteSynchronization(
     agentAnswer,
     requestedArtifactId: routeRequestedArtifactId,
     requestKeyId,
-    activeSatisfiesRequest,
+    activeSatisfiesRequest: routeActiveSatisfiesRequest,
     asking: agentRequestAsking,
     holdsLanding: agentRequestHoldsLanding,
   } = useRouteFocusRequest({
@@ -387,6 +397,12 @@ export function useEpicRouteSynchronization(
     focusedAt,
     activeArtifactId,
     activeArtifactRef,
+  });
+  const activeSatisfiesRequest = resolveRouteActiveSatisfiesRequest({
+    hasAgentTarget: agentTarget !== null,
+    routeActiveSatisfiesRequest,
+    resolvedFocusArtifactId,
+    activeArtifactId,
   });
   // The entry held at the address the answer's expectation names. An open
   // refused because another expectation was held there is decided again when
@@ -657,14 +673,14 @@ export function useEpicRouteSynchronization(
     ) {
       return;
     }
-    const target = requestedArtifactId ?? persistedFocus;
+    const target = requestedArtifactId ?? resolvedPersistedFocus;
     if (target === null) return;
     handle.store.getState().setLastFocusedArtifactId(target);
   }, [
     snapshotLoaded,
     requestedArtifactId,
     focusedAt,
-    persistedFocus,
+    resolvedPersistedFocus,
     legacyFocusHonorableAfterArtifactActivation,
     handle,
     epicId,
@@ -705,13 +721,15 @@ export function useEpicRouteSynchronization(
   useEffect(() => {
     if (!snapshotLoaded) return;
     if (focusThreadId === undefined) return;
-    if (focusArtifactId === undefined) return;
+    if (resolvedFocusArtifactId === undefined) return;
     if (!legacyFocusHonorableAfterArtifactActivation) return;
-    if (activeArtifactId !== focusArtifactId) return;
+    if (activeArtifactId !== resolvedFocusArtifactId) return;
     const key = `${epicId}|${focusedAt ?? ""}|${focusThreadId}`;
     if (lastDeepLinkRef.current === key) return;
     lastDeepLinkRef.current = key;
-    const type = records.find((record) => record.id === focusArtifactId)?.type;
+    const type = records.find(
+      (record) => record.id === resolvedFocusArtifactId,
+    )?.type;
     if (type !== "html" && type !== "canvas") {
       useLeftPanelStore.getState().revealCommentsPanel(tabId);
       useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
@@ -719,12 +737,16 @@ export function useEpicRouteSynchronization(
     useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
     if (type === "html" || type === "canvas") {
       useCommentThreadsStore.getState().setFlashThread(epicId, focusThreadId);
-      requestCommentThreadAnchorReveal(epicId, focusArtifactId, focusThreadId);
+      requestCommentThreadAnchorReveal(
+        epicId,
+        resolvedFocusArtifactId,
+        focusThreadId,
+      );
     }
   }, [
     snapshotLoaded,
     focusThreadId,
-    focusArtifactId,
+    resolvedFocusArtifactId,
     focusedAt,
     activeArtifactId,
     legacyFocusHonorableAfterArtifactActivation,
@@ -831,7 +853,7 @@ export function useEpicRouteSynchronization(
       agentTarget,
       records: candidates,
       focusArtifactId: requestedArtifactId,
-      persistedFocus,
+      persistedFocus: resolvedPersistedFocus,
       chats: landingChats(
         epicState,
         landingChatsAnswered,
@@ -995,7 +1017,7 @@ export function useEpicRouteSynchronization(
     heldAgentExpectation,
     activeSatisfiesRequest,
     focusedAt,
-    persistedFocus,
+    resolvedPersistedFocus,
     canvasHoldsTiles,
     navigate,
     router,
@@ -1593,6 +1615,35 @@ function gateLegacyAutoOpen(args: {
   return anyKeySpent ? "skip" : "resolve";
 }
 
+function resolveOptionalFocusArtifactId(
+  records: ReadonlyArray<Pick<AutoOpenRecord, "id" | "type">>,
+  targetId: string | undefined,
+): string | undefined {
+  return targetId === undefined
+    ? undefined
+    : resolveFocusArtifactId(records, targetId);
+}
+
+function resolveNullableFocusArtifactId(
+  records: ReadonlyArray<Pick<AutoOpenRecord, "id" | "type">>,
+  targetId: string | null,
+): string | null {
+  return targetId === null ? null : resolveFocusArtifactId(records, targetId);
+}
+
+function resolveRouteActiveSatisfiesRequest(args: {
+  readonly hasAgentTarget: boolean;
+  readonly routeActiveSatisfiesRequest: boolean;
+  readonly resolvedFocusArtifactId: string | undefined;
+  readonly activeArtifactId: string | null;
+}): boolean {
+  if (args.hasAgentTarget) return args.routeActiveSatisfiesRequest;
+  return (
+    args.resolvedFocusArtifactId !== undefined &&
+    args.activeArtifactId === args.resolvedFocusArtifactId
+  );
+}
+
 /**
  * The artifact the route still asks for. An optional request whose record the
  * answered chat list does not hold is over, and the tab lands as it would have
@@ -1604,10 +1655,11 @@ function awaitedFocusArtifactId(args: {
   readonly focusedAt: number | undefined;
   readonly requestRetired: boolean;
   readonly chatRecordsAnswered: boolean;
-  readonly records: ReadonlyArray<{ readonly id: string }>;
+  readonly records: ReadonlyArray<Pick<AutoOpenRecord, "id" | "type">>;
 }): string | undefined {
   const { focusArtifactId } = args;
   if (focusArtifactId === undefined) return undefined;
+  const matched = findFocusRecord(args.records, focusArtifactId);
   const over =
     args.chatRecordsAnswered &&
     !args.requestRetired &&
@@ -1616,8 +1668,8 @@ function awaitedFocusArtifactId(args: {
       artifactId: focusArtifactId,
       focusedAt: args.focusedAt,
     }) &&
-    !args.records.some((record) => record.id === focusArtifactId);
-  return over ? undefined : focusArtifactId;
+    matched === undefined;
+  return over ? undefined : (matched?.id ?? focusArtifactId);
 }
 
 /**

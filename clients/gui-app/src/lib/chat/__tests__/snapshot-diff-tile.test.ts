@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   parseTileRef,
   serializeTileRef,
@@ -277,6 +278,36 @@ describe("snapshot diff tile schema round-trip", () => {
     });
     const parsed = parseTileRef(serializeTileRef(tile));
     expect(parsed).toEqual(tile);
+  });
+
+  it("reopens a tile saved under a pre-cloud chat id as the tile of its cloud id, leaving a short chat id alone", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const saved = (chatId: string) =>
+      parseTileRef(
+        serializeTileRef(
+          makeSnapshotCumulativeDiffTile({
+            hostId: HOST,
+            chatId,
+            filePath: "src/app.ts",
+          }),
+        ),
+      );
+
+    const listed = makeSnapshotCumulativeDiffTile({
+      hostId: HOST,
+      chatId: cloudChatIdOf(writtenId),
+      filePath: "src/app.ts",
+    });
+    expect(saved(writtenId)).toMatchObject({
+      id: listed.id,
+      diff: listed.diff,
+    });
+    const short = makeSnapshotCumulativeDiffTile({
+      hostId: HOST,
+      chatId: "chat-1",
+      filePath: "src/app.ts",
+    });
+    expect(saved("chat-1")).toMatchObject({ id: short.id, diff: short.diff });
   });
 
   it("recomputes the id on parse so persisted tiles self-heal dedup", () => {

@@ -1,5 +1,6 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   isNotificationPayloadRoutable,
   parseNotificationPayload,
@@ -379,6 +380,27 @@ describe("host surface notification routing", () => {
       eventId: "queued-preparation-failure",
     });
   });
+
+  it.each([
+    ["chat", {}],
+    ["approval", { approvalId: "approval-1" }],
+    ["interview", { interviewBlockId: "block-1" }],
+    ["feedbackDraft", { blockId: "block-1" }],
+  ])(
+    "parses a %s payload's pre-cloud chat id as its cloud id",
+    (kind, extra) => {
+      const writtenId = `${"t".repeat(36)}-phase-conversation`;
+
+      expect(
+        parseNotificationPayload({
+          kind,
+          epicId: "epic-1",
+          chatId: writtenId,
+          ...extra,
+        }),
+      ).toMatchObject({ kind, chatId: cloudChatIdOf(writtenId) });
+    },
+  );
 
   it("turns only an unqualified completed chat payload into an end jump", () => {
     expect(

@@ -19,6 +19,7 @@ import {
   useEpicArtifactRecords,
   useEpicChatBackupHasNoCloudTask,
   useEpicChatHarnessId,
+  useEpicLastFocusedArtifactId,
   useEpicAgentRoleClaims,
   useEpicAgentRoleClaimsByAgentId,
   useEpicAgentReference,
@@ -176,6 +177,31 @@ describe("useRegisteredEpicLiveAgents", () => {
         userId: null,
       },
     ]);
+  });
+});
+
+describe("useEpicLastFocusedArtifactId", () => {
+  it("preserves >36-char non-chat and chat ids raw for record-aware resolution", () => {
+    const handle = createHandle("epic-last-focus");
+    const longSpecId = `${"t".repeat(36)}-spec`;
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    handle.store.setState({ lastFocusedArtifactId: longSpecId });
+
+    const { result } = renderHook(() => useEpicLastFocusedArtifactId(), {
+      wrapper: openEpicWrapper(handle),
+    });
+
+    expect(result.current).toBe(longSpecId);
+
+    act(() => {
+      handle.store.setState({ lastFocusedArtifactId: longChatId });
+    });
+    expect(result.current).toBe(longChatId);
+
+    act(() => {
+      handle.store.setState({ lastFocusedArtifactId: null });
+    });
+    expect(result.current).toBeNull();
   });
 });
 

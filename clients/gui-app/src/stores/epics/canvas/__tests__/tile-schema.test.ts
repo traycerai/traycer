@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   isEpicNodeTileRef,
   isTileRefRecordBacked,
@@ -108,6 +109,28 @@ describe("parseTileRef / serializeTileRef", () => {
       hostId: HOST,
     };
     expect(parseTileRef(serializeTileRef(ref))).toEqual(ref);
+  });
+
+  it("reopens a chat tile saved under a pre-cloud id as its cloud id, leaving short chat ids and other tiles alone", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const saved = (type: string, id: string) =>
+      parseTileRef({
+        id,
+        instanceId: `inst-${type}`,
+        type,
+        name: "Tile",
+        hostId: HOST,
+      });
+
+    expect(saved("chat", writtenId)).toMatchObject({
+      type: "chat",
+      id: cloudChatIdOf(writtenId),
+    });
+    expect(saved("chat", "chat-1")).toMatchObject({ id: "chat-1" });
+    expect(saved("spec", writtenId)).toMatchObject({
+      type: "spec",
+      id: writtenId,
+    });
   });
 
   it("decodes a persisted terminal-agent tile as the chat with the same id and host", () => {
