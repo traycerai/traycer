@@ -678,8 +678,14 @@ export const browserCdpResultSchema = lazySchema(() =>
           ok: z.literal(true),
           outcome: z.enum(["applied", "target-changed"]),
           sample: browserFieldReaderSampleSchema.nullable(),
+          compositionNotSent: z.literal(true).optional(),
         })
-        .strict(),
+        .strict()
+        .refine(
+          (result) =>
+            result.compositionNotSent !== true ||
+            result.outcome === "target-changed",
+        ),
       z
         .object({
           kind: z.literal("cdpDispatchTouchEvent"),

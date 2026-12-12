@@ -393,4 +393,57 @@ describe("browser.sessions@2.9 native browser contract", () => {
       ).toBe(false);
     }
   });
+
+  it("accepts compositionNotSent only as true on a target-changed 2.9 result", () => {
+    const resultFrame = {
+      kind: "cdpResult",
+      hasBinaryPayload: false,
+      requestId: "cdp-composition-1",
+      result: {
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: fieldSample,
+        compositionNotSent: true,
+      },
+    } as const;
+
+    const parsed = browserSessionsClientFrameSchema.parse(resultFrame);
+    expect(parsed).toEqual(resultFrame);
+    expect(browserSessionsV29.clientFrameSchema.parse(resultFrame)).toEqual(
+      resultFrame,
+    );
+    expect(
+      browserSessionsV28.clientFrameSchema.safeParse(resultFrame).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsClientFrameToV28(parsed)).toBeNull();
+
+    for (const invalidResult of [
+      {
+        ...resultFrame.result,
+        compositionNotSent: false,
+      },
+      {
+        ...resultFrame.result,
+        outcome: "applied",
+      },
+      {
+        ...resultFrame.result,
+        kind: "cdpDispatchTouchEvent",
+      },
+      {
+        kind: "cdpApplyTextEdit",
+        ok: false,
+        error: { kind: "cdp_error", message: "refused", code: null },
+        compositionNotSent: true,
+      },
+    ]) {
+      expect(
+        browserSessionsClientFrameSchema.safeParse({
+          ...resultFrame,
+          result: invalidResult,
+        }).success,
+      ).toBe(false);
+    }
+  });
 });
