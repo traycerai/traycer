@@ -42,6 +42,7 @@ import { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
+import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
   settleChatComposerFocusRequest,
   subscribeChatComposerFocusRequests,
@@ -523,6 +524,41 @@ export function BotsPane(): ReactNode {
   );
 }
 
+/**
+ * What a chat tab wires first: its own binding to the chat's session, which
+ * records the session its message box writes through. "Message <bot>" waits
+ * for that record before it writes, so each bot tab on the canvas has one.
+ */
+function TileBinding(props: {
+  readonly chatId: string;
+  readonly instanceId: string;
+}): null {
+  useChatSessionHandle(props.chatId, HOST_ID, {
+    enabled: true,
+    instanceId: props.instanceId,
+    ownerUserId: undefined,
+  });
+  return null;
+}
+
+function TileBindings(): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  return Object.entries(canvas?.tilesByInstanceId ?? {}).flatMap(
+    ([instanceId, tile]) =>
+      tile?.type === "chat"
+        ? [
+            <TileBinding
+              key={instanceId}
+              chatId={tile.id}
+              instanceId={instanceId}
+            />,
+          ]
+        : [],
+  );
+}
+
 export function Page(): ReactNode {
   return (
     <FixtureProviders
@@ -535,6 +571,7 @@ export function Page(): ReactNode {
           <EpicViewTabContext value={VIEW_TAB_ID}>
             <TabHostContext value={HOST_ID}>
               <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground max-md:flex-col">
+                <TileBindings />
                 <WorkerTile />
                 <BotsPane />
               </div>
