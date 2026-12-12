@@ -2838,13 +2838,19 @@ describe("injected browser field reader", () => {
     expect(reader.matches({ ...identity, requirePrepared: true })).toBe(false);
 
     const reportsBeforeReconciliation = reports.length;
-    void reader.observe();
+    const firstObservation = reader.observe();
     const laterObservation = reader.observe();
     expect(reports).toHaveLength(reportsBeforeReconciliation);
     frame();
-    const reconciled = await laterObservation;
+    const [firstReconciled, reconciled] = await Promise.all([
+      firstObservation,
+      laterObservation,
+    ]);
 
+    if (firstReconciled === null)
+      throw new Error("expected first active observation");
     if (reconciled === null) throw new Error("expected active observation");
+    expect(firstReconciled).toEqual(reconciled);
     expect(reconciled.sampleSeq).toBeGreaterThan(sample.sampleSeq);
     expect({ ...reconciled, sampleSeq: sample.sampleSeq }).toEqual(sample);
     expect(reports).toHaveLength(reportsBeforeReconciliation + 1);

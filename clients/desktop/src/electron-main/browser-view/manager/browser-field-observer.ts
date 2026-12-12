@@ -667,10 +667,10 @@ export class BrowserFieldObserver {
       return refused;
     };
     if (operation.kind === "read") {
-      ensureAllowed();
-      const matched = await matches(false);
-      ensureAllowed();
-      const snapshot = await result(matched ? "applied" : "target-changed");
+      // The next full observation classifies the field and supplies its
+      // identity in one frame. A separate matches() could change reader
+      // state even after an abandoned evaluation finally runs.
+      const snapshot = await result("applied");
       if (
         snapshot.sample !== null &&
         (snapshot.sample.documentToken !== identity.documentToken ||
