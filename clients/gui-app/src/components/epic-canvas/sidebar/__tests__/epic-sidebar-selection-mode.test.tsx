@@ -7431,7 +7431,7 @@ describe("chat tree on a mounting surface", () => {
       searchQuery: null,
       startNewChat: () => undefined,
       newChatUnavailable: false,
-      newChatPending: false,
+      addBot: null,
       ...overrides,
     };
   }
@@ -7602,35 +7602,25 @@ describe("chat tree on a mounting surface", () => {
     ).toBeNull();
   });
 
-  it("makes the header's Add agent the surface's create, not the New Conversation modal", () => {
+  it("makes the header's + the surface's add-bot path, not the New Conversation modal", () => {
     seedChatTree();
     useNewConversationModalOpenStore.getState().close();
+    const addBot = vi.fn();
     const startNewChat = vi.fn();
-    renderOnSurface(mountedSurface({ startNewChat }));
+    renderOnSurface(mountedSurface({ addBot, startNewChat }));
 
-    fireEvent.click(screen.getByTestId("epic-sidebar-add-chat-root"));
+    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
 
-    expect(startNewChat).toHaveBeenCalledExactlyOnceWith(null);
+    expect(addBot).toHaveBeenCalledOnce();
+    expect(startNewChat).not.toHaveBeenCalled();
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
   });
 
-  it("disables the header's Add agent while a create is pending or the placement is unavailable", () => {
+  it("draws no header + on a surface with no add-bot path", () => {
     seedChatTree();
-    const startNewChat = vi.fn();
-    const pending = renderOnSurface(
-      mountedSurface({ newChatPending: true, startNewChat }),
-    );
-    const addWhilePending = screen.getByTestId("epic-sidebar-add-chat-root");
-    expect(addWhilePending.matches(":disabled")).toBe(true);
-    fireEvent.click(addWhilePending);
-    pending.unmount();
+    renderOnSurface(mountedSurface({ addBot: null }));
 
-    renderOnSurface(mountedSurface({ newChatUnavailable: true, startNewChat }));
-    const addWhenUnavailable = screen.getByTestId("epic-sidebar-add-chat-root");
-    expect(addWhenUnavailable.matches(":disabled")).toBe(true);
-    fireEvent.click(addWhenUnavailable);
-
-    expect(startNewChat).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("epic-sidebar-add-chat-root")).toBeNull();
   });
 
   it("shows the row's controls with their own row-tall hit area when the surface reveals them, and as desktop's when not", () => {
@@ -7638,14 +7628,14 @@ describe("chat tree on a mounting surface", () => {
     const revealed = renderOnSurface(mountedSurface({}));
     const menu = screen.getByTestId("epic-sidebar-more-chat-root");
     expect(menu.className).toContain("opacity-100");
-    expect(menu.className).toContain("before:-inset-x-1.5");
+    expect(menu.className).toContain("before:inset-x-[calc(");
     expect(menu.hasAttribute("data-own-hit-area")).toBe(true);
     revealed.unmount();
 
     renderOnSurface(mountedSurface({ revealRowControls: false }));
     const hoverMenu = screen.getByTestId("epic-sidebar-more-chat-root");
     expect(hoverMenu.className).toContain("opacity-0");
-    expect(hoverMenu.className).not.toContain("before:-inset-x-1.5");
+    expect(hoverMenu.className).not.toContain("before:inset-x-[calc(");
     expect(hoverMenu.hasAttribute("data-own-hit-area")).toBe(false);
   });
 
@@ -7759,7 +7749,7 @@ describe("artifact tree on a mounting surface", () => {
     ]) {
       const control = screen.getByTestId(id);
       expect(control.className).not.toContain("opacity-0");
-      expect(control.className).toContain("before:-inset-x-1.5");
+      expect(control.className).toContain("before:inset-x-[calc(");
       expect(control.hasAttribute("data-own-hit-area")).toBe(true);
     }
   });
@@ -7783,7 +7773,7 @@ describe("artifact tree on a mounting surface", () => {
     ]) {
       const control = screen.getByTestId(id);
       expect(control.className).toContain("opacity-0");
-      expect(control.className).not.toContain("before:-inset-x-1.5");
+      expect(control.className).not.toContain("before:inset-x-[calc(");
       expect(control.hasAttribute("data-own-hit-area")).toBe(false);
     }
   });
@@ -7816,6 +7806,114 @@ describe("artifact tree on a mounting surface", () => {
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
+    });
+  });
+
+  describe("a pen and a late touch contextmenu", () => {
+    /** A `contextmenu` the way a browser reports who made it. */
+    function contextMenuBy(
+      target: HTMLElement,
+      pointerType: "pen" | "touch",
+    ): void {
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 50,
+        clientY: 60,
+      });
+      Object.defineProperty(event, "pointerType", { value: pointerType });
+      fireEvent(target, event);
+    }
+
+    /** The x of every `contextmenu` that reached something other than the row. */
+    function forwardedPoints(row: HTMLElement): {
+      stop: () => void;
+      xs: number[];
+    } {
+      const xs: number[] = [];
+      const listener = (event: MouseEvent): void => {
+        if (event.target !== row) xs.push(event.clientX);
+      };
+      document.addEventListener("contextmenu", listener, true);
+      return {
+        xs,
+        stop: () => document.removeEventListener("contextmenu", listener, true),
+      };
+    }
+
+    it("opens a pen's long press as the context menu at the pen, not the …", () => {
+      vi.useFakeTimers();
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const row = screen.getByTestId("epic-sidebar-item-spec-root");
+      const forwarded = forwardedPoints(row);
+      try {
+        fireEvent.pointerDown(row, {
+          pointerType: "pen",
+          clientX: 60,
+          clientY: 120,
+        });
+        act(() => {
+          vi.advanceTimersByTime(700);
+        });
+
+        expect(forwarded.xs).toEqual([60]);
+        expect(
+          screen
+            .getByTestId("epic-sidebar-more-spec-root")
+            .getAttribute("aria-expanded"),
+        ).toBe("false");
+      } finally {
+        forwarded.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("opens a pen's contextmenu as the context menu at the pen", () => {
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const row = screen.getByTestId("epic-sidebar-item-spec-root");
+      const forwarded = forwardedPoints(row);
+      try {
+        contextMenuBy(row, "pen");
+
+        expect(forwarded.xs).toEqual([50]);
+        expect(
+          screen
+            .getByTestId("epic-sidebar-more-spec-root")
+            .getAttribute("aria-expanded"),
+        ).toBe("false");
+      } finally {
+        forwarded.stop();
+      }
+    });
+
+    it("leaves the … open when a touch contextmenu follows the long press", async () => {
+      vi.useFakeTimers();
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const row = screen.getByTestId("epic-sidebar-item-spec-root");
+      const expanded = (): string | null =>
+        screen
+          .getByTestId("epic-sidebar-more-spec-root")
+          .getAttribute("aria-expanded");
+      fireEvent.pointerDown(row, {
+        pointerType: "touch",
+        clientX: 60,
+        clientY: 120,
+      });
+      act(() => {
+        vi.advanceTimersByTime(700);
+      });
+      vi.useRealTimers();
+      await waitFor(() => {
+        expect(expanded()).toBe("true");
+      });
+
+      contextMenuBy(row, "touch");
+
+      expect(expanded()).toBe("true");
+      await userEvent.setup().keyboard("{Escape}");
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
     });
   });
 

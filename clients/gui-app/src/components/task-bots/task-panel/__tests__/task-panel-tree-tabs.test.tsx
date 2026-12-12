@@ -17,6 +17,7 @@ import {
 const holder = vi.hoisted(() => ({
   coarse: true,
   start: vi.fn<(parentId: string | null) => void>(),
+  addBot: vi.fn<(taskId: string) => void>(),
   unavailable: false,
   isPending: false,
   newChatOnOpened: null as (() => void) | null,
@@ -26,6 +27,9 @@ const probes = vi.hoisted(() => ({
   artifact: null as ArtifactTreeSurface | null,
 }));
 
+vi.mock("@/components/task-bots/task-panel-actions", () => ({
+  addBotAction: holder.addBot,
+}));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => holder.coarse,
 }));
@@ -70,6 +74,7 @@ beforeEach(() => {
   holder.unavailable = false;
   holder.isPending = false;
   holder.start.mockReset();
+  holder.addBot.mockReset();
   probes.chat = null;
   probes.artifact = null;
 });
@@ -91,17 +96,25 @@ describe("<TaskPanelAgentsTreeTab />", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it("hands the panel's own search the query and the switcher's create the new agent", () => {
-    holder.isPending = true;
+  it("hands the panel's own search the query and a row's new child agent the switcher's create", () => {
     holder.unavailable = true;
     render(<TaskPanelAgentsTreeTab epicId="epic" tabId="tab" />);
 
     const surface = chatSurface();
     expect(surface.searchQuery).toBeNull();
-    expect(surface.newChatPending).toBe(true);
     expect(surface.newChatUnavailable).toBe(true);
     surface.startNewChat("parent");
     expect(holder.start).toHaveBeenCalledExactlyOnceWith("parent");
+    expect(holder.addBot).not.toHaveBeenCalled();
+  });
+
+  it("makes the header's + the Bots tab's add path for this task", () => {
+    render(<TaskPanelAgentsTreeTab epicId="epic" tabId="tab" />);
+
+    chatSurface().addBot?.();
+
+    expect(holder.addBot).toHaveBeenCalledExactlyOnceWith("epic");
+    expect(holder.start).not.toHaveBeenCalled();
   });
 
   it("closes the drawer once the new agent opens", () => {

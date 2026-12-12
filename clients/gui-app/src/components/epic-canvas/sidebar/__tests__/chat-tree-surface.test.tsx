@@ -20,7 +20,7 @@ function surface(revealRowControls: boolean): ChatTreeSurface {
     searchQuery: null,
     startNewChat: () => undefined,
     newChatUnavailable: false,
-    newChatPending: false,
+    addBot: null,
   };
 }
 
