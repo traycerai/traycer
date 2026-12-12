@@ -31,16 +31,10 @@ import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane"
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
-import {
-  ChatGreetingHeader,
-  NewBotGreetingView,
-} from "@/components/task-bots/intro-conversation";
-import {
-  LiveGreetingContext,
-  useLoadingNewBotGreeting,
-  useNewBotStillGreeting,
-} from "@/components/task-bots/new-bot-conversation";
-import { liveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
+import { useNewBotUnwritten } from "@/components/task-bots/new-bot-conversation";
+import { transcriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { markEmptyBotUngreeted } from "@/stores/task-bots/chat-greeting-store";
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,
@@ -3854,6 +3848,13 @@ function useChatTileSessionViewModel(
     useShallow(selectUserMessageIds),
   );
   const transcriptEmpty = useStore(handle.store, selectTranscriptEmpty);
+  // An added bot whose own live session loads empty never showed the fixed
+  // greeting it was recorded with, in either view: none is drawn above the
+  // first message it is later sent. A published copy only reads.
+  const loadedEmptyLive = !isCopy && state.snapshotLoaded && transcriptEmpty;
+  useEffect(() => {
+    if (loadedEmptyLive) markEmptyBotUngreeted(currentEpicId, node.id);
+  }, [currentEpicId, loadedEmptyLive, node.id]);
   const projectedQueue = useMemo(
     () =>
       queueWithoutPersistedPrompts(
@@ -5751,7 +5752,7 @@ function useChatTileSessionViewModel(
   // the chat session's `worktreeBinding` (populated from
   // `chat.subscribe`) and the cascading menu drives create / import /
   // re-bind through the existing modals.
-  const greetsAsNewBot = useNewBotStillGreeting(node.id, {
+  const unwrittenNewBot = useNewBotUnwritten(node.id, {
     snapshotLoaded: state.snapshotLoaded,
     empty: transcriptEmpty,
   });
@@ -5759,7 +5760,7 @@ function useChatTileSessionViewModel(
     if (isCopy) return null;
     return (
       <HostWorkspaceSelector
-        disabled={greetsAsNewBot}
+        disabled={unwrittenNewBot}
         surface={{
           kind: "chat",
           hostId: activeHostId,
@@ -5800,7 +5801,7 @@ function useChatTileSessionViewModel(
     );
   }, [
     isCopy,
-    greetsAsNewBot,
+    unwrittenNewBot,
     activeHostId,
     currentEpicId,
     node.id,
@@ -6461,7 +6462,6 @@ export function ChatSessionMessagesSurface(
   const tileFind = use(TileFindContext);
   const oldUnfoldedFind =
     props.oldHistory?.state === "unfolded" ? tileFind : null;
-  const loadingNewBot = useLoadingNewBotGreeting(props.node.id);
   const workingRow = props.messages.findLast(
     (message) => message.role === "assistant" && message.runState !== null,
   );
@@ -6470,15 +6470,6 @@ export function ChatSessionMessagesSurface(
       `${props.node.id}:${props.activeTurnId ?? ""}`,
     workingRow !== undefined,
     props.activeTurnId,
-  );
-  const turnWorking = workingRow !== undefined || props.activeTurnId !== null;
-  const liveGreetingStateNow = liveGreetingState({
-    messages: props.messages,
-    working: turnWorking,
-  });
-  const liveGreeting = useMemo(
-    () => ({ state: liveGreetingStateNow, working: turnWorking }),
-    [liveGreetingStateNow, turnWorking],
   );
   // Until the real `chat.subscribe` snapshot lands (~0.5s - the host is
   // local-first) the pre-content body owns this surface: the wait, the fatal
@@ -6490,7 +6481,7 @@ export function ChatSessionMessagesSurface(
     // A published copy's state is synthesized loaded, so it never gets here:
     // it has no wait to narrate and no host session to retry.
     if (props.preContent === null) return null;
-    const preContent = (
+    return (
       <ChatTilePreContent
         chatId={props.node.id}
         testId={`chat-tile-pre-content-${props.node.id}`}
@@ -6503,18 +6494,6 @@ export function ChatSessionMessagesSurface(
           onRetry: props.onRetry,
         }}
       />
-    );
-    if (loadingNewBot === null) return preContent;
-    // A bot this window just added is known to be empty: it greets at once,
-    // where its empty chat will, and the wait stays under it, where the
-    // message box will come.
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1">
-          <NewBotGreetingView greeting={loadingNewBot} />
-        </div>
-        <div className="shrink-0">{preContent}</div>
-      </div>
     );
   }
   const messagesView = (
@@ -6575,22 +6554,16 @@ export function ChatSessionMessagesSurface(
                     messages={props.messages}
                     transcriptWindow={props.transcriptWindow}
                   >
-                    <LiveGreetingContext value={liveGreeting}>
-                      <ChatGreetingHeader
-                        chatId={props.node.id}
-                        // A chat with a greeting row draws no fixed greeting
-                        // above it: its transcript alone says how it greeted.
-                        hasMessages={
-                          liveGreetingStateNow === "absent" &&
-                          courierHasMessages(
-                            props.messages,
-                            props.transcriptWindow,
-                          )
-                        }
-                      >
-                        {messagesView}
-                      </ChatGreetingHeader>
-                    </LiveGreetingContext>
+                    <ChatGreetingHeader
+                      taskId={props.epicId}
+                      chatId={props.node.id}
+                      opening={transcriptOpening(
+                        props.messages,
+                        props.transcriptWindow,
+                      )}
+                    >
+                      {messagesView}
+                    </ChatGreetingHeader>
                   </CourierConversationScope>
                 </TileFindContext>
               ) : (

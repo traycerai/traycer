@@ -1,4 +1,4 @@
-import { use, useMemo, useRef, type ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   COURIER_BOT_OUTLINE,
@@ -18,14 +18,12 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import type { TranscriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
-import { BotMascot } from "./bot-mascot";
-import { chatRow } from "./chat-rows";
+import { DrawnGreetingAtContext } from "./drawn-greeting-context";
 import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
-  chooseIntroChoiceOnceNamed,
   chooseSomethingElse,
   useIntroGreetingShown,
   useSomethingElseChosen,
@@ -33,12 +31,10 @@ import {
 import type { IntroDraft } from "./intro-drafts";
 import {
   INTRO_SCRIPTS,
-  NEW_BOT_SCRIPT,
   NEW_FACTORY_SCRIPT,
   type IntroChoice,
   type IntroScript,
 } from "./intro-scripts";
-import { useNameNewBot, type NewBotGreeting } from "./new-bot-conversation";
 
 const SOMETHING_ELSE = "Something else";
 
@@ -72,112 +68,41 @@ export function NewFactoryHero(
   );
 }
 
-/** A new top-level bot's empty chat: its fixed greeting, or its mascot while it greets. */
-export function NewBotGreetingView(props: {
-  readonly greeting: NewBotGreeting;
-}): ReactNode {
-  return props.greeting.kind === "waiting" ? (
-    <NewBotWaiting chatId={props.greeting.composerKey} />
-  ) : (
-    <NewBotIntro greeting={props.greeting} />
-  );
-}
-
-/**
- * A new bot greeting the person with a turn of its own, before its first
- * message: only its mascot. The line above the message box says it is working.
- */
-function NewBotWaiting(props: { readonly chatId: string }): ReactNode {
-  // Drawn only for a bot of an open task (`useNewBotGreeting`), so its store
-  // is there.
-  const appearance = useEpicStore(
-    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
-  );
-  return (
-    <div
-      data-testid="new-bot-waiting"
-      className="my-auto flex h-full w-full flex-col items-center justify-center px-4 pb-15"
-    >
-      <BotMascot chatId={props.chatId} appearance={appearance} size="lg" />
-    </div>
-  );
-}
-
-/**
- * A new top-level bot's greeting, in its empty chat: at the top of the tile,
- * in the column its message box takes.
- */
-function NewBotIntro(props: { readonly greeting: NewBotGreeting }): ReactNode {
-  const readingWidth = useReadingWidthStyle();
-  const { composerKey } = props.greeting;
-  const nameBot = useNameNewBot(composerKey);
-  const naming = useRef(false);
-  // The choice goes in the box at once and is sent once the bot is named
-  // after it, so the host does not title the bot from the message.
-  const choose = (choice: IntroChoice): void => {
-    if (naming.current) return;
-    naming.current = true;
-    void chooseIntroChoiceOnceNamed(
-      composerKey,
-      choice.label,
-      nameBot(choice),
-    ).then(() => {
-      naming.current = false;
-    });
-  };
-  return (
-    <div
-      data-testid="new-bot-intro"
-      className="flex h-full flex-col overflow-y-auto px-4 pt-6 pb-4"
-    >
-      <div
-        className={cn("mx-auto w-full", readingWidth.className)}
-        style={{ maxWidth: readingWidth.maxWidth }}
-      >
-        <IntroThread
-          composerKey={composerKey}
-          at={props.greeting.at}
-          script={NEW_BOT_SCRIPT}
-          choose={choose}
-        />
-      </div>
-    </div>
-  );
-}
-
 /**
  * Above chat `chatId`'s first message, the greeting this device opened it
- * with: its draft's bubble, without the choices. A chat that was not greeted
- * here, or has nothing in it yet, keeps `children`' header.
+ * with: its draft's bubble, without the choices. Drawn only for the task that
+ * recorded it, and only over a transcript known to open with an ordinary row:
+ * a chat that opens with a greeting row of its own shows that instead. Any
+ * other chat keeps `children`' header.
  */
 export function ChatGreetingHeader(props: {
+  readonly taskId: string;
   readonly chatId: string;
-  readonly hasMessages: boolean;
+  readonly opening: TranscriptOpening;
   readonly children: ReactNode;
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
   const recorded = useChatGreeting(props.chatId);
-  // Only the fixed greeting is drawn above the conversation: one this device
-  // greeted with, or a live one its host said it did not start. The caller
-  // passes `hasMessages` only for a chat with no greeting row, whose
-  // transcript otherwise says how it greeted.
   const greeting =
-    recorded !== null &&
-    (recorded.mode === "fixed" || recorded.greetingStarted === false)
+    recorded?.mode === "fixed" &&
+    recorded.taskId === props.taskId &&
+    props.opening === "other"
       ? recorded
       : null;
   const script = greeting === null ? null : greeting.script;
   const at = greeting === null ? null : greeting.at;
   const header = useMemo(
     () =>
-      script === null || at === null || !props.hasMessages ? null : (
+      script === null || at === null ? null : (
         <ChatGreetingIntro script={INTRO_SCRIPTS[script]} at={at} />
       ),
-    [at, props.hasMessages, script],
+    [at, script],
   );
   return (
     <ChatTimelineHeaderContext value={header ?? outer}>
-      {props.children}
+      <DrawnGreetingAtContext value={at}>
+        {props.children}
+      </DrawnGreetingAtContext>
     </ChatTimelineHeaderContext>
   );
 }

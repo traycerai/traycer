@@ -101,6 +101,14 @@ import {
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  forgetChatGreeting,
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
@@ -17605,6 +17613,207 @@ describe("<ChatTile />", () => {
 
       await advanceLegendListTime(500);
       expect(screen.getAllByText("Host chat content")).toHaveLength(1);
+    });
+  });
+
+  describe("the fixed greeting recorded for an added bot", () => {
+    const GREETED_AT = Date.now();
+
+    function recordFixed(taskId: string): void {
+      recordChatGreeting({
+        chatId: CHAT_ARTIFACT.id,
+        taskId,
+        script: "bot",
+        mode: "fixed",
+        at: GREETED_AT,
+        opensInTabId: null,
+      });
+    }
+
+    function recordedMode(): string | null {
+      return readChatGreeting(CHAT_ARTIFACT.id)?.mode ?? null;
+    }
+
+    /** A user message as the host's snapshot stores it. */
+    function storedRow(
+      messageId: string,
+      text: string,
+      sender: OpenMessage["sender"],
+    ): OpenMessage {
+      return {
+        role: "user",
+        messageId,
+        sender,
+        message: {
+          kind: "user",
+          content: {
+            type: "doc",
+            content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+          },
+          browserAnnotations: [],
+        },
+        timestamp: 5,
+        sessionAnchor: null,
+      };
+    }
+
+    function liveHandle(): ChatSessionStoreHandle {
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      return handle;
+    }
+
+    /** The session as a loaded chat with no row in it. */
+    function loadEmpty(handle: ChatSessionStoreHandle): void {
+      act(() => {
+        handle.store.setState((session) => ({
+          snapshotLoaded: true,
+          messages: [],
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+        }));
+      });
+    }
+
+    afterEach(() => {
+      forgetChatGreeting(CHAT_ARTIFACT.id);
+    });
+
+    it("draws the greeting above the first message of a chat that opens with an ordinary row", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      expect(screen.getByTestId("chat-greeting-intro")).not.toBeNull();
+    });
+
+    it("draws no fixed greeting over a chat that opens with a greeting row of its own", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+          messages: [
+            storedRow(
+              botGreetingMessageId(CHAT_ARTIFACT.id),
+              "Greet the person.",
+              {
+                type: "agent",
+                harnessId: "claude",
+                agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+                displayName: null,
+                reply: { expectsReply: false },
+                inReplyTo: null,
+              },
+            ),
+            storedRow("person-row", "Historical hello", {
+              type: "user",
+              userId: "owner-1",
+            }),
+          ],
+        }));
+      });
+      await settleLegendList();
+
+      expect(
+        document.querySelector('[data-message-id="person-row"]'),
+      ).not.toBeNull();
+      expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
+      expect(recordedMode()).toBe("fixed");
+    });
+
+    it("draws no fixed greeting while rows exist and the first one is not delivered yet", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      expect(screen.getByTestId("chat-greeting-intro")).not.toBeNull();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          messages: [
+            storedRow("later-row", "A later row", {
+              type: "user",
+              userId: "owner-1",
+            }),
+          ],
+          transcriptWindow: {
+            ...session.transcriptWindow,
+            rowCount: 3,
+            skeleton: [
+              undefined,
+              skeletonEntry("row-1"),
+              skeletonEntry("row-2"),
+            ],
+          },
+        }));
+      });
+      await settleLegendList();
+
+      expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
+    });
+
+    it("stays fixed while the first snapshot arrives with rows, as a delayed populated one does", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      expect(recordedMode()).toBe("fixed");
+    });
+
+    it("turns to none when the tile's own live session loads empty", async () => {
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      loadEmpty(liveHandle());
+
+      await waitFor(() => {
+        expect(recordedMode()).toBe("none");
+      });
+    });
+
+    it("turns to none in the Detailed view too, where no greeting is drawn", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      recordFixed(EPIC_ID);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      loadEmpty(liveHandle());
+
+      await waitFor(() => {
+        expect(recordedMode()).toBe("none");
+      });
+    });
+
+    it("stays fixed for a record of another task under the same chat id", async () => {
+      recordFixed("another-task");
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      loadEmpty(liveHandle());
+      await settleLegendList();
+
+      expect(recordedMode()).toBe("fixed");
+      expect(readChatGreeting(CHAT_ARTIFACT.id)?.taskId).toBe("another-task");
+    });
+
+    it("stays fixed in a published copy that loaded empty", async () => {
+      recordFixed(EPIC_ID);
+      const liveTile = renderChatTile();
+      await waitForChatTileLoaded();
+      const handle = liveHandle();
+      liveTile.unmount();
+      loadEmpty(handle);
+
+      renderRestingCopy(handle, READ_ON_ITS_HOST);
+      await settleLegendList();
+
+      expect(recordedMode()).toBe("fixed");
     });
   });
 });

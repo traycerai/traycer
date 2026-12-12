@@ -5,7 +5,7 @@ import {
   useThreadAnchorRemoved,
   useThreadAnchorText,
 } from "@/components/courier/use-thread-anchor-text";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
@@ -50,20 +50,12 @@ export function CourierThreadStart(props: {
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
-      <div className="my-auto flex w-full flex-col items-center gap-2.5 px-4 pb-15 text-center">
-        <BotMascot
-          chatId={facts.botChatId}
-          appearance={facts.botAppearance}
-          size="lg"
-        />
-        <b className="text-ui font-bold text-foreground">
-          New thread with {facts.botName}
-        </b>
-        <p className="m-0 max-w-100 text-ui-sm text-muted-foreground">
-          The same bot, in a side conversation. It starts without the messages
-          from your other threads.
-        </p>
-      </div>
+      <CourierEmptyStart
+        botChatId={facts.botChatId}
+        appearance={facts.botAppearance}
+        title={`New thread with ${facts.botName}`}
+        note="The same bot, in a side conversation. It starts without the messages from your other threads."
+      />
     );
   }
   return (

@@ -159,6 +159,26 @@ describe("Add a bot", () => {
 });
 
 describe("createTaskBot (Add a bot)", () => {
+  it("asks a computer that could start a greeting, with a model remembered for the task, for a bare chat: no greeting and no settings, mode none, and no turn", async () => {
+    const app = await boot("held");
+    app.negotiateCreateChatOnTaskHost(7);
+    app.connectionNegotiatesCreateChat(7);
+    app.rememberTaskSettings("claude-sonnet");
+
+    app.createTaskBot();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    const [request] = app.createChatRequests;
+    expect(Object.hasOwn(request, "greeting")).toBe(false);
+    expect(Object.hasOwn(request, "settings")).toBe(false);
+    expect(app.greetingMode(request.chatId)).toBe("none");
+    app.answerCreates();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(app.greetingMode(request.chatId)).toBe("none");
+  });
+
   it("keeps the new bot in the bots pane, as its active tab, with the task left open", async () => {
     const app = await boot("held");
     app.openBotsPaneTab("chat-bot-a");

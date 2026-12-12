@@ -18,85 +18,128 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("a chat's recorded greeting mode", () => {
-  it("reads an entry saved before live greetings as the fixed greeting, and keeps a saved live one", async () => {
+function persistedEntry(
+  extra: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    taskId: "task-1",
+    script: "bot",
+    at: 1,
+    recordedAt: 2,
+    opensInTabId: null,
+    ...extra,
+  };
+}
+
+describe("a chat's recorded greeting mode, read from storage", () => {
+  it.each([
+    ["no mode", {}, "fixed"],
+    ["fixed", { mode: "fixed" }, "fixed"],
+    ["none", { mode: "none" }, "none"],
+    [
+      "live whose host started nothing",
+      { mode: "live", greetingStarted: false },
+      "fixed",
+    ],
+    [
+      "live whose host started it",
+      { mode: "live", greetingStarted: true },
+      "none",
+    ],
+    [
+      "live whose answer was lost",
+      { mode: "live", greetingStarted: null },
+      "none",
+    ],
+    ["live with no answer saved", { mode: "live" }, "none"],
+  ] as const)("reads %s as %s", async (_case, extra, expected) => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        state: {
-          byChatId: {
-            old: {
-              taskId: "task-1",
-              script: "bot",
-              at: 1,
-              recordedAt: 2,
-              opensInTabId: null,
-            },
-            current: {
-              taskId: "task-1",
-              script: "bot",
-              mode: "live",
-              at: 1,
-              recordedAt: 2,
-              opensInTabId: null,
-            },
-          },
-        },
+        state: { byChatId: { saved: persistedEntry(extra) } },
         version: CURRENT_PERSIST_VERSION,
       }),
     );
     const store = await loadStore();
 
-    expect(store.readChatGreeting("old")?.mode).toBe("fixed");
-    expect(store.readChatGreeting("current")?.mode).toBe("live");
+    expect(store.readChatGreeting("saved")?.mode).toBe(expected);
   });
+});
 
-  it("keeps the host's answer apart from the mode this device asked for, and reads a missing answer as not known", async () => {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        state: {
-          byChatId: {
-            old: {
-              taskId: "task-1",
-              script: "bot",
-              mode: "live",
-              at: 1,
-              recordedAt: 2,
-              opensInTabId: null,
-            },
-          },
-        },
-        version: CURRENT_PERSIST_VERSION,
-      }),
-    );
+describe("markEmptyBotUngreeted", () => {
+  type GreetingStore = typeof import("@/stores/task-bots/chat-greeting-store");
+
+  function record(
+    store: GreetingStore,
+    input: {
+      readonly chatId: string;
+      readonly taskId: string;
+      readonly script: "bot" | "task";
+      readonly mode: "fixed" | "none";
+    },
+  ): void {
+    store.recordChatGreeting({ ...input, at: 1, opensInTabId: null });
+  }
+
+  it("turns a bot's fixed greeting of that task to none and keeps the rest of the entry", async () => {
     const store = await loadStore();
-    store.recordChatGreeting({
-      chatId: "chat-1",
+    record(store, {
+      chatId: "bot-1",
       taskId: "task-1",
       script: "bot",
-      mode: "live",
-      at: 1,
-      opensInTabId: null,
+      mode: "fixed",
     });
-    expect(store.readChatGreeting("old")?.greetingStarted).toBeNull();
-    expect(store.readChatGreeting("chat-1")?.greetingStarted).toBeNull();
+    const before = store.readChatGreeting("bot-1");
 
-    store.recordChatGreetingStarted("chat-1", false);
-    expect(store.readChatGreeting("chat-1")).toMatchObject({
-      mode: "live",
-      greetingStarted: false,
+    store.markEmptyBotUngreeted("task-1", "bot-1");
+
+    expect(store.readChatGreeting("bot-1")).toEqual({
+      ...before,
+      mode: "none",
     });
-
-    store.recordChatGreetingStarted("chat-1", true);
-    expect(store.readChatGreeting("chat-1")?.greetingStarted).toBe(true);
   });
 
-  it("recordChatGreetingStarted records nothing for a chat with no greeting", async () => {
+  it("leaves the record of another task under the same chat id alone", async () => {
     const store = await loadStore();
+    record(store, {
+      chatId: "bot-3",
+      taskId: "task-1",
+      script: "bot",
+      mode: "fixed",
+    });
 
-    store.recordChatGreetingStarted("chat-none", true);
+    store.markEmptyBotUngreeted("task-2", "bot-3");
 
-    expect(store.readChatGreeting("chat-none")).toBeNull();
+    expect(store.readChatGreeting("bot-3")?.mode).toBe("fixed");
+  });
+
+  it("leaves a task's greeting and a chat with no entry alone", async () => {
+    const store = await loadStore();
+    record(store, {
+      chatId: "task-chat",
+      taskId: "task-1",
+      script: "task",
+      mode: "fixed",
+    });
+
+    store.markEmptyBotUngreeted("task-1", "task-chat");
+    store.markEmptyBotUngreeted("task-1", "nobody");
+
+    expect(store.readChatGreeting("task-chat")?.mode).toBe("fixed");
+    expect(store.readChatGreeting("nobody")).toBeNull();
+  });
+
+  it("keeps a recorded none as it is", async () => {
+    const store = await loadStore();
+    record(store, {
+      chatId: "bot-2",
+      taskId: "task-1",
+      script: "bot",
+      mode: "none",
+    });
+
+    store.markEmptyBotUngreeted("task-1", "bot-2");
+
+    expect(store.readChatGreeting("bot-2")?.mode).toBe("none");
   });
 });
