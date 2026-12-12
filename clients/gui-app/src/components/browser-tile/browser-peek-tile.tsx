@@ -348,6 +348,17 @@ function disabledViewport(
   };
 }
 
+function frameViewport(
+  viewport: BrowserViewportPresentation,
+  presentation: ScreencastSession["presentation"],
+  crashed: boolean,
+): BrowserViewportPresentation {
+  // Retrying capture needs no ownership. A crashed tab still needs its
+  // ownership gate so a watcher can take control before recovering the page.
+  if (presentation !== "unavailable" || crashed) return viewport;
+  return { ...viewport, claimRequired: false, takeoverRequired: false };
+}
+
 function useHeldArmed(armed: boolean, held: boolean): boolean {
   const [last, setLast] = useState(armed);
   if (!held && last !== armed) setLast(armed);
@@ -784,7 +795,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         <BrowserViewportToolbar controller={visibleViewport.controller} />
       </fieldset>
       <BrowserViewportFrame
-        viewport={visibleViewport}
+        viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
         focusRect={session.textFieldRect}
       >

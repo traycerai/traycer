@@ -3498,6 +3498,141 @@ describe("BrowserPeekTile quiet stream status", () => {
     },
   );
 
+  it.each([
+    { owner: "peer-owned", failure: "failed frame" },
+    { owner: "peer-owned", failure: "disconnected stream" },
+    { owner: "agent-driven", failure: "failed frame" },
+    { owner: "agent-driven", failure: "disconnected stream" },
+  ] as const)(
+    "$owner terminal $failure removes viewport gates until Retry reacquires pixels",
+    ({ owner, failure }) => {
+      const reportViewport =
+        vi.fn<NonNullable<BrowserSessionsState["reportViewport"]>>();
+      const takeOverTab =
+        vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+      const setViewport =
+        vi.fn<NonNullable<BrowserSessionsState["setViewport"]>>();
+      const openTab = vi.fn<NonNullable<BrowserSessionsState["openTab"]>>();
+      const attachTab = vi.fn<NonNullable<BrowserSessionsState["attachTab"]>>();
+      const sessions =
+        owner === "peer-owned"
+          ? peerOwnedNonAgentSessions(reportViewport)
+          : agentWatchSessions("another-viewer");
+      const value: BrowserSessionsState = {
+        ...sessions,
+        reportViewport,
+        setViewport,
+        takeOverTab,
+        openTab,
+        attachTab,
+      };
+      const rendered = renderPeekTile(
+        <BrowserSessionsContext.Provider value={value}>
+          {tile(true, 1)}
+        </BrowserSessionsContext.Provider>,
+      );
+      const claimGate = (): Element | null =>
+        rendered.container.querySelector('div[aria-hidden="true"].touch-none');
+
+      expect(client.subscribes).toHaveLength(1);
+      receiveJpeg();
+      const initialImage = screen.getByAltText("Browser screencast");
+      fireEvent.load(initialImage);
+      expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+      if (owner === "peer-owned") {
+        expect(claimGate()).not.toBeNull();
+      } else {
+        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+      }
+
+      const failedStream = liveStream();
+      if (failure === "failed frame") {
+        act(() =>
+          failedStream.emit(
+            {
+              kind: "failed",
+              hasBinaryPayload: false,
+              reason: "capture failed",
+            },
+            null,
+          ),
+        );
+      } else {
+        act(() => failedStream.emitStatus("closed"));
+      }
+
+      expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+      expect(claimGate()).toBeNull();
+      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+      reportViewport.mockClear();
+      setViewport.mockClear();
+      takeOverTab.mockClear();
+      openTab.mockClear();
+      attachTab.mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      expect(client.subscribes).toHaveLength(2);
+      expect(takeOverTab).not.toHaveBeenCalled();
+      expect(reportViewport).not.toHaveBeenCalled();
+      expect(setViewport).not.toHaveBeenCalled();
+      expect(openTab).not.toHaveBeenCalled();
+      expect(attachTab).not.toHaveBeenCalled();
+      receiveJpeg();
+      const restoredImage = screen.getByAltText("Browser screencast");
+      fireEvent.load(restoredImage);
+      expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+      if (owner === "peer-owned") {
+        expect(claimGate()).not.toBeNull();
+      } else {
+        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+      }
+      expect(client.subscribes).toHaveLength(2);
+      rendered.unmount();
+    },
+  );
+
+  it("keeps crashed agent watchers able to take ownership", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
+    const base = agentWatchSessions("another-viewer");
+    const takeOverTab =
+      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+    const existingSession = base.items[0];
+    const value: BrowserSessionsState = {
+      ...base,
+      takeOverTab,
+      items: [
+        {
+          ...existingSession,
+          tabs: existingSession.tabs.map((tab) => ({
+            ...tab,
+            status: "crashed" as const,
+          })),
+        },
+      ],
+    };
+
+    renderPeekTile(
+      <BrowserSessionsContext.Provider value={value}>
+        {tile(true, 1)}
+      </BrowserSessionsContext.Provider>,
+    );
+
+    expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(client.subscribes).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+
+    expect(takeOverTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
+    );
+  });
+
   it("waits for the crashed-tab action acknowledgement before resubscribing", async () => {
     const sessions = peekSessions(null);
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
