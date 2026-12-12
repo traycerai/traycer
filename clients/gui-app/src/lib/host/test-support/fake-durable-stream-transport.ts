@@ -25,6 +25,7 @@
  * a suite that wants to churn the identity does so deliberately (see `opener`).
  */
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -35,6 +36,7 @@ export interface FakeTransportRecord {
   closeCount: number;
   readonly closeReasons: string[];
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  recoverAvailability(kind: AvailabilityRecoveryKind): void;
 }
 
 export interface FakeDurableStreamTransports {
@@ -58,6 +60,8 @@ export interface FakeDurableStreamTransports {
    * opener cannot leak into the next test in the file.
    */
   opener: (hostId: string) => AttributableDurableStreamTransport;
+  /** Sets the initial stream readiness for the next transport of this host. */
+  setNextReady(hostId: string, ready: boolean): void;
 }
 
 function fakeStreamSession(): IStreamSession {
@@ -75,6 +79,8 @@ function fakeStreamSession(): IStreamSession {
 function createWsStreamClient(
   instanceIndex: number,
   closeReasons: string[],
+  subscribeAvailabilityRecovered: IHostStreamClient<HostStreamRpcRegistry>["subscribeAvailabilityRecovered"],
+  isReady: () => boolean,
 ): IHostStreamClient<HostStreamRpcRegistry> {
   let closed = false;
   let closedReason: string | null = null;
@@ -94,7 +100,7 @@ function createWsStreamClient(
       closeReasons.push(reason);
     },
     isClosed: () => closed,
-    isReady: () => true,
+    isReady,
     getClosedReason: () => closedReason,
     notifyBearerRotated: () => undefined,
     notifyCloudVerdictChanged: () => undefined,
@@ -108,21 +114,41 @@ function createWsStreamClient(
     subscribeMethodSupport: () => () => undefined,
     getMethodSchemaVersion: () => null,
     instanceId: `fake-ws-stream-client-${instanceIndex}`,
-    subscribeAvailabilityRecovered: () => () => undefined,
+    subscribeAvailabilityRecovered,
     onClosed: () => () => undefined,
   };
 }
 
 const records: FakeTransportRecord[] = [];
+const nextReadiness = new Map<string, boolean>();
+
+function setNextReady(hostId: string, ready: boolean): void {
+  nextReadiness.set(hostId, ready);
+}
 
 const defaultOpener = (hostId: string): AttributableDurableStreamTransport => {
   const closeReasons: string[] = [];
-  const wsStreamClient = createWsStreamClient(records.length, closeReasons);
+  const listeners = new Set<(kind: AvailabilityRecoveryKind) => void>();
+  let ready = nextReadiness.get(hostId) ?? true;
+  nextReadiness.delete(hostId);
+  const wsStreamClient = createWsStreamClient(
+    records.length,
+    closeReasons,
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => ready,
+  );
   const record: FakeTransportRecord = {
     hostId,
     closeCount: 0,
     closeReasons,
     wsStreamClient,
+    recoverAvailability: (kind) => {
+      ready = true;
+      for (const listener of Array.from(listeners)) listener(kind);
+    },
   };
   records.push(record);
   const closeWithReason = (reason: string): void => {
@@ -138,7 +164,11 @@ const defaultOpener = (hostId: string): AttributableDurableStreamTransport => {
   };
 };
 
-const shared: FakeDurableStreamTransports = { records, opener: defaultOpener };
+const shared: FakeDurableStreamTransports = {
+  records,
+  opener: defaultOpener,
+  setNextReady,
+};
 
 /**
  * The file's registry.
@@ -162,5 +192,6 @@ export function fakeDurableStreamTransports(): FakeDurableStreamTransports {
  */
 export function resetFakeDurableStreamTransports(): void {
   records.length = 0;
+  nextReadiness.clear();
   shared.opener = defaultOpener;
 }

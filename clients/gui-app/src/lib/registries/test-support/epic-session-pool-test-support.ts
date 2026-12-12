@@ -280,6 +280,17 @@ export interface PoolTaskTransportSpy {
   readonly sessions: CapturedPoolTaskSession[];
   readonly legacyOpenEpicIds: string[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  waitForSession(index: number): Promise<CapturedPoolTaskSession>;
+  waitForBodyLane(
+    index: number,
+    artifactId: string,
+    predicate: ((lane: CapturedPoolBodyLane) => boolean) | undefined,
+  ): Promise<CapturedPoolBodyLane>;
+  waitForBodyUpdates(
+    index: number,
+    artifactId: string,
+    count: number,
+  ): Promise<void>;
 }
 
 export function assertPoolTaskLanes(
@@ -308,10 +319,69 @@ export function assertTestFixture<T>(
 export function installPoolTaskTransportSpy(
   initialManifest: TestLaneManifest,
 ): PoolTaskTransportSpy {
+  const sessionWaiters = new Map<
+    number,
+    Array<(session: CapturedPoolTaskSession) => void>
+  >();
+  const bodyLaneWaiters = new Map<
+    string,
+    Array<{
+      readonly predicate: (lane: CapturedPoolBodyLane) => boolean;
+      readonly resolve: (lane: CapturedPoolBodyLane) => void;
+    }>
+  >();
+  const bodyUpdateWaiters = new Map<
+    string,
+    Array<{ readonly count: number; readonly resolve: () => void }>
+  >();
+  const laneKey = (index: number, artifactId: string): string =>
+    `${String(index)}:${artifactId}`;
   const spy: PoolTaskTransportSpy = {
     sessions: [],
     legacyOpenEpicIds: [],
     workers: [],
+    waitForSession: (index) => {
+      const session = spy.sessions.at(index);
+      if (session !== undefined) return Promise.resolve(session);
+      return new Promise((resolve) => {
+        const waiters = sessionWaiters.get(index) ?? [];
+        waiters.push(resolve);
+        sessionWaiters.set(index, waiters);
+      });
+    },
+    waitForBodyLane: (index, artifactId, predicate) => {
+      const matches =
+        predicate ?? ((lane: CapturedPoolBodyLane) => !lane.closed);
+      const lane = spy.sessions
+        .at(index)
+        ?.bodyLanes.findLast(
+          (candidate) =>
+            candidate.artifactId === artifactId && matches(candidate),
+        );
+      if (lane !== undefined) return Promise.resolve(lane);
+      const key = laneKey(index, artifactId);
+      return new Promise((resolve) => {
+        const waiters = bodyLaneWaiters.get(key) ?? [];
+        waiters.push({ predicate: matches, resolve });
+        bodyLaneWaiters.set(key, waiters);
+      });
+    },
+    waitForBodyUpdates: (index, artifactId, count) => {
+      const lane = spy.sessions
+        .at(index)
+        ?.bodyLanes.findLast(
+          (candidate) =>
+            candidate.artifactId === artifactId && !candidate.closed,
+        );
+      if (lane !== undefined && lane.updates.length >= count)
+        return Promise.resolve();
+      const key = laneKey(index, artifactId);
+      return new Promise((resolve) => {
+        const waiters = bodyUpdateWaiters.get(key) ?? [];
+        waiters.push({ count, resolve });
+        bodyUpdateWaiters.set(key, waiters);
+      });
+    },
   };
   const supportByMethod = new Map<string, TestLaneSupport>([
     ["epic.state.subscribe", initialManifest["epic.state.subscribe"]],
@@ -352,6 +422,11 @@ export function installPoolTaskTransportSpy(
       };
       workerSession.current = session;
       spy.sessions.push(session);
+      for (const [index, waiters] of sessionWaiters) {
+        if (index >= spy.sessions.length) continue;
+        sessionWaiters.delete(index);
+        for (const resolve of waiters) resolve(session);
+      }
       return session;
     };
     const workerLaneSelection: EpicLaneSelectionSources = {
@@ -384,9 +459,25 @@ export function installPoolTaskTransportSpy(
           closed: false,
         };
         session.bodyLanes.push(lane);
+        const key = laneKey(spy.sessions.indexOf(session), request.artifactId);
+        const waiters = bodyLaneWaiters.get(key) ?? [];
+        for (const waiter of [...waiters]) {
+          if (!waiter.predicate(lane)) continue;
+          waiter.resolve(lane);
+          waiters.splice(waiters.indexOf(waiter), 1);
+        }
+        if (waiters.length === 0) bodyLaneWaiters.delete(key);
         const client: ArtifactLaneStreamClient = {
-          applyUpdate: (docGuid, update) =>
-            lane.updates.push({ docGuid, update }),
+          applyUpdate: (docGuid, update) => {
+            lane.updates.push({ docGuid, update });
+            const waiters = bodyUpdateWaiters.get(key) ?? [];
+            for (const waiter of [...waiters]) {
+              if (lane.updates.length < waiter.count) continue;
+              waiter.resolve();
+              waiters.splice(waiters.indexOf(waiter), 1);
+            }
+            if (waiters.length === 0) bodyUpdateWaiters.delete(key);
+          },
           awareness: () => undefined,
           close: () => {
             lane.closed = true;

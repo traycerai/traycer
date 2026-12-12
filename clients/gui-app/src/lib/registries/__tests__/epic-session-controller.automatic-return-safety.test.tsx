@@ -1,0 +1,327 @@
+/** Safety and progress edges for a retried automatic return. */
+import { describe, expect, it, vi } from "vitest";
+import { act } from "@testing-library/react";
+import {
+  documentParagraphs,
+  WAIT_RIG_BASE_TEXT,
+  useWaitRigHooks,
+  type WaitRig,
+} from "@/lib/registries/test-support/epic-session-wait-rig";
+import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  openAllOnPool,
+  setTaskLanes,
+} from "@/lib/registries/test-support/epic-session-wait-rig-more";
+import { appLogger, type AppLogValue } from "@/lib/logger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+function waitForBodyProgressToClear(
+  rig: WaitRig,
+  artifactId: string,
+): Promise<void> {
+  const hasProgress = (): boolean =>
+    rig.registry.bodyProgressForTests(rig.epicId, artifactId) !== null;
+  if (!hasProgress()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = rig.registry.subscribe(() => {
+      if (hasProgress()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+function waitForRetainedBuffersToClear(rig: WaitRig): Promise<void> {
+  const hasRetainedBuffers = (): boolean =>
+    rig.registry.retainedCountForTests(rig.epicId) > 0;
+  if (!hasRetainedBuffers()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = rig.registry.subscribe(() => {
+      if (hasRetainedBuffers()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+async function startAutomaticReturn(name: string): Promise<WaitRig> {
+  const rig = await openAllOnPool(name, 1);
+  await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+  return rig;
+}
+
+describe("automatic return safety and progress", () => {
+  useWaitRigHooks();
+
+  it("retries a loaded candidate that stops serving an open document and keeps the pool writable", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPool("return-document-stalls", 1);
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    const first = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeedsAndWait(first, artifactId);
+    const lane = await rig.computerLane(first, artifactId);
+    act(() => {
+      lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    await advance(89_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.presentation().kind).toBe("ready");
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({ epic: rig.epicId, blocker: "documents" }),
+    );
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] ended",
+      expect.objectContaining({
+        epic: rig.epicId,
+        attempt: 1,
+        outcome: "retry",
+        blocker: "documents",
+      }),
+    );
+    await rig.poolAnswersAndWait(artifactId);
+    rig.insert(artifactId, " w02");
+    await rig.waitForPoolUpdates(artifactId, 2);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+  });
+
+  it("resets its stall window on position progress while another document remains behind", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPool("return-position-progress", 2);
+    const [progressing, stalled] = rig.documents.map((doc) => doc.artifactId);
+    for (const artifactId of [progressing, stalled]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const artifactId of [progressing, stalled])
+      await rig.computerSeedsAndWait(computer, artifactId);
+    for (const artifactId of [progressing, stalled])
+      await rig.poolAnswersAndWait(artifactId);
+
+    await advance(80_000);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await rig.computerTakesPoolSaveAndWait(computer, progressing);
+    await advance(89_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+
+  it("carries the pool-away clock through a candidate recovery", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPool("return-pool-clock-recycled", 1);
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    setTaskLanes(rig, 1, "reconnecting");
+    const candidate = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeedsAndWait(candidate, artifactId);
+
+    await advance(60_000);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await rig.computerDiesAndWait(candidate);
+    expect(rig.spy.sessions).toHaveLength(4);
+    const replacement = await rig.openCandidateAndWait(3);
+    await rig.computerSeedsAndWait(replacement, artifactId);
+
+    const waitingCall = info.mock.calls.find(
+      ([message, fields]) =>
+        message === "[epic-return] waiting" && fields.attempt === 2,
+    );
+    assertTestFixture(waitingCall, "expected the second return wait log");
+    const observedPoolAwayMs: AppLogValue = waitingCall[1].poolAwayMs;
+    if (typeof observedPoolAwayMs !== "number")
+      throw new Error("expected a numeric pool-away duration");
+    expect(observedPoolAwayMs).toBeGreaterThanOrEqual(55_000);
+    expect(observedPoolAwayMs).toBeLessThan(90_000);
+    const remainingPoolAwayMs = 90_000 - observedPoolAwayMs;
+    expect(remainingPoolAwayMs).toBeGreaterThan(0);
+    const computerLane = await rig.computerLane(replacement, artifactId);
+    const firstCarryUpdate = computerLane.updates.length + 1;
+    const carriedUpdate = rig.spy.waitForBodyUpdates(
+      replacement.index,
+      artifactId,
+      firstCarryUpdate,
+    );
+    expect(
+      documentParagraphs(artifactId, rig.doc(artifactId).computerDoc),
+    ).toEqual([WAIT_RIG_BASE_TEXT]);
+
+    await advance(remainingPoolAwayMs - 1);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+    await advance(1);
+    expect(rig.servingHostId()).toBe("host-a");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+    await rig.computerSeedsAndWait(replacement, artifactId);
+    await carriedUpdate;
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(rig.poolHandle);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    const poolDelivery = rig.poolHandle.readBodyDelivery?.(artifactId);
+    assertTestFixture(
+      poolDelivery,
+      "expected the retained pool delivery state",
+    );
+    expect(poolDelivery).toMatchObject({ owed: true, inFlight: true });
+    const unsyncedBeforeAck = rig.registry
+      .getUnsyncedEdits()
+      .find((row) => row.epicId === rig.epicId);
+    assertTestFixture(unsyncedBeforeAck, "expected the retained pool's row");
+    expect(unsyncedBeforeAck.unsyncable).toBe(true);
+    const retainedBuffersCleared = waitForRetainedBuffersToClear(rig);
+    await rig.computerAcknowledgesBodyUpdates(
+      replacement,
+      artifactId,
+      firstCarryUpdate - 1,
+    );
+    await waitForBodyProgressToClear(rig, artifactId);
+    // The carry update is now in the computer's document. Re-advertise that
+    // authoritative document so its state vector covers the target's local
+    // room watermark as well as the body-delivery receipt.
+    await rig.computerSeedsAndWait(replacement, artifactId);
+    const target = rig.registry.peek(rig.epicId);
+    assertTestFixture(target, "expected the live target handle");
+    const targetDelivery = target.readBodyDelivery?.(artifactId);
+    expect(targetDelivery).toMatchObject({ owed: false });
+    const targetState = target.store.getState();
+    expect(targetState.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(targetState.unsyncedQueueSize).toBe(0);
+    await retainedBuffersCleared;
+    expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
+      rig.poolHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    expect(
+      documentParagraphs(artifactId, rig.doc(artifactId).computerDoc),
+    ).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+    expect(rig.servingHostId()).toBe("host-a");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+  });
+
+  it("cancels the delayed retry when the target changes away", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn("return-target-changes");
+
+    await advance(15_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    rig.computerGoesAway();
+    rig.republishSelection();
+    await advance(30_000);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+
+  it("keeps the pool serving after a retry until it answers the outstanding batch", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPool("return-unanswered-after-retry", 1);
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    const first = await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+
+    await advance(15_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    const replacement = await rig.openCandidateAndWait(3);
+    await rig.computerSeedsAndWait(replacement, artifactId);
+    await rig.computerTakesPoolSaveAndWait(replacement, artifactId);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.presentation().kind).toBe("ready");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+
+    await rig.poolAnswersAndWait(artifactId);
+    await rig.computerTakesPoolSaveAndWait(replacement, artifactId);
+    await rig.computerSeedsAndWait(replacement, artifactId);
+    expect(rig.servingHostId()).toBe("host-a");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+    expect(first.session.statusClosed).toBe(true);
+  });
+
+  it("keeps serving the pool when a retried candidate serves an old document protocol", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPool("return-too-old-after-retry", 1);
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    await rig.poolAnswersAndWait(artifactId);
+
+    await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+    await advance(15_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    const replacement = await rig.openCandidateAndWait(3);
+    const retryLog = vi.spyOn(appLogger, "info");
+    await rig.computerSeedsAtMinor(replacement, artifactId, 1);
+    await advance(90_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.presentation().kind).toBe("ready");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+
+    await rig.computerSeedsAtMinor(replacement, artifactId, 5);
+    await rig.computerTakesPoolSaveAndWait(replacement, artifactId);
+    await rig.computerSeedsAndWait(replacement, artifactId);
+    expect(rig.servingHostId()).toBe("host-a");
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+    expect(retryLog).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({ epic: rig.epicId, blocker: "too-old" }),
+    );
+  });
+
+  it("fires one retry ladder per candidate at the scheduled delay", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn("return-one-ladder");
+
+    await advance(15_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(14_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(4_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+});

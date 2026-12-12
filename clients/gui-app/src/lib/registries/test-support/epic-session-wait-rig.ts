@@ -17,7 +17,7 @@
  * Edits go straight into the shown Y text, one insertion per key.
  */
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import * as Y from "yjs";
 import {
   artifactSubscribeServerFrameSchemaV13,
@@ -26,7 +26,14 @@ import {
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
@@ -260,6 +267,8 @@ export interface WaitRig {
   presentation(): EpicSessionPresentationState;
   /** Drives every worker until it has nothing more to do, and follows the tile. */
   flush(): Promise<void>;
+  /** Waits until the pool lane has received at least `count` writes. */
+  waitForPoolUpdates(artifactId: string, count: number): Promise<void>;
   /** One key per character, at the end of the first paragraph on screen. */
   type(artifactId: string, characters: string): void;
   /** All the characters as one insertion, as a paste or a composition is. */
@@ -271,6 +280,8 @@ export interface WaitRig {
   poolTakes(artifactId: string): number;
   /** The pool answers: its copy covers everything it took. */
   poolAnswers(artifactId: string): Promise<void>;
+  /** The pool answers and its runtime acknowledgement completes. */
+  poolAnswersAndWait(artifactId: string): Promise<void>;
   /**
    * The same answer, with no position stated. The pool's position still moves
    * on by one, so the next `poolAnswers` states the one after it.
@@ -291,11 +302,18 @@ export interface WaitRig {
     readonly sessionIndex: number;
     readonly explicit: boolean;
   }): Promise<WaitRigComputer>;
+  /** Starts the return and opens candidate lanes through their session event. */
+  beginReturnAndWait(options: {
+    readonly sessionIndex: number;
+    readonly explicit: boolean;
+  }): Promise<WaitRigComputer>;
   /**
    * A later try: the controller started a candidate session after `known`
    * sessions were opened. Opens its task, and returns it.
    */
   openCandidate(sessionIndex: number): Promise<WaitRigComputer>;
+  /** Opens candidate lanes and waits for their runtime to process them. */
+  openCandidateAndWait(sessionIndex: number): Promise<WaitRigComputer>;
   /** The pool's runtime dies. */
   poolDies(): void;
   /** The computer's records now have a document made on the pool. */
@@ -320,6 +338,8 @@ export interface WaitRig {
   poolSettles(artifactId: string): Promise<void>;
   /** The computer's runtime dies. */
   computerDies(computer: WaitRigComputer): void;
+  /** The runtime dies and its fatal callback's worker work completes. */
+  computerDiesAndWait(computer: WaitRigComputer): Promise<void>;
   /** The candidate session the controller opened at that index, with no lane opened. */
   candidateAt(sessionIndex: number): WaitRigComputer;
   /** Opens a candidate's records lane without publishing a task status. */
@@ -433,10 +453,32 @@ export interface WaitRig {
   ): Promise<CapturedPoolBodyLane>;
   /** The computer serves its copy of a document as the seed. */
   computerSeeds(computer: WaitRigComputer, artifactId: string): Promise<void>;
+  /** The computer seeds its current copy and its runtime handles the frame. */
+  computerSeedsAndWait(
+    computer: WaitRigComputer,
+    artifactId: string,
+  ): Promise<void>;
+  /** The computer serves its copy at a stated document-stream minor. */
+  computerSeedsAtMinor(
+    computer: WaitRigComputer,
+    artifactId: string,
+    servedMinor: number,
+  ): Promise<void>;
   /** The computer's copy takes in the pool's save of a document. */
   computerTakesPoolSave(
     computer: WaitRigComputer,
     artifactId: string,
+  ): Promise<void>;
+  /** The computer takes the pool save and its runtime handles the frame. */
+  computerTakesPoolSaveAndWait(
+    computer: WaitRigComputer,
+    artifactId: string,
+  ): Promise<void>;
+  /** Applies captured carried updates to the computer body and acknowledges them. */
+  computerAcknowledgesBodyUpdates(
+    computer: WaitRigComputer,
+    artifactId: string,
+    fromUpdate: number,
   ): Promise<void>;
   /**
    * The same save, stating exactly `position`; the computer's copy then stands
@@ -459,7 +501,7 @@ interface TileState {
   release: () => void;
 }
 
-export async function openWaitRig(options: {
+interface WaitRigOptions {
   readonly name: string;
   readonly documentCount: number;
   /** How many documents, from the first, the window shows from the start. */
@@ -492,7 +534,37 @@ export async function openWaitRig(options: {
    * whatever `statesPositions` says: their seeds, answers and saves state none.
    */
   readonly withoutPositionCount: number;
-}): Promise<WaitRig> {
+}
+
+export function openWaitRig(options: WaitRigOptions): Promise<WaitRig> {
+  return openWaitRigForHostClientKind(options, "remote");
+}
+
+export function openWaitRigWithLocalHostClient(
+  options: WaitRigOptions,
+): Promise<WaitRig> {
+  return openWaitRigForHostClientKind(options, "local");
+}
+
+function localTargetHostClient(): HostClient<HostRpcRegistry> {
+  const hostEntry = { ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID };
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => `request-${COMPUTER_HOST_ID}`,
+      handlers: {},
+    }),
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === COMPUTER_HOST_ID ? hostEntry : null),
+  });
+  return client.createRequester(hostEntry);
+}
+
+async function openWaitRigForHostClientKind(
+  options: WaitRigOptions,
+  hostClientKind: "local" | "remote",
+): Promise<WaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
@@ -551,11 +623,55 @@ export async function openWaitRig(options: {
     },
     contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
   });
+  if (hostClientKind === "local") {
+    const targetClient = localTargetHostClient();
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (hostId) =>
+        hostId === COMPUTER_HOST_ID ? targetClient : null,
+    });
+  }
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
   const fatals = tapRuntimeWorkerFatals();
-
+  const waitForRegistry = (predicate: () => boolean): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve) => {
+      let unsubscribe = (): void => undefined;
+      unsubscribe = registry.subscribe(() => {
+        if (!predicate()) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  };
+  const waitForStoreState = (
+    handle: OpenEpicStoreHandle,
+    predicate: () => boolean,
+  ): Promise<void> => {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve) => {
+      let unsubscribe = (): void => undefined;
+      unsubscribe = handle.store.subscribe(() => {
+        if (!predicate()) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  };
+  const waitForWorkerOutcome = async <T>(
+    outcome: Promise<T>,
+    worker: InProcessEpicRuntimeWorker,
+  ): Promise<T> => {
+    const workerCompletion = worker.flush();
+    if (vi.isFakeTimers())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    await Promise.all([outcome, workerCompletion]);
+    return outcome;
+  };
   // The task first opens on the computer, then the pool takes it over.
   const authority = mountTestSelectionAuthority({
     hosts: [
@@ -570,28 +686,33 @@ export async function openWaitRig(options: {
     authenticatedSessions: true,
   });
   openTestEpicTab(tabId, epicId, "Wait task");
+  const firstComputerReady = spy.waitForSession(0);
   controller.attachSurface(epicId, tabId);
   // The person is looking at the task, so the app does not park it.
   setEpicSurfaceVisibility(epicId, tabId, true);
   onTestFinished(() => setEpicSurfaceVisibility(epicId, tabId, false));
-  await waitFor(() => expect(spy.sessions).toHaveLength(1));
-  const firstComputer = spy.sessions.at(0);
-  assertTestFixture(firstComputer, "expected the first computer session");
+  const firstComputer = await firstComputerReady;
   openTaskLanes(firstComputer, `${name}-first`, artifactIds, []);
-  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  const firstWorker = spy.workers.at(0);
+  assertTestFixture(firstWorker, "expected the first computer worker");
+  await waitForWorkerOutcome(
+    waitForRegistry(() => registry.peek(epicId) !== null),
+    firstWorker,
+  );
   const firstHandle = registry.peek(epicId);
 
+  const poolReady = spy.waitForSession(1);
   authority.goCold(COMPUTER_HOST_ID);
-  await waitFor(() => expect(spy.sessions).toHaveLength(2));
-  const poolSession = spy.sessions.at(1);
-  assertTestFixture(poolSession, "expected the pool session");
+  const poolSession = await poolReady;
+  const poolWorker = spy.workers.at(1);
+  assertTestFixture(poolWorker, "expected the pool runtime worker");
   let poolEpoch = `${name}-pool`;
-  openTaskLanes(poolSession, poolEpoch, artifactIds, []);
-  await waitFor(() => {
+  const poolInstalled = waitForRegistry(() => {
     const current = registry.peek(epicId);
-    expect(current).not.toBeNull();
-    expect(current).not.toBe(firstHandle);
+    return current !== null && current !== firstHandle;
   });
+  openTaskLanes(poolSession, poolEpoch, artifactIds, []);
+  await waitForWorkerOutcome(poolInstalled, poolWorker);
   const poolHandle = registry.peek(epicId);
   assertTestFixture(poolHandle, "expected the pool handle");
   expect(poolHandle.hostId).toBe(POOL_HOST_ID);
@@ -754,24 +875,21 @@ export async function openWaitRig(options: {
     });
   };
   const poolServes = async (d: WaitRigDocument): Promise<void> => {
+    const laneReady = spy.waitForBodyLane(1, d.artifactId, undefined);
     followTiles();
-    const live = (): CapturedPoolBodyLane | undefined =>
-      poolSession.bodyLanes.findLast(
-        (lane) => lane.artifactId === d.artifactId && !lane.closed,
-      );
-    await waitFor(() => expect(live()).toBeDefined());
-    const lane = live();
-    assertTestFixture(lane, "expected the pool's body lane");
+    const lane = await waitForWorkerOutcome(laneReady, poolWorker);
     d.poolLane = lane;
+    const bodyReady = waitForStoreState(
+      poolHandle,
+      () =>
+        poolHandle.store
+          .getState()
+          .getArtifactBodyAvailability(d.artifactId) === "ready",
+    );
     act(() => {
       deliverPoolDoc(lane, d);
     });
-    await flush();
-    await waitFor(() =>
-      expect(
-        poolHandle.store.getState().getArtifactBodyAvailability(d.artifactId),
-      ).toBe("ready"),
-    );
+    await waitForWorkerOutcome(bodyReady, poolWorker);
   };
   followTiles();
   for (const d of documents) {
@@ -801,6 +919,29 @@ export async function openWaitRig(options: {
     text.insert(text.length, characters);
     document(artifactId).typed += characters;
   };
+  const laneAnswerAndWait = async (
+    lane: CapturedPoolBodyLane,
+    epoch: string,
+    answer: {
+      readonly guid: string;
+      readonly doc: Y.Doc;
+      readonly publishedSeq: number | undefined;
+    },
+  ): Promise<void> => {
+    act(() => {
+      deliverPositionedDocAck(lane, epoch, {
+        docGuid: answer.guid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(answer.doc),
+        publishedSeq: answer.publishedSeq,
+      });
+    });
+    const sessionIndex = spy.sessions.findIndex((session) =>
+      session.bodyLanes.includes(lane),
+    );
+    const worker = spy.workers.at(sessionIndex);
+    assertTestFixture(worker, "expected the answering runtime worker");
+    await waitForWorkerOutcome(Promise.resolve(), worker);
+  };
   const laneAnswer = async (
     lane: CapturedPoolBodyLane,
     epoch: string,
@@ -810,13 +951,12 @@ export async function openWaitRig(options: {
       readonly publishedSeq: number | undefined;
     },
   ): Promise<void> => {
-    await act(async () => {
+    act(() => {
       deliverPositionedDocAck(lane, epoch, {
         docGuid: answer.guid,
         coverageStateVectorBase64: encodeDocStateVectorBase64(answer.doc),
         publishedSeq: answer.publishedSeq,
       });
-      await Promise.resolve();
     });
     await flush();
   };
@@ -824,8 +964,7 @@ export async function openWaitRig(options: {
   const openCandidate = async (
     sessionIndex: number,
   ): Promise<WaitRigComputer> => {
-    await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
-    const session = spy.sessions.at(sessionIndex);
+    const session = await spy.waitForSession(sessionIndex);
     const worker = spy.workers.at(sessionIndex);
     assertTestFixture(session, "expected the computer's candidate session");
     assertTestFixture(worker, "expected the computer's candidate worker");
@@ -839,6 +978,26 @@ export async function openWaitRig(options: {
       artifactIds.filter((id) => deletedOnComputer.has(id)),
     );
     await flush();
+    return { session, worker, epoch, index: sessionIndex };
+  };
+
+  const openCandidateAndWait = async (
+    sessionIndex: number,
+  ): Promise<WaitRigComputer> => {
+    const session = await spy.waitForSession(sessionIndex);
+    const worker = spy.workers.at(sessionIndex);
+    assertTestFixture(session, "expected the computer's candidate session");
+    assertTestFixture(worker, "expected the computer's candidate worker");
+    const epoch = `${name}-computer-${String(sessionIndex)}`;
+    openTaskLanes(
+      session,
+      epoch,
+      artifactIds.filter(
+        (id) => !missingOnComputer.has(id) && !deletedOnComputer.has(id),
+      ),
+      artifactIds.filter((id) => deletedOnComputer.has(id)),
+    );
+    await waitForWorkerOutcome(Promise.resolve(), worker);
     return { session, worker, epoch, index: sessionIndex };
   };
 
@@ -896,15 +1055,37 @@ export async function openWaitRig(options: {
     );
     Y.applyUpdate(d.computerDoc, save);
     const position = positionOfSave();
-    await act(async () => {
+    act(() => {
       deliverPositionedDocUpdate(lane, computer.epoch, {
         docGuid: computerGuid(computer, d),
         update: save,
         publishedSeq: position,
       });
-      await Promise.resolve();
     });
     await flush();
+  };
+
+  const takesPoolSaveAndWait = async (
+    computer: WaitRigComputer,
+    artifactId: string,
+    positionOfSave: () => number | undefined,
+  ): Promise<void> => {
+    const lane = await rig.computerLane(computer, artifactId);
+    const d = document(artifactId);
+    const save = Y.encodeStateAsUpdate(
+      d.poolDoc,
+      Y.encodeStateVector(d.computerDoc),
+    );
+    Y.applyUpdate(d.computerDoc, save);
+    const position = positionOfSave();
+    act(() => {
+      deliverPositionedDocUpdate(lane, computer.epoch, {
+        docGuid: computerGuid(computer, d),
+        update: save,
+        publishedSeq: position,
+      });
+    });
+    await waitForWorkerOutcome(Promise.resolve(), computer.worker);
   };
 
   const rig: WaitRig = {
@@ -932,6 +1113,12 @@ export async function openWaitRig(options: {
     servingHostId: () => registry.peek(epicId)?.hostId ?? null,
     presentation: () => controller.readTabSnapshot(epicId, tabId).presentation,
     flush,
+    waitForPoolUpdates: async (artifactId, count) => {
+      const update = spy.waitForBodyUpdates(1, artifactId, count);
+      const worker = spy.workers.at(1);
+      assertTestFixture(worker, "expected the pool's runtime worker");
+      await waitForWorkerOutcome(update, worker);
+    },
     type: insertAtEnd,
     insert: insertAtEnd,
     shown: (artifactId) => paragraphsOf(shownFragment(artifactId)),
@@ -956,6 +1143,20 @@ export async function openWaitRig(options: {
         poolPosition.set(artifactId, position);
       }
       return laneAnswer(poolLaneOf(artifactId), poolEpoch, {
+        guid: d.poolGuid,
+        doc: d.poolDoc,
+        publishedSeq: position,
+      });
+    },
+    poolAnswersAndWait: (artifactId) => {
+      const d = document(artifactId);
+      d.poolAnsweredTook = d.poolTook;
+      let position: number | undefined;
+      if (poolStatesPosition(artifactId)) {
+        position = poolStandsAt(artifactId) + 1;
+        poolPosition.set(artifactId, position);
+      }
+      return laneAnswerAndWait(poolLaneOf(artifactId), poolEpoch, {
         guid: d.poolGuid,
         doc: d.poolDoc,
         publishedSeq: position,
@@ -1012,14 +1213,21 @@ export async function openWaitRig(options: {
       }
       return openCandidate(sessionIndex);
     },
+    beginReturnAndWait: async ({ sessionIndex, explicit }) => {
+      if (explicit) controller.openOnOriginalHost(epicId);
+      else {
+        authority.connectComputer(COMPUTER_HOST_ID);
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+      }
+      return openCandidateAndWait(sessionIndex);
+    },
     triggerReturn: async ({ sessionIndex, explicit }) => {
       if (explicit) controller.openOnOriginalHost(epicId);
       else {
         authority.connectComputer(COMPUTER_HOST_ID);
         authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       }
-      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
-      const session = spy.sessions.at(sessionIndex);
+      const session = await spy.waitForSession(sessionIndex);
       const worker = spy.workers.at(sessionIndex);
       assertTestFixture(session, "expected the computer's candidate session");
       assertTestFixture(worker, "expected the computer's candidate worker");
@@ -1089,20 +1297,20 @@ export async function openWaitRig(options: {
       authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     },
     poolServesAgain: async (sessionIndex) => {
-      await waitFor(() => expect(spy.sessions.at(sessionIndex)).toBeDefined());
-      const session = spy.sessions.at(sessionIndex);
-      assertTestFixture(session, "expected the pool's new session");
+      const session = await spy.waitForSession(sessionIndex);
+      const worker = spy.workers.at(sessionIndex);
+      assertTestFixture(worker, "expected the returning pool worker");
       poolEpoch = `${name}-pool-${String(sessionIndex)}`;
       openTaskLanes(session, poolEpoch, artifactIds, []);
       for (const d of documents) {
         if (!shownIds.has(d.artifactId)) continue;
-        const live = (): CapturedPoolBodyLane | undefined =>
-          session.bodyLanes.findLast(
-            (lane) => lane.artifactId === d.artifactId && !lane.closed,
-          );
-        await waitFor(() => expect(live()).toBeDefined());
-        const lane = live();
-        assertTestFixture(lane, "expected the pool's new body lane");
+        const laneReady = spy.waitForBodyLane(
+          sessionIndex,
+          d.artifactId,
+          undefined,
+        );
+        followTiles();
+        const lane = await waitForWorkerOutcome(laneReady, worker);
         d.poolLane = lane;
         d.poolTook = 0;
         d.poolAnsweredTook = 0;
@@ -1179,11 +1387,8 @@ export async function openWaitRig(options: {
           ownerUserId: "synthetic-user",
         });
       });
-      await waitFor(() =>
-        expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(
-          true,
-        ),
-      );
+      await flush();
+      expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(true);
     },
     parkPoolReads: () => {
       const worker = spy.workers.at(1);
@@ -1388,6 +1593,15 @@ export async function openWaitRig(options: {
       assertTestFixture(fatal, "expected the candidate's worker");
       act(() => fatal());
     },
+    computerDiesAndWait: async (computer) => {
+      const fatal = fatals.at(computer.index);
+      assertTestFixture(fatal, "expected the candidate's worker");
+      await act(async () => {
+        fatal();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    },
+    openCandidateAndWait: (sessionIndex) => openCandidateAndWait(sessionIndex),
     computerLosesCloud: (computer) => {
       const { session } = computer;
       assertPoolTaskLanes(session, "expected the computer's lanes");
@@ -1431,34 +1645,93 @@ export async function openWaitRig(options: {
       await flush();
     },
     computerLane: async (computer, artifactId) => {
-      const live = (): CapturedPoolBodyLane | undefined =>
-        computer.session.bodyLanes.findLast(
-          (lane) =>
-            lane.artifactId === artifactId &&
-            lane.authorityEpoch === computer.epoch &&
-            !lane.closed,
-        );
-      await waitFor(() => expect(live()).toBeDefined());
-      const lane = live();
-      assertTestFixture(lane, "expected the computer's body lane");
+      const worker = spy.workers.at(computer.index);
+      assertTestFixture(worker, "expected the computer runtime worker");
+      const lane = await waitForWorkerOutcome(
+        spy.waitForBodyLane(computer.index, artifactId, undefined),
+        worker,
+      );
+      if (lane.authorityEpoch !== computer.epoch)
+        throw new Error("expected the computer's body lane");
       return lane;
     },
     computerSeeds: async (computer, artifactId) => {
       const lane = await rig.computerLane(computer, artifactId);
       const d = document(artifactId);
-      await act(async () => {
+      act(() => {
         deliverPositionedDoc(lane, computer.epoch, {
           docGuid: computerGuid(computer, d),
           doc: d.computerDoc,
           publishedSeq: computerStates(artifactId),
           readOnly: undefined,
         });
-        await Promise.resolve();
       });
       await flush();
     },
+    computerSeedsAndWait: async (computer, artifactId) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      act(() => {
+        deliverPositionedDoc(lane, computer.epoch, {
+          docGuid: computerGuid(computer, d),
+          doc: d.computerDoc,
+          publishedSeq: computerStates(artifactId),
+          readOnly: undefined,
+        });
+      });
+      await waitForWorkerOutcome(Promise.resolve(), computer.worker);
+    },
+    computerSeedsAtMinor: async (computer, artifactId, servedMinor) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      act(() => {
+        deliverPositionedDocAtMinor(
+          lane,
+          computer.epoch,
+          {
+            docGuid: computerGuid(computer, d),
+            doc: d.computerDoc,
+            publishedSeq: computerStates(artifactId),
+            readOnly: undefined,
+          },
+          servedMinor,
+        );
+      });
+      await waitForWorkerOutcome(Promise.resolve(), computer.worker);
+    },
     computerTakesPoolSave: (computer, artifactId) =>
       takesPoolSave(computer, artifactId, () => takesInPoolText(artifactId)),
+    computerTakesPoolSaveAndWait: (computer, artifactId) =>
+      takesPoolSaveAndWait(computer, artifactId, () =>
+        takesInPoolText(artifactId),
+      ),
+    computerAcknowledgesBodyUpdates: async (
+      computer,
+      artifactId,
+      fromUpdate,
+    ) => {
+      const lane = await rig.computerLane(computer, artifactId);
+      const d = document(artifactId);
+      const carried = lane.updates.slice(fromUpdate);
+      const first = carried.at(0);
+      assertTestFixture(
+        first,
+        "expected a carried update on the computer lane",
+      );
+      for (const { update } of carried) Y.applyUpdate(d.computerDoc, update);
+      computerPosition.set(artifactId, positionOfPoolText(artifactId));
+      const coverageStateVectorBase64 = encodeDocStateVectorBase64(
+        d.computerDoc,
+      );
+      const docGuids = new Set(carried.map(({ docGuid }) => docGuid));
+      for (const docGuid of docGuids)
+        deliverPositionedDocAck(lane, computer.epoch, {
+          docGuid,
+          coverageStateVectorBase64,
+          publishedSeq: computerStates(artifactId),
+        });
+      await waitForWorkerOutcome(Promise.resolve(), computer.worker);
+    },
     computerTakesPoolSaveAt: (computer, artifactId, position) =>
       takesPoolSave(computer, artifactId, () => {
         computerPosition.set(artifactId, position);
@@ -1495,6 +1768,19 @@ function computerGuid(computer: WaitRigComputer, d: WaitRigDocument): string {
 export function deliverPositionedDoc(
   lane: CapturedPoolBodyLane,
   authorityEpoch: string,
+  input: {
+    readonly docGuid: string;
+    readonly doc: Y.Doc;
+    readonly publishedSeq: number | undefined;
+    readonly readOnly: true | undefined;
+  },
+): void {
+  deliverPositionedDocAtMinor(lane, authorityEpoch, input, 5);
+}
+
+function deliverPositionedDocAtMinor(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
   {
     docGuid,
     doc,
@@ -1506,6 +1792,7 @@ export function deliverPositionedDoc(
     readonly publishedSeq: number | undefined;
     readonly readOnly: true | undefined;
   },
+  servedMinor: number,
 ): void {
   const frame = artifactSubscribeServerFrameSchemaV15.parse({
     kind: "doc",
@@ -1518,9 +1805,7 @@ export function deliverPositionedDoc(
     ...(readOnly === undefined ? {} : { readOnly }),
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
-  // A server that states positions speaks stream minor 5, and hands the seed
-  // over with the minor it serves at; a build that does not read it ignores it.
-  const served = { ...frame, servedMinor: 5 };
+  const served = { ...frame, servedMinor };
   lane.callbacks.onDoc(
     publishedSeq === undefined ? frame : served,
     Y.encodeStateAsUpdate(doc),

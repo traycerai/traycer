@@ -89,16 +89,54 @@ interface PoolAwayClock {
   readonly revisions: Map<string, number | null>;
 }
 
+/** Survives replacing a return candidate: time away belongs to the pool. */
+export interface ReturnPoolAway {
+  clock: PoolAwayClock | null;
+  notify: (() => void) | null;
+}
+
+export function createReturnPoolAway(): ReturnPoolAway {
+  return { clock: null, notify: null };
+}
+
+export function disposeReturnPoolAway(away: ReturnPoolAway): void {
+  if (away.clock?.timer !== null && away.clock?.timer !== undefined)
+    window.clearTimeout(away.clock.timer);
+  away.clock = null;
+  away.notify = null;
+}
+
 export interface EpicSessionReturnWait {
   /**
    * Takes the wait as far as it goes now. True when the window may move: the
    * caller must then move it in this same turn, or ask again.
    */
   readonly advance: () => boolean;
+  readonly inspect: () => ReturnWaitInspection;
   /** Ends the wait on the pool, which sends again. */
   readonly end: () => void;
   /** Ends the wait after the move. Nothing more goes to the pool. */
   readonly moved: () => void;
+}
+
+export type ReturnWaitBlocker =
+  | "none"
+  | "target-transport"
+  | "target-cloud"
+  | "documents"
+  | "pool-answer"
+  | "target-position"
+  | "pool-away"
+  | "too-old";
+
+export interface ReturnWaitInspection {
+  readonly blocker: ReturnWaitBlocker;
+  readonly poolAwayMs: number;
+  readonly documents: readonly {
+    readonly artifactId: string;
+    readonly served: boolean;
+    readonly position: number | null;
+  }[];
 }
 
 /**
@@ -131,6 +169,7 @@ export function createEpicSessionReturnWait({
   poolServes,
   computerTooOld,
   onChange,
+  poolAwayState,
 }: {
   readonly lifecycle: ReturnPauseLifecycle;
   readonly outgoing: OpenEpicStoreHandle;
@@ -145,6 +184,7 @@ export function createEpicSessionReturnWait({
   /** The computer can never serve a document this window knows. */
   readonly computerTooOld: () => boolean;
   readonly onChange: () => void;
+  readonly poolAwayState: ReturnPoolAway | undefined;
 }): EpicSessionReturnWait {
   const { epicId } = outgoing;
   const documents = new Map<string, OpenDocument>();
@@ -154,7 +194,8 @@ export function createEpicSessionReturnWait({
   let changeQueued = false;
   let running: RunningPause | null = null;
   let missed: MissedTry | null = null;
-  let poolAway: PoolAwayClock | null = null;
+  let blocker: ReturnWaitBlocker = "none";
+  const away = poolAwayState ?? createReturnPoolAway();
 
   /**
    * On a microtask: the outgoing session reports from inside its own edit and
@@ -168,6 +209,7 @@ export function createEpicSessionReturnWait({
       if (!ended) onChange();
     });
   }
+  away.notify = noteChange;
 
   const subscriptions = [
     lifecycle.subscribe(() => {
@@ -222,14 +264,14 @@ export function createEpicSessionReturnWait({
     }
     clock.timer = null;
     clock.givenUp = true;
-    noteChange();
+    away.notify?.();
   }
 
   /** Ends the count, and its tick with it. */
   function dropPoolAwayClock(): void {
-    const timer = poolAway?.timer ?? null;
+    const timer = away.clock?.timer ?? null;
     if (timer !== null) window.clearTimeout(timer);
-    poolAway = null;
+    away.clock = null;
   }
 
   /** An involved document's confirmed revision moved: the pool answered. */
@@ -260,17 +302,31 @@ export function createEpicSessionReturnWait({
     unreachable: boolean,
     involved: readonly string[],
   ): void {
+    // A replacement candidate has not yet established reachability. Preserve
+    // the pool's counted time, but do not count the gap until it has.
+    if (poolAwayState !== undefined && !computerConnected()) {
+      pausePoolAwayClock();
+      return;
+    }
     if (
-      poolAway !== null &&
+      away.clock !== null &&
       (!computerConnected() ||
-        poolAnsweredSince(poolAway, involved) ||
+        poolAnsweredSince(away.clock, involved) ||
         (!unreachable &&
           involved.every(
             (artifactId) => poolAnswered(artifactId) && !owesPool(artifactId),
           )))
     )
       dropPoolAwayClock();
-    if (poolAway === null && unreachable && computerConnected()) {
+    if (
+      away.clock !== null &&
+      away.clock.timer === null &&
+      !away.clock.givenUp
+    ) {
+      away.clock.lastTickAt = Date.now();
+      scheduleTick(away.clock);
+    }
+    if (away.clock === null && unreachable && computerConnected()) {
       const clock: PoolAwayClock = {
         countedMs: 0,
         lastTickAt: Date.now(),
@@ -283,9 +339,21 @@ export function createEpicSessionReturnWait({
           ]),
         ),
       };
-      poolAway = clock;
+      away.clock = clock;
       scheduleTick(clock);
     }
+  }
+
+  function pausePoolAwayClock(): void {
+    const clock = away.clock;
+    if (clock === null || clock.timer === null) return;
+    window.clearTimeout(clock.timer);
+    clock.timer = null;
+    clock.countedMs += Math.min(
+      Math.max(0, Date.now() - clock.lastTickAt),
+      POOL_AWAY_GAP_CAP_MS,
+    );
+    if (clock.countedMs >= POOL_AWAY_LIMIT_MS) clock.givenUp = true;
   }
 
   function poolRoomState(artifactId: string) {
@@ -540,7 +608,7 @@ export function createEpicSessionReturnWait({
     running = null;
     window.clearTimeout(timer);
     appLogger.info("[epic-return] sending to the pool was paused", {
-      epicId,
+      epic: epicId,
       outcome,
       pausedMs: Date.now() - startedAt,
     });
@@ -658,7 +726,7 @@ export function createEpicSessionReturnWait({
    * document's connection to it reconnects.
    */
   function stepWhilePoolAway(involved: readonly string[]): boolean {
-    if (poolAway?.givenUp === true || involved.every(finishedWithPool))
+    if (away.clock?.givenUp === true || involved.every(finishedWithPool))
       return true;
     sendAgain("the pool's connection is away");
     return false;
@@ -683,15 +751,26 @@ export function createEpicSessionReturnWait({
     const unreachable = !poolConnected() || involved.some(poolReconnects);
     watchPoolAway(unreachable, involved);
     if (computerTooOld()) {
+      blocker = "too-old";
       statePublishedSeqNeeds(false);
       sendAgain("the computer is too old for a document");
       return false;
     }
-    if (!poolServes()) return true;
+    if (!poolServes()) {
+      blocker = "none";
+      return true;
+    }
     holdOpenDocuments(open);
     statePublishedSeqNeeds(true);
-    if (involved.length === 0) return true;
-    if (unreachable) return stepWhilePoolAway(involved);
+    if (involved.length === 0) {
+      blocker = "none";
+      return true;
+    }
+    if (unreachable) {
+      const finished = stepWhilePoolAway(involved);
+      blocker = finished ? "none" : "pool-away";
+      return finished;
+    }
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );
@@ -701,21 +780,40 @@ export function createEpicSessionReturnWait({
       involved.every(poolAnswered) &&
       documentsBehind().length === 0
     ) {
+      blocker = "none";
       return true;
     }
+    if (!computerConnected()) blocker = "target-transport";
+    else if (needsCloud && !computerUp()) blocker = "target-cloud";
+    else if (!served) blocker = "documents";
+    else if (!involved.every(poolAnswered)) blocker = "pool-answer";
+    else blocker = "target-position";
     tryPause(obstacleToMove(served, involved), involved);
     return false;
   }
 
   function finish(): void {
     ended = true;
-    dropPoolAwayClock();
+    if (away.notify === noteChange) away.notify = null;
+    if (poolAwayState === undefined) dropPoolAwayClock();
+    else pausePoolAwayClock();
     for (const unsubscribe of subscriptions) unsubscribe?.();
     for (const [artifactId, document] of [...documents])
       closeDocument(artifactId, document);
   }
 
   return {
+    inspect(): ReturnWaitInspection {
+      return {
+        blocker,
+        poolAwayMs: away.clock?.countedMs ?? 0,
+        documents: [...openDocuments()].map((artifactId) => ({
+          artifactId,
+          served: computerServes(artifactId),
+          position: readSeq(successor, artifactId),
+        })),
+      };
+    },
     advance(): boolean {
       if (ended) return true;
       // Opening a document publishes on the computer's store, which asks again.
