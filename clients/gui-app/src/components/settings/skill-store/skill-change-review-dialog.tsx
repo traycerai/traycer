@@ -163,13 +163,16 @@ function DecisionNotes(props: {
   readonly restores: boolean;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
+  // Traycer's update is only filed: it is in use nowhere until accepted, even
+  // on a skill that is not frozen.
+  const inUseWhereMade = !props.skill.frozen && !props.change.by.traycer;
   return (
     <>
-      {props.skill.frozen ? null : (
+      {inUseWhereMade ? (
         <p className="text-muted-foreground">
           {alreadyInUseLine(props.change.environment)}
         </p>
-      )}
+      ) : null}
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}

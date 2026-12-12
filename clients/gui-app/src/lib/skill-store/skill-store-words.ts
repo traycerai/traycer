@@ -30,6 +30,9 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
  * display name or an erased account.
  */
 export function authorName(author: Author): string {
+  // Traycer's own text, filed by a computer when its app ships a newer
+  // built-in: no person or bot asked for it.
+  if (author.traycer) return "Traycer";
   if (author.bot !== null) return author.bot.name ?? "A bot";
   return author.person ?? "Someone";
 }

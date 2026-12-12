@@ -215,6 +215,13 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("waiting") }),
   z.object({ outcome: z.literal("frozen"), held: z.array(z.unknown()) }),
   z.object({ outcome: z.literal("unfrozen"), released: z.array(z.unknown()) }),
+  // The first change to a built-in starts by adopting it: the answer names
+  // the environment's copy and the version the change builds on.
+  z.object({
+    outcome: z.literal("adopted"),
+    skillId: z.string(),
+    version: z.string(),
+  }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;
 
