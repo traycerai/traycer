@@ -595,14 +595,13 @@ function sendTaskChatCreate(input: {
         mode === null ? request : { ...request, workspaceMode: mode };
       // A thread goes only to a host that reads it, checked on the handshake
       // the request itself rides: an older one would make a plain chat.
-      return thread === undefined
-        ? client.request("epic.createChat", payload)
-        : client.requestWithSignalRequiringHostMethodVersion(
-            "epic.createChat",
-            payload,
-            undefined,
-            CREATE_CHAT_THREAD_REQUIREMENT,
-          );
+      return client.requestWithOptions("epic.createChat", payload, {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion:
+          thread === undefined ? null : CREATE_CHAT_THREAD_REQUIREMENT,
+        signal: undefined,
+      });
     })
     .then((response) => {
       if (response.refusal !== undefined) {
