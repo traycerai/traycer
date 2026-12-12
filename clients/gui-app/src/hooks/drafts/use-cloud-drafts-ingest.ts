@@ -43,7 +43,6 @@ import {
 import { cloudDraftIdentityKey } from "@/lib/drafts/cloud-draft-identity";
 import {
   claimCloudDraftTurn,
-  cloudDraftWorkPriority,
   waitCloudDraftTurn,
 } from "@/lib/drafts/cloud-draft-read-admission";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
@@ -280,7 +279,7 @@ export function useCloudDraftsIngest(
       };
       const enqueue = (attempt: number): void => {
         if (!isDesktopProjection) {
-          void attemptRead(attempt, false);
+          void attemptRead(attempt, undefined);
           return;
         }
         queueCloudDraftHeadRead(
@@ -288,7 +287,7 @@ export function useCloudDraftsIngest(
             identity: summary.identity,
             ownerHostId: summary.ownerHostId,
             signal: scope.signal,
-            run: (focused) => attemptRead(attempt, focused),
+            run: (isFocused) => attemptRead(attempt, isFocused),
           },
           bulkIngest && attempt === 0,
         );
@@ -376,10 +375,13 @@ export function useCloudDraftsIngest(
       };
       const attemptRead = async (
         attempt: number,
-        focused: boolean,
+        isFocused: (() => boolean) | undefined,
       ): Promise<void> => {
         if (!readIsCurrent()) return;
-        if (isDesktopProjection && cloudDraftListingSuperseded(summary)) {
+        if (
+          !accountIsCurrent() ||
+          (isDesktopProjection && cloudDraftListingSuperseded(summary))
+        ) {
           dropCancelledClaim();
           return;
         }
@@ -413,18 +415,15 @@ export function useCloudDraftsIngest(
           accountLifetime === null
             ? { readOwner: currentDraftBlobOwnerId() }
             : { readIsCurrent };
-        const priority = cloudDraftWorkPriority({
-          chatId: summary.identity.chatId,
-          hash: null,
-        });
         const turnInput = {
           chatId: summary.identity.chatId,
           identityKey: cloudDraftIdentityKey(summary),
           headSha256: summary.headSha256,
-          hash: null,
-          priority: focused ? ("foreground" as const) : priority,
+          isFocused,
           isCurrent: () =>
-            readIsCurrent() && !cloudDraftListingSuperseded(summary),
+            !scope.signal.aborted &&
+            accountIsCurrent() &&
+            !cloudDraftListingSuperseded(summary),
         };
         // A free slot is taken here, so the read below starts on this turn.
         const turn =
@@ -435,7 +434,7 @@ export function useCloudDraftsIngest(
           return;
         }
         // A queued grant can become stale before this continuation runs.
-        if (isDesktopProjection && !turnInput.isCurrent()) {
+        if (!turnInput.isCurrent()) {
           turn.release();
           dropCancelledClaim();
           return;

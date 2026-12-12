@@ -10,7 +10,6 @@ import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-fin
 import { TileSelectAllBridge } from "@/components/epic-canvas/tile-select-all-bridge";
 import { ReservedBrowserChordsBridge } from "@/components/layout/bridges/reserved-browser-chords-bridge";
 import { SoundtrackShortcutBridge } from "@/components/layout/bridges/soundtrack-shortcut-bridge";
-import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
@@ -225,7 +224,6 @@ function AppShellBody(props: AppShellProps) {
                   {showStatusBar && !isMobile ? <AppStatusBar /> : null}
                   <OpenFolderDialog />
                   <RemoteFolderPickerDialog />
-                  <QuitInterceptBridge />
                   {/* Mounted unconditionally: the bridge itself reads the
                     action's `desktopOnly` flag and registers nothing in the
                     installed mobile app, the same fact the palette reads to

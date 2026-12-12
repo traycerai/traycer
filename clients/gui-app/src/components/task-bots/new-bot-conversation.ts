@@ -5,14 +5,10 @@ import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import {
-  censusOf,
-  classifiableChat,
-  isSettledBot,
-  taskArtifactIds,
-} from "@/lib/bots-in-tasks";
+import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import type { LiveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isFreshBot } from "@/lib/bots-in-tasks/start-thread";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
@@ -156,10 +152,7 @@ function unusedBotName(
   chatId: string,
   name: string,
 ): string {
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   const taken = new Set<string>();
   for (const id of state.chats.allIds) {
     const chat = state.chats.byId[id];

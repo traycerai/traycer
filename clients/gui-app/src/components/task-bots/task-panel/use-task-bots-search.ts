@@ -29,6 +29,7 @@ import {
 } from "./task-bots-search-model";
 import { useOpenTaskChatRows } from "./use-task-bots";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
+import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The message half of the search, both of its answers read as one. */
 export type TaskBotsMessageSearch =
@@ -98,6 +99,7 @@ export function useTaskBotsSearch(input: {
   const chatsSlice = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
   const ownMatches = readyMatches(ownWords.status);
   const allMatches = readyMatches(allText.status);
@@ -107,6 +109,7 @@ export function useTaskBotsSearch(input: {
         query,
         chats,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        uncheckedChatIds,
         bots,
         teammates,
         showArchived,
@@ -127,6 +130,7 @@ export function useTaskBotsSearch(input: {
       chats,
       chatsSlice,
       deletedArtifacts,
+      uncheckedChatIds,
       epicId,
       ownMatches,
       query,

@@ -48,6 +48,7 @@ export interface SceneProps {
   readonly heightCap: number | null;
   /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
   readonly courierSkin: boolean;
+  readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
     | ((message: ChatMessage) => ChatMessageActions | null)
@@ -84,6 +85,9 @@ function Scene(props: SceneProps): ReactElement {
           >
             <ElementHeightCapOverrideContext value={props.heightCap}>
               <ChatMessages
+                // As the chat tile keys it: the conversation and the full
+                // transcript list different rows, so a switch remounts the list.
+                key={props.courierSkin ? "courier" : "transcript"}
                 taskTitle="Old bot"
                 taskId={props.chatId}
                 epicId={props.epicId}
@@ -100,7 +104,7 @@ function Scene(props: SceneProps): ReactElement {
                 getMessageActions={props.getMessageActions ?? noMessageActions}
                 nextStepActions={null}
                 instanceId="instance-fold"
-                visible
+                visible={props.visible}
                 systemOverlayActive={false}
                 scrollRequest={props.scrollRequest}
                 onScrollRequestSettled={null}

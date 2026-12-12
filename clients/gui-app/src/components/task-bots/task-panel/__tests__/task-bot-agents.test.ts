@@ -72,6 +72,7 @@ function agentsOf(
   const bots = summarizeTaskBots({
     chats,
     artifactIds: [],
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -80,6 +81,7 @@ function agentsOf(
     bots,
     chats,
     artifactIds: [],
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -94,6 +96,7 @@ function outsideOf(
   const bots = summarizeTaskBots({
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -102,6 +105,7 @@ function outsideOf(
     bots,
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -110,6 +114,7 @@ function outsideOf(
     placed,
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: reads.activity,
     needsYou: reads.needsYou,
     failures: reads.failures,
@@ -167,6 +172,7 @@ describe("taskBotAgents: whose agent a chat is", () => {
         }),
       ],
       artifactIds: [],
+      uncheckedChatIds: [],
       activity: NO_READS.activity,
       needsYou: NO_READS.needsYou,
       failures: NO_READS.failures,
@@ -201,6 +207,7 @@ describe("taskBotAgents: whose agent a chat is", () => {
         }),
       ],
       artifactIds: [],
+      uncheckedChatIds: [],
       archived: false,
     });
 

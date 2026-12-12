@@ -1012,7 +1012,11 @@ export function epicAgentMentionEntriesFromEpic(
   const epicTitle = taskMentionTitle(rawEpicTitle);
   // The task's artifacts are not read here; the panel's own reading of a chat
   // under an unknown parent (an artifact's) applies.
-  const census = censusOf({ chatIds: chats.allIds, artifactIds: null });
+  const census = censusOf({
+    chatIds: chats.allIds,
+    artifactIds: null,
+    uncheckedChatIds: [],
+  });
   const entries = chats.allIds.flatMap((id) => {
     if (!Object.hasOwn(chats.byId, id)) return [];
     return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle, census)];

@@ -5,10 +5,8 @@ import {
 } from "@/components/task-bots/chat-rows";
 import {
   botsForPane,
-  censusOf,
   classifiableChat,
   settledTaskChatRole,
-  taskArtifactIds,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -37,7 +35,7 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
 
 type TaskChatsState = Pick<
   OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts"
+  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
 >;
 
 /**
@@ -58,10 +56,7 @@ export function taskBotMentionEntries(input: {
 }): TaskBotMentionEntries {
   const { state, epicId, epicTitle, currentChatId } = input;
   if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   const rows = state.chats.allIds.flatMap((id) => {
     const chat = chatRow(state.chats.byId, id);
     return chat === null ? [] : [chat];

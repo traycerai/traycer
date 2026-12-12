@@ -62,12 +62,7 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import {
-  censusOf,
-  classifiableChat,
-  isSettledBot,
-  taskArtifactIds,
-} from "./classify-task-chat";
+import { classifiableChat, isSettledBot } from "./classify-task-chat";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
@@ -86,7 +81,7 @@ import {
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
-import { chatTitleKindIn } from "./task-chat-census";
+import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -252,10 +247,7 @@ export function createBotThread(
       return;
     }
   }
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;
   const key = creationKey(taskId, botChatId, anchorMessageId);
   if (creating.has(key)) return;
@@ -381,10 +373,7 @@ function viewersLiveBotAskedIn(
   if (botChatId === null || !Object.hasOwn(chats, botChatId)) return null;
   const bot = chats[botChatId];
   if (!bot.ownedByViewer || bot.archivedAt !== null) return null;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   return isSettledBot(classifiableChat(bot), census) ? bot : null;
 }
 

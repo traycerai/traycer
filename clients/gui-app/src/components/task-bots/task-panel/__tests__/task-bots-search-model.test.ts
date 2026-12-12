@@ -155,6 +155,7 @@ function setup(
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
     artifactIds,
+    uncheckedChatIds: [],
     activity: EMPTY_EPIC_AGENT_ACTIVITY,
     needsYou: new Map(),
     failures: new Map(),
@@ -172,6 +173,7 @@ function setup(
       query,
       chats,
       artifactIds,
+      uncheckedChatIds: [],
       bots,
       teammates,
       showArchived: options.showArchived,

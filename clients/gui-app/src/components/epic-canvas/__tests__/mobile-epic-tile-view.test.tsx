@@ -9,6 +9,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_CHAT_MIGRATION_SLICE,
+  type ChatMigrationSlice,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   __resetAgentActivityStoreForTests,
@@ -326,10 +330,14 @@ const epicHandleMock = vi.hoisted(() => {
     };
     artifacts: { allIds: never[]; byId: Record<string, never> };
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
+    readonly chatMigration: ChatMigrationSlice;
   } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
+    get chatMigration() {
+      return EMPTY_CHAT_MIGRATION_SLICE;
+    },
   };
   return {
     hostId: "host-A",

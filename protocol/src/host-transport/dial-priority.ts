@@ -16,3 +16,13 @@
  * may grow a table of client method names.
  */
 export type DialPriority = "interactive" | "background";
+
+/** Current owners of a shared relay connection. A waiting owner has no dial permit. */
+export interface RemoteDialInterest {
+  readonly read: () => DialPriority | "waiting";
+  readonly subscribe: (listener: () => void) => () => void;
+  /** An attempt is ready to start, or needs a permit after its last ordinary caller left. */
+  readonly request?: () => void;
+  /** This attempt became ready, ended, or was adopted by an ordinary caller. */
+  readonly release?: () => void;
+}

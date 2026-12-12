@@ -4,6 +4,10 @@ import {
   admittedHostKeySuite,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
+import {
+  RemoteDialDemand,
+  type RemoteDialInterest,
+} from "@traycer-clients/shared/host-transport/remote/remote-dial-demand";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 /**
@@ -186,6 +190,7 @@ export interface HostStreamClientLease {
 }
 
 interface CacheEntry {
+  readonly demand: RemoteDialDemand;
   readonly hostId: string;
   readonly userId: string;
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
@@ -225,8 +230,12 @@ export function hostStreamClientCacheKey(
  * again, and its holders each re-acquire through their own `onClosed` rebuild.
  */
 export function acquireHostStreamClient(
-  identity: HostStreamClientIdentity,
-  createClient: () => IHostStreamClient<HostStreamRpcRegistry> | null,
+  identity: HostStreamClientIdentity & {
+    readonly dialDemand?: RemoteDialInterest;
+  },
+  createClient: (
+    demand: RemoteDialInterest,
+  ) => IHostStreamClient<HostStreamRpcRegistry> | null,
 ): HostStreamClientLease | null {
   const key = hostStreamClientCacheKey(identity);
   const existing = entriesByKey.get(key);
@@ -248,12 +257,24 @@ export function acquireHostStreamClient(
     if (wrongSuite) existing.client.close("host key suite changed");
   }
   let entry = entriesByKey.get(key);
+  const demand = entry?.demand ?? new RemoteDialDemand();
+  const releaseDemand = demand.retain(identity.dialDemand);
   if (entry === undefined) {
-    const client = createClient();
+    let client: IHostStreamClient<HostStreamRpcRegistry> | null;
+    try {
+      client = createClient(demand);
+    } catch (error) {
+      demand.release();
+      releaseDemand();
+      throw error;
+    }
     if (client === null) {
+      demand.release();
+      releaseDemand();
       return null;
     }
     entry = {
+      demand,
       client,
       refCount: 0,
       hostId: identity.hostId,
@@ -281,6 +302,7 @@ export function acquireHostStreamClient(
       borrowed -= 1;
       captured.refCount -= 1;
       if (captured.refCount > 0) {
+        if (borrowed === 0) releaseDemand();
         return;
       }
       // Only drop the map slot if it still points at THIS entry - an evicted
@@ -289,6 +311,7 @@ export function acquireHostStreamClient(
         entriesByKey.delete(key);
       }
       captured.client.close(TEARDOWN_REASON);
+      releaseDemand();
     },
   };
 }

@@ -321,7 +321,7 @@ function ownerResult(owner: HostOwnerPrincipal): HostOwnershipResult {
       owner,
       kind: "machine",
       sharingGeneration: null,
-      environmentId: null,
+      environmentId: owner.kind === "team" ? `env-${owner.id}` : null,
     },
   };
 }
@@ -573,6 +573,13 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       kind: "team",
       teamId: "t1",
     });
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs),
+    ).toContainEqual(
+      expect.objectContaining({
+        taskEnvironment: { teamId: "t1", environmentId: "env-t1" },
+      }),
+    );
     expect(pendingUi).toEqual({ isPending: false, ownerReadPending: true });
     expect(ownership.reads).toEqual([
       { hostId: TEST_HOST_ID, era: LOCAL_OWNERSHIP_ERA },

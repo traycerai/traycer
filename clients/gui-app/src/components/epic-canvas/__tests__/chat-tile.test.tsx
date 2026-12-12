@@ -11076,6 +11076,7 @@ describe("<ChatTile />", () => {
         censusOf({
           chatIds: Object.keys(state.chats.byId),
           artifactIds: taskArtifactIds(state),
+          uncheckedChatIds: [],
         }),
       );
     }

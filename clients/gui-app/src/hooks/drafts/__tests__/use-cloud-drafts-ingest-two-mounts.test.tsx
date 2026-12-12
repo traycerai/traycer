@@ -6,7 +6,7 @@ import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version"
 import type { CloudDraftReadOutcome } from "@/lib/drafts/cloud-draft-reader";
 import {
   CLOUD_DRAFT_READ_ADMISSION_LIMIT,
-  promoteCloudDraftRead,
+  claimCloudDraftTurn,
 } from "@/lib/drafts/cloud-draft-read-admission";
 import {
   cloudDraftHeadReading,
@@ -1061,11 +1061,48 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     }
   });
 
-  it("starts a foreground read, from promote or the open draft, ahead of 400 queued background reads without preempting in-flight work", async () => {
+  it("does not dispatch a phone read granted just before its mount unmounts", async () => {
+    const held = Array.from(
+      { length: CLOUD_DRAFT_READ_ADMISSION_LIMIT },
+      (_, index) => {
+        const turn = claimCloudDraftTurn({
+          chatId: `held-${index}`,
+          identityKey: `held-${index}`,
+          headSha256: "head",
+          isFocused: undefined,
+          isCurrent: () => true,
+        });
+        if (turn === null || turn.status !== "go") {
+          throw new Error("missing slot");
+        }
+        return turn;
+      },
+    );
+    directoryMock.chats = [row("stale-after-grant")];
+    const stale = mount();
+    expect(cloudDraftHeadReading(row("stale-after-grant"))).toBe(true);
+    directoryMock.chats = [row("current-after-grant")];
+    mountOnSecondHost();
+    const firstTurn = held.at(0);
+    if (firstTurn === undefined) throw new Error("missing first slot");
+    act(() => {
+      firstTurn.release();
+      stale.unmount();
+    });
+    await vi.waitFor(() => {
+      expect(readsOn(SECOND_CLIENT, "current-after-grant")).toHaveLength(1);
+    });
+    expect(readsFor("stale-after-grant")).toHaveLength(0);
+    expect(readMock.open).toBe(1);
+    for (const turn of held) turn.release();
+  });
+
+  it("uses current focus when admitting queued reads without preempting in-flight work", async () => {
     const heads = Array.from({ length: 404 }, (_, index) =>
       row(`draft-fg-${String(index)}`),
     );
     directoryMock.chats = heads;
+    useLandingDraftStore.setState({ activeDraftId: "draft-fg-50" });
     mount();
     await vi.waitFor(() => {
       expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
@@ -1080,7 +1117,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     expect(readsFor("draft-fg-50")).toHaveLength(0);
     expect(readsFor("draft-fg-80")).toHaveLength(0);
 
-    promoteCloudDraftRead("draft-fg-50");
+    useLandingDraftStore.setState({ activeDraftId: "draft-fg-80" });
     await nextTick();
     // The four calls already on the wire stay there.
     expect(readMock.pending.slice(0, 4)).toEqual(inFlight);
@@ -1090,20 +1127,21 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     inFlight[0].resolve({ kind: "ok", record: HEAD });
     await flushMicrotasks();
     await nextTick();
-    expect(readsFor("draft-fg-50")).toHaveLength(1);
+    expect(readsFor("draft-fg-80")).toHaveLength(1);
+    expect(readsFor("draft-fg-50")).toHaveLength(0);
     expect(readsFor("draft-fg-4")).toHaveLength(0);
     expect(readMock.pending[1]).toBe(inFlight[1]);
     expect(readMock.pending[2]).toBe(inFlight[2]);
     expect(readMock.pending[3]).toBe(inFlight[3]);
     expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
 
-    // The open-draft reader is the other way a waiting draft jumps the queue.
-    useLandingDraftStore.setState({ activeDraftId: "draft-fg-80" });
+    // Once focus leaves, older queued background work gets its turn.
+    useLandingDraftStore.setState({ activeDraftId: null });
     inFlight[1].resolve({ kind: "ok", record: HEAD });
     await flushMicrotasks();
     await nextTick();
-    expect(readsFor("draft-fg-80")).toHaveLength(1);
-    expect(readsFor("draft-fg-4")).toHaveLength(0);
+    expect(readsFor("draft-fg-4")).toHaveLength(1);
+    expect(readsFor("draft-fg-50")).toHaveLength(0);
     expect(readMock.pending[2]).toBe(inFlight[2]);
     expect(readMock.pending[3]).toBe(inFlight[3]);
     expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);

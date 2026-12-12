@@ -85,7 +85,10 @@ for (const layout of LAYOUTS) {
       await openFixture(page, false);
 
       const columnLeft = (
-        await lefts(page, `[data-message-id="message-0"] ${PERSON_COLUMN}`)
+        await lefts(
+          page,
+          `${SCROLLER} [data-message-id="message-0"] ${PERSON_COLUMN}`,
+        )
       )[0];
       const botLefts = await lefts(page, BOT_BUBBLE);
       const teammateLefts = await lefts(
@@ -117,8 +120,10 @@ for (const layout of LAYOUTS) {
     }) => {
       await openFixture(page, false);
 
-      const teammate = page.locator('[data-message-id="message-7"]');
-      const viewer = page.locator('[data-message-id="message-8"]');
+      const teammate = page.locator(
+        `${SCROLLER} [data-message-id="message-7"]`,
+      );
+      const viewer = page.locator(`${SCROLLER} [data-message-id="message-8"]`);
       await openActions(teammate, layout.touch);
       const teammateActions = teammate.locator(ACTIONS);
       const teammateBubble = teammate.locator(PERSON_BUBBLE);
@@ -137,7 +142,7 @@ for (const layout of LAYOUTS) {
       ).toHaveCount(0);
       // The buttons sit the same way in from their bubble's edge as the bot's
       // do from its own, and the viewer's mirror them at the right.
-      const bot = page.locator('[data-message-id="message-6"]');
+      const bot = page.locator(`${SCROLLER} [data-message-id="message-6"]`);
       await bot.locator(BOT_BUBBLE).hover();
       const botIn =
         (await edges(bot.locator(ACTIONS))).left -
@@ -168,7 +173,7 @@ for (const layout of LAYOUTS) {
       ).toBeLessThanOrEqual(1);
 
       // The viewer's earlier message has the teammate's below it.
-      const earlier = page.locator('[data-message-id="message-5"]');
+      const earlier = page.locator(`${SCROLLER} [data-message-id="message-5"]`);
       await openActions(earlier, layout.touch);
       await expect(
         earlier.locator(ACTIONS).getByRole("button", { name: "Reply" }),
@@ -278,7 +283,7 @@ for (const layout of LAYOUTS) {
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 /** The long bot message of the fixture's last copy of the conversation. */
-const LONG_ROW = '[data-message-id="row-5-6"]';
+const LONG_ROW = `${SCROLLER} [data-message-id="row-5-6"]`;
 
 const WRAP_LAYOUTS = [
   { name: "desktop", width: 1000, height: 800, touch: false },
@@ -427,7 +432,9 @@ for (const layout of WRAP_LAYOUTS) {
       await nextFrames(page, 60);
 
       expect(await atEnd(), "after").toBeLessThanOrEqual(2);
-      await expect(page.locator(`[data-message-id="${id}"]`)).toBeInViewport();
+      await expect(
+        page.locator(`${SCROLLER} [data-message-id="${id}"]`),
+      ).toBeInViewport();
     });
 
     test("draws the bot's long bubble as wide as the column in a chat only the viewer writes in", async ({
@@ -437,7 +444,9 @@ for (const layout of WRAP_LAYOUTS) {
 
       await expect(page.locator(AUTHOR)).toHaveCount(0);
       const column = await page
-        .locator('[data-message-id="row-5-8"] [data-user-message-display]')
+        .locator(
+          `${SCROLLER} [data-message-id="row-5-8"] [data-user-message-display]`,
+        )
         .boundingBox();
       const bubble = await page
         .locator(`${LONG_ROW} [data-courier-bubble]`)

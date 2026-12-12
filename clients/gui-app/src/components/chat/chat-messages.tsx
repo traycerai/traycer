@@ -50,7 +50,10 @@ import {
   createChatTranscriptRowHeightMemory,
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
-import { unhydratedRowCount } from "@/stores/chats/transcript-window";
+import {
+  planTranscriptHydration,
+  unhydratedRowCount,
+} from "@/stores/chats/transcript-window";
 import {
   constrainTranscriptRowSliceForPinnedRows,
   hasPinnedRowInTranscriptRowSlice,
@@ -272,8 +275,6 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 interface ChatMessagesProps {
-  /** Thread side panes use normal scrolling without a minimap rail. */
-  minimapEnabled?: boolean;
   taskTitle: string;
   /** Chat tab identity; keys the composer draft the quote affordance appends to.
    *  Also this chat's `chatId` half of the dual-key identity. */
@@ -437,22 +438,66 @@ function courierRenderedMessages(input: {
 }
 
 /**
+ * Only a new tail can skip loading rows. A refresh can extend the range the
+ * store fetches back over existing placeholders. Removing those would shrink
+ * the scroll area and clamp a reader near the end before the reply arrives.
+ */
+function useBotTailStart(
+  transcript: TranscriptWindow | null,
+  populated: boolean,
+): number {
+  const rowCount = transcript?.rowCount ?? 0;
+  const gap = useMemo(
+    () =>
+      transcript !== null && populated
+        ? planTranscriptHydration(transcript, null, [])
+        : null,
+    [transcript, populated],
+  );
+  const start = gap?.toOrdinal === rowCount ? gap.fromOrdinal : rowCount;
+  // The list belongs to the mounted chat. A replacement index can keep
+  // the previous rows on screen while loading a new tail, even across
+  // epochs. Reserve their space up to the length of the new transcript.
+  // A void announces a new length before any range can be planned. If
+  // mounted mid-void, only the carried index describes the previous list.
+  const waitingForIndex = populated && transcript?.invalidated;
+  const [held, setHeld] = useState(
+    waitingForIndex ? transcript.carriedSkeleton.length : start,
+  );
+  const boundary = Math.min(
+    rowCount,
+    waitingForIndex ? held : Math.max(start, held),
+  );
+  if (held !== boundary) setHeld(boundary);
+  return boundary;
+}
+
+/**
  * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
  * and the index's word on a row not loaded yet. An old chat's old part is
  * drawn classic, so every row of it is drawn.
  */
-function courierRowView(
-  messages: readonly ChatMessageModel[],
-  drawn: readonly ChatMessageModel[],
-  cut: OldHistoryCut | null,
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
-): TranscriptRowView {
+function courierRowView({
+  messages,
+  drawn,
+  cut,
+  transcript,
+  tailStart,
+  saved,
+}: {
+  readonly messages: readonly ChatMessageModel[];
+  readonly drawn: readonly ChatMessageModel[];
+  readonly cut: OldHistoryCut | null;
+  readonly transcript: TranscriptWindow | null;
+  readonly tailStart: number;
+  readonly saved: SavedChatTabScrollState | null;
+}): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
   for (const message of messages) {
     if (drawnIds.has(message.id)) continue;
     // A turn's transient live copy is not its body: the stored turn can hold
-    // a send the copy missed, so its row keeps its placeholder and loads.
+    // a send the copy missed, so it must still load.
     if (
       message.persistentMessageId !== null &&
       isTransientLiveAssistantMessageId(message.persistentMessageId)
@@ -463,13 +508,40 @@ function courierRowView(
   }
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
-  const greetingEndRowId = courierGreetingEndRowId(skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(
+    transcript?.skeleton ?? EMPTY_ROW_SKELETON,
+  );
+  // A complete index can otherwise make restore declare a saved row gone
+  // before its body arrives. A saved part needs its owner too.
+  const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
+    if (entry === null || saved?.mode !== "free-scrolling") return false;
+    const keys = [entry.rowId];
+    return (
+      savedChatTabAnchorRowKey(saved, keys) === entry.rowId ||
+      savedAnchorTurnWasSplit(saved, keys) ||
+      saved.readerAnchorFallbacks?.some(({ key }) => key === entry.rowId) ===
+        true
+    );
+  };
   return {
     withheldRowIds,
-    hidesUnloadedRow: (entry) =>
-      !(cut?.kind === "fold" && entry.createdAt < cut.before) &&
-      entry.rowId !== greetingEndRowId &&
-      courierHidesUnloadedRow(entry),
+    hidesUnloadedRow: (entry, ordinal) => {
+      if (
+        cut?.kind === "fold" &&
+        entry !== null &&
+        entry.createdAt < cut.before
+      ) {
+        return false;
+      }
+      if (entry !== null && entry.rowId === greetingEndRowId) return false;
+      if (
+        ordinal >= tailStart &&
+        (entry === null || entry.role === "assistant")
+      ) {
+        return !holdsSavedPlace(entry);
+      }
+      return courierHidesUnloadedRow(entry);
+    },
   };
 }
 
@@ -2702,21 +2774,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
     [viewMessages, requestAnswers],
   );
-  // The placeholders a bot view leaves out: rows it hides whose bodies are
-  // held, and rows the index already marks as never drawn. `null` where every
-  // row is drawn.
-  const viewSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
+  const [savedForView, setSavedForView] = useState(
+    () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
+  );
+  const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
+  const tailStart = useBotTailStart(
+    projectBotRows ? transcriptWindow : null,
+    renderedMessages.length > 0,
+  );
   const rowView = useMemo(
     () =>
-      courierSkin && oldHistoryCutNow?.kind !== "whole"
-        ? courierRowView(
+      projectBotRows
+        ? courierRowView({
             messages,
-            renderedMessages,
-            oldHistoryCutNow,
-            viewSkeleton,
-          )
+            drawn: renderedMessages,
+            cut: oldHistoryCutNow,
+            transcript: transcriptWindow,
+            tailStart,
+            saved: savedForView,
+          })
         : null,
-    [courierSkin, messages, oldHistoryCutNow, renderedMessages, viewSkeleton],
+    [
+      projectBotRows,
+      messages,
+      oldHistoryCutNow,
+      renderedMessages,
+      savedForView,
+      tailStart,
+      transcriptWindow,
+    ],
   );
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
@@ -2793,8 +2879,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    const raw =
-      pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
+    const raw = savedForView;
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     const neighbor = selectCompletedWindowRestoreNeighbor(
       raw,
@@ -6135,6 +6220,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
+        // A concealed tab stays mounted. Keep its latest reading row in the
+        // list even if a later index update widens the pending tail over it.
+        if (courierSkin) {
+          setSavedForView((previous) => {
+            if (snapshot.mode !== "free-scrolling") return null;
+            if (
+              previous?.mode === snapshot.mode &&
+              previous.anchorMessageId === snapshot.anchorMessageId &&
+              previous.anchorRowKey === snapshot.anchorRowKey
+            )
+              return previous;
+            return snapshot;
+          });
+        }
       }
       return;
     }
@@ -6226,6 +6325,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     clearNavigationHighlight,
     closeKeptConcealment,
     concealScrollGeometry,
+    courierSkin,
     endNavigationSettleForConcealment,
     identity,
     holdsSavedCoordinate,
@@ -7020,10 +7120,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The rail navigates the transcript, which an open-as-chat view covers; it
   // would float over that view (z-40), so it steps aside until the view closes.
   const showTurnMinimap =
-    props.minimapEnabled !== false &&
-    // An old chat with nothing new yet draws its whole old conversation
-    // classic, so it keeps the classic view's rail.
-    (!courierSkin || oldHistoryCutNow?.kind === "whole") &&
     subagentDrillIn.openId === null &&
     shouldMountChatTurnMinimap({
       hasContent,

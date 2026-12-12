@@ -66,6 +66,7 @@ export function resolveQuoteChatTargets(
   const census = censusOf({
     chatIds: input.chats.allIds,
     artifactIds: null,
+    uncheckedChatIds: [],
   });
   const rows = input.orderedChatIds.flatMap((chatId) => {
     if (!Object.hasOwn(input.chats.byId, chatId)) return [];

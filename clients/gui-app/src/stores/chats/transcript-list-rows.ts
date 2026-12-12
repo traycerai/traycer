@@ -191,6 +191,8 @@ export type TranscriptListRow =
       readonly key: string;
       readonly ordinal: null;
       readonly open: boolean;
+      /** Exclusive end of the classic rows, including gaps in the index. */
+      readonly ordinalEnd: number;
       /**
        * How many messages the old part holds as the reader would count them
        * opening it: the person's messages and the agent's reply turns, each
@@ -1354,6 +1356,7 @@ function foldOldHistory(
     key: OLD_HISTORY_FOLD_KEY,
     ordinal: null,
     open,
+    ordinalEnd,
     messageCount: foldMessageCount(folded),
   };
   return [fold, ...(open ? rows : rows.filter((row) => !inFold(row)))];
@@ -1794,30 +1797,27 @@ export interface TranscriptRowView {
    * decided them and they take no placeholder.
    */
   readonly withheldRowIds: ReadonlySet<string>;
-  /**
-   * Whether the index entry alone says the view never draws the row as a row
-   * of its own, before its body loads. Every other unloaded row keeps its
-   * placeholder until its body decides.
-   */
-  readonly hidesUnloadedRow: (entry: RowSkeletonEntry) => boolean;
+  /** Omit only rows the view hides or the store loads without the viewport. */
+  readonly hidesUnloadedRow: (
+    entry: RowSkeletonEntry | null,
+    ordinal: number,
+  ) => boolean;
 }
 
-/**
- * The list a view draws: {@link transcriptListRows} without the placeholders
- * of rows the view is known not to draw - a row whose held body it withheld,
- * or one its index entry already marks as never drawn. Only placeholders are
- * removed, so nothing the view draws is ever left out, and what the window
- * loads, keeps and evicts is unchanged.
- */
+/** Filter placeholders only. Hydrated rows always keep their seats. */
 export function transcriptRowsForView(
   rows: readonly TranscriptListRow[],
   view: TranscriptRowView | null,
 ): readonly TranscriptListRow[] {
   if (view === null) return rows;
+  // Folding has already placed unknown rows on either side of the cut.
+  // When opened, the classic part must keep its placeholders to hydrate.
+  const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
   const drawsNothing = (row: TranscriptListRow): boolean =>
     row.kind === "placeholder" &&
+    row.ordinal >= classicEnd &&
     (view.withheldRowIds.has(row.key) ||
-      (row.entry !== null && view.hidesUnloadedRow(row.entry)));
+      view.hidesUnloadedRow(row.entry, row.ordinal));
   return rows.some(drawsNothing)
     ? rows.filter((row) => !drawsNothing(row))
     : rows;

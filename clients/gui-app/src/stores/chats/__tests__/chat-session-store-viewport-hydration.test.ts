@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type {
@@ -21,6 +22,8 @@ import {
   spanTouchStamp,
   TRANSCRIPT_WINDOW_MAX_BYTES,
 } from "@/stores/chats/transcript-window";
+import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
+import { CHAT_WINDOWS_SOFT_LIMIT_BYTES } from "@/stores/replica-memory/budget-limits";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 const EPIC_ID = "epic-viewport";
@@ -626,6 +629,233 @@ describe("chat session viewport hydration", () => {
 });
 
 describe("chat session viewport hydration: review fixes", () => {
+  it.each([
+    "local window",
+    "shared process budget",
+    "last-first",
+    "required-first",
+    "incomplete",
+    "deadline",
+    "four-row siblings",
+  ])("advances past an evicted prefix (%s)", (mode) => {
+    const shared = mode === "shared process budget";
+    const siblings = mode === "four-row siblings";
+    const rowIds = siblings
+      ? [
+          "row-0",
+          "assistant:turn-1",
+          "assistant:turn-2:part:0",
+          "assistant:turn-2:part:1",
+        ]
+      : ["row-0", "assistant:turn-1", "assistant:turn-2"];
+    const rowCount = rowIds.length;
+    const textBytes = shared
+      ? 2 * 1024 * 1024
+      : TRANSCRIPT_WINDOW_MAX_BYTES + 1024;
+    if (mode === "deadline") vi.useFakeTimers();
+    const harness = createViewportHarness();
+    const memory = getProcessMemoryRuntime();
+    const primerHolderId = "primer:viewport-eager-prefix";
+    try {
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+      harness
+        .callbacks()
+        .onWindowedSnapshot(
+          snapshot({ rowCount, tailFromOrdinal: rowCount, tailMessages: [] }),
+        );
+      const chunk = skeletonChunk(0, rowCount, true);
+      harness.callbacks().onSkeletonChunk({
+        ...chunk,
+        chunk: {
+          ...chunk.chunk,
+          entries: chunk.chunk.entries.map((entry, index) => ({
+            ...entry,
+            rowId: rowIds[index],
+            role: index === 0 ? "user" : "assistant",
+          })),
+        },
+      });
+
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: rowCount - 1,
+      });
+      const first = rangeWithMessages(
+        harness,
+        0,
+        [rowIds[0]],
+        [userMessage("row-0", 0)],
+      );
+      harness.callbacks().onRange({
+        ...first,
+        range: { ...first.range, truncatedAtOrdinal: 1 },
+      });
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 1,
+        toOrdinal: rowCount - 1,
+      });
+
+      const assistant = (turnId: string, text: string): Message => ({
+        role: "assistant",
+        messageId: turnId,
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "claude-sonnet-4",
+          displayName: "Claude Sonnet 4",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        blocks: [
+          {
+            type: "text",
+            blockId: turnId,
+            status: "completed",
+            timestamp: 1,
+            text,
+            providerNotice: null,
+          },
+        ],
+        startedAt: 1,
+        timestamp: 1,
+        turnId,
+        usage: null,
+        reasoningEffort: null,
+        serviceTier: null,
+        envCredentialVar: null,
+        imageResolutions: [],
+      });
+      if (shared) {
+        // Reserve all but 1 MiB in the shared budget without allocating it.
+        memory.accountant.settle(
+          BUDGET_PLANE_IDS.chatWindows,
+          primerHolderId,
+          CHAT_WINDOWS_SOFT_LIMIT_BYTES - 1024 * 1024,
+        );
+      }
+      const oversized = rangeWithMessages(
+        harness,
+        1,
+        [rowIds[1]],
+        [assistant("turn-1", "x".repeat(textBytes))],
+      );
+      harness.callbacks().onRange({
+        ...oversized,
+        range: { ...oversized.range, truncatedAtOrdinal: 2 },
+      });
+
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) =>
+            span.rowIds.includes(rowIds[1]),
+          ),
+      ).toBe(false);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 2,
+        toOrdinal: rowCount - 1,
+      });
+
+      if (!shared && mode !== "local window") {
+        const last = rangeWithMessages(
+          harness,
+          2,
+          rowIds.slice(2),
+          siblings ? [assistant("turn-2", "x".repeat(2 * 1024 * 1024))] : [],
+        );
+        const incompleteLast = {
+          ...last,
+          range: {
+            ...last.range,
+            incompleteRowIds: [rowIds[2]],
+            reachedEnd: true,
+          },
+        };
+        if (mode === "incomplete") {
+          harness.callbacks().onRange(incompleteLast);
+          expect(harness.rangeRequests).toHaveLength(3);
+          return;
+        }
+        if (mode === "deadline")
+          vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2);
+        harness.handle.store.getState().requestTranscriptOrdinal(1);
+        expect(harness.rangeRequests).toHaveLength(4);
+        expect(harness.rangeRequests[3]).toMatchObject({
+          fromOrdinal: 1,
+          toOrdinal: 1,
+        });
+        const needed = rangeWithMessages(
+          harness,
+          1,
+          [rowIds[1]],
+          [assistant("turn-1", "Required reply")],
+        );
+        if (mode === "last-first") harness.callbacks().onRange(incompleteLast);
+        harness.callbacks().onRange(needed);
+        expect(harness.handle.store.getState().messages).toContainEqual(
+          expect.objectContaining({ messageId: "turn-1" }),
+        );
+        expect(harness.rangeRequests).toHaveLength(4);
+        if (mode === "required-first") {
+          harness.callbacks().onRange(incompleteLast);
+          expect(harness.rangeRequests).toHaveLength(4);
+        }
+        if (siblings) {
+          harness.callbacks().onRange({
+            ...last,
+            range: { ...last.range, reachedEnd: true },
+          });
+          expect(harness.handle.store.getState().messages).toContainEqual(
+            expect.objectContaining({ messageId: "turn-2" }),
+          );
+          expect(
+            harness.handle.store
+              .getState()
+              .transcriptWindow.spans.some((span) =>
+                rowIds.slice(2).every((id) => span.rowIds.includes(id)),
+              ),
+          ).toBe(true);
+          expect(harness.rangeRequests).toHaveLength(4);
+        }
+        if (mode === "deadline") {
+          vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2 - 1);
+          expect(harness.rangeRequests).toHaveLength(4);
+          vi.advanceTimersByTime(1);
+          expect(harness.rangeRequests).toHaveLength(5);
+          expect(harness.rangeRequests[4]).toMatchObject({
+            fromOrdinal: 2,
+            toOrdinal: 2,
+          });
+        }
+        return;
+      }
+      const final = rangeWithMessages(
+        harness,
+        2,
+        [rowIds[2]],
+        [assistant("turn-2", "Final reply")],
+      );
+      harness.callbacks().onRange({
+        ...final,
+        range: { ...final.range, reachedEnd: true },
+      });
+      expect(harness.handle.store.getState().messages).toContainEqual(
+        expect.objectContaining({ messageId: "turn-2" }),
+      );
+      expect(harness.rangeRequests).toHaveLength(3);
+    } finally {
+      harness.handle.dispose();
+      if (mode === "deadline") vi.useRealTimers();
+      if (shared) {
+        memory.accountant.release(BUDGET_PLANE_IDS.chatWindows, primerHolderId);
+      }
+    }
+  });
+
   it("an oversized visible range response is not evict-looped", () => {
     const harness = createViewportHarness();
     try {

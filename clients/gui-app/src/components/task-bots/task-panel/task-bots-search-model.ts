@@ -96,6 +96,7 @@ export function taskSearchResults(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly showArchived: boolean;
@@ -267,11 +268,13 @@ function isOwnSubject(subject: TaskSearchSubject): boolean {
 function taskSearchSubjects(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReadonlyMap<string, TaskSearchSubject> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const placed = input.chats.map((chat) => ({

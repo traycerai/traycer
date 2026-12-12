@@ -56,6 +56,8 @@ export function cloudChatRoles(input: {
       // Read only for a row with no label, which `byPosition` reads only
       // once the artifacts are known.
       artifactIds: artifactIds ?? [],
+      // A cloud row is its own computer's to check, not this lane's.
+      uncheckedChatIds: [],
     });
     censusByOwner.set(owner, census);
     return census;

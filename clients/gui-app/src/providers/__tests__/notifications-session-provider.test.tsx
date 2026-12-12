@@ -234,6 +234,12 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
     ) => {
       const liveSupport = actual.useStreamMethodSupportFor(client, method);
       if (streamState.useClientSupport) return liveSupport;
+      if (
+        otherOriginTestState.enabled &&
+        method === "host.notifications.feed.subscribe"
+      ) {
+        return otherOriginTestState.version === null ? "unknown" : "supported";
+      }
       if (method === "notifications.subscribe") {
         return streamState.notificationsRoomSupport;
       }
@@ -294,29 +300,31 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
   // in lockstep with the production formula instead of hand-rolling it.
   const { remoteAwareOwnerIdentityKey: computeOwnerIdentityKey } =
     await import("@/lib/host/transport-key");
+  const binding = (
+    target: HostDirectoryEntry | null,
+  ): HostStreamClientBinding | null => {
+    if (target === null || streamState.client === null) return null;
+    const ownerIdentity =
+      streamBindingOverrideState.ownerIdentity ??
+      computeOwnerIdentityKey(
+        target,
+        hostState.client === null
+          ? null
+          : hostState.client.getRequestContextUserId(),
+      );
+    if (ownerIdentity === null) return null;
+    return {
+      client: streamState.client,
+      transportKey: ownerIdentity,
+      // Lease no-ops: this suite never hands the client to a consumer that
+      // outlives the owning hook instance, so the pin count is irrelevant.
+      pin: () => {},
+      unpin: () => {},
+    };
+  };
   return {
-    useHostStreamClientBindingFor: (
-      target: HostDirectoryEntry | null,
-    ): HostStreamClientBinding | null => {
-      if (target === null || streamState.client === null) return null;
-      const ownerIdentity =
-        streamBindingOverrideState.ownerIdentity ??
-        computeOwnerIdentityKey(
-          target,
-          hostState.client === null
-            ? null
-            : hostState.client.getRequestContextUserId(),
-        );
-      if (ownerIdentity === null) return null;
-      return {
-        client: streamState.client,
-        transportKey: ownerIdentity,
-        // Lease no-ops: this suite never hands the client to a consumer that
-        // outlives the owning hook instance, so the pin count is irrelevant.
-        pin: () => {},
-        unpin: () => {},
-      };
-    },
+    useHostStreamClientBindingFor: binding,
+    useHostStreamClientBindingWithDemand: binding,
   };
 });
 
