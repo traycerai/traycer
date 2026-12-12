@@ -141,6 +141,7 @@ describe("a shared folder's skill on a host that runs environments", () => {
 
     const dialog = within(openRow("Open hand-placed (Shared)"));
 
+    expect(dialog.getByText("Shared")).toBeDefined();
     expect(dialog.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(
       dialog.queryByRole("button", { name: /Update from source/ }),
