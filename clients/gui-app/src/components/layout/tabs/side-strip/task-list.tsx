@@ -29,7 +29,6 @@ import {
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import type {
@@ -384,125 +383,23 @@ function TaskListCategoryRows(props: {
   readonly onExplainFactories: () => void;
 }): ReactNode {
   const { category, context } = props;
-  const needsYou = category.sections.some((section) =>
-    section.rows.some((row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0),
-  );
-  const working = category.sections.some((section) =>
-    section.rows.some((row) => (context.workingById.get(row.id) ?? 0) > 0),
-  );
-  const name = category.kind === "factory" ? "Factories" : "Tasks";
-  const showLabel = props.folded
-    ? `Show ${name.toLowerCase()}`
-    : `Hide ${name.toLowerCase()}`;
-  const newLabel = category.kind === "factory" ? "New factory" : "New task";
-  const startNew =
-    category.kind === "task"
-      ? () => {
-          startNewTask({ replace: false });
-        }
-      : openNewFactory;
-  const countId = useId();
-  const markId = useId();
-  // Folded, the header's mark stands for its rows, and describes the toggle.
-  const marked = props.folded && (needsYou || working);
-  const inDrawer = useTaskListInDrawer();
-  const box = inDrawer ? DRAWER_CATEGORY_HEADER_BOX : STRIP_CATEGORY_HEADER_BOX;
   // In the drawer an empty Factories group is its heading alone, whose ?
   // opens what the card says: on a phone the card would take a quarter of the
   // screen every time the list opens.
   const explainsInHeading =
-    inDrawer && category.kind === "factory" && category.count === 0;
+    useTaskListInDrawer() &&
+    category.kind === "factory" &&
+    category.count === 0;
   return (
     <>
-      <div className={cn("flex items-center", box.row)}>
-        <button
-          type="button"
-          className={cn(
-            SIDE_STRIP_SECTION_HEADER_CLASS,
-            "w-auto min-w-0",
-            box.name,
-          )}
-          aria-expanded={!props.folded}
-          aria-label={showLabel}
-          aria-describedby={marked ? `${countId} ${markId}` : countId}
-          onClick={props.onToggleFold}
-        >
-          <span className="truncate">{name}</span>
-          {/* A count, not a word of the label: none of the label's weight,
-              tracking or colour, and a step apart from it. */}
-          <span
-            aria-hidden
-            className="ms-0.5 shrink-0 font-normal tracking-normal text-muted-foreground tabular-nums"
-          >
-            {category.count}
-          </span>
-          <span id={countId} className="sr-only">
-            {openCountWords(category.kind, category.count)}
-          </span>
-          {props.folded ? (
-            <ChevronRight className="size-3 shrink-0" aria-hidden />
-          ) : (
-            <ChevronDown className="size-3 shrink-0" aria-hidden />
-          )}
-        </button>
-        {/* Unfolded, the rows carry their own marks; folded, this one stands for the rows it hides. */}
-        {props.folded ? (
-          <span className="ms-auto flex shrink-0 items-center px-1.5">
-            <TaskListFoldMark needsYou={needsYou} working={working} />
-            <TaskListFoldMarkWords
-              id={markId}
-              needsYou={needsYou}
-              working={working}
-            />
-          </span>
-        ) : null}
-        {explainsInHeading ? (
-          <TooltipWrapper
-            // No label where nothing hovers: it would only open when the
-            // explainer hands focus back to the ? after a tap.
-            label={isMobileApp() ? null : EXPLAIN_FACTORIES_LABEL}
-            side="bottom"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <button
-              type="button"
-              className={cn(
-                CATEGORY_HEADER_ICON_BUTTON_CLASS,
-                box.add,
-                !props.folded && "ms-auto",
-              )}
-              aria-label={EXPLAIN_FACTORIES_LABEL}
-              aria-haspopup="dialog"
-              onClick={props.onExplainFactories}
-            >
-              <CircleHelp className="size-3.5" aria-hidden />
-            </button>
-          </TooltipWrapper>
-        ) : null}
-        <TooltipWrapper
-          label={newLabel}
-          side="bottom"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <button
-            type="button"
-            className={cn(
-              CATEGORY_HEADER_ICON_BUTTON_CLASS,
-              box.add,
-              !props.folded && !explainsInHeading && "ms-auto",
-            )}
-            aria-label={newLabel}
-            onClick={() => {
-              if (props.folded) props.onToggleFold();
-              startNew();
-            }}
-          >
-            <Plus className="size-3.5" aria-hidden />
-          </button>
-        </TooltipWrapper>
-      </div>
+      <TaskListCategoryHeader
+        category={category}
+        folded={props.folded}
+        context={context}
+        explainsInHeading={explainsInHeading}
+        onToggleFold={props.onToggleFold}
+        onExplainFactories={props.onExplainFactories}
+      />
       {props.folded || category.count > 0 || explainsInHeading ? null : (
         <TaskListEmptyCard
           kind={category.kind}
@@ -517,6 +414,158 @@ function TaskListCategoryRows(props: {
           context={context}
         />
       ))}
+    </>
+  );
+}
+
+/** A category's header row: its name and count that fold it, its mark while folded, and its buttons. */
+function TaskListCategoryHeader(props: {
+  readonly category: TaskListCategory<TaskListTabRow>;
+  readonly folded: boolean;
+  readonly context: RowContext;
+  readonly explainsInHeading: boolean;
+  readonly onToggleFold: () => void;
+  readonly onExplainFactories: () => void;
+}): ReactNode {
+  const { category, context } = props;
+  const needsYou = category.sections.some((section) =>
+    section.rows.some((row) => (context.needsYouByEpic.get(row.id) ?? 0) > 0),
+  );
+  const working = category.sections.some((section) =>
+    section.rows.some((row) => (context.workingById.get(row.id) ?? 0) > 0),
+  );
+  const name = category.kind === "factory" ? "Factories" : "Tasks";
+  const showLabel = props.folded
+    ? `Show ${name.toLowerCase()}`
+    : `Hide ${name.toLowerCase()}`;
+  const countId = useId();
+  const markId = useId();
+  // Folded, the header's mark stands for its rows, and describes the toggle.
+  const marked = props.folded && (needsYou || working);
+  const box = useTaskListInDrawer()
+    ? DRAWER_CATEGORY_HEADER_BOX
+    : STRIP_CATEGORY_HEADER_BOX;
+  return (
+    <div className={cn("flex items-center", box.row)}>
+      <button
+        type="button"
+        className={cn(
+          SIDE_STRIP_SECTION_HEADER_CLASS,
+          "w-auto min-w-0",
+          box.name,
+        )}
+        aria-expanded={!props.folded}
+        aria-label={showLabel}
+        aria-describedby={marked ? `${countId} ${markId}` : countId}
+        onClick={props.onToggleFold}
+      >
+        <span className="truncate">{name}</span>
+        {/* A count, not a word of the label: none of the label's weight,
+            tracking or colour, and a step apart from it. */}
+        <span
+          aria-hidden
+          className="ms-0.5 shrink-0 font-normal tracking-normal text-muted-foreground tabular-nums"
+        >
+          {category.count}
+        </span>
+        <span id={countId} className="sr-only">
+          {openCountWords(category.kind, category.count)}
+        </span>
+        {props.folded ? (
+          <ChevronRight className="size-3 shrink-0" aria-hidden />
+        ) : (
+          <ChevronDown className="size-3 shrink-0" aria-hidden />
+        )}
+      </button>
+      {/* Unfolded, the rows carry their own marks; folded, this one stands for the rows it hides. */}
+      {props.folded ? (
+        <span className="ms-auto flex shrink-0 items-center px-1.5">
+          <TaskListFoldMark needsYou={needsYou} working={working} />
+          <TaskListFoldMarkWords
+            id={markId}
+            needsYou={needsYou}
+            working={working}
+          />
+        </span>
+      ) : null}
+      <TaskListCategoryButtons
+        kind={category.kind}
+        folded={props.folded}
+        explains={props.explainsInHeading}
+        buttonClassName={box.add}
+        onToggleFold={props.onToggleFold}
+        onExplainFactories={props.onExplainFactories}
+      />
+    </div>
+  );
+}
+
+/**
+ * A category header's buttons: the ? that explains factories where the
+ * header stands for an empty Factories group, then the + that starts one. The
+ * first of them takes the row's free space while the category is unfolded.
+ */
+function TaskListCategoryButtons(props: {
+  readonly kind: TaskListCategory["kind"];
+  readonly folded: boolean;
+  readonly explains: boolean;
+  readonly buttonClassName: string;
+  readonly onToggleFold: () => void;
+  readonly onExplainFactories: () => void;
+}): ReactNode {
+  const newLabel = props.kind === "factory" ? "New factory" : "New task";
+  const startNew =
+    props.kind === "task"
+      ? () => {
+          startNewTask({ replace: false });
+        }
+      : openNewFactory;
+  return (
+    <>
+      {props.explains ? (
+        <TooltipWrapper
+          label={EXPLAIN_FACTORIES_LABEL}
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <button
+            type="button"
+            className={cn(
+              CATEGORY_HEADER_ICON_BUTTON_CLASS,
+              props.buttonClassName,
+              !props.folded && "ms-auto",
+            )}
+            aria-label={EXPLAIN_FACTORIES_LABEL}
+            aria-haspopup="dialog"
+            onClick={props.onExplainFactories}
+          >
+            <CircleHelp className="size-3.5" aria-hidden />
+          </button>
+        </TooltipWrapper>
+      ) : null}
+      <TooltipWrapper
+        label={newLabel}
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <button
+          type="button"
+          className={cn(
+            CATEGORY_HEADER_ICON_BUTTON_CLASS,
+            props.buttonClassName,
+            !props.folded && !props.explains && "ms-auto",
+          )}
+          aria-label={newLabel}
+          onClick={() => {
+            if (props.folded) props.onToggleFold();
+            startNew();
+          }}
+        >
+          <Plus className="size-3.5" aria-hidden />
+        </button>
+      </TooltipWrapper>
     </>
   );
 }

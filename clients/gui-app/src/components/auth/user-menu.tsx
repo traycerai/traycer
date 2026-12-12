@@ -101,11 +101,8 @@ export function UserMenu(props: UserMenuProps) {
   const manageSubscriptionUrl = usePlatformBillingUrl();
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
-      {/* No label in the installed app: nothing hovers there, so it would
-          only open when the menu hands focus back to its trigger after a
-          tap, and stay over the row that already shows the name. */}
       <TooltipWrapper
-        label={open || isMobileApp() ? null : props.userName}
+        label={open ? null : props.userName}
         side={placement?.side ?? "top"}
         sideOffset={6}
         align={placement?.align}

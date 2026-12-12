@@ -22,6 +22,7 @@ import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indic
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { HoverCardGroup } from "@/components/ui/hover-card";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
@@ -130,7 +131,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   };
   return (
     <TaskListInDrawerContext value>
-      <DrawerColumn>
+      <DrawerScope>
         <HoverCardGroup openDelayMs={0}>
           <div
             data-testid="mobile-task-list"
@@ -160,7 +161,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
             {controller.dialogs}
           </div>
         </HoverCardGroup>
-      </DrawerColumn>
+      </DrawerScope>
     </TaskListInDrawerContext>
   );
 }
@@ -168,12 +169,16 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
 /**
  * The drawer is a left column for how its rows join the task, but one that
  * covers the screen: its menus open over it rather than past its right edge.
+ * A tap there that closes a menu or a dialog hands focus back to its control,
+ * so a label opens on focus only when the focus shows, as a key's does.
  */
-function DrawerColumn(props: { readonly children: ReactNode }): ReactNode {
+function DrawerScope(props: { readonly children: ReactNode }): ReactNode {
   return (
     <ColumnEdgeContext value="left">
       <ColumnCoversScreenContext value>
-        {props.children}
+        <TooltipsOnVisibleFocusContext value>
+          {props.children}
+        </TooltipsOnVisibleFocusContext>
       </ColumnCoversScreenContext>
     </ColumnEdgeContext>
   );
