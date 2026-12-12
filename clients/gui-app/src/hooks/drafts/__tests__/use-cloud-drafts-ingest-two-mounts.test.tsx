@@ -22,6 +22,7 @@ import { appLogger } from "@/lib/logger";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
+  setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -42,6 +43,7 @@ const readMock = vi.hoisted(() => ({
     // The host client the read went out on: each mount's port wraps its own,
     // so a test can say WHICH mount issued a read.
     client: object;
+    signal: AbortSignal | undefined;
     settled: boolean;
     resolve: (outcome: CloudDraftReadOutcome) => void;
     reject: (error: Error) => void;
@@ -63,40 +65,49 @@ vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
   }),
 }));
 vi.mock("@/lib/chats/cloud-chat-read-port", () => ({
-  createHostCloudChatReadPort: (client: object): { client: object } => ({
+  createHostCloudChatReadPort: (
+    client: object,
+    _mayReadCloud: unknown,
+    signal: AbortSignal | undefined,
+  ): { client: object; signal: AbortSignal | undefined } => ({
     client,
+    signal,
   }),
 }));
 vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
   readCloudDraft: (options: {
     identity: { chatId: string };
-    port: { client: object };
+    port: { client: object; signal: AbortSignal | undefined };
   }): Promise<CloudDraftReadOutcome> =>
     new Promise((resolve, reject) => {
-      let settled = false;
+      const { signal } = options.port;
       const finish = (): void => {
-        if (settled) return;
-        settled = true;
+        if (pending.settled) return;
+        pending.settled = true;
+        signal?.removeEventListener("abort", onAbort);
         readMock.open -= 1;
+      };
+      const onAbort = (): void => {
+        pending.reject(new DOMException("Aborted", "AbortError"));
       };
       readMock.open += 1;
       if (readMock.open > readMock.maxOpen) readMock.maxOpen = readMock.open;
       const pending = {
         chatId: options.identity.chatId,
         client: options.port.client,
+        signal,
         settled: false,
         resolve: (outcome: CloudDraftReadOutcome) => {
           finish();
-          pending.settled = true;
           resolve(outcome);
         },
         reject: (error: Error) => {
           finish();
-          pending.settled = true;
           reject(error);
         },
       };
       readMock.pending.push(pending);
+      signal?.addEventListener("abort", onAbort, { once: true });
     }),
 }));
 
@@ -316,6 +327,61 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     mount();
     await nextTick();
     expect(readMock.pending).toHaveLength(3);
+  });
+
+  it("aborts only the desktop mount's in-flight transport and hands its queued heads to a surviving mount", async () => {
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const heads = Array.from({ length: 12 }, (_, index) =>
+      row(`desktop-abort-${index}`),
+    );
+    directoryMock.chats = heads;
+    try {
+      const first = mount();
+      const second = mountOnSecondHost();
+      const limit = CLOUD_DRAFT_READ_ADMISSION_LIMIT;
+      await vi.waitFor(() => expect(readMock.pending).toHaveLength(limit));
+      const abandoned = readMock.pending.slice();
+      expect(
+        abandoned.every(
+          ({ client, signal }) =>
+            client === CLIENT && signal?.aborted === false,
+        ),
+      ).toBe(true);
+
+      first.unmount();
+      await vi.waitFor(() => expect(readMock.pending).toHaveLength(limit * 2));
+      expect(
+        abandoned.every(
+          ({ signal, settled }) => signal?.aborted === true && settled,
+        ),
+      ).toBe(true);
+      expect(
+        readMock.pending
+          .slice(limit)
+          .every(
+            ({ client, signal }) =>
+              client === SECOND_CLIENT && signal?.aborted === false,
+          ),
+      ).toBe(true);
+      expect(readMock.maxOpen).toBe(limit);
+      for (let index = 0; index < heads.length; index += 1) {
+        await vi.waitFor(() => {
+          expect(readMock.pending[limit + index]).toBeDefined();
+        });
+        readMock.pending[limit + index].resolve({ kind: "unpublished" });
+      }
+      await vi.waitFor(() =>
+        expect(heads.every((head) => cloudDraftHeadSettled(head))).toBe(true),
+      );
+      second.unmount();
+    } finally {
+      cleanup();
+      setLandingDraftDesktopProjectionBridge(null);
+    }
   });
 
   it("settles heads that answer a terminal refusal, so a later mount reads nothing", async () => {

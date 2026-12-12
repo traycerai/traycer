@@ -1,0 +1,241 @@
+import { createContext, use, useLayoutEffect, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ChatReadOnlyReason } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
+import { RestoredComposerContext } from "../restored-chat-composer-context";
+import { RestoredChatLiveVerdict } from "../restored-chat-composer";
+import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import {
+  publishTileSurfaceEnvironment,
+  resetTileSurfaceEnvironmentRegistryForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+  type RestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
+import {
+  pane,
+  TEST_HOST_ID,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import { useTabsStore } from "@/stores/tabs/store";
+
+const TILE = {
+  epicId: "restored-task",
+  chatId: "restored-chat",
+  viewTabId: "restored-view",
+  tileInstanceId: "restored-tile",
+};
+const IDENTITY = {
+  epicId: TILE.epicId,
+  chatId: TILE.chatId,
+  hostId: TEST_HOST_ID,
+  snapshotHostId: TEST_HOST_ID,
+  userId: "restored-owner",
+};
+const NODE = {
+  id: TILE.chatId,
+  instanceId: TILE.tileInstanceId,
+  type: "chat" as const,
+  name: "Restored chat",
+  hostId: TEST_HOST_ID,
+};
+const HostChat = createContext<{
+  handle: ChatSessionStoreHandle;
+  isCopy: boolean;
+  readOnlyReason: ChatReadOnlyReason | null;
+  messageInput: boolean;
+} | null>(null);
+
+const confirmDraft = vi.fn();
+
+vi.mock("../chat-composer", () => ({
+  ChatComposer: (props: { readonly restoredDraft?: RestoredChatDraft }) => {
+    useLayoutEffect(
+      () => props.restoredDraft?.onConfirmation?.(confirmDraft),
+      [props.restoredDraft],
+    );
+    return <textarea aria-label="Pending editor" />;
+  },
+}));
+vi.mock("@/lib/epic-selectors", () => ({
+  useEpicPermissionRole: () => "owner",
+}));
+vi.mock("@/components/epic-canvas/renderers/browser-sessions-provider", () => ({
+  BrowserSessionsHostProvider: ({
+    children,
+  }: {
+    readonly children: ReactNode;
+  }) => children,
+  BrowserOpenSessionsProvider: ({
+    children,
+  }: {
+    readonly children: ReactNode;
+  }) => children,
+}));
+vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
+  renderTile: () => <HostedVerdict />,
+}));
+
+function HostedVerdict() {
+  const chat = use(HostChat);
+  const owner = use(RestoredComposerContext);
+  if (chat === null)
+    throw new Error("The hosted verdict requires a chat store");
+  return (
+    <div
+      data-testid="hosted-verdict"
+      data-refused={String(owner?.refused ?? null)}
+    >
+      <RestoredChatLiveVerdict tile={TILE} hostId={TEST_HOST_ID} {...chat} />
+    </div>
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  confirmDraft.mockClear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  resetTileSurfaceMembershipForTesting();
+  resetTileSurfaceEnvironmentRegistryForTesting();
+  resetTileSurfaceGeometryCoordinatorForTesting();
+});
+
+it.each([
+  "writable",
+  "published copy",
+  "serving host mismatch",
+  "pool",
+  "updating",
+  "unchecked",
+  "unknown",
+] as const)(
+  "settles only a definitive snapshot from the owned host (%s)",
+  async (firstSnapshot) => {
+    const { epicId, viewTabId, tileInstanceId } = TILE;
+    useEpicCanvasStore.setState({
+      tabsById: {
+        [viewTabId]: { tabId: viewTabId, epicId, name: "Restored task" },
+      },
+      canvasByTabId: {
+        [viewTabId]: {
+          root: pane("restored-pane", [tileInstanceId]),
+          activePaneId: "restored-pane",
+          tilesByInstanceId: { [tileInstanceId]: NODE },
+          sizesByGroupId: {},
+        },
+      },
+      openTabOrder: [viewTabId],
+      activeTabId: viewTabId,
+    });
+    const ref = { kind: "epic" as const, id: viewTabId };
+    useTabsStore.getState().ensurePresent(ref);
+    useTabsStore.getState().focusRef(ref);
+    const binding: BoundRestoredChatDraft = {
+      tile: TILE,
+      hostId: TEST_HOST_ID,
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+    publishTileSurfaceEnvironment(
+      buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+        identity: {
+          instanceId: tileInstanceId,
+          tileKind: "chat",
+          contentId: TILE.chatId,
+          epicId,
+          hostId: TEST_HOST_ID,
+        },
+        placement: {
+          epicId,
+          viewTabId,
+          paneId: "restored-pane",
+          hostId: TEST_HOST_ID,
+        },
+      }),
+    );
+    const chat = createLegacyChatSessionHarness(IDENTITY);
+    const isCopy = firstSnapshot === "published copy";
+    const temporaryReason =
+      firstSnapshot === "updating" ||
+      firstSnapshot === "unchecked" ||
+      firstSnapshot === "unknown"
+        ? firstSnapshot
+        : null;
+    const local = { ...chat.handle, servingHostId: TEST_HOST_ID };
+    const firstHandle = {
+      ...local,
+      servingHostId:
+        firstSnapshot === "serving host mismatch"
+          ? "provisional-cloud"
+          : TEST_HOST_ID,
+      ...(firstSnapshot === "pool" ? { readOnlyPool: true as const } : {}),
+    };
+    const tree = (
+      handle: ChatSessionStoreHandle,
+      reason: ChatReadOnlyReason | null,
+    ) => (
+      <SelectedRestoredChatDraftContext value={binding}>
+        <HostChat
+          value={{
+            handle,
+            isCopy,
+            readOnlyReason: reason,
+            messageInput: reason === null,
+          }}
+        >
+          <StableTileSurfaceHost
+            renderRecordBody={(environment) => (
+              <HostedChatSurfaceContextBridge environment={environment} />
+            )}
+          />
+        </HostChat>
+      </SelectedRestoredChatDraftContext>
+    );
+    try {
+      const view = render(tree(firstHandle, temporaryReason));
+      const verdict = await screen.findByTestId("hosted-verdict");
+      const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+      fireEvent.input(editor, { target: { value: "before the snapshot" } });
+      expect(confirmDraft).not.toHaveBeenCalled();
+      expect(verdict.dataset.refused).toBe("false");
+
+      act(() =>
+        emitLegacySnapshot(chat.callbacks(), IDENTITY, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+        }),
+      );
+      if (!isCopy && firstSnapshot !== "writable") {
+        expect(confirmDraft).not.toHaveBeenCalled();
+        expect(screen.getByRole("textbox")).toBe(editor);
+        expect(editor.value).toBe("before the snapshot");
+        view.rerender(tree(local, null));
+      }
+      expect(confirmDraft).toHaveBeenCalledTimes(isCopy ? 0 : 1);
+      expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe(
+        String(isCopy),
+      );
+    } finally {
+      chat.handle.dispose();
+    }
+  },
+);

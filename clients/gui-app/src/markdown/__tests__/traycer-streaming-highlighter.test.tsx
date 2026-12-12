@@ -1,9 +1,13 @@
 import { waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createHighlighterCore, hastToHtml } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import * as shikiHighlighter from "@/markdown/shiki-highlighter";
 import {
   getOrCreateHighlighter,
+  highlightCode,
   MAX_HIGHLIGHT_CHARS,
+  resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
 import { waitForHighlighterReady } from "@/markdown/test-support/wait-for-highlighter-ready";
 import {
@@ -23,24 +27,145 @@ afterEach(() => {
 });
 
 describe("curated core highlighter (smoke)", () => {
-  it("loads only the active preset's theme pair and the curated grammars", async () => {
+  it("registers curated grammars without compiling them, then compiles requested aliases synchronously", async () => {
     const core = await getOrCreateHighlighter();
     const themes = core.getLoadedThemes();
     expect(themes).toHaveLength(2);
     expect(themes).toContain("github-dark");
     expect(themes).toContain("github-light");
 
+    expect(core.getLoadedLanguages()).toEqual([]);
+    expect(core.supportedLanguages).toContain("typescript");
+    expect(core.supportedLanguages).toContain("ts");
+    expect(core.supportedLanguages).toContain("ruby");
+    expect(core.supportedLanguages).not.toContain("haskell");
+
+    // The first request compiles TypeScript and its aliases synchronously.
+    expect(core.ensureLanguage("ts")).toBe(true);
     const langs = core.getLoadedLanguages();
     expect(langs).toContain("typescript");
-    expect(langs).toContain("make");
-    // Registered aliases resolve for free.
     expect(langs).toContain("ts");
-    expect(langs).toContain("sh");
-    expect(langs).toContain("c#");
-    expect(langs).toContain("yml");
-    // Out-of-set grammars are NOT registered.
-    expect(langs).not.toContain("haskell");
+    expect(langs).not.toContain("ruby");
+
+    expect(core.ensureLanguage("ruby")).toBe(true);
+    expect(core.getLoadedLanguages()).toContain("ruby");
+    expect(core.ensureLanguage("haskell")).toBe(false);
+    expect(
+      highlightCode(core, {
+        code: 'main = putStrLn \\"hello\\"',
+        lang: "haskell",
+        theme: resolveActiveShikiTheme(),
+        startState: null,
+      }),
+    ).toBeNull();
   });
+
+  it("matches an eager Shiki oracle for HTML with embedded script and style", async () => {
+    const core = await getOrCreateHighlighter();
+    const htmlCode = `<script>const answer = "ok";</script>
+<style>.card { color: red; }</style>`;
+    const theme = "github-dark";
+    const themeRegistration = (await import("shiki/themes/github-dark.mjs"))
+      .default;
+    if (!core.getLoadedThemes().includes(theme)) {
+      await core.loadTheme(themeRegistration);
+    }
+    const highlighted = highlightCode(core, {
+      code: htmlCode,
+      lang: "html",
+      theme,
+      startState: null,
+    });
+    if (highlighted === null) throw new Error("HTML highlight was unavailable");
+    expect(core.getLoadedLanguages()).toContain("html");
+    expect(core.getLoadedLanguages()).toContain("javascript");
+    expect(core.getLoadedLanguages()).toContain("css");
+
+    const [html, javascript, css, xml] = await Promise.all([
+      import("shiki/langs/html.mjs"),
+      import("shiki/langs/javascript.mjs"),
+      import("shiki/langs/css.mjs"),
+      import("shiki/langs/xml.mjs"),
+    ]);
+    const eager = await createHighlighterCore({
+      langs: [html, javascript, css, xml].flatMap((module) => module.default),
+      themes: [themeRegistration],
+      engine: createJavaScriptRegexEngine(),
+    });
+    const oracle = eager.codeToHast(htmlCode, { lang: "html", theme });
+
+    expect(hastToHtml(highlighted.tree)).toBe(hastToHtml(oracle));
+  });
+
+  it.each(["cpp-macro-first", "cpp-first"] as const)(
+    "matches eager Shiki output for cpp-macro and cpp when requested %s",
+    async (order) => {
+      // The production singleton normally lasts for the session. Reload its
+      // module so each ordering starts with a distinct, empty curated core.
+      vi.resetModules();
+      const shikiHighlighterModule =
+        await import("@/markdown/shiki-highlighter");
+      const core = await shikiHighlighterModule.getOrCreateHighlighter();
+      const theme = "github-dark";
+      const macroCode =
+        "#define ADD_ONE(value) ((value) + 1)\nint answer = ADD_ONE(41);\n";
+
+      const cppRegistration = (await import("shiki/langs/cpp.mjs")).default;
+      const themeRegistration = (await import("shiki/themes/github-dark.mjs"))
+        .default;
+      const eager = await createHighlighterCore({
+        langs: cppRegistration,
+        themes: [themeRegistration],
+        engine: createJavaScriptRegexEngine(),
+      });
+
+      function assertCppApiParity() {
+        const highlighted = shikiHighlighterModule.highlightCode(core, {
+          code: "return true;",
+          lang: "cpp",
+          theme,
+          startState: null,
+        });
+        if (highlighted === null)
+          throw new Error("C++ highlight was unavailable");
+        const apiHtml = hastToHtml(highlighted.tree);
+        expect(apiHtml).toContain("return");
+        expect(apiHtml).toContain("true");
+      }
+
+      function assertCppOracleParity() {
+        expect(core.ensureLanguage("cpp")).toBe(true);
+        expect(
+          hastToHtml(core.codeToHast("return true;", { lang: "cpp", theme })),
+        ).toBe(
+          hastToHtml(eager.codeToHast("return true;", { lang: "cpp", theme })),
+        );
+      }
+
+      function assertMacroOracleParity() {
+        expect(core.ensureLanguage("cpp-macro")).toBe(true);
+        expect(
+          hastToHtml(core.codeToHast(macroCode, { lang: "cpp-macro", theme })),
+        ).toBe(
+          hastToHtml(eager.codeToHast(macroCode, { lang: "cpp-macro", theme })),
+        );
+      }
+
+      expect(core.getLoadedLanguages()).toEqual([]);
+      if (order === "cpp-macro-first") {
+        expect(core.ensureLanguage("cpp-macro")).toBe(true);
+        expect(core.getLoadedLanguages()).toContain("cpp");
+        assertCppApiParity();
+        assertCppOracleParity();
+        assertMacroOracleParity();
+      } else {
+        expect(core.ensureLanguage("cpp")).toBe(true);
+        assertCppApiParity();
+        assertCppOracleParity();
+        assertMacroOracleParity();
+      }
+    },
+  );
 });
 
 describe("code block highlighter engine", () => {

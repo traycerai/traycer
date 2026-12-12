@@ -365,12 +365,12 @@ export class HostLifecycle extends EventEmitter {
    * IN by the caller rather than read here - the boot seam already holds a
    * controller and resolves it there.
    *
-   * @param options.hostInstalled Whether this machine has a host install
-   * record at all. `false` means nothing was ever installed, which is a
-   * different state from "installed but not up yet" and must not be waited
-   * out - see the readiness short-circuit below.
+   * The install record is only needed when no compatible host is reachable.
+   * A machine with nothing installed skips the readiness wait.
    */
-  async bootstrap(options: { readonly hostInstalled: boolean }): Promise<void> {
+  async bootstrap(options: {
+    readonly hostInstalled: boolean | (() => Promise<boolean>);
+  }): Promise<void> {
     if (!this.localHostTracking) return;
     // Ahead of BOTH watcher installs below - the success path and the catch.
     await this.ensureWatchableRootDir();
@@ -393,13 +393,23 @@ export class HostLifecycle extends EventEmitter {
         // owns Windows auto-respawn) and the macOS login-item revision
         // monitor. The watcher installed below is what picks the host up
         // once the user signs in and provisioning actually runs.
-        if (options.hostInstalled) {
-          await this.waitForReady();
-        } else {
-          log.info(
-            "[host] no host installed on this machine yet - skipping the readiness wait",
-          );
+        const hostInstalled =
+          typeof options.hostInstalled === "function"
+            ? await options.hostInstalled()
+            : options.hostInstalled;
+        if (!hostInstalled) {
+          this.armPidWatch();
+          // An agent can publish while the install record read is in flight.
+          // Read behind the watcher so either this probe or the watch sees it.
+          await this.reloadSnapshot();
+          if (!this.isCompatible(this.currentSnapshot)) {
+            log.info(
+              "[host] no host installed on this machine yet - skipping the readiness wait",
+            );
+          }
+          return;
         }
+        if (!this.isCompatible(this.currentSnapshot)) await this.waitForReady();
       }
       this.armPidWatch();
     } catch (cause) {

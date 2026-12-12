@@ -30,7 +30,9 @@ import "@/index.css";
 const EPIC_ID = "thread-chip-epic";
 const HOST_ID = "thread-chip-host";
 const OWNER_ID = "thread-chip-owner";
-const NOW = Date.now();
+// Pin a local single-digit hour so `courierClockLabel(NOW - 50_000)` renders
+// a stable width ("9:29 AM") regardless of wall-clock hour or host timezone.
+const NOW = new Date(2026, 0, 15, 9, 30, 0).getTime();
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

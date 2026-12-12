@@ -1,5 +1,5 @@
 import type { HighlightOutput, StreamingHighlighter } from "@tailmark/react";
-import type { GrammarState, HighlighterCore } from "shiki/core";
+import type { GrammarState } from "shiki/core";
 import { subscribeResolvedTheme } from "@/lib/theme-applier";
 import { createHighlightCacheSlot } from "./shiki-highlight-cache";
 import {
@@ -10,6 +10,7 @@ import {
 import {
   ensureActiveThemePair,
   getOrCreateHighlighter,
+  type CuratedHighlighter,
   highlightCode,
   MAX_HIGHLIGHT_CHARS,
   resolveActiveShikiTheme,
@@ -74,7 +75,7 @@ function runTexts(code: string): [...string[], string] {
  * {@link createCodeBlockHighlighter}.
  */
 class TraycerStreamingHighlighter {
-  private core: HighlighterCore | null = null;
+  private core: CuratedHighlighter | null = null;
   private readonly listeners = new Set<ReadyListener>();
   private unsubscribeTheme: (() => void) | null = null;
   /** One-time palette observer - not cleared on core load failure. */
