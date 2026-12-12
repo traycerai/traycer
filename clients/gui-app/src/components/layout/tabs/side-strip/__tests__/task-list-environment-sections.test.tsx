@@ -13,6 +13,7 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -338,6 +339,15 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: VIEWER,
+      userName: "Ada",
+      email: "ada@example.com",
+      avatarUrl: null,
+    },
+  });
 });
 
 afterEach(() => {
