@@ -143,6 +143,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     placement: null,
     createChat: recorder.createChat,
     onHistoryUnavailable: vi.fn(),
+    thread: null,
     ...overrides,
   };
 }
@@ -411,6 +412,119 @@ describe("startSideChat", () => {
         AnalyticsEvent.ChatForked,
         expect.objectContaining({ include_history: false }),
       );
+    });
+  });
+
+  describe("in a bot's chat (thread set)", () => {
+    const BOT_CHAT_ID = "bot-chat-1";
+
+    it("creates a thread of the bot: no forkSource, no workspace, parent the bot, untitled", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          worktreeIntent: WORKTREE_INTENT,
+          placement: {
+            kind: "beside",
+            paneId: "pane-1",
+            category: "side-chat",
+          },
+          thread: { botChatId: BOT_CHAT_ID, open },
+        }),
+      );
+
+      expect(recorder.calls).toHaveLength(1);
+      const { request } = recorder.calls[0];
+      expect(request).toEqual({
+        epicId: EPIC_ID,
+        hostId: HOST_ID,
+        parentId: BOT_CHAT_ID,
+        title: "",
+        chatId: request.chatId,
+        settings: SETTINGS,
+        initialMessage: request.initialMessage,
+        thread: {
+          botChatId: BOT_CHAT_ID,
+          anchorMessageId: null,
+          anchorAt: null,
+        },
+      });
+      expect(request.initialMessage).not.toBeNull();
+
+      const handoff = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        scope,
+      );
+      expect(handoff?.worktreeIntent).toBeNull();
+      expect(handoff?.placement).toBeNull();
+    });
+
+    it("opens the thread's tab before the create answers", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          thread: { botChatId: BOT_CHAT_ID, open },
+        }),
+      );
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(recorder.calls[0].request.chatId);
+    });
+
+    it("does not retry a failed create and tracks no fork", () => {
+      const track = vi.spyOn(Analytics.getInstance(), "track");
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+        }),
+      );
+
+      recorder.calls[0].onError(checkpointUnavailableError());
+
+      expect(recorder.calls).toHaveLength(1);
+      const handoff = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        scope,
+      );
+      expect(handoff?.status).toBe("failed");
+
+      const second = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: second.createChat,
+          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+        }),
+      );
+      second.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
+      expect(track).not.toHaveBeenCalledWith(
+        AnalyticsEvent.ChatForked,
+        expect.anything(),
+      );
+    });
+
+    it("a bare /btw opens the thread on success, not before", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          content: EMPTY_CONTENT,
+          thread: { botChatId: BOT_CHAT_ID, open },
+        }),
+      );
+
+      expect(recorder.calls[0].request.initialMessage).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+
+      recorder.calls[0].onSuccess({ chatId: "created-thread" });
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith("created-thread");
     });
   });
 

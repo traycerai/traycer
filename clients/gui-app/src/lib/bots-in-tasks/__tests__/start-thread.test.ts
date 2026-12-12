@@ -11,6 +11,7 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   BASE_COMPUTER_METHODS,
@@ -125,6 +126,15 @@ interface App {
   /** The task's status lane names the bot as one that could not be checked. */
   readonly nameBotUnchecked: () => void;
   readonly startFreshThread: () => void;
+  /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
+  readonly sideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /** The host's id for the task's own computer. */
+  readonly taskHostId: string;
+  /** `hostId` shakes hands with `epic.createChat` at `1.minor`. */
+  readonly negotiateCreateChat: (hostId: string, minor: number) => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
   /** What a thread with `title`, branched from `anchorText`, is called. */
@@ -388,6 +398,17 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     },
     startFreshThread: () => {
       startThread.startFreshThread(TASK_ID, BOT_ID);
+    },
+    sideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+    taskHostId: hostId,
+    negotiateCreateChat: (negotiatedHostId, minor) => {
+      manifests.recordNegotiatedHostManifest(
+        negotiatedHostId,
+        manifestOf(BASE_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor },
+        }),
+      );
     },
     startThreadFrom: (messageId, text) => {
       startThread.createBotThread(TASK_ID, BOT_ID, {
@@ -1071,5 +1092,143 @@ describe("createTaskBot (Add a bot)", () => {
     app.createTaskBot();
     await settle();
     expect(app.createChatRequests).toHaveLength(2);
+  });
+});
+
+const THREAD_ID = "thread-start-thread";
+
+describe("sideConversationOf", () => {
+  it("a settled bot of the viewer's starts a thread of itself", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "thread",
+      botChatId: BOT_ID,
+    });
+  });
+
+  it("a thread starts a sibling thread of its bot", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          { chatKind: "thread", threadOf: BOT_ID, parentChatId: BOT_ID },
+          hostId,
+        ),
+    ]);
+
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "thread",
+      botChatId: BOT_ID,
+    });
+  });
+
+  it("an agent and a chat not in the task are forked", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
+    ]);
+
+    expect(app.sideConversationOf("agent-1", app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+    expect(app.sideConversationOf("unknown", app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("a teammate's bot is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) =>
+        chatRow(BOT_ID, { ownerUserId: "teammate", origin: "foreign" }, hostId),
+    ]);
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("a host whose epic.createChat is below 1.6 is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.negotiateCreateChat(app.taskHostId, 5);
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("a bot a person may not write to is refused with the bot's notice", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, { chatKind: undefined }, hostId)]);
+    app.nameBotUnchecked();
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "refused",
+      message: "We couldn't finish checking this bot. It's read-only for now.",
+    });
+  });
+
+  it("a tile on a host other than the bot's is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    expect(app.sideConversationOf(BOT_ID, OTHER_HOST_ID)).toEqual({
+      kind: "fork",
+    });
+  });
+});
+
+describe("reportThreadCreateRefusal", () => {
+  async function refusal(
+    code: "CHAT_STORE_FEATURE_UNAVAILABLE" | "TASK_UPDATING" | "RPC_ERROR",
+  ): Promise<{
+    readonly handled: boolean;
+    readonly toasts: string[];
+  }> {
+    const app = await boot("answer");
+    const { reportThreadCreateRefusal } =
+      await import("@/lib/bots-in-tasks/start-thread");
+    const { HostRpcError } =
+      await import("@traycer-clients/shared/host-transport/host-messenger");
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+    const handled = reportThreadCreateRefusal(
+      TASK_ID,
+      app.taskHostId,
+      new HostRpcError({
+        code,
+        message: "refused",
+        requestId: "r",
+        method: "epic.createChat",
+        fatalDetails: null,
+      }),
+    );
+    return {
+      handled,
+      toasts: vi
+        .mocked(toast.error)
+        .mock.calls.map(([text]) => (typeof text === "string" ? text : "")),
+    };
+  }
+
+  it("says the task can't hold threads yet", async () => {
+    expect(await refusal("CHAT_STORE_FEATURE_UNAVAILABLE")).toEqual({
+      handled: true,
+      toasts: ["This task can't hold threads yet."],
+    });
+  });
+
+  it("handles a task whose chats are still being updated", async () => {
+    const result = await refusal("TASK_UPDATING");
+    expect(result.handled).toBe(true);
+  });
+
+  it("leaves any other code to the caller", async () => {
+    expect(await refusal("RPC_ERROR")).toEqual({ handled: false, toasts: [] });
   });
 });

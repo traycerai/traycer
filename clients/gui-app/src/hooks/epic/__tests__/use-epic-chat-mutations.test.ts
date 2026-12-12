@@ -567,6 +567,42 @@ describe("useEpicCreateChatForHostClient", () => {
     });
   });
 
+  it("retains a created thread with its bot", () => {
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+    const thread = {
+      botChatId: "bot-1",
+      anchorMessageId: null,
+      anchorAt: null,
+    };
+
+    opts.onSuccess(
+      { chatId: "thread-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "thread-chat",
+        parentId: "bot-1",
+        title: "",
+        thread,
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "thread-chat", thread }),
+    );
+  });
+
   it("releases the pending creation on error", () => {
     renderHook(() => useEpicCreateChatForHostClient(null), {
       wrapper: makeWrapper(),
