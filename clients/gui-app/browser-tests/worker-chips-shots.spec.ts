@@ -256,7 +256,13 @@ for (const size of WIDTHS) {
             break;
           }
         }
-        await expect(page.getByRole("tooltip")).toHaveText("Open this worker");
+        // Other chips passed on the way keep a closed tooltip of their own.
+        await expect(
+          page
+            .getByRole("tooltip")
+            .filter({ hasText: "Open this worker" })
+            .first(),
+        ).toBeVisible();
 
         await page.keyboard.press("Escape");
 
