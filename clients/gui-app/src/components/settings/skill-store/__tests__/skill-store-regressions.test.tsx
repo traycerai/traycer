@@ -237,6 +237,117 @@ describe("an offline restore of a loaded version", () => {
     expect(diffLines()).toEqual({ removed: [], added: ["first line"] });
     expect(within(dialog).queryByText("Couldn't read this skill.")).toBeNull();
   });
+
+  it("shows the version the server committed after a write with no response, and does not write again", async () => {
+    const shell = notesHistory();
+    shell.addVersion("v3", { "SKILL.md": "first line\n" }, {});
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await chooseFirstDraft(user);
+    const release = shell.hold("write");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Restore this version" }),
+    );
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(1);
+      expect(harness.queryClient.isMutating()).toBe(1);
+    });
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        shared: "v3",
+        inUse: {
+          version: "v3",
+          name: "notes",
+          description: null,
+          places: [WHOLE_ENVIRONMENT],
+          changedAt: minutesAgo(10),
+          usedInstead: null,
+        },
+      }),
+    ];
+    shell.histories.set("notes", [
+      ...(shell.histories.get("notes") ?? []),
+      historyVersion({ version: "v3", reason: "Restored", at: Date.now() }),
+    ]);
+    shell.failing.set("write", { kind: "no_response" });
+
+    release();
+
+    await findNotice("Couldn't restore notes.");
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+      expect(harness.queryClient.isFetching()).toBe(0);
+      const [top] = within(dialog).getAllByRole("listitem");
+      expect(top.textContent).toContain("Current");
+      expect(top.textContent).toContain("Restored");
+    });
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
+    expect(shell.writes()).toHaveLength(1);
+    expect(notices("Restored")).toHaveLength(0);
+  });
+});
+
+describe("a History read that already has versions", () => {
+  it("clears them when the server refuses, and Retry reads them again", async () => {
+    const shell = notesHistory();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+    expect(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    ).toBeTruthy();
+    shell.failing.set("history", {
+      kind: "answered",
+      status: 403,
+      text: null,
+    });
+
+    window.dispatchEvent(new Event("focus"));
+
+    expect(
+      await within(dialog).findByText("Couldn't read this skill."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: /First draft/ }),
+    ).toBeNull();
+    shell.failing.delete("history");
+
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    expect(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Couldn't read this skill.")).toBeNull();
+  });
+
+  it("keeps them when the reread cannot reach Traycer", async () => {
+    const shell = notesHistory();
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+    expect(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    ).toBeTruthy();
+    shell.failing.set("history", { kind: "no_response" });
+    const release = shell.hold("history");
+    const seen = shell.callsTo("history").length;
+
+    window.dispatchEvent(new Event("focus"));
+
+    await waitFor(() => {
+      expect(shell.callsTo("history").length).toBeGreaterThan(seen);
+    });
+    release();
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      within(dialog).getByRole("button", { name: /First draft/ }),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText("Couldn't read this skill.")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
 });
 
 function skillAt(

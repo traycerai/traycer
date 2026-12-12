@@ -646,4 +646,46 @@ describe("deciding", () => {
       ).toBe(false);
     });
   });
+
+  it("keeps Accept and Decline off after Retry until the new comparison is drawn", async () => {
+    const shell = shellWaiting([CHANGE], { frozen: true });
+    shell.failing.set("version", { kind: "no_response" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    expect(
+      await within(review).findByText("Couldn't read this change."),
+    ).toBeTruthy();
+    const releaseDrawing = holdDrawing();
+    shell.failing.delete("version");
+
+    await user.click(within(review).getByRole("button", { name: "Retry" }));
+
+    expect(await within(review).findByTestId("diff-patch")).toBeTruthy();
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    releaseDrawing();
+
+    await waitFor(() => {
+      expect(
+        within(review)
+          .getByRole("button", { name: "Accept" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
 });

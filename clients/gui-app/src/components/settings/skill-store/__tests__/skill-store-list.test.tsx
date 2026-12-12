@@ -249,6 +249,14 @@ describe("the list of skills", () => {
     expect(
       within(row).getByText("Review before merging. Then label it."),
     ).toBeTruthy();
+
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search skills" }),
+      "merging. Then",
+    );
+
+    expect(screen.getByRole("button", { name: /^careful/ })).toBeTruthy();
   });
 
   it("names a bot or task the person cannot open only as a bot or a task", async () => {
