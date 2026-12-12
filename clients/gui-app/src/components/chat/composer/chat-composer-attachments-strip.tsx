@@ -20,6 +20,7 @@ import {
 
 interface ChatComposerAttachmentsStripProps {
   readonly content: JsonContent;
+  readonly memoryOnly?: boolean;
   /** The chat composer's draft; `null` for a message editor that keeps none. */
   readonly draftAddress: ChatDraftAddress | null;
   /** The tab's host, which a reply the message box holds is keyed by. */
@@ -36,7 +37,8 @@ export function ChatComposerAttachmentsStrip(
 ) {
   // Chat-plane bytes for hash-only chips, scoped by the surrounding tile's
   // `ChatAttachmentScopeContext` - the same chat the composer posts into.
-  const fetcher = useChatImageFetcher();
+  // A pasted hash can be served by the live host while this draft is pending.
+  const fetcher = useChatImageFetcher(props.memoryOnly !== true);
   const annotationImageFetcher = useLandingImageFetcher();
   const draftAddress = props.draftAddress;
   const browserAnnotations = useComposerDraftStore(

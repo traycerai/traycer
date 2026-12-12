@@ -12,6 +12,9 @@ const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const CHIP = '[data-testid="courier-thread-chip"]';
 
+// Keep 12-hour AM/PM clock formatting deterministic regardless of host locale.
+test.use({ locale: "en-US" });
+
 async function openChip(page: Page, name: "long" | "short"): Promise<void> {
   await page.goto(`${fixture("courier-thread-chip")}?name=${name}`);
   await expect(page.locator(CHIP)).toBeVisible();

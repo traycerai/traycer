@@ -14,11 +14,17 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 
+// Keep 12-hour AM/PM formatting and day-boundary math deterministic across locales and timezones.
+test.use({ locale: "en-US", timezoneId: "UTC" });
+
 async function openPanel(
   page: Page,
   view: string,
   drawer: boolean,
 ): Promise<void> {
+  // Pin midday UTC before load so `NOW - 3_600_000` stays on the same calendar
+  // day ("Today" -> HH:MM AM/PM) even when the runner clock is in 00:00-00:59.
+  await page.clock.setFixedTime(new Date("2026-01-15T12:00:00Z"));
   await page.goto(
     `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}`,
   );

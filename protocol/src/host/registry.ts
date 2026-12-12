@@ -1,3 +1,7 @@
+import {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./agent/gui/chat-subscribe-connector-minors";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -49,6 +53,7 @@ import {
   chatSubscribeV154,
   chatSubscribeV155,
   chatSubscribeV156,
+  chatSubscribeV157,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17273,7 +17278,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 56,
+      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17519,9 +17524,16 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.54: requests an agent raises for a person (stamp and events
         // stripped below; an open permission shows as an approval card).
         54: { contract: chatSubscribeV154 },
-        // @1.55: external sender payloads and reply status.
+        // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
-        56: { contract: chatSubscribeV156 },
+        // @1.56: external sender payloads and reply status.
+        [CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR]: {
+          contract: chatSubscribeV156,
+        },
+        // @1.57: connector proposal stamps.
+        [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV157,
+        },
       },
     },
   },

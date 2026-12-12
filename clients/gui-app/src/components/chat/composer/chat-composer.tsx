@@ -235,6 +235,8 @@ export interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  /** The confirmed host-bound dock is inert while the task changes hosts. */
+  readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
@@ -790,11 +792,26 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const resting = restingSandbox !== null;
   const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
+  // A file picked in the restored editor keeps its own verdict through the
+  // handoff. Refusal or close disposes of the pick without an upload.
+  const fileAdmissionRef = useRef<{
+    readonly draft: RestoredChatDraft;
+    readonly verdict: PromiseWithResolvers<boolean>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (restoredDraft === undefined) return;
+    const verdict = Promise.withResolvers<boolean>();
+    fileAdmissionRef.current = { draft: restoredDraft, verdict };
+    return () => verdict.resolve(false);
+  }, [restoredDraft]);
+  const waitForFileAdmission = useCallback((): Promise<boolean> => {
+    const admission = fileAdmissionRef.current;
+    if (admission === null || admission.draft !== restoredDraft)
+      return Promise.resolve(false);
+    return admission.verdict.promise;
+  }, [restoredDraft]);
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      // The editor's own attachment settlement keeps a pending insertion in
-      // that editor. Its normal unmounted fallback would write a shared row.
-      if (restoredDraft !== undefined) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -802,7 +819,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         .getState()
         .setSnapshot(draftAddress, next, draft.selection);
     },
-    [draftAddress, restoredDraft],
+    [draftAddress],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -812,6 +829,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     client: hostClient,
     putFileBlob,
     settleDraft: settleDraftFile,
+    uploadAdmission:
+      restoredDraft === undefined ? undefined : waitForFileAdmission,
   });
   // A typed path is read where the turn runs, which for a resting sandbox's
   // chat is the sandbox, not the tab's host.
@@ -1088,16 +1107,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
       restingSandbox,
       remedies: boundSandboxRemedies,
     });
-  const { sendBlocked, sendBlockedHint } = resolveSendBlock({
-    workspaceDisabledHint: workspaceAvailability.disabledHint,
-    profileMissing: reauthGate.reason === "profile_missing",
-    packPreparingHint: agentRunGate.hint,
-    packBlocked: agentRunGate.blocked,
-    profileDisabled: profileEligibility.disabled,
-    defaultAccountReady,
-    sendDisabled,
-    sendDisabledHint,
-  });
+  const { sendBlocked, sendBlockedHint, dispatchBlocked, fallbackCanAct } =
+    resolveSendBlock({
+      inertForHostChange: props.inertForHostChange,
+      workspaceDisabledHint: workspaceAvailability.disabledHint,
+      profileMissing: reauthGate.reason === "profile_missing",
+      packPreparingHint: agentRunGate.hint,
+      packBlocked: agentRunGate.blocked,
+      profileDisabled: profileEligibility.disabled,
+      defaultAccountReady,
+      sendDisabled,
+      sendDisabledHint,
+    });
   // ONE value for both readers: the chain's `rateLimitVisible` below and the
   // return banner, which OUTRANKS the advisory in that chain and so absorbs
   // its sentence rather than silencing it (MF09). Withheld while the
@@ -1178,6 +1199,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     fileDrops: runnerHost.fileDrops,
     mentionRoots: resolvedMentionRoots,
     fileRoute,
+    memoryOnlyImages: restoredDraft !== undefined,
     pathsReachTarget,
   });
   const frameDrop = useComposerDropScopeTarget({
@@ -1200,15 +1222,17 @@ function ChatComposerImpl(props: ChatComposerProps) {
     editorRef,
     runPendingImageJob,
     draftId: null,
+    memoryOnly: restoredDraft !== undefined,
   });
-  // Restarts the rewrite on editor readiness AND on every host-document
-  // replacement; see the hook for why readiness alone left a dead end. Called
+  // Starts the rewrite after confirmation and restarts it on editor readiness
+  // or a host-document replacement; see the hook for why readiness alone left a dead end. Called
   // AFTER `useChatComposerDraft` so the reset bridge has already installed the
   // replacement by the time it runs in the same commit.
   useComposerReingestOnReplacement({
     address: draftAddress,
     editorReadyTick,
     reingestPendingImages,
+    enabled: restoredDraft === undefined,
   });
   const pastePending = composerAttachmentsHoldSend(
     { isIngestingImages, isResolvingFilePaths, isAttachingFiles },
@@ -1222,6 +1246,10 @@ function ChatComposerImpl(props: ChatComposerProps) {
   useLayoutEffect(
     () =>
       restoredDraft?.onConfirmation?.(() => {
+        const admission = fileAdmissionRef.current;
+        if (admission !== null && admission.draft === restoredDraft) {
+          admission.verdict.resolve(true);
+        }
         const editor = editorRef.current;
         const edit = pendingEdit.current;
         pendingEdit.current = null;
@@ -1331,7 +1359,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       steerProtocolSupported,
       getActiveTurnForSteer,
       hasPendingApprovals,
-      sendDisabled: sendBlocked,
+      sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
       workspaceBlocked,
       imagesUnsupported,
@@ -1397,7 +1425,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
-  const canSubmit = canSubmitDraft({
+  const { canSubmit, maySubmit } = composerSubmitAvailability({
+    dispatchBlocked,
     activeTurnStatus,
     hasPendingApprovals,
     sendDisabled: sendBlocked,
@@ -1415,9 +1444,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       submitDraft(source);
-      if (canSubmit) setComposerExpanded(false);
+      if (maySubmit) setComposerExpanded(false);
     },
-    [canSubmit, setComposerExpanded, submitDraft],
+    [maySubmit, setComposerExpanded, submitDraft],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1435,7 +1464,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
-    canSubmit,
+    canSubmit: maySubmit,
     editorReadyTick,
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
@@ -1451,7 +1480,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         chatId={taskId}
         epicId={currentEpicId}
         hostId={tabHostId}
-        canAct={fallbackControlsCanAct(sendDisabled)}
+        canAct={fallbackCanAct}
       />
       {topBannerKind === "rate-limit" ? (
         <ChatComposerBannerPortal>
@@ -1552,6 +1581,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
+                      memoryOnly={restoredDraft !== undefined}
                       pendingContent={
                         restoredDraft !== undefined &&
                         pendingImages?.clearCount === clears
@@ -1781,6 +1811,7 @@ interface CanSubmitDraftArgs {
  * grey button reads as broken.
  */
 function resolveSendBlock(args: {
+  readonly inertForHostChange: boolean | undefined;
   readonly workspaceDisabledHint: string | null;
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
@@ -1792,15 +1823,22 @@ function resolveSendBlock(args: {
 }): {
   readonly sendBlocked: boolean;
   readonly sendBlockedHint: string | null;
+  readonly dispatchBlocked: boolean;
+  readonly fallbackCanAct: boolean;
 } {
+  const sendBlocked =
+    !args.defaultAccountReady ||
+    args.sendDisabled === true ||
+    args.profileDisabled ||
+    args.profileMissing ||
+    args.packBlocked;
   return {
-    sendBlocked:
-      !args.defaultAccountReady ||
-      args.sendDisabled === true ||
-      args.profileDisabled ||
-      args.profileMissing ||
-      args.packBlocked,
+    sendBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
+    dispatchBlocked: sendBlocked || args.inertForHostChange === true,
+    fallbackCanAct:
+      args.inertForHostChange !== true &&
+      fallbackControlsCanAct(args.sendDisabled),
   };
 }
 
@@ -1850,16 +1888,18 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
   return sendDisabled !== true;
 }
 
-function canSubmitDraft(args: CanSubmitDraftArgs): boolean {
-  return (
+function composerSubmitAvailability(
+  args: CanSubmitDraftArgs & { readonly dispatchBlocked: boolean },
+): { readonly canSubmit: boolean; readonly maySubmit: boolean } {
+  const canSubmit =
     args.activeTurnStatus !== "stopping" &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&
     !args.imagesUnsupported &&
     !args.attachmentPreparationPending &&
-    (args.draftHasText || args.draftHasImages || args.draftHasFiles)
-  );
+    (args.draftHasText || args.draftHasImages || args.draftHasFiles);
+  return { canSubmit, maySubmit: canSubmit && !args.dispatchBlocked };
 }
 
 function useFirstTaskSubmit(

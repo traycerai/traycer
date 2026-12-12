@@ -23,6 +23,7 @@ import {
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
 const MINORS = Object.keys(line.versions).map(Number);
+const EXPECTED_REGISTRY_HEAD = 57;
 const LIVE_MINOR = 37;
 const FIRST_WINDOWED_MINOR = 8;
 const FIRST_TASK_OVERDUE_MINOR = 27;
@@ -318,8 +319,8 @@ function parseFrame(
 }
 
 describe("chat.subscribe@1.37 registration", () => {
-  it("binds chatSubscribeV137 above 1.36, frozen under the 1.55 head", () => {
-    expect(line.latestMinor).toBe(56);
+  it("binds chatSubscribeV137 above 1.36, frozen under the 1.57 head", () => {
+    expect(line.latestMinor).toBe(EXPECTED_REGISTRY_HEAD);
     expect(line.versions[37].contract).toBe(chatSubscribeV137);
     expect(line.versions[36].contract).toBe(chatSubscribeV136);
     expect(line.versions[35].contract).toBe(chatSubscribeV135);
@@ -332,9 +333,9 @@ describe("chat.subscribe@1.37 registration", () => {
     );
   });
 
-  it("registers every minor from 1.0 through 1.55", () => {
+  it("registers every minor through the current registry head", () => {
     expect([...MINORS].sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 56 }, (_, minor) => minor),
+      Array.from({ length: line.latestMinor + 1 }, (_, minor) => minor),
     );
   });
 });

@@ -50,8 +50,8 @@ const rejectedAck = {
 } as const;
 
 describe("chat.subscribe@1.40 registration", () => {
-  it("keeps chatSubscribeV140 installed below the 1.55 head", () => {
-    expect(line.latestMinor).toBe(56);
+  it("keeps chatSubscribeV140 installed below the 1.57 head", () => {
+    expect(line.latestMinor).toBe(57);
     expect(line.versions[40].contract).toBe(chatSubscribeV140);
     expect(chatSubscribeV140.schemaVersion).toEqual({ major: 1, minor: 40 });
     expect(chatSubscribeV140.openRequestSchema).toBe(
