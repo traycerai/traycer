@@ -1,6 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   disconnectConfigurationConnectorService,
+  listConfigurationConnectors,
   startConfigurationConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
@@ -9,7 +10,10 @@ import {
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  connectorServiceConnected,
+  connectorServicesScopeKey,
+} from "@/hooks/environment/use-connector-services";
 import {
   onPressedSignIn,
   useCloudSavePress,
@@ -24,7 +28,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-type DirectStartProvider = "slack" | "sentry";
+/** Sentry's start waits for its start union and server to land together. */
+type DirectStartProvider = "slack";
 type DirectDisconnectCatalogue = "slack" | "sentry" | "github";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
@@ -76,6 +81,30 @@ export async function invalidateBotConnectorSettings(
 ): Promise<void> {
   await queries.cancelQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
   await queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
+}
+
+/**
+ * A browser return counts only when that catalogue's row now reads connected
+ * on the same sign-in. Opening the page alone is not a connect.
+ */
+export async function returnedServiceConnected(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  catalogueId: string,
+  current: () => boolean,
+): Promise<boolean> {
+  if (!current() || !cloud.onOriginSignIn()) return false;
+  let listed;
+  try {
+    listed = await listConfigurationConnectors(cloud, environmentId);
+  } catch {
+    return false;
+  }
+  if (!current() || !cloud.onOriginSignIn()) return false;
+  const row = listed.connectors.find(
+    (item) => item.catalogueId === catalogueId,
+  );
+  return row !== undefined && connectorServiceConnected(row);
 }
 
 type DirectConnectorResult =

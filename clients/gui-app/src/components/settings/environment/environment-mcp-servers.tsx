@@ -17,9 +17,15 @@ import {
   useEnvironmentCloud,
   useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
-import { useDirectConnectorAction } from "@/hooks/environment/use-direct-connector-action";
-import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  invalidateBotConnectorSettings,
+  returnedServiceConnected,
+  useDirectConnectorAction,
+} from "@/hooks/environment/use-direct-connector-action";
+import type {
+  EnvironmentCloud,
+  EnvironmentCloudSource,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import {
@@ -33,7 +39,11 @@ import {
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import type { McpListData } from "@/hooks/providers/native-response-map";
-import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -121,7 +131,7 @@ const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
 /** An endpoint edit leaves the server's sign-in as it is. */
 const UNCHANGED_CREDENTIAL = { kind: "unchanged" } as const;
-type ConnectorNextStep = "sentry" | "github";
+type ConnectorNextStep = "github";
 
 export function EnvironmentMcpServersPage(): ReactNode {
   const configurationKey = useConfigurationKey();
@@ -228,6 +238,48 @@ interface ListedConnectorModel {
   readonly connected: boolean;
 }
 
+/**
+ * A catalogue address whose combined row still renders no tools server: the
+ * server exists but the read on screen predates it. Its fence is not known yet.
+ */
+function toolsRenderLagging(
+  server: { readonly serverId: string; readonly url: string | null },
+  combined: readonly EnvironmentConnectorSummary[],
+): boolean {
+  const entry = catalogueEntry(server.url);
+  if (entry === undefined) return false;
+  const row = combined.find((item) => item.catalogueId === entry.id);
+  return row !== undefined && row.tools !== null && row.tools.serverId === null;
+}
+
+/** A catalogue create's rendered absence; "pending" while the read on screen predates a row. */
+function renderedAbsenceFence(
+  combined: readonly EnvironmentConnectorSummary[],
+  catalogueId: string,
+): RenderedMcpServerFence | "pending" | null {
+  const row = combined.find((item) => item.catalogueId === catalogueId);
+  if (row === undefined || row.tools === null) return null;
+  if (row.tools.serverId !== null) return "pending";
+  return { catalogueId: row.catalogueId, actionSnapshot: row.actionSnapshot };
+}
+
+/** The selected tools row's rendered fence; "pending" while the read on screen predates it. */
+function renderedToolsFence(
+  combined: readonly EnvironmentConnectorSummary[],
+  server: { readonly serverId: string; readonly url: string | null },
+): RenderedMcpServerFence | "pending" | null {
+  const service = combined.find(
+    (row) => row.tools?.serverId === server.serverId,
+  );
+  if (service === undefined) {
+    return toolsRenderLagging(server, combined) ? "pending" : null;
+  }
+  return {
+    catalogueId: service.catalogueId,
+    actionSnapshot: service.actionSnapshot,
+  };
+}
+
 function listedConnectorModel(
   server: ConfigurationConnectorServer,
   combined: readonly EnvironmentConnectorSummary[],
@@ -237,7 +289,8 @@ function listedConnectorModel(
     (row) => row.tools?.serverId === server.serverId,
   );
   const uncertain =
-    combinedUnavailable && catalogueEntry(server.url) !== undefined;
+    (combinedUnavailable && catalogueEntry(server.url) !== undefined) ||
+    (service === undefined && toolsRenderLagging(server, combined));
   if (service === undefined || ownedCatalogueId(service.catalogueId) === null) {
     return {
       service,
@@ -349,11 +402,11 @@ function ListedConnectorRow(props: {
     props.waiting,
   );
   const fence =
-    model.owned === undefined
+    model.service === undefined
       ? null
       : {
-          catalogueId: model.owned.catalogueId,
-          actionSnapshot: model.owned.actionSnapshot,
+          catalogueId: model.service.catalogueId,
+          actionSnapshot: model.service.actionSnapshot,
         };
   const listedCanEdit = props.canEdit && !model.uncertain;
   return (
@@ -397,17 +450,21 @@ function ConnectorWriteDialogs(props: {
     readonly entry: ConnectorCatalogueEntry;
     readonly name: string;
   } | null;
+  readonly combined: readonly EnvironmentConnectorSummary[];
   readonly combinedUnavailable: boolean;
   readonly onCloseFallback: () => void;
   readonly editingToken: {
     readonly server: EnvironmentMcpServer;
     readonly enableAfterSave: boolean;
-    readonly fence: RenderedMcpServerFence | null;
   } | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onCloseEditing: () => void;
 }): ReactNode {
   const editing = props.editingToken;
+  const editingFence =
+    editing === null
+      ? null
+      : renderedToolsFence(props.combined, editing.server);
   return (
     <>
       {props.adding ? (
@@ -426,7 +483,7 @@ function ConnectorWriteDialogs(props: {
           }}
           displayName={props.fallback.entry.name}
           tokenOnly
-          fence={null}
+          fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
           onClose={props.onCloseFallback}
         />
       ) : null}
@@ -439,7 +496,7 @@ function ConnectorWriteDialogs(props: {
           displayName={connectorDisplayName(editing.server)}
           tokenOnly={editing.enableAfterSave}
           enableAfterSave={editing.enableAfterSave}
-          fence={editing.fence}
+          fence={editingFence}
           onSaved={(outcome) => {
             props.onIssue(
               outcome === "refused" || outcome === "unknown"
@@ -458,6 +515,74 @@ function ConnectorWriteDialogs(props: {
       ) : null}
     </>
   );
+}
+
+/** What the polled list says about the server a browser hand-off is waiting on. */
+function pendingServerState(
+  servers: readonly ConfigurationConnectorServer[] | undefined,
+  serverId: string | null,
+): { readonly connected: boolean; readonly activationReady: boolean } {
+  const row = servers?.find((server) => server.serverId === serverId);
+  if (row === undefined) return { connected: false, activationReady: false };
+  return {
+    connected: row.oauthConnected,
+    activationReady: row.oauthConnected && row.item !== null,
+  };
+}
+
+/**
+ * A browser hand-off is a connection only once the window comes back and the
+ * combined read shows that catalogue connected. Opening the page is not.
+ */
+function useInstallReturnRefresh(input: {
+  readonly catalogueId: string | null;
+  readonly environmentId: string | null;
+  readonly cloudSource: EnvironmentCloudSource | null;
+  readonly pageCurrent: () => boolean;
+  readonly queries: QueryClient;
+  readonly refetch: () => Promise<unknown>;
+  readonly onReturned: () => void;
+}): void {
+  const latest = useRef(input);
+  useEffect(() => {
+    latest.current = input;
+  });
+  const { catalogueId, environmentId } = input;
+  useEffect(() => {
+    if (catalogueId === null || environmentId === null) return;
+    const refresh = (): void => {
+      const held = latest.current;
+      held.onReturned();
+      void held.refetch();
+      const origin = held.cloudSource?.() ?? null;
+      if (origin === null) return;
+      void returnedServiceConnected(
+        origin,
+        environmentId,
+        catalogueId,
+        held.pageCurrent,
+      ).then((connected) => {
+        if (!connected || !held.pageCurrent() || !origin.onOriginSignIn())
+          return;
+        void invalidateBotConnectorSettings(held.queries);
+      });
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [catalogueId, environmentId]);
+}
+
+/** A service row's status is the combined read's, so a new sign-in refreshes it once. */
+function useSignedInAttemptRefresh(
+  attempt: number | null,
+  refetch: () => Promise<unknown>,
+): void {
+  const refreshed = useRef<number | null>(null);
+  useEffect(() => {
+    if (attempt === null || refreshed.current === attempt) return;
+    refreshed.current = attempt;
+    void refetch();
+  }, [attempt, refetch]);
 }
 
 function EnvironmentMcpServers({
@@ -494,6 +619,7 @@ function EnvironmentMcpServers({
   const name = useConfigurationName();
   const source = useConfigurationSource();
   const handOver = useEnvironmentHandOver();
+  const queries = useQueryClient();
   const cloudSource = useEnvironmentCloud();
   const openLink = useOpenLink();
   const action = useConnectorAction();
@@ -512,11 +638,10 @@ function EnvironmentMcpServers({
   const [editingToken, setEditingToken] = useState<{
     server: EnvironmentMcpServer;
     enableAfterSave: boolean;
-    fence: RenderedMcpServerFence | null;
   } | null>(null);
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const [awaitingInstall, setAwaitingInstall] = useState(false);
+  const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const startNextStep = useCallback(
     (
@@ -540,7 +665,7 @@ function EnvironmentMcpServers({
           setIssue({ kind: "refused", line: CONNECT_FAILED });
           return;
         }
-        setAwaitingInstall(true);
+        setAwaitingInstall("github");
         if (!pageCurrent()) return;
         void openLink(
           teamGithubDashboardUrl(runner.signInUrl, source.providerHandle),
@@ -565,58 +690,40 @@ function EnvironmentMcpServers({
         },
         {
           onSuccess: (result) => {
-            if ("url" in result) setAwaitingInstall(true);
+            if ("url" in result) setAwaitingInstall(step);
           },
           onError: () => {
-            setAwaitingInstall(false);
+            setAwaitingInstall(null);
             setIssue({ kind: "refused", line: CONNECT_FAILED });
           },
         },
       );
     },
-    [mutateDirect, openLink, pageCurrent, runner, source],
+    [
+      mutateDirect,
+      openLink,
+      pageCurrent,
+      runner,
+      setIssue,
+      setAwaitingInstall,
+      source,
+    ],
   );
   const resumeAfterTools = useCallback(
     (step: ConnectorNextStep, origin: EnvironmentCloud | null): void => {
-      if (step === "github") {
-        startNextStep("github", origin, null);
-        return;
-      }
-      if (origin === null || source.kind !== "pool") return;
-      const environmentId = source.environmentId;
-      void listConfigurationConnectors(origin, environmentId)
-        .then((listed) => {
-          if (!pageCurrent() || !origin.onOriginSignIn()) return;
-          const row = listed.connectors.find(
-            (item) => item.catalogueId === "sentry",
-          );
-          if (row === undefined) {
-            setIssue({ kind: "refused", line: CONNECT_FAILED });
-            return;
-          }
-          const resumed = unifiedConnectStep(row);
-          if (resumed.kind === "done") return;
-          if (resumed.kind !== "start") {
-            setIssue({ kind: "refused", line: CONNECT_FAILED });
-            return;
-          }
-          startNextStep("sentry", origin, row.actionSnapshot);
-        })
-        .catch(() => {
-          setIssue({ kind: "refused", line: CONNECT_FAILED });
-        });
+      startNextStep(step, origin, null);
     },
-    [pageCurrent, source, startNextStep],
+    [startNextStep],
   );
-  useEffect(() => {
-    if (!awaitingInstall) return;
-    const refresh = (): void => {
-      setAwaitingInstall(false);
-      void refetchConnectorServices();
-    };
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [awaitingInstall, refetchConnectorServices]);
+  useInstallReturnRefresh({
+    catalogueId: awaitingInstall,
+    environmentId,
+    cloudSource,
+    pageCurrent,
+    queries,
+    refetch: refetchConnectorServices,
+    onReturned: () => setAwaitingInstall(null),
+  });
   const stopWaiting = (): void => {
     activeAttempt.current += 1;
     setPendingAttempt(null);
@@ -633,19 +740,14 @@ function EnvironmentMcpServers({
     );
     return () => window.clearTimeout(timeout);
   }, [pendingAttempt]);
-  const listedConnected =
-    query.data?.some(
-      (server) =>
-        server.serverId === livePending?.serverId && server.oauthConnected,
-    ) ?? false;
+  const pending = pendingServerState(query.data, livePending?.serverId ?? null);
+  const listedConnected = pending.connected;
   const connecting = listedConnected ? null : livePending;
-  const activationReady =
-    query.data?.some(
-      (server) =>
-        server.serverId === livePending?.serverId &&
-        server.oauthConnected &&
-        server.item !== null,
-    ) ?? false;
+  useSignedInAttemptRefresh(
+    listedConnected ? (livePending?.attempt ?? null) : null,
+    refetchConnectorServices,
+  );
+  const activationReady = pending.activationReady;
   useEffect(() => {
     if (!activationReady || environmentId === null || livePending === null)
       return;
@@ -658,6 +760,7 @@ function EnvironmentMcpServers({
       if (activeAttempt.current !== attempt) return;
       activeAttempt.current += 1;
       setPendingAttempt(null);
+      void invalidateBotConnectorSettings(queries);
       void refetchConnectorServices();
       if (livePending.nextStep !== null) {
         resumeAfterTools(livePending.nextStep, livePending.origin);
@@ -668,6 +771,7 @@ function EnvironmentMcpServers({
     livePending,
     environmentId,
     handOver,
+    queries,
     resumeAfterTools,
     refetchConnectorServices,
   ]);
@@ -696,19 +800,6 @@ function EnvironmentMcpServers({
   const servicesNotice = connectorServicesNotice(environmentId, services, name);
   const combinedUnavailable = servicesReadMissing(environmentId, services.data);
   const combined = connectorServiceRows(services);
-  const fenceFor = (serverId: string): RenderedMcpServerFence | null => {
-    const service = combined.find((row) => row.tools?.serverId === serverId);
-    if (
-      service === undefined ||
-      ownedCatalogueId(service.catalogueId) === null
-    ) {
-      return null;
-    }
-    return {
-      catalogueId: service.catalogueId,
-      actionSnapshot: service.actionSnapshot,
-    };
-  };
   const matches = (text: string): boolean =>
     text.toLowerCase().includes(search.trim().toLowerCase());
   const servers = query.data
@@ -737,10 +828,7 @@ function EnvironmentMcpServers({
       sameConnectorUrl(server.url, entry.url),
     );
   });
-  const editCreatedToken = (
-    serverId: string,
-    fence: RenderedMcpServerFence | null,
-  ): void => {
+  const editCreatedToken = (serverId: string): void => {
     void query
       .refetch()
       .then((result) => {
@@ -752,7 +840,7 @@ function EnvironmentMcpServers({
           });
           return;
         }
-        setEditingToken({ server, enableAfterSave: true, fence });
+        setEditingToken({ server, enableAfterSave: true });
       })
       .catch(() =>
         setIssue({
@@ -774,7 +862,7 @@ function EnvironmentMcpServers({
     ) {
       if (result.serverId === null)
         setFallback({ entry: next.entry, name: next.name });
-      else editCreatedToken(result.serverId, next.fence);
+      else editCreatedToken(result.serverId);
       return true;
     }
     if (result.reason === null) return false;
@@ -787,7 +875,6 @@ function EnvironmentMcpServers({
         setEditingToken({
           server,
           enableAfterSave: true,
-          fence: fenceFor(server.serverId),
         });
       }
       return true;
@@ -801,7 +888,6 @@ function EnvironmentMcpServers({
         setEditingToken({
           server,
           enableAfterSave: false,
-          fence: fenceFor(server.serverId),
         });
       }
       setIssue({
@@ -850,20 +936,15 @@ function EnvironmentMcpServers({
       },
     });
   };
-  const runService = (
+  /** A service with every part connected: the atomic action, or the guarded tools row. */
+  const disconnectService = (
     service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-    server: ConfigurationConnectorServer | undefined,
+    environmentId: string,
   ): void => {
-    if (environmentId === null) return;
-    const step = unifiedConnectStep(service);
-    if (step.kind === "done") {
-      const catalogueId = ownedCatalogueId(service.catalogueId);
-      if (
-        catalogueId === null ||
-        (isManagedElsewhere(service.events) && service.tools === null)
-      )
-        return;
+    const catalogueId = ownedCatalogueId(service.catalogueId);
+    const managedWithoutTools =
+      isManagedElsewhere(service.events) && service.tools === null;
+    if (catalogueId !== null && !managedWithoutTools) {
       mutateDirect(
         {
           kind: "disconnect",
@@ -879,15 +960,40 @@ function EnvironmentMcpServers({
       );
       return;
     }
+    const toolsServerId = service.tools?.serverId ?? null;
+    if (toolsServerId === null) return;
+    run(
+      {
+        kind: "disconnect",
+        environmentId,
+        serverId: toolsServerId,
+        fence: {
+          catalogueId: service.catalogueId,
+          actionSnapshot: service.actionSnapshot,
+        },
+      },
+      null,
+    );
+  };
+  const runService = (
+    service: EnvironmentConnectorSummary,
+    entry: ConnectorCatalogueEntry | undefined,
+  ): void => {
+    if (environmentId === null) return;
+    const step = unifiedConnectStep(service);
+    if (step.kind === "done") {
+      disconnectService(service, environmentId);
+      return;
+    }
     if (step.kind === "unavailable") return;
     if (step.kind === "tools") {
       const fence = {
         catalogueId: service.catalogueId,
         actionSnapshot: service.actionSnapshot,
       };
-      if (server !== undefined) {
+      if (step.serverId !== null) {
         run(
-          { kind: "connect", environmentId, serverId: server.serverId, fence },
+          { kind: "connect", environmentId, serverId: step.serverId, fence },
           step.next,
         );
       } else if (entry !== undefined) {
@@ -901,6 +1007,7 @@ function EnvironmentMcpServers({
               query.data.map((item) => item.name),
             ),
             fence,
+            current: pageCurrent,
           },
           step.next,
         );
@@ -917,12 +1024,12 @@ function EnvironmentMcpServers({
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
   ): void => {
-    const owned = model.owned;
-    if (owned !== undefined) {
+    const service = model.service;
+    if (service !== undefined && service.tools !== null) {
       const entry = CONNECTOR_CATALOGUE.find(
-        (candidate) => candidate.id === owned.catalogueId,
+        (candidate) => candidate.id === service.catalogueId,
       );
-      runService(owned, entry, server);
+      runService(service, entry);
       return;
     }
     if (source.kind !== "pool") return;
@@ -930,7 +1037,6 @@ function EnvironmentMcpServers({
       setEditingToken({
         server,
         enableAfterSave: true,
-        fence: fenceFor(server.serverId),
       });
       return;
     }
@@ -940,6 +1046,7 @@ function EnvironmentMcpServers({
           kind: "disconnect",
           environmentId: source.environmentId,
           serverId: server.serverId,
+          fence: null,
         },
         null,
       );
@@ -958,12 +1065,14 @@ function EnvironmentMcpServers({
   const clearListedCredential = (
     server: ConfigurationConnectorServer,
   ): void => {
-    if (source.kind !== "pool") return;
+    const fence = renderedToolsFence(combined, server);
+    if (source.kind !== "pool" || fence === "pending") return;
     run(
       {
         kind: "disconnect",
         environmentId: source.environmentId,
         serverId: server.serverId,
+        fence,
       },
       null,
     );
@@ -1045,19 +1154,24 @@ function EnvironmentMcpServers({
                       action.isPending ||
                       direct.isPending ||
                       livePending !== null ||
-                      serviceActionUnavailable(ownedService, undefined)
+                      serviceActionUnavailable(ownedService, undefined) ||
+                      query.data.some(
+                        (server) =>
+                          catalogueEntry(server.url)?.id === entry.id &&
+                          toolsRenderLagging(server, combined),
+                      )
                     }
                     onClick={() => {
-                      if (ownedService !== undefined) {
-                        runService(ownedService, entry, undefined);
-                        return;
-                      }
                       const name = availableConnectorName(
                         entry.id,
                         query.data.map((server) => server.name),
                       );
                       if (entry.id === "square") {
                         setFallback({ entry, name });
+                        return;
+                      }
+                      if (service !== undefined) {
+                        runService(service, entry);
                         return;
                       }
                       run(
@@ -1067,6 +1181,7 @@ function EnvironmentMcpServers({
                           entry,
                           name,
                           fence: null,
+                          current: pageCurrent,
                         },
                         null,
                       );
@@ -1083,6 +1198,7 @@ function EnvironmentMcpServers({
           adding={adding}
           onCloseAdding={() => setAdding(false)}
           fallback={fallback}
+          combined={combined}
           combinedUnavailable={combinedUnavailable}
           onCloseFallback={() => setFallback(null)}
           editingToken={editingToken}

@@ -5,7 +5,6 @@ import {
   connectorServiceDisconnectBodySchema,
   connectorServiceDisconnectResponseReaderSchema,
   environmentConnectorsResponseReaderSchema,
-  sentryConnectorInstallStartResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
@@ -64,7 +63,7 @@ export async function listConfigurationConnectors(
 export async function startConfigurationConnectorInstall(
   cloud: EnvironmentCloud,
   environmentId: string,
-  provider: "slack" | "sentry",
+  provider: "slack",
   actionSnapshot: ConnectorServiceActionSnapshot,
 ): Promise<{ readonly url: string }> {
   const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
@@ -89,12 +88,7 @@ export async function startConfigurationConnectorInstall(
   ) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   }
-  return parseSettings(
-    answer,
-    provider === "slack"
-      ? slackConnectorInstallStartResponseReaderSchema
-      : sentryConnectorInstallStartResponseReaderSchema,
-  );
+  return parseSettings(answer, slackConnectorInstallStartResponseReaderSchema);
 }
 
 /**

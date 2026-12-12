@@ -78,6 +78,9 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
+/** The viewer every team harness signs in as; a suite's chat-viewer mock must name it. */
+export const TEAM_TEST_VIEWER = "team-test-user";
+
 export interface TeamProfileRecordHttpRequest {
   readonly url: string;
   readonly method: string;
@@ -414,7 +417,26 @@ export const teamHostBoundary: {
   runtime: HostRuntime<HostRpcRegistry> | null;
   directory: HostDirectoryService | null;
   binding: HostRuntimeBinding<HostRpcRegistry> | null;
-} = { client: null, auth: null, runtime: null, directory: null, binding: null };
+  /** Settles once the latest page's sign-in is ingested; already settled for a page that never signs in. */
+  signedIn: Promise<void> | null;
+} = {
+  client: null,
+  auth: null,
+  runtime: null,
+  directory: null,
+  binding: null,
+  signedIn: null,
+};
+
+/**
+ * Settles once the latest page's sign-in is ingested. Only a page mounted with
+ * `mountSignedInTeamPage` has an ingest to wait for; its `Wrapper` renders
+ * nothing until then, so a test that renders or reads a hook's result
+ * synchronously awaits this between the mount and its first render.
+ */
+export async function teamPageSignedIn(): Promise<void> {
+  await teamHostBoundary.signedIn;
+}
 
 /**
  * The client of a second host (`mockRemoteHostEntry`) over the same messenger:
@@ -1150,7 +1172,7 @@ function teamNegotiatedUserResponse(): Promise<Response> {
     new Response(
       JSON.stringify({
         user: {
-          id: "team-test-user",
+          id: TEAM_TEST_VIEWER,
           name: "Team Test User",
           providerId: "team-test-provider",
           providerHandle: "team-test-handle",
@@ -1166,7 +1188,7 @@ function teamNegotiatedUserResponse(): Promise<Response> {
         },
         userSubscription: {
           id: "team-test-subscription",
-          userID: "team-test-user",
+          userID: TEAM_TEST_VIEWER,
           orgID: null,
           teamID: null,
           customerId: "team-test-customer",
@@ -1289,7 +1311,7 @@ async function startVerifiedTeamAuth(harness: TeamAuthRuntime): Promise<void> {
   await harness.runnerHost.tokenStore.signIn(
     { token: "team-test-app-session", refreshToken: "team-test-refresh" },
     {
-      id: "team-test-user",
+      id: TEAM_TEST_VIEWER,
       email: "team-test@example.invalid",
       name: "Team Test User",
     },
@@ -1335,6 +1357,29 @@ export function mountTeamPage(
     boundarySection: null,
     boundaryTarget: null,
     pinBoundaryWindowHost: false,
+    signIn: false,
+  });
+}
+
+/**
+ * `mountTeamPage` with the viewer really signed in: the Connectors page renders
+ * only for the signed-in viewer. Its `Wrapper` renders nothing until the sign-in
+ * is ingested, so a test that renders or reads a hook's result synchronously
+ * awaits `teamPageSignedIn()` between this call and its first render.
+ */
+export function mountSignedInTeamPage(
+  source: ConfigurationSource,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): TeamPageHarness {
+  return buildTeamPage({
+    source,
+    handlers,
+    negotiated: null,
+    withPool: false,
+    boundarySection: null,
+    boundaryTarget: null,
+    pinBoundaryWindowHost: false,
+    signIn: true,
   });
 }
 
@@ -1351,6 +1396,7 @@ export function mountVerifiedTeamProvidersPage(
       boundarySection: null,
       boundaryTarget: null,
       pinBoundaryWindowHost: false,
+      signIn: false,
     },
     "s3-key-action",
   );
@@ -1379,6 +1425,7 @@ export function mountTeamPageThroughBoundary(
       boundarySection: section,
       boundaryTarget: { kind: "team", environmentId: "env-a" },
       pinBoundaryWindowHost: true,
+      signIn: false,
     },
     "s3-key-action",
   );
@@ -1422,7 +1469,7 @@ export function mountPersonalProvidersThroughBoundary(
       {
         environmentId: "env-personal",
         ownerKind: "user",
-        ownerId: "team-test-user",
+        ownerId: TEAM_TEST_VIEWER,
         roomId: "room-personal",
         label: "Personal",
         effectiveRole: "owner",
@@ -1452,6 +1499,7 @@ export function mountPersonalProvidersThroughBoundary(
       boundarySection: "providers",
       boundaryTarget: { kind: "personal" },
       pinBoundaryWindowHost: true,
+      signIn: false,
     },
     "s3-key-action",
   );
@@ -1469,6 +1517,7 @@ export function mountTeamPageWithRealBoundary(
       boundarySection: null,
       boundaryTarget: null,
       pinBoundaryWindowHost: false,
+      signIn: false,
     },
     "sk-provider-record",
   );
@@ -1500,6 +1549,24 @@ export function mountTeamPageOnPoolBuild(
     boundarySection: null,
     boundaryTarget: null,
     pinBoundaryWindowHost: false,
+    signIn: false,
+  });
+}
+
+/** `mountTeamPageOnPoolBuild` with the viewer signed in, as `mountSignedInTeamPage`. */
+export function mountSignedInTeamPageOnPoolBuild(
+  source: ConfigurationSource,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): TeamPageHarness {
+  return buildTeamPage({
+    source,
+    handlers,
+    negotiated: null,
+    withPool: true,
+    boundarySection: null,
+    boundaryTarget: null,
+    pinBoundaryWindowHost: false,
+    signIn: true,
   });
 }
 
@@ -1529,6 +1596,7 @@ export function mountTeamPageNegotiating(
     boundarySection: null,
     boundaryTarget: null,
     pinBoundaryWindowHost: false,
+    signIn: false,
   });
 }
 
@@ -1582,6 +1650,8 @@ interface TeamPageBuildOptions {
   readonly boundarySection: SettingsSectionId | null;
   readonly boundaryTarget: TeamPageBoundaryTarget | null;
   readonly pinBoundaryWindowHost: boolean;
+  /** Sign the page in for real: see `mountSignedInTeamPage`. */
+  readonly signIn: boolean;
 }
 
 interface TeamPageAssembly {
@@ -1595,25 +1665,50 @@ interface TeamPageAssembly {
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
 }
 
+/**
+ * Signs the page in the way the app does: the store names the viewer and the
+ * auth service ingests a projected session, which validates it and publishes
+ * its teams. The ingest is asynchronous, so the returned promise settles once
+ * the session is live.
+ */
+function signInTeamPage(auth: AuthService): Promise<void> {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: TEAM_TEST_VIEWER,
+      username: TEAM_TEST_VIEWER,
+    },
+  });
+  return auth.ingestProjectedSessionSnapshot({
+    status: "signed-in",
+    token: "team-test-app-session",
+    profile: {
+      userId: TEAM_TEST_VIEWER,
+      userName: "Team Test User",
+      email: "team-test@example.invalid",
+      avatarUrl: null,
+    },
+    contextMetadata: {
+      userId: TEAM_TEST_VIEWER,
+      username: TEAM_TEST_VIEWER,
+    },
+    signedOutCause: null,
+  });
+}
+
 function buildTeamPage(options: TeamPageBuildOptions): TeamPageHarness {
   if (options.source === null)
     throw new Error("Legacy team page requires a configuration source");
   teamProviderKeyResponseArm = "s3-key-action";
   teamWindowRegistered = false;
-  return buildLegacyTeamPage(
-    options.source,
-    options.handlers,
-    options.negotiated,
-    options.withPool,
-  );
+  return buildLegacyTeamPage(options.source, options);
 }
 
 function buildLegacyTeamPage(
   source: ConfigurationSource,
-  handlers: MockHandlerMap<HostRpcRegistry>,
-  negotiated: Readonly<Record<string, { major: number; minor: number }>> | null,
-  withPool: boolean,
+  options: TeamPageBuildOptions,
 ): TeamPageHarness {
+  const { handlers, negotiated, withPool, signIn } = options;
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { queryKeyHashFn: hashAppQueryKey, retry: false, gcTime: 0 },
@@ -1657,9 +1752,9 @@ function buildLegacyTeamPage(
       environments: () => currentRows,
       onRequest: cloudHandlers.onRequest,
     }),
-    runnerHostOverrides: {
-      validateAuthTokenIdentity: validateLegacyTestToken,
-    },
+    runnerHostOverrides: signIn
+      ? { validateAuthTokenIdentity: validateLegacyTestToken }
+      : {},
   });
   const baseEnvironmentCloud = auth.environmentCloud.bind(auth);
   auth.environmentCloud = () =>
@@ -1711,28 +1806,14 @@ function buildLegacyTeamPage(
   };
   teamHostBoundary.binding = authBinding;
   viewingHostBoundary.client = spine.createRequester(mockRemoteHostEntry);
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: {
-      userId: "team-test-user",
-      username: "team-test-user",
+  if (!signIn) useAuthStore.setState({ status: "signed-in" });
+  let signedInIngested = !signIn;
+  const signedIn = (signIn ? signInTeamPage(auth) : Promise.resolve()).then(
+    () => {
+      signedInIngested = true;
     },
-  });
-  const authReady = auth.ingestProjectedSessionSnapshot({
-    status: "signed-in",
-    token: "team-test-app-session",
-    profile: {
-      userId: "team-test-user",
-      userName: "Team Test User",
-      email: "team-test@example.invalid",
-      avatarUrl: null,
-    },
-    contextMetadata: {
-      userId: "team-test-user",
-      username: "team-test-user",
-    },
-    signedOutCause: null,
-  });
+  );
+  teamHostBoundary.signedIn = signedIn;
   publishAccountTeams(currentRows);
   activeTeamPageRuntimes.push({ runtime, directory, auth });
   return {
@@ -1751,10 +1832,12 @@ function buildLegacyTeamPage(
         .map((call) => call.params),
     ],
     Wrapper: (props) => {
-      const [ready, setReady] = useState(false);
+      // A page that signs in renders nothing until the ingest settles, and
+      // starts ready when it already has; a page that never signs in is ready.
+      const [ready, setReady] = useState(signedInIngested);
       useEffect(() => {
         let mounted = true;
-        void authReady.then(() => {
+        void signedIn.then(() => {
           if (mounted) setReady(true);
         });
         return () => {
@@ -1896,7 +1979,7 @@ function assembleTeamPage(
             ownerKind:
               source.configuration === "personal" ? "user" : "organization",
             ownerId:
-              source.configuration === "personal" ? "team-test-user" : "team-a",
+              source.configuration === "personal" ? TEAM_TEST_VIEWER : "team-a",
             roomId: source.roomId,
             label: source.configuration === "personal" ? "Personal" : "Acme",
             effectiveRole:
@@ -1976,6 +2059,7 @@ export function resetTeamPageHarness(): void {
   teamHostBoundary.runtime = null;
   teamHostBoundary.directory = null;
   teamHostBoundary.binding = null;
+  teamHostBoundary.signedIn = null;
   for (const harness of activeTeamAuthRuntimes.splice(0)) {
     harness.runtime.dispose();
     harness.directory.dispose();

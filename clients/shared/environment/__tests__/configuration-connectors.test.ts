@@ -402,7 +402,6 @@ describe("listConfigurationConnectors", () => {
 });
 
 const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
-const sentryStartUrl = "https://sentry.io/oauth/authorize?installationId=abc";
 const serviceSnapshot = {
   tools: toolsSnapshot,
   install: installSnapshot,
@@ -414,31 +413,25 @@ function requestPath(url: string | undefined): string {
 }
 
 describe("connector service actions", () => {
-  it.each([
-    ["slack", slackStartUrl],
-    ["sentry", sentryStartUrl],
-  ] as const)(
-    "posts the combined snapshot on %s start and returns only the page",
-    async (provider, url) => {
-      const { cloud, requests } = cloudAnswering(200, { url });
+  it("posts the combined snapshot on Slack start and returns only the page", async () => {
+    const { cloud, requests } = cloudAnswering(200, { url: slackStartUrl });
 
-      await expect(
-        startConfigurationConnectorInstall(
-          cloud,
-          ENVIRONMENT_ID,
-          provider,
-          serviceSnapshot,
-        ),
-      ).resolves.toEqual({ url });
+    await expect(
+      startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        "slack",
+        serviceSnapshot,
+      ),
+    ).resolves.toEqual({ url: slackStartUrl });
 
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe("POST");
-      expect(requestPath(requests[0]?.url)).toBe(
-        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/${provider}/start`,
-      );
-      expect(requests[0]?.body).toEqual({ actionSnapshot: serviceSnapshot });
-    },
-  );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`,
+    );
+    expect(requests[0]?.body).toEqual({ actionSnapshot: serviceSnapshot });
+  });
 
   it("refuses a start answer that is not the authorization page", async () => {
     const { cloud, requests } = cloudAnswering(200, { kind: "connected" });
@@ -446,7 +439,7 @@ describe("connector service actions", () => {
     const failure = await startConfigurationConnectorInstall(
       cloud,
       ENVIRONMENT_ID,
-      "sentry",
+      "slack",
       serviceSnapshot,
     ).then(
       () => null,
@@ -457,24 +450,6 @@ describe("connector service actions", () => {
     expect(failure).toMatchObject({ kind: "unavailable" });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.body).toEqual({ actionSnapshot: serviceSnapshot });
-  });
-
-  it("refuses a Sentry start whose page is not on sentry.io", async () => {
-    const { cloud, requests } = cloudAnswering(200, { url: slackStartUrl });
-
-    const failure = await startConfigurationConnectorInstall(
-      cloud,
-      ENVIRONMENT_ID,
-      "sentry",
-      serviceSnapshot,
-    ).then(
-      () => null,
-      (error: unknown) => error,
-    );
-
-    expect(failure).toBeInstanceOf(EnvironmentCloudError);
-    expect(failure).toMatchObject({ kind: "unavailable" });
-    expect(requests).toHaveLength(1);
   });
 
   it("does not post a snapshot the start schema refuses", async () => {
@@ -540,17 +515,6 @@ describe("connector service actions", () => {
             cloud,
             ENVIRONMENT_ID,
             "slack",
-            serviceSnapshot,
-          ),
-      },
-      {
-        snapshot: serviceSnapshot,
-        message: "Couldn't connect. Try again.",
-        run: (cloud) =>
-          startConfigurationConnectorInstall(
-            cloud,
-            ENVIRONMENT_ID,
-            "sentry",
             serviceSnapshot,
           ),
       },
