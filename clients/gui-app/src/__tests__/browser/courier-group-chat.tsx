@@ -188,7 +188,12 @@ const WRAP_LINES: ReadonlyArray<Line> = CHAT_LINES.map((line, index) =>
   index === 6 ? { who: "bot", sends: [WRAP_TEXT] } : line,
 );
 
-const LINES = REFLOW ? REFLOW_LINES : WRAP ? WRAP_LINES : CHAT_LINES;
+function linesFor(reflow: boolean, wrap: boolean): ReadonlyArray<Line> {
+  if (reflow) return REFLOW_LINES;
+  return wrap ? WRAP_LINES : CHAT_LINES;
+}
+
+const LINES = linesFor(REFLOW, WRAP);
 const COPIES = WRAP ? 6 : 1;
 
 function personMessageId(index: number): string {
