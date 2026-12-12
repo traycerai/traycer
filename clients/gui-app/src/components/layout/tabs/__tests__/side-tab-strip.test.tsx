@@ -4002,7 +4002,7 @@ describe("<SideTabStrip />", () => {
       useSideTabStripStore.setState({ foldedSectionKeys: ["personal"] });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", { name: "Personal, 3 open" });
+      const toggle = screen.getByRole("button", { name: /^Personal\s*, 3 open$/ });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
@@ -4589,7 +4589,7 @@ describe("<SideTabStrip />", () => {
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
         expect(
-          within(tablist).getByRole("button", { name: "Personal, 2 open" }),
+          within(tablist).getByRole("button", { name: /^Personal\s*, 2 open$/ }),
         ).toBeTruthy();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
@@ -4597,7 +4597,7 @@ describe("<SideTabStrip />", () => {
         expect(rows?.className).toBe(TASK_LIST_SECTION_ROWS_CLASS);
       });
 
-      it("adds a Shared with me section, after Personal, once a task sits in it", async () => {
+      it("adds a Shared with me section, after every environment, once a task sits in it", async () => {
         const strip = await renderPersonalAlpha();
         setListing(betaShared);
 
@@ -4609,7 +4609,7 @@ describe("<SideTabStrip />", () => {
           Array.from(tablist.querySelectorAll("[data-task-list-section]")).map(
             (section) => section.getAttribute("data-task-list-section"),
           ),
-        ).toEqual(["personal", "shared"]);
+        ).toEqual(["personal", "local:host-empty", "shared"]);
         expect(
           Array.from(tablist.querySelectorAll("[data-strip-section]")).map(
             (rows) => rows.className,
@@ -4665,14 +4665,17 @@ describe("<SideTabStrip />", () => {
       });
     });
 
-    it("starts a new task from the task list's New task row, as every New task control does", async () => {
+    it("starts a new task from a section's + menu, as every New task control does", async () => {
       openEpicTabs(["Alpha"]);
       const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
       render(<RouterProvider router={router} />);
       await screen.findByTestId("side-tab-strip");
-      const row = await screen.findByRole("button", { name: "New task" });
+      const plus = await screen.findByRole("button", {
+        name: "New in Personal",
+      });
 
-      fireEvent.click(row);
+      fireEvent.keyDown(plus, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
       await flushNav();
 
       expect(router.state.location.pathname).toMatch(/^\/draft\//);

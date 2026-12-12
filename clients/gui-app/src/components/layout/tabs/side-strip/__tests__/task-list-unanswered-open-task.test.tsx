@@ -162,7 +162,7 @@ afterEach(() => {
 describe("an open task whose serving computer has not answered about it", () => {
   it("is under that computer's group, not Personal, when it is served by a computer other than the list's", () => {
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      `task:${localEnvironmentId(OTHER_HOST)}`,
+      localEnvironmentId(OTHER_HOST),
     ]);
   });
 

@@ -1438,9 +1438,9 @@ describe("which computers the list shows", () => {
     useSideTabStripStore.setState({ excludedEnvironmentIds: othersThanA });
     connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
-    // The one group ticked: the list draws no heading over it.
+    // The one group ticked: its section is the one drawn.
     await waitFor(() => {
-      expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
     openSwitcher();
 
@@ -1451,7 +1451,7 @@ describe("which computers the list shows", () => {
     expect(useSideTabStripStore.getState().excludedEnvironmentIds).toEqual(
       othersThanA,
     );
-    expect(filedGroups()).toEqual([["", ["epic-a1"]]]);
+    expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
 
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [...othersThanA, localEnvironmentId(HOST_A)],
