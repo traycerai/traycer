@@ -118,6 +118,7 @@ function threadRow(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: null,
+    starterUserId: null,
     pendingMove: false,
   };
 }

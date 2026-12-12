@@ -117,6 +117,7 @@ function taskChat(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: OWNER_ID,
+    starterUserId: null,
     pendingMove: false,
   };
 }
@@ -159,6 +160,7 @@ function projection(
     userId: chat.userId,
     ownedByViewer: true,
     hostId: chat.hostId,
+    starterUserId: null,
     pendingMove: false,
     isTitleEditedByUser: false,
     docResident: false,
