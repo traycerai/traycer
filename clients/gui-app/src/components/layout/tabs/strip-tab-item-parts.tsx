@@ -1,5 +1,10 @@
 import { isPreservedOrphanEpic } from "./preserved-orphan-epic";
-import { useState, type ReactElement, type ReactNode } from "react";
+import {
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabContextMenuContent } from "@/components/layout/tabs/tab-strip-context-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
@@ -51,14 +56,12 @@ export function StripTabContextMenu(props: {
     >
       <ContextMenuTrigger
         asChild
-        // A touch held until the menu opens ends in a click on the row as it
-        // lifts. That click is the hold's, not a press that opens the task. A
-        // pointer's own press closes the menu before its click arrives.
-        onClickCapture={(event) => {
-          if (!open) return;
-          event.preventDefault();
-          event.stopPropagation();
-        }}
+        // A touch held until the menu opens ends, as it lifts, in a mouse
+        // press and a click on the row. Both are the hold's: the press would
+        // move focus to the row, which closes the menu, and the click would
+        // open the task. A pointer's own press closes the menu before either.
+        onMouseDownCapture={swallowWhile(open)}
+        onClickCapture={swallowWhile(open)}
       >
         {props.children}
       </ContextMenuTrigger>
@@ -102,4 +105,13 @@ export function StripTabTitleInput(props: {
       className={props.className}
     />
   );
+}
+
+/** A handler that stops an event, default and all, while `active`. */
+function swallowWhile(active: boolean): (event: SyntheticEvent) => void {
+  return (event) => {
+    if (!active) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 }
