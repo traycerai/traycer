@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import type {
   QueryClient,
   UseMutationResult,
@@ -29,16 +28,25 @@ import type {
   EnvironmentMcpServerCredentialV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  convergeAfterCommit,
+  environmentReadMatches,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import {
   connectorServicesScopeKey,
-  retireUnreplacedConnectorRead,
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
+import {
+  attemptCurrent,
+  attemptRunning,
+  endConnectorAttempt,
+  startConnectorAttempt,
+  type ConnectorAttemptToken,
+} from "@/hooks/environment/connector-attempt-owner";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   onPressedSignIn,
@@ -92,14 +100,73 @@ export function useConfigurationMcpServersQuery(
 }
 
 /**
- * A rendered row's stamp and the combined read that row was rendered from.
- * They travel together on every guarded write, so a refusal retires the
- * answer the stamp came from and never a later one that reached the cache
- * while the write was in flight.
+ * A rendered row's stamp and the attempt it is sent under. The attempt's
+ * owner holds the rendered answer that stamp was taken from, so a refusal
+ * retires that answer and never a later one that reached the cache while the
+ * write was in flight.
  */
 export interface GuardedConnectorFence {
   readonly stamp: RenderedMcpServerFence;
+  readonly token: ConnectorAttemptToken;
+  /**
+   * The sign-in whose combined answer this press was fenced to, or null when
+   * its row was rendered without one. Its settle refreshes that answer under
+   * this viewer, not under whoever is signed in by the time it answers.
+   */
+  readonly viewerId: string | null;
+}
+
+/**
+ * What a render hands a press: the row's stamp, the read that row was rendered
+ * from, and the service the press is for. A render has no attempt - the press
+ * starts one - so this is deliberately not something a write can carry.
+ */
+export interface RenderedConnectorFence {
+  readonly stamp: RenderedMcpServerFence;
   readonly read: ConnectorServicesFencedRead | null;
+  readonly environmentId: string;
+}
+
+/**
+ * Starts the attempt a press sends under, armed to the answer its row was
+ * rendered from. Minting it here supersedes whatever an earlier press on the
+ * same service left in flight or watching, so a second press on one row never
+ * runs beside the first.
+ */
+/**
+ * The claim the Enabled switch's three requests are sent under. The switch
+ * reads an item, changes the server, reads again and then writes the item, so
+ * each send asks whether this press is still the row's: a later press owns the
+ * item by then, and this one stops rather than deleting or rewriting its key.
+ * An unfenced switch on a row no service claims keeps its own authority.
+ */
+/** What the saved token's own enable turned out to be, for the dialog's line. */
+function enabledAfterSave(
+  enabled: EnvironmentConfigurationWriteResponse,
+): McpServerEnableOutcome {
+  return enabled.outcome === "saved" ? "saved" : "refused";
+}
+
+function enabledOwner(fence: GuardedConnectorFence | null): () => boolean {
+  if (fence === null) return () => true;
+  const token = fence.token;
+  return () => attemptRunning(token);
+}
+
+export function armConnectorPress(
+  fence: RenderedConnectorFence,
+): GuardedConnectorFence {
+  return {
+    stamp: fence.stamp,
+    viewerId: fence.read?.answer.viewerId ?? null,
+    token: startConnectorAttempt(
+      {
+        environmentId: fence.environmentId,
+        catalogueId: fence.stamp.catalogueId,
+      },
+      fence.read,
+    ),
+  };
 }
 
 type ConnectorAction =
@@ -343,43 +410,111 @@ function spentRenderedSnapshot(
   return refused;
 }
 
+/** Every read a server write moves: the servers, their items, the hosts' reports. */
+const MCP_SERVER_READS = [
+  "environment.configuration.mcpServers.list",
+  "environment.configuration.items",
+] as const;
+
 /**
- * A guarded write's settle, refusal included, waits for the combined read to
- * render again, so a manual retry can only send a snapshot read after it. A
- * reload that leaves the same answer in place - it failed, or answered a body
- * this build cannot read - retires it, so a spent snapshot is never sent
- * twice.
+ * Whether any request of this write reached the server. A write a later press
+ * superseded before its first send reached nothing at all, and neither did a
+ * send that never left. Anything else did, a switch whose server PATCH
+ * committed before its item write was dropped included.
  */
-async function refreshGuardedServices(input: {
-  readonly queries: QueryClient;
-  readonly environmentId: string;
-  readonly viewerId: string;
-  readonly fence: GuardedConnectorFence | null;
-  readonly spent: boolean;
-}): Promise<void> {
-  const fence = input.fence;
-  if (fence === null) return;
-  await input.queries.invalidateQueries({
-    queryKey: connectorServicesScopeKey(input.environmentId, input.viewerId),
-  });
-  const read = fence.read;
-  if (!input.spent || read === null) return;
-  await retireUnreplacedConnectorRead(read);
+function guardedWriteSent(
+  reason: string | null | undefined,
+  error: HostRpcError | null,
+): boolean {
+  if (reason === "superseded") return false;
+  return error === null || !wasRequestNotSent(error);
 }
 
-/** The mutation observer keeps its first callbacks, so the viewer is read at settle time. */
-function useServicesViewerId(): { readonly current: string } {
-  const viewerId = useCloudChatViewerId();
-  const viewerIdRef = useRef(viewerId);
-  useEffect(() => {
-    viewerIdRef.current = viewerId;
-  }, [viewerId]);
-  return viewerIdRef;
+/**
+ * A guarded write's settle.
+ *
+ * The reads its own requests moved are reloaded whenever one of them reached
+ * the server, whichever press owns the row by then. That obligation cannot be
+ * left to the row's current owner: an admitted server PATCH can migrate a
+ * legacy credential to a secret pointer and mark the item at a new revision,
+ * dropping the item write undoes neither, and a successor press - an events
+ * hand-off, say - need never read the server and item projections at all.
+ *
+ * Everything else belongs to the press that still owns the row. While it
+ * does, the settle waits for the combined read to render again, so a manual
+ * retry can only send a snapshot read after it, and a reload that leaves the
+ * same answer in place - it failed, or answered a body this build cannot read
+ * - retires it, so a spent snapshot is never sent twice. A settle whose
+ * attempt a later press replaced releases its own record and does nothing
+ * else: no combined reload, no retirement, no line, no retry.
+ */
+async function settleGuardedWrite(input: {
+  readonly queries: QueryClient;
+  readonly environmentId: string;
+  readonly fence: GuardedConnectorFence | null;
+  readonly spent: boolean;
+  readonly sent: boolean;
+  /** Whether this write's requests move the server and item reads. */
+  readonly reloadServers: boolean;
+}): Promise<void> {
+  const fence = input.fence;
+  const owned = fence === null || attemptCurrent(fence.token);
+  if (input.reloadServers && input.sent) {
+    // The projections this write's own requests moved converge after the
+    // commit, whoever holds the row by now: an admitted server PATCH can
+    // migrate a credential to a secret pointer and mark the item at a new
+    // revision, dropping the item write undoes neither, and no successor is
+    // obliged to read either projection.
+    await convergeAfterCommit(input.queries, {
+      predicate: (query) =>
+        environmentReadMatches(
+          query.queryKey,
+          input.environmentId,
+          MCP_SERVER_READS,
+        ),
+    });
+    // A press that still holds its row also refreshes the rest of what a
+    // configuration write moves, the reader's own role included. One a later
+    // press replaced pulls no account-wide read behind it: the row is that
+    // press's.
+    if (owned) {
+      invalidateConfigurationReads(
+        input.queries,
+        input.environmentId,
+        MCP_SERVER_READS,
+      );
+    }
+  }
+  if (fence === null) return;
+  const viewerId = fence.viewerId;
+  if (viewerId !== null && (owned || input.sent)) {
+    // The combined answer carries the action snapshot this write moved, and
+    // nothing else advances it - a definition-only PATCH need not move the
+    // configuration revision the page's own tick follows - so a write that
+    // reached the server converges it too, whoever owns the row by now, under
+    // the sign-in it was read on. A press that sent nothing only waits for
+    // its row to render again, and a row rendered without a combined answer
+    // has no answer to move.
+    const combined = {
+      queryKey: connectorServicesScopeKey(input.environmentId, viewerId),
+    };
+    if (input.sent) {
+      await convergeAfterCommit(input.queries, combined);
+    } else {
+      await input.queries.invalidateQueries(combined);
+    }
+  }
+  // That refresh is awaited, so the row can change hands across it. What this
+  // settle may still retire is read from here, not from where it started.
+  const held = attemptCurrent(fence.token);
+  await endConnectorAttempt(
+    fence.token,
+    held && input.spent ? "refused" : "released",
+  );
 }
 
 export function useConnectorAction() {
   const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
@@ -412,16 +547,12 @@ export function useConnectorAction() {
       await invalidateBotConnectorSettings(queries);
     },
     onSettled: async (result, error, action) => {
-      invalidateConfigurationReads(
-        queries,
-        action.environmentId,
-        MCP_SERVER_READS,
-      );
-      await refreshGuardedServices({
+      await settleGuardedWrite({
+        reloadServers: true,
         queries,
         environmentId: action.environmentId,
-        viewerId: viewerId.current,
         fence: action.fence,
+        sent: guardedWriteSent(result?.reason, error),
         spent: spentRenderedSnapshot(
           result !== undefined && result.sent && result.reason !== null,
           error,
@@ -470,12 +601,6 @@ export function useSecretMcpServerNames(
 
 const NO_SERVER_NAMES: readonly string[] = [];
 
-/** Every read a server write moves: the servers, their items, the hosts' reports. */
-const MCP_SERVER_READS = [
-  "environment.configuration.mcpServers.list",
-  "environment.configuration.items",
-] as const;
-
 /** Never its credential. */
 export interface McpServerSave {
   readonly request: Omit<
@@ -508,7 +633,6 @@ export function useConfigurationMcpServerSave(
   McpServerSave
 > {
   const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
@@ -552,12 +676,15 @@ export function useConfigurationMcpServerSave(
                   enabled: true,
                 },
                 fence?.stamp ?? null,
+                enabledOwner(fence),
               );
               await handOver(request.environmentId);
               return {
                 ...saved,
-                enableOutcome:
-                  enabled.outcome === "saved" ? "saved" : "refused",
+                // A switch a later press superseded says nothing about which
+                // way the server ended up, so the token's own result stands
+                // and the switch is reported as unconfirmed.
+                enableOutcome: enabledAfterSave(enabled),
               };
             } catch {
               return { ...saved, enableOutcome: "unknown" };
@@ -574,11 +701,12 @@ export function useConfigurationMcpServerSave(
         MCP_SERVER_READS,
       ),
     onSettled: async (result, error, { request, fence }) => {
-      await refreshGuardedServices({
+      await settleGuardedWrite({
+        reloadServers: false,
         queries,
         environmentId: request.environmentId,
-        viewerId: viewerId.current,
         fence,
+        sent: guardedWriteSent(result?.reason, error),
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,
@@ -635,7 +763,6 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
  */
 export function useFencedMcpServerSetEnabled() {
   const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
@@ -660,6 +787,7 @@ export function useFencedMcpServerSetEnabled() {
               cloud,
               { environmentId, serverId, enabled },
               fence.stamp,
+              enabledOwner(fence),
             );
           } catch (error) {
             throw environmentCloudHostError(SET_ENABLED_METHOD, error);
@@ -667,16 +795,12 @@ export function useFencedMcpServerSetEnabled() {
         }),
       ),
     onSettled: async (result, error, request) => {
-      invalidateConfigurationReads(
-        queries,
-        request.environmentId,
-        MCP_SERVER_READS,
-      );
-      await refreshGuardedServices({
+      await settleGuardedWrite({
+        reloadServers: true,
         queries,
         environmentId: request.environmentId,
-        viewerId: viewerId.current,
         fence: request.fence,
+        sent: guardedWriteSent(result?.reason, error),
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,
@@ -689,7 +813,6 @@ export function useFencedMcpServerSetEnabled() {
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
   const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
@@ -735,16 +858,12 @@ export function useFencedMcpServerRemove() {
           ),
       ),
     onSettled: async (result, error, request) => {
-      invalidateConfigurationReads(
-        queries,
-        request.environmentId,
-        MCP_SERVER_READS,
-      );
-      await refreshGuardedServices({
+      await settleGuardedWrite({
+        reloadServers: true,
         queries,
         environmentId: request.environmentId,
-        viewerId: viewerId.current,
         fence: request.fence,
+        sent: guardedWriteSent(result?.reason, error),
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,

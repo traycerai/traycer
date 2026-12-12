@@ -19,9 +19,18 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import {
   invalidateBotConnectorSettings,
-  readHandoffReturn,
+  readAttemptReturn,
   useDirectConnectorAction,
 } from "@/hooks/environment/use-direct-connector-action";
+import {
+  attemptCurrent,
+  attemptRunning,
+  endConnectorAttempt,
+  liveAttemptSubject,
+  startConnectorAttempt,
+  startConnectorReturnAttempt,
+  type ConnectorAttemptToken,
+} from "@/hooks/environment/connector-attempt-owner";
 import type {
   EnvironmentCloud,
   EnvironmentCloudSource,
@@ -64,13 +73,14 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import {
+  armConnectorPress,
   useConfigurationMcpServerMutations,
   useConfigurationMcpServerSave,
   useConfigurationMcpServersQuery,
   useConnectorAction,
   type EnvironmentMcpServer,
-  type GuardedConnectorFence,
   type McpServerSave,
+  type RenderedConnectorFence,
   useFencedMcpServerRemove,
   useFencedMcpServerSetEnabled,
 } from "@/hooks/environment/team/use-mcp-servers";
@@ -160,9 +170,16 @@ function McpPage(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+/**
+ * The tools hand-off this page is waiting on. Its identity is the attempt the
+ * hand-off started, so a later press on the same service supersedes this wait
+ * in the owner rather than beside it, and every effect the wait issued - the
+ * poll's hand-over, the expiry, the page open's own failure - compares that
+ * attempt when it would act.
+ */
 interface ConnectorAttempt {
   readonly serverId: string;
-  readonly attempt: number;
+  readonly token: ConnectorAttemptToken;
   readonly expiresAt: number;
   readonly nextStep: ConnectorNextStep | null;
   readonly origin: EnvironmentCloud | null;
@@ -172,7 +189,9 @@ function liveConnectorAttempt(
   allowed: boolean,
   pending: ConnectorAttempt | null,
 ): ConnectorAttempt | null {
-  return allowed && pending?.origin?.onOriginSignIn() === true ? pending : null;
+  if (pending === null || !allowed) return null;
+  if (!attemptRunning(pending.token)) return null;
+  return pending.origin?.onOriginSignIn() === true ? pending : null;
 }
 
 function servicesReadMissing(
@@ -254,6 +273,25 @@ interface ListedServerAddress {
 interface RenderedConnectorRows {
   readonly rows: readonly EnvironmentConnectorSummary[];
   readonly read: ConnectorServicesFencedRead | null;
+  /** Null outside a pool configuration, which has no service rows to fence. */
+  readonly environmentId: string | null;
+}
+
+/** One rendered row's fence, which a press turns into an attempt. */
+function renderedRowFence(
+  combined: RenderedConnectorRows,
+  service: EnvironmentConnectorSummary,
+): RenderedConnectorFence | null {
+  const environmentId = combined.environmentId;
+  if (environmentId === null) return null;
+  return {
+    stamp: {
+      catalogueId: service.catalogueId,
+      actionSnapshot: service.actionSnapshot,
+    },
+    read: combined.read,
+    environmentId,
+  };
 }
 
 /**
@@ -285,14 +323,11 @@ function toolsReadsDisagree(input: {
 function renderedAbsenceFence(
   combined: RenderedConnectorRows,
   catalogueId: string,
-): GuardedConnectorFence | "pending" | null {
+): RenderedConnectorFence | "pending" | null {
   const row = combined.rows.find((item) => item.catalogueId === catalogueId);
   if (row === undefined || row.tools === null) return null;
   if (row.tools.serverId !== null) return "pending";
-  return {
-    stamp: { catalogueId: row.catalogueId, actionSnapshot: row.actionSnapshot },
-    read: combined.read,
-  };
+  return renderedRowFence(combined, row);
 }
 
 /** The selected tools row's rendered fence; "pending" while the two reads disagree. */
@@ -300,7 +335,7 @@ function renderedToolsFence(
   combined: RenderedConnectorRows,
   server: ListedServerAddress,
   listed: readonly ListedServerAddress[],
-): GuardedConnectorFence | "pending" | null {
+): RenderedConnectorFence | "pending" | null {
   const service = combined.rows.find(
     (row) => row.tools?.serverId === server.serverId,
   );
@@ -313,13 +348,7 @@ function renderedToolsFence(
       ? "pending"
       : null;
   }
-  return {
-    stamp: {
-      catalogueId: service.catalogueId,
-      actionSnapshot: service.actionSnapshot,
-    },
-    read: combined.read,
-  };
+  return renderedRowFence(combined, service);
 }
 
 function listedConnectorModel(
@@ -449,16 +478,8 @@ function ListedConnectorRow(props: {
     props.waiting,
   );
   const service = model.service;
-  const fence: GuardedConnectorFence | null =
-    service === undefined
-      ? null
-      : {
-          stamp: {
-            catalogueId: service.catalogueId,
-            actionSnapshot: service.actionSnapshot,
-          },
-          read: props.combined.read,
-        };
+  const fence: RenderedConnectorFence | null =
+    service === undefined ? null : renderedRowFence(props.combined, service);
   const listedCanEdit = props.canEdit && !model.uncertain;
   return (
     <li>
@@ -591,10 +612,11 @@ function pendingServerState(
  * that is a connection.
  */
 function useInstallReturnRefresh(input: {
-  readonly catalogueId: string | null;
-  readonly environmentId: string | null;
+  readonly waiting: {
+    readonly catalogueId: string;
+    readonly token: ConnectorAttemptToken;
+  } | null;
   readonly cloudSource: EnvironmentCloudSource | null;
-  readonly pageCurrent: () => boolean;
   readonly queries: QueryClient;
   readonly refetch: () => Promise<unknown>;
   readonly onReturned: () => void;
@@ -603,40 +625,43 @@ function useInstallReturnRefresh(input: {
   useEffect(() => {
     latest.current = input;
   });
-  const { catalogueId, environmentId } = input;
+  const token = input.waiting?.token ?? null;
   useEffect(() => {
-    if (catalogueId === null || environmentId === null) return;
+    if (token === null) return;
+    let reading = false;
     const refresh = (): void => {
       const held = latest.current;
+      // The attempt's own facts, read now rather than when this listener was
+      // placed: a press that superseded this wait leaves nothing to read.
+      const subject = liveAttemptSubject(token);
+      if (subject === null || reading) return;
       void held.refetch();
       const origin = held.cloudSource?.() ?? null;
       if (origin === null) return;
-      void readHandoffReturn(
-        origin,
-        environmentId,
-        {
-          catalogueId,
-          part: "events",
-          serverId: null,
-          owed: null,
-          lifetime: held.pageCurrent,
+      reading = true;
+      void readAttemptReturn(origin, subject, () => attemptRunning(token)).then(
+        (answer) => {
+          reading = false;
+          const still = liveAttemptSubject(token);
+          const settled = latest.current;
+          if (still === null) return;
+          if (answer.kind === "moved") {
+            // The list's own answer that this wait's write is not the one
+            // connecting the part: it ends rather than waiting for a return
+            // that can only be another press's.
+            settled.onReturned();
+            void endConnectorAttempt(token, "released");
+            return;
+          }
+          if (answer.kind === "pending" || !origin.onOriginSignIn()) return;
+          settled.onReturned();
+          void invalidateBotConnectorSettings(settled.queries);
         },
-        held.pageCurrent,
-      ).then((answer) => {
-        if (
-          answer.kind !== "connected" ||
-          !held.pageCurrent() ||
-          !origin.onOriginSignIn()
-        ) {
-          return;
-        }
-        held.onReturned();
-        void invalidateBotConnectorSettings(held.queries);
-      });
+      );
     };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [catalogueId, environmentId]);
+  }, [token]);
 }
 
 /** A service row's status is the combined read's, so a new sign-in refreshes it once. */
@@ -657,21 +682,16 @@ function EnvironmentMcpServers({
 }: {
   readonly services: ConnectorServicesResult;
 }): ReactNode {
-  const [pendingAttempt, setPendingAttempt] = useState<{
-    serverId: string;
-    attempt: number;
-    expiresAt: number;
-    nextStep: ConnectorNextStep | null;
-    origin: EnvironmentCloud | null;
-  } | null>(null);
-  const activeAttempt = useRef(0);
-  const handOverAttempt = useRef(0);
+  const [pendingAttempt, setPendingAttempt] = useState<ConnectorAttempt | null>(
+    null,
+  );
+  /** The attempt whose hand-over has run, so the poll runs it once. */
+  const handedOver = useRef<number | null>(null);
   const viewAlive = useRef<boolean>(true);
   useLayoutEffect(() => {
     viewAlive.current = true;
     return () => {
       viewAlive.current = false;
-      activeAttempt.current += 1;
     };
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
@@ -711,7 +731,15 @@ function EnvironmentMcpServers({
   } | null>(null);
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
-  const [awaitingInstall, setAwaitingInstall] = useState<string | null>(null);
+  /**
+   * The events hand-off this page is waiting on: the attempt that owns the
+   * return, and the service it was opened for. A later press on that service
+   * supersedes it, so the return read it issued stops counting.
+   */
+  const [awaitingInstall, setAwaitingInstall] = useState<{
+    readonly catalogueId: string;
+    readonly token: ConnectorAttemptToken;
+  } | null>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const startNextStep = useCallback(
     (
@@ -735,13 +763,27 @@ function EnvironmentMcpServers({
           setIssue({ kind: "refused", line: CONNECT_FAILED });
           return;
         }
-        setAwaitingInstall("github");
+        // The team page is a hand-off like any other: the attempt that owns
+        // its return starts before the page opens, so a press made while this
+        // one is waiting supersedes it instead of leaving two waits.
+        const owedToken = startConnectorReturnAttempt({
+          environmentId: source.environmentId,
+          catalogueId: "github",
+          part: "events",
+          serverId: null,
+          owed: null,
+          lifetime: pageCurrent,
+        });
+        setAwaitingInstall({ catalogueId: "github", token: owedToken });
         if (!pageCurrent()) return;
         void openLink(
           teamGithubDashboardUrl(runner.signInUrl, source.providerHandle),
           "account",
           null,
         ).catch(() => {
+          // A page this attempt no longer owns reports nothing: a later press
+          // on the same service has the row, and the wait is its own.
+          if (!attemptRunning(owedToken)) return;
           setIssue({ kind: "refused", line: CONNECT_FAILED });
         });
         return;
@@ -750,20 +792,44 @@ function EnvironmentMcpServers({
         setIssue({ kind: "refused", line: CONNECT_FAILED });
         return;
       }
+      // The snapshot a start carries is the one the pressed row rendered, so
+      // this attempt is armed to the read that row came from.
+      const startToken = startConnectorAttempt(
+        { environmentId: source.environmentId, catalogueId: step },
+        renderedRead,
+      );
       mutateDirect(
         {
           kind: "start",
           provider: step,
           environmentId: source.environmentId,
           actionSnapshot,
-          read: renderedRead,
-          viewCurrent: pageCurrent,
+          token: startToken,
+          viewCurrent: pressCurrent(pageCurrent, startToken),
         },
         {
           onSuccess: (result) => {
-            if ("url" in result) setAwaitingInstall(step);
+            // A later press on the same service owns the row by now, and its
+            // own return. This one opens nothing and mints nothing over it.
+            if (!("url" in result) || !attemptCurrent(startToken)) return;
+            // The install page is open: the return is owned by its own
+            // attempt, which supersedes the write's.
+            setAwaitingInstall({
+              catalogueId: step,
+              token: startConnectorReturnAttempt({
+                environmentId: source.environmentId,
+                catalogueId: step,
+                part: "events",
+                serverId: null,
+                owed: null,
+                lifetime: pageCurrent,
+              }),
+            });
           },
           onError: () => {
+            // Same rule for the failure: the wait on screen is the later
+            // press's, not this one's to clear.
+            if (!attemptCurrent(startToken)) return;
             setAwaitingInstall(null);
             setIssue({ kind: "refused", line: CONNECT_FAILED });
           },
@@ -788,24 +854,45 @@ function EnvironmentMcpServers({
     [startNextStep],
   );
   useInstallReturnRefresh({
-    catalogueId: awaitingInstall,
-    environmentId,
+    waiting: awaitingInstall,
     cloudSource,
-    pageCurrent,
     queries,
     refetch: refetchConnectorServices,
     onReturned: () => setAwaitingInstall(null),
   });
+  // Every wait this page holds ends with the state that names it, whether it
+  // was answered, stopped, expired, superseded, or the view went away.
+  useEffect(() => {
+    const token = awaitingInstall?.token ?? null;
+    if (token === null) return;
+    return () => {
+      void endConnectorAttempt(token, "released");
+    };
+  }, [awaitingInstall]);
+  useEffect(() => {
+    const token = pendingAttempt?.token ?? null;
+    if (token === null) return;
+    return () => {
+      void endConnectorAttempt(token, "released");
+    };
+  }, [pendingAttempt]);
   const stopWaiting = (): void => {
-    activeAttempt.current += 1;
+    // End the attempt in the click itself, not in the cleanup the state change
+    // schedules: a hand-over already resolving would otherwise still find this
+    // attempt current and finish work the person has just stopped.
+    const waiting = pendingAttempt;
+    if (waiting !== null) void endConnectorAttempt(waiting.token, "released");
     setPendingAttempt(null);
   };
   useEffect(() => {
     if (pendingAttempt === null) return;
+    const token = pendingAttempt.token;
     const timeout = window.setTimeout(
       () => {
-        if (activeAttempt.current !== pendingAttempt.attempt) return;
-        activeAttempt.current += 1;
+        if (!attemptRunning(token)) return;
+        // Same as Stop waiting: the deadline ends the attempt here, so a
+        // hand-over resolving in the same turn has nothing current to apply.
+        void endConnectorAttempt(token, "released");
         setPendingAttempt(null);
       },
       Math.max(0, pendingAttempt.expiresAt - Date.now()),
@@ -816,7 +903,7 @@ function EnvironmentMcpServers({
   const listedConnected = pending.connected;
   const connecting = listedConnected ? null : livePending;
   useSignedInAttemptRefresh(
-    listedConnected ? (livePending?.attempt ?? null) : null,
+    listedConnected ? (livePending?.token.minted ?? null) : null,
     refetchConnectorServices,
   );
   const activationReady = pending.activationReady;
@@ -825,12 +912,15 @@ function EnvironmentMcpServers({
       return;
     if (livePending.origin === null || !livePending.origin.onOriginSignIn())
       return;
-    const attempt = livePending.attempt;
-    if (handOverAttempt.current === attempt) return;
-    handOverAttempt.current = attempt;
+    const token = livePending.token;
+    if (handedOver.current === token.minted) return;
+    handedOver.current = token.minted;
     void handOver(environmentId).finally(() => {
-      if (activeAttempt.current !== attempt) return;
-      activeAttempt.current += 1;
+      // The hand-over resolved: it finishes this wait only while this is still
+      // the service's attempt and the view it was started on is still here, so
+      // one superseded by a later press, stopped, expired or left behind
+      // writes nothing and starts no owed step.
+      if (!attemptRunning(token) || !pageCurrent()) return;
       setPendingAttempt(null);
       void invalidateBotConnectorSettings(queries);
       void refetchConnectorServices();
@@ -843,6 +933,7 @@ function EnvironmentMcpServers({
     livePending,
     environmentId,
     handOver,
+    pageCurrent,
     queries,
     resumeAfterTools,
     refetchConnectorServices,
@@ -874,6 +965,7 @@ function EnvironmentMcpServers({
   const combined: RenderedConnectorRows = {
     rows: connectorServiceRows(services),
     read: renderedRead,
+    environmentId,
   };
   const matches = (text: string): boolean =>
     text.toLowerCase().includes(search.trim().toLowerCase());
@@ -907,6 +999,9 @@ function EnvironmentMcpServers({
     void query
       .refetch()
       .then((result) => {
+        // This read was issued for a press on this view; a page that has gone
+        // away writes nothing back to it.
+        if (!pageCurrent()) return;
         const server = result.data?.find((row) => row.serverId === serverId);
         if (server === undefined) {
           setIssue({
@@ -917,12 +1012,13 @@ function EnvironmentMcpServers({
         }
         setEditingToken({ server, enableAfterSave: true });
       })
-      .catch(() =>
+      .catch(() => {
+        if (!pageCurrent()) return;
         setIssue({
           kind: "refused",
           line: "Couldn't read this connector. Try again.",
-        }),
-      );
+        });
+      });
   };
   const noteRefusal = (
     result: {
@@ -982,29 +1078,56 @@ function EnvironmentMcpServers({
     nextStep: ConnectorNextStep | null,
   ): void => {
     const origin = cloudSource?.() ?? null;
+    /**
+     * The browser page this write asked for: the attempt that owns its
+     * return, keyed by the service it is for, the wait that return is read
+     * under, and the open itself. A server the combined list offers no row
+     * for keys its own, since no service row can name it.
+     */
+    const openToolsPage = (
+      url: string,
+      serverId: string,
+      pressOrigin: NonNullable<typeof origin>,
+    ): void => {
+      const token = startConnectorReturnAttempt({
+        environmentId: next.environmentId,
+        catalogueId:
+          next.kind === "create"
+            ? next.entry.id
+            : (next.fence?.stamp.catalogueId ?? `server:${serverId}`),
+        part: "tools",
+        serverId,
+        owed: nextStep === "github" ? { kind: "github-team" } : null,
+        lifetime: pageCurrent,
+      });
+      setPendingAttempt({
+        serverId,
+        token,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        nextStep,
+        origin: pressOrigin,
+      });
+      if (!pageCurrent()) return;
+      void openLink(url, "auth", null).catch(() => {
+        if (!attemptRunning(token)) return;
+        setPendingAttempt(null);
+        setIssue({ kind: "refused", line: CONNECT_FAILED });
+      });
+    };
     action.mutate(next, {
       onSuccess: (result) => {
+        const press = next.fence?.token ?? null;
+        // A press whose row a later one took publishes nothing and starts
+        // nothing: no line, no wait, no return attempt minted over that
+        // press's own, no page opened.
+        if (press !== null && !attemptCurrent(press)) return;
         if (!pageCurrent() || origin === null || !origin.onOriginSignIn())
           return;
         if (noteRefusal(result, next)) return;
         setIssue(null);
         if (result.authorizationUrl === null) void refetchConnectorServices();
         if (result.authorizationUrl !== null && result.serverId !== null) {
-          const attempt = ++activeAttempt.current;
-          setPendingAttempt({
-            serverId: result.serverId,
-            attempt,
-            expiresAt: Date.now() + 10 * 60 * 1000,
-            nextStep,
-            origin,
-          });
-          if (!pageCurrent()) return;
-          void openLink(result.authorizationUrl, "auth", null).catch(() => {
-            if (activeAttempt.current !== attempt) return;
-            activeAttempt.current += 1;
-            setPendingAttempt(null);
-            setIssue({ kind: "refused", line: CONNECT_FAILED });
-          });
+          openToolsPage(result.authorizationUrl, result.serverId, origin);
         } else if (nextStep !== null) {
           resumeAfterTools(nextStep, origin);
         }
@@ -1020,36 +1143,43 @@ function EnvironmentMcpServers({
     const managedWithoutTools =
       isManagedElsewhere(service.events) && service.tools === null;
     if (catalogueId !== null && !managedWithoutTools) {
+      const token = startConnectorAttempt(
+        { environmentId, catalogueId },
+        renderedRead,
+      );
       mutateDirect(
         {
           kind: "disconnect",
           environmentId,
           catalogueId,
           actionSnapshot: service.actionSnapshot,
-          read: renderedRead,
-          viewCurrent: pageCurrent,
+          token,
+          viewCurrent: pressCurrent(pageCurrent, token),
         },
         {
-          onSuccess: () => setIssue(null),
-          onError: () => setIssue({ kind: "refused", line: DISCONNECT_FAILED }),
+          // A disconnect a later press superseded says nothing at all:
+          // neither a failure line, nor a clear of what that press shows.
+          onSuccess: () => {
+            if (!attemptCurrent(token)) return;
+            setIssue(null);
+          },
+          onError: () => {
+            if (!attemptCurrent(token)) return;
+            setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+          },
         },
       );
       return;
     }
     const toolsServerId = service.tools?.serverId ?? null;
     if (toolsServerId === null) return;
+    const fence = renderedRowFence(combined, service);
     run(
       {
         kind: "disconnect",
         environmentId,
         serverId: toolsServerId,
-        fence: {
-          stamp: {
-            catalogueId: service.catalogueId,
-            actionSnapshot: service.actionSnapshot,
-          },
-          read: renderedRead,
-        },
+        fence: fence === null ? null : armConnectorPress(fence),
       },
       null,
     );
@@ -1066,13 +1196,9 @@ function EnvironmentMcpServers({
     }
     if (step.kind === "unavailable") return;
     if (step.kind === "tools") {
-      const fence: GuardedConnectorFence = {
-        stamp: {
-          catalogueId: service.catalogueId,
-          actionSnapshot: service.actionSnapshot,
-        },
-        read: renderedRead,
-      };
+      const rendered = renderedRowFence(combined, service);
+      // One press, one attempt: both branches below send under the same one.
+      const fence = rendered === null ? null : armConnectorPress(rendered);
       if (step.serverId !== null) {
         run(
           {
@@ -1094,7 +1220,7 @@ function EnvironmentMcpServers({
               query.data.map((item) => item.name),
             ),
             fence,
-            current: pageCurrent,
+            current: pressCurrent(pageCurrent, fence?.token ?? null),
           },
           step.next,
         );
@@ -1162,14 +1288,14 @@ function EnvironmentMcpServers({
   const clearListedCredential = (
     server: ConfigurationConnectorServer,
   ): void => {
-    const fence = renderedToolsFence(combined, server, query.data);
-    if (source.kind !== "pool" || fence === "pending") return;
+    const rendered = renderedToolsFence(combined, server, query.data);
+    if (source.kind !== "pool" || rendered === "pending") return;
     run(
       {
         kind: "disconnect",
         environmentId: source.environmentId,
         serverId: server.serverId,
-        fence,
+        fence: rendered === null ? null : armConnectorPress(rendered),
       },
       null,
     );
@@ -1500,6 +1626,19 @@ function connectorConfigured(server: {
     : server.item !== null;
 }
 
+/**
+ * What a write asks between its own sends: the view it was pressed on is
+ * still there, and no later press has taken its row. A send is an act, not a
+ * result, so an attempt that has ended asks nothing further.
+ */
+function pressCurrent(
+  pageCurrent: () => boolean,
+  token: ConnectorAttemptToken | null,
+): () => boolean {
+  if (token === null) return pageCurrent;
+  return () => pageCurrent() && attemptRunning(token);
+}
+
 function switchIssue(
   result: EnvironmentConfigurationWriteResponse,
   configuration: string,
@@ -1521,7 +1660,7 @@ function McpServerRow(props: {
   readonly providers: readonly ProviderId[];
   readonly canEdit: boolean;
   readonly canToggle: boolean;
-  readonly fence: GuardedConnectorFence | null;
+  readonly fence: RenderedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server } = props;
@@ -1573,19 +1712,19 @@ function McpServerRow(props: {
               disabled={pending || !props.canToggle}
               onCheckedChange={(next) => {
                 if (source.kind !== "pool") return;
-                const settled = {
-                  // A switch answers a configuration write, not an item
-                  // write: it has no conflict to show.
-                  onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
-                    props.onIssue(
-                      switchIssue(result, name, props.displayName, next),
-                    ),
-                  onError: (error: HostRpcError) =>
-                    toastFromHostError(
-                      error,
-                      serverSwitchFailed(props.displayName, next),
-                    ),
-                };
+                const failed = (error: HostRpcError): void =>
+                  toastFromHostError(
+                    error,
+                    serverSwitchFailed(props.displayName, next),
+                  );
+                // A switch answers a configuration write, not an item write:
+                // it has no conflict to show.
+                const line = (
+                  result: EnvironmentConfigurationWriteResponse,
+                ): void =>
+                  props.onIssue(
+                    switchIssue(result, name, props.displayName, next),
+                  );
                 if (props.fence === null) {
                   setEnabled.mutate(
                     {
@@ -1593,18 +1732,36 @@ function McpServerRow(props: {
                       serverId: server.serverId,
                       enabled: next,
                     },
-                    settled,
+                    { onSuccess: line, onError: failed },
                   );
                   return;
                 }
+                const fence = armConnectorPress(props.fence);
                 fencedSetEnabled.mutate(
                   {
                     environmentId: source.environmentId,
                     serverId: server.serverId,
                     enabled: next,
-                    fence: props.fence,
+                    fence,
                   },
-                  settled,
+                  {
+                    onSuccess: (
+                      result: EnvironmentConfigurationWriteResponse,
+                    ) => {
+                      // A later press owns the row by the time a superseded
+                      // switch answers, so this one says nothing at all: a
+                      // line would land on that press's row, and clearing one
+                      // would take away what it is showing.
+                      if (!attemptCurrent(fence.token)) return;
+                      line(result);
+                    },
+                    onError: (error: HostRpcError) => {
+                      // A press whose row a later one took reports nothing,
+                      // its failure included.
+                      if (!attemptCurrent(fence.token)) return;
+                      failed(error);
+                    },
+                  },
                 );
               }}
             />
@@ -1631,30 +1788,37 @@ function McpServerRow(props: {
         onOpenChange={setConfirming}
         onConfirm={() => {
           if (source.kind !== "pool" || !props.canEdit) return;
-          const settled = {
-            onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
-              props.onIssue(
-                typedWriteIssue(result, "Couldn't remove this server."),
-              ),
-            onSettled: () => setConfirming(false),
-          };
+          const line = (result: EnvironmentConfigurationWriteResponse): void =>
+            props.onIssue(
+              typedWriteIssue(result, "Couldn't remove this server."),
+            );
+          const close = (): void => setConfirming(false);
           if (props.fence === null) {
             remove.mutate(
               {
                 environmentId: source.environmentId,
                 serverId: server.serverId,
               },
-              settled,
+              { onSuccess: line, onSettled: close },
             );
             return;
           }
+          const fence = armConnectorPress(props.fence);
           fencedRemove.mutate(
             {
               environmentId: source.environmentId,
               serverId: server.serverId,
-              fence: props.fence,
+              fence,
             },
-            settled,
+            {
+              onSuccess: (result: EnvironmentConfigurationWriteResponse) => {
+                // As with the switch: a removal a later press superseded
+                // reports nothing on the row that press now owns.
+                if (!attemptCurrent(fence.token)) return;
+                line(result);
+              },
+              onSettled: close,
+            },
           );
         }}
       />
@@ -1910,7 +2074,7 @@ function McpServerCardBody(props: {
   readonly using: readonly ProviderId[];
   readonly total: number;
   readonly canEdit: boolean;
-  readonly fence: GuardedConnectorFence | null;
+  readonly fence: RenderedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onDetail: (line: string | null) => void;
 }): ReactNode {
@@ -1971,7 +2135,7 @@ function McpOpenEditor(props: {
   readonly lists: readonly ToolListQuery[];
   readonly toolsKnown: boolean;
   readonly canEdit: boolean;
-  readonly fence: GuardedConnectorFence | null;
+  readonly fence: RenderedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onDetail: (line: string | null) => void;
 }): ReactNode {
@@ -2207,11 +2371,18 @@ function endpointPutRequest(
   server: EnvironmentMcpServer,
   endpoint: string,
   environmentId: string,
-  fence: GuardedConnectorFence | null,
+  fence: RenderedConnectorFence | null,
 ): McpServerSave | null {
   const form = formForEndpoint(server, endpoint);
+  // The attempt starts only once this save is going out: a press that answers
+  // nothing supersedes nothing.
   if (!mcpServerReady(form, UNCHANGED_CREDENTIAL)) return null;
-  return mcpServerSave(form, server, environmentId, fence);
+  return mcpServerSave(
+    form,
+    server,
+    environmentId,
+    fence === null ? null : armConnectorPress(fence),
+  );
 }
 
 function ToolReadNotices(props: {

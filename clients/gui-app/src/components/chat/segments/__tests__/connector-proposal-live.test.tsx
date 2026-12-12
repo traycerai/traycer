@@ -891,7 +891,7 @@ describe("ConnectorProposalLive", () => {
    */
   function mountGithubToolsPress(input: {
     readonly tools: () => "connected" | "disconnected";
-    readonly toolsServerId: () => string;
+    readonly toolsServerId: () => string | null;
   }): {
     readonly botRefreshes: () => number;
     readonly focusWindow: () => void;
@@ -963,10 +963,13 @@ describe("ConnectorProposalLive", () => {
             // reader rejects a row where the two disagree, so a moved
             // selection moves the snapshot with it.
             actionSnapshot: {
-              tools: {
-                serverId: input.toolsServerId(),
-                updatedAt: UPDATED_AT,
-              },
+              tools:
+                input.toolsServerId() === null
+                  ? null
+                  : {
+                      serverId: input.toolsServerId(),
+                      updatedAt: UPDATED_AT,
+                    },
               install: null,
             },
           },
@@ -1078,6 +1081,118 @@ describe("ConnectorProposalLive", () => {
     expect(servicesCalls.length).toBe(readsMoved);
     expect(openedLinks.open).toHaveBeenCalledTimes(1);
     expect(press.botRefreshes()).toBe(0);
+  });
+
+  it("ends the mounted hand-off when the tools selection disappears", async () => {
+    let selected: string | null = SERVER_ID;
+    let toolsConnected = false;
+    const press = mountGithubToolsPress({
+      tools: () => (toolsConnected ? "connected" : "disconnected"),
+      toolsServerId: () => selected,
+    });
+
+    await pressGithubConnect(1);
+    selected = null;
+    const readsBeforeMove = servicesCalls.length;
+    press.focusWindow();
+    await waitFor(() =>
+      expect(servicesCalls.length).toBeGreaterThan(readsBeforeMove),
+    );
+    expect(press.botRefreshes()).toBe(0);
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+
+    // Returning to the original selected server later cannot revive a watch
+    // that ended on an authoritative no-server answer.
+    selected = SERVER_ID;
+    toolsConnected = true;
+    const readsAfterMove = servicesCalls.length;
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls).toHaveLength(readsAfterMove);
+    expect(press.botRefreshes()).toBe(0);
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a held return GET after a same-card press replaces its attempt", async () => {
+    const held = deferred<EnvironmentConnectorsResponse>();
+    let toolsConnected = false;
+    const press = mountGithubToolsPress({
+      tools: () => (toolsConnected ? "connected" : "disconnected"),
+      toolsServerId: () => SERVER_ID,
+    });
+    const ordinaryRoute = servicesRoute;
+    servicesRoute = (environmentId, nth) =>
+      nth === 5 ? heldBody(held) : ordinaryRoute(environmentId, nth);
+
+    await pressGithubConnect(1);
+    // Let the press's own invalidation settle before starting the focus watch.
+    await waitFor(() => expect(servicesCalls).toHaveLength(4));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    press.focusWindow();
+    await waitFor(() => expect(servicesCalls).toHaveLength(5));
+
+    // The first focus read is already in flight when attempt 2 replaces it.
+    await pressGithubConnect(2);
+    const readsBeforeRelease = servicesCalls.length;
+    const connected: EnvironmentConnectorsResponse = {
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: SERVER_ID },
+          events: {
+            kind: "managed_elsewhere",
+            status: "disconnected",
+            installs: [],
+          },
+          actionSnapshot: {
+            tools: { serverId: SERVER_ID, updatedAt: UPDATED_AT },
+            install: null,
+          },
+        },
+      ],
+    };
+    await act(async () => {
+      held.resolve(connected);
+      await held.promise;
+    });
+
+    // Attempt 1's late GET is inert: it cannot clear attempt 2, refresh bot
+    // settings, refetch services or start the owed team page.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls).toHaveLength(readsBeforeRelease);
+    expect(press.botRefreshes()).toBe(0);
+    expect(openedLinks.open).toHaveBeenCalledTimes(2);
+
+    // A later focus belongs to the replacement and confirms exactly once.
+    toolsConnected = true;
+    const readsBeforeSecondFocus = servicesCalls.length;
+    press.focusWindow();
+    await waitFor(() =>
+      expect(servicesCalls.length).toBeGreaterThan(readsBeforeSecondFocus),
+    );
+    await waitFor(() => expect(press.botRefreshes()).toBe(1));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(3));
+    expect(openedLinks.open).toHaveBeenLastCalledWith(
+      expect.stringContaining("/team/acme/environment/github"),
+      "account",
+      null,
+    );
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls.length).toBeGreaterThan(readsBeforeSecondFocus);
+    expect(press.botRefreshes()).toBe(1);
+    expect(openedLinks.open).toHaveBeenCalledTimes(3);
   });
 
   it("opens the owed team page once when two presses on one card wait for the same return", async () => {

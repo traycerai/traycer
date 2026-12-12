@@ -810,9 +810,36 @@ export async function deleteConfigurationMcpServer(
 }
 
 /**
+ * The row this call would write belongs to a later one, so it stops before
+ * sending anything. Nothing it was asked to do happened, and the later press
+ * owns what the row shows.
+ */
+const SUPERSEDED: EnvironmentConfigurationWriteResponse = {
+  outcome: "refused",
+  reason: "superseded",
+};
+
+/**
+ * The server change left and took, and the item write that would have finished
+ * the switch was dropped: what the row holds now is for its own read to say,
+ * and a PATCH that moved an encrypted credential has already advanced the
+ * item's revision. This is not the same answer as having sent nothing.
+ */
+const SUPERSEDED_PARTIAL: EnvironmentConfigurationWriteResponse = {
+  outcome: "refused",
+  reason: "superseded_partial",
+};
+
+/**
  * A server's Enabled switch. Switching a catalogue row off carries the fence
  * its combined row rendered: the server PATCH answers first, so a refused
  * fence returns before the item is touched.
+ *
+ * The switch is three requests with two awaits between them, so `owned` is
+ * read again before every send: a later press on the same row takes the item,
+ * and this call stops rather than deleting or writing the key that press now
+ * owns. A dropped follow-up leaves the server change it already made standing
+ * and says so.
  */
 export async function setConfigurationMcpServerEnabled(
   cloud: EnvironmentCloud,
@@ -820,10 +847,12 @@ export async function setConfigurationMcpServerEnabled(
     typeof environmentConfigurationMcpServerSetEnabledRequestSchema
   >,
   fence: RenderedMcpServerFence | null,
+  owned: () => boolean,
 ): Promise<EnvironmentConfigurationWriteResponse> {
   const path = environmentPath(request.environmentId);
   const items = await readMcpServerItems(cloud, request.environmentId);
   const held = items.find((row) => row.mcpServerId === request.serverId);
+  if (!owned()) return SUPERSEDED;
   if (!request.enabled) {
     if (held === undefined) return { outcome: "saved", reason: null };
     // A tool switch writes the item alone: the row keeps them while the server is off.
@@ -852,6 +881,10 @@ export async function setConfigurationMcpServerEnabled(
     } catch {
       // The DELETE below answers for the switch.
     }
+    // Read again here, not only before the reread: the revision this would
+    // delete can be one a later press produced, and a reread that failed is
+    // the same question with an older revision.
+    if (!owned()) return SUPERSEDED_PARTIAL;
     return mutationOutcome(
       await sendSettings(cloud, "DELETE", `${path}/items/mcp_server`, {
         key: held.key,
@@ -872,6 +905,7 @@ export async function setConfigurationMcpServerEnabled(
   if (items.some((row) => row.key === server.name)) {
     return { outcome: "refused", reason: "name_taken" };
   }
+  if (!owned()) return SUPERSEDED;
   const answer = await sendSettings(cloud, "PUT", `${path}/items/mcp_server`, {
     key: server.name,
     os: null,

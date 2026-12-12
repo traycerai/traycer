@@ -8,10 +8,10 @@ import type {
   EnvironmentCloud,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConnectorAttemptSubject } from "@/hooks/environment/connector-attempt-owner";
 import {
   invalidateBotConnectorSettings,
-  readHandoffReturn,
-  type ConnectorHandoff,
+  readAttemptReturn,
 } from "../use-direct-connector-action";
 
 const ENVIRONMENT_ID = "env-handoff";
@@ -38,8 +38,9 @@ function cloudServing(connectors: unknown, reads: string[]): EnvironmentCloud {
   };
 }
 
-function githubHandoff(part: "tools" | "events"): ConnectorHandoff {
+function githubHandoff(part: "tools" | "events"): ConnectorAttemptSubject {
   return {
+    environmentId: ENVIRONMENT_ID,
     catalogueId: "github",
     part,
     serverId: part === "tools" ? TOOLS_SERVER_ID : null,
@@ -68,7 +69,7 @@ function githubRow(input: {
   };
 }
 
-describe("readHandoffReturn", () => {
+describe("readAttemptReturn", () => {
   it("answers the fresh row when the tools part connected and the service still owes its events", async () => {
     const reads: string[] = [];
     const cloud = cloudServing(
@@ -82,9 +83,8 @@ describe("readHandoffReturn", () => {
       reads,
     );
 
-    const answer = await readHandoffReturn(
+    const answer = await readAttemptReturn(
       cloud,
-      ENVIRONMENT_ID,
       githubHandoff("tools"),
       () => true,
     );
@@ -118,13 +118,66 @@ describe("readHandoffReturn", () => {
     // Apart from an early return: this write can no longer be the one that
     // connects the part, so the watch that placed it is finished.
     await expect(
-      readHandoffReturn(
-        cloud,
-        ENVIRONMENT_ID,
-        githubHandoff("tools"),
-        () => true,
-      ),
+      readAttemptReturn(cloud, githubHandoff("tools"), () => true),
     ).resolves.toEqual({ kind: "moved" });
+  });
+
+  it("ends the hand-off when the fresh list no longer contains the service", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing([], reads);
+
+    await expect(
+      readAttemptReturn(cloud, githubHandoff("tools"), () => true),
+    ).resolves.toEqual({ kind: "moved" });
+    expect(reads).toEqual([`GET ${SERVICES_PATH}`]);
+  });
+
+  it("ends the hand-off when the fresh row offers no tools part", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        {
+          catalogueId: "github",
+          tools: null,
+          events: {
+            kind: "managed_elsewhere",
+            status: "disconnected",
+            installs: [],
+          },
+          actionSnapshot: { tools: null, install: null },
+        },
+      ],
+      reads,
+    );
+
+    await expect(
+      readAttemptReturn(cloud, githubHandoff("tools"), () => true),
+    ).resolves.toEqual({ kind: "moved" });
+    expect(reads).toEqual([`GET ${SERVICES_PATH}`]);
+  });
+
+  it("ends the hand-off when the fresh row selects no tools server", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        {
+          catalogueId: "github",
+          tools: { status: "disconnected", serverId: null },
+          events: {
+            kind: "managed_elsewhere",
+            status: "disconnected",
+            installs: [],
+          },
+          actionSnapshot: { tools: null, install: null },
+        },
+      ],
+      reads,
+    );
+
+    await expect(
+      readAttemptReturn(cloud, githubHandoff("tools"), () => true),
+    ).resolves.toEqual({ kind: "moved" });
+    expect(reads).toEqual([`GET ${SERVICES_PATH}`]);
   });
 
   it("holds the hand-off open while its own tools server is still disconnected", async () => {
@@ -141,12 +194,7 @@ describe("readHandoffReturn", () => {
     );
 
     await expect(
-      readHandoffReturn(
-        cloud,
-        ENVIRONMENT_ID,
-        githubHandoff("tools"),
-        () => true,
-      ),
+      readAttemptReturn(cloud, githubHandoff("tools"), () => true),
     ).resolves.toEqual({ kind: "pending" });
   });
 
@@ -164,12 +212,7 @@ describe("readHandoffReturn", () => {
     );
 
     await expect(
-      readHandoffReturn(
-        cloud,
-        ENVIRONMENT_ID,
-        githubHandoff("events"),
-        () => true,
-      ),
+      readAttemptReturn(cloud, githubHandoff("events"), () => true),
     ).resolves.toEqual({ kind: "pending" });
   });
 
@@ -186,9 +229,8 @@ describe("readHandoffReturn", () => {
       reads,
     );
 
-    const answer = await readHandoffReturn(
+    const answer = await readAttemptReturn(
       cloud,
-      ENVIRONMENT_ID,
       githubHandoff("events"),
       () => true,
     );
@@ -204,12 +246,7 @@ describe("readHandoffReturn", () => {
     const cloud = cloudServing([], reads);
 
     await expect(
-      readHandoffReturn(
-        cloud,
-        ENVIRONMENT_ID,
-        githubHandoff("tools"),
-        () => false,
-      ),
+      readAttemptReturn(cloud, githubHandoff("tools"), () => false),
     ).resolves.toEqual({ kind: "pending" });
     expect(reads).toEqual([]);
   });

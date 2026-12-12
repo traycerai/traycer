@@ -12,6 +12,7 @@ import {
   bindUnifiedConnectorConnectRuntime,
   connectUnifiedConnectorService,
 } from "@/components/settings/environment/unified-connector-connect";
+import { startConnectorAttempt } from "@/hooks/environment/connector-attempt-owner";
 import {
   captureConnectorServicesContinuation,
   captureRenderedConnectorServices,
@@ -723,6 +724,10 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
+          token: startConnectorAttempt(
+            { environmentId: ENVIRONMENT_ID, catalogueId: "slack" },
+            heldCapture,
+          ),
           captured: heldCapture,
         }),
       ).rejects.toMatchObject({
@@ -795,6 +800,10 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
+          token: startConnectorAttempt(
+            { environmentId: ENVIRONMENT_ID, catalogueId: "slack" },
+            captured,
+          ),
           captured,
         }),
       ).rejects.toMatchObject({ kind: "not_readable" });
@@ -858,6 +867,10 @@ describe("useConnectorServices", () => {
             actionSnapshot: ROW_ACTION_SNAPSHOT,
             current: () => true,
             lifetime: () => true,
+            token: startConnectorAttempt(
+              { environmentId: ENVIRONMENT_ID, catalogueId: "slack" },
+              captured,
+            ),
             captured,
           }),
         ).rejects.toMatchObject({ kind });
@@ -923,6 +936,10 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
+          token: startConnectorAttempt(
+            { environmentId: ENVIRONMENT_ID, catalogueId: "slack" },
+            captured,
+          ),
           captured,
         }),
       ).rejects.toMatchObject({ kind: "not_readable" });

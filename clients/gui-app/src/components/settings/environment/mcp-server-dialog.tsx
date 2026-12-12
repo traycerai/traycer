@@ -22,12 +22,14 @@ import {
   AgentSpinningDots,
   MutedAgentSpinner,
 } from "@/components/ui/agent-spinning-dots";
+import { attemptCurrent } from "@/hooks/environment/connector-attempt-owner";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import {
+  armConnectorPress,
   useConfigurationMcpServerSave,
   type EnvironmentMcpServer,
-  type GuardedConnectorFence,
   type McpServerEnableOutcome,
+  type RenderedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { EnvironmentMcpServerCredentialV11 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -73,7 +75,7 @@ export function McpServerDialog(props: {
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
   /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
-  readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly fence: RenderedConnectorFence | "pending" | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -116,9 +118,10 @@ export function McpServerDialog(props: {
     props.enableAfterSave === true,
   );
   const submit = (): void => {
+    const fence = props.fence;
     if (
       source.kind !== "pool" ||
-      props.fence === "pending" ||
+      fence === "pending" ||
       credential === null ||
       !validToken ||
       !validSelection
@@ -128,11 +131,18 @@ export function McpServerDialog(props: {
     const serverName = props.displayName ?? form.name.trim();
     const refusalSecret = refusedSecret(form, server, secretList);
     submittedCredential.set(credential);
-    put.mutate(mcpServerSave(form, server, source.environmentId, props.fence), {
+    // The press starts this service's attempt, armed to the answer its row was
+    // rendered from, and the save travels under it.
+    const armed = fence === null ? null : armConnectorPress(fence);
+    put.mutate(mcpServerSave(form, server, source.environmentId, armed), {
       onSettled: submittedCredential.clear,
       onSuccess: (result) => {
         if (result.outcome === "saved") {
-          props.onSaved?.(result.enableOutcome);
+          // The page's line is this press's to write only while it still owns
+          // the row: a later press owns it otherwise, and this save has
+          // nothing to say about what that press is showing.
+          if (armed === null || attemptCurrent(armed.token))
+            props.onSaved?.(result.enableOutcome);
           props.onClose();
         } else if (result.outcome === "forbidden")
           setProblem("You no longer have access to change these settings.");

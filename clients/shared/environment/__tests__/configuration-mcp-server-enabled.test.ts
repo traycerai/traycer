@@ -114,11 +114,13 @@ function authnHolding(
 async function switchOff(
   transport: EnvironmentTransport,
   fence: RenderedMcpServerFence | null,
+  owned: () => boolean,
 ) {
   return setConfigurationMcpServerEnabled(
     { ...createEnvironmentCloud("bearer"), transport },
     { environmentId: ENVIRONMENT_ID, serverId: SERVER_ID, enabled: false },
     fence,
+    owned,
   );
 }
 
@@ -179,7 +181,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport, null)).toEqual({
+    expect(await switchOff(transport, null, () => true)).toEqual({
       outcome: "saved",
       reason: null,
     });
@@ -196,7 +198,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport, null)).toEqual({
+    expect(await switchOff(transport, null, () => true)).toEqual({
       outcome: "refused",
       reason: "revision_conflict",
     });
@@ -210,7 +212,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport, null)).toEqual({
+    expect(await switchOff(transport, null, () => true)).toEqual({
       outcome: "saved",
       reason: null,
     });
@@ -224,7 +226,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       true,
     );
 
-    expect(await switchOff(transport, null)).toEqual({
+    expect(await switchOff(transport, null, () => true)).toEqual({
       outcome: "saved",
       reason: null,
     });
@@ -244,7 +246,7 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
       body: MCP_SERVER_BODY,
     }));
 
-    const result = await switchOff(transport, FENCE);
+    const result = await switchOff(transport, FENCE, () => true);
 
     expect(result).toEqual({ outcome: "saved", reason: null });
     const patch = requests.find((row) => row.method === "PATCH");
@@ -262,7 +264,7 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
       body: { code: "revision_conflict" },
     }));
 
-    const result = await switchOff(transport, FENCE);
+    const result = await switchOff(transport, FENCE, () => true);
 
     expect(result).toEqual({ outcome: "refused", reason: "revision_conflict" });
     expect(requests.some((row) => row.method === "DELETE")).toBe(false);
@@ -274,11 +276,104 @@ describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
       body: MCP_SERVER_BODY,
     }));
 
-    await switchOff(transport, null);
+    await switchOff(transport, null, () => true);
 
     const patch = requests.find((row) => row.method === "PATCH");
     expect(JSON.stringify(patch?.body)).toBe(
       '{"toolToggles":{"claude":{"search":true}}}',
     );
+  });
+});
+
+/**
+ * A second press on the same row takes the item while this switch is between
+ * its own requests. Every assertion here is at the request boundary: what the
+ * switch sent, and what the item rows hold afterwards.
+ */
+describe("setConfigurationMcpServerEnabled when a later press takes the row", () => {
+  /** Records each request's method and path, and answers through `inner`. */
+  function recording(inner: EnvironmentTransport): {
+    readonly transport: EnvironmentTransport;
+    readonly sent: string[];
+  } {
+    const sent: string[] = [];
+    const transport = async (request: EnvironmentTransportRequest) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+      return inner(request);
+    };
+    return { transport, sent };
+  }
+
+  /**
+   * One switch, with a later press taking the row while it is between its
+   * server PATCH and the item reread that follows. `takeRow` is what that
+   * press does to the owner's claim; `rereadFails` is the fall-through path,
+   * where the reread cannot answer and the older revision is all this call
+   * has.
+   */
+  async function switchOffWhile(input: {
+    readonly takeRow: boolean;
+    readonly rereadFails: boolean;
+  }) {
+    const held = authnHolding(
+      mcpServerRow(7),
+      // The later press's own write moved the revision while this switch was
+      // mid-flight. Its value is unchanged, which is exactly the row this
+      // call would otherwise adopt and delete.
+      (row) => {
+        row.revision = 8;
+      },
+      input.rereadFails,
+    );
+    const recorded = recording(held.transport);
+    let owner = true;
+    const answer = await switchOff(
+      async (request: EnvironmentTransportRequest) => {
+        const sent = await recorded.transport(request);
+        if (input.takeRow && request.method === "PATCH") owner = false;
+        return sent;
+      },
+      null,
+      () => owner,
+    );
+    return { answer, sent: recorded.sent, rows: held.rows };
+  }
+
+  const deletes = (sent: readonly string[]): readonly string[] =>
+    sent.filter((line) => line.startsWith("DELETE"));
+
+  it.each([false, true])(
+    "sends no item DELETE once a later press owns the row, with a failed reread: %s",
+    async (rereadFails) => {
+      const run = await switchOffWhile({ takeRow: true, rereadFails });
+
+      // The server PATCH left and took, so the switch answers that its own
+      // state is unconfirmed rather than claiming either outcome.
+      expect(run.answer).toEqual({
+        outcome: "refused",
+        reason: "superseded_partial",
+      });
+      expect(deletes(run.sent)).toEqual([]);
+      expect(run.rows.get(ITEM_KEY)?.revision).toBe(8);
+    },
+  );
+
+  it("deletes the item once, at the revision its reread returned, while it still owns the row", async () => {
+    const run = await switchOffWhile({ takeRow: false, rereadFails: false });
+
+    expect(run.answer).toEqual({ outcome: "saved", reason: null });
+    expect(deletes(run.sent)).toHaveLength(1);
+    expect(run.rows.has(ITEM_KEY)).toBe(false);
+  });
+
+  it("sends nothing at all when a later press owns the row before the first write", async () => {
+    const held = authnHolding(mcpServerRow(3), () => undefined, false);
+    const { transport, sent } = recording(held.transport);
+
+    const answer = await switchOff(transport, null, () => false);
+
+    expect(answer).toEqual({ outcome: "refused", reason: "superseded" });
+    expect(sent).toEqual([`GET ${ITEMS_PATH}`]);
+    expect(held.rows.get(ITEM_KEY)?.revision).toBe(3);
   });
 });

@@ -1,5 +1,6 @@
 import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
+import type { ConnectorAttemptToken } from "@/hooks/environment/connector-attempt-owner";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
 
 /** What Connect receives. A vendor URL or a credential is never part of it. */
@@ -14,7 +15,12 @@ export interface UnifiedConnectorConnectInput {
    * the hand-off, the page it opens, and the step still owed after it.
    */
   readonly lifetime: () => boolean;
-  /** The rendered services row. Connect retires this query and does not look one up. */
+  /**
+   * The attempt the press minted for this service. Connect runs every step
+   * under it and ends it on every exit; the press never retires a read itself.
+   */
+  readonly token: ConnectorAttemptToken;
+  /** The rendered services row, which this attempt is armed to. */
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly actionSnapshot: ConnectorServiceActionSnapshot;

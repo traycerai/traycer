@@ -12,7 +12,10 @@ import {
   type UnifiedConnectorConnectRuntime,
 } from "../unified-connector-connect";
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
-import type { ConnectorHandoff } from "@/hooks/environment/use-direct-connector-action";
+import {
+  startConnectorAttempt,
+  type ConnectorAttemptSubject,
+} from "@/hooks/environment/connector-attempt-owner";
 
 const ENVIRONMENT_ID = "env-connectors";
 const VIEWER_ID = "user-1";
@@ -163,29 +166,36 @@ function renderedInput(
     queryKey,
     queryFn: (): Promise<unknown> => Promise.resolve(null),
   });
+  const captured = {
+    client,
+    auth: {
+      currentAuthEra: () => ({ identity: null, credentialGeneration: 0 }),
+    },
+    cloud: capturedOrigin(),
+    answer: {
+      environmentId: ENVIRONMENT_ID,
+      viewerId: VIEWER_ID,
+      authInstance: 1,
+      generation: 1,
+      authzEpoch: 0,
+      authorized: true,
+      sequence: 1,
+    },
+    query,
+  };
   return {
     environmentId: ENVIRONMENT_ID,
     catalogueId,
     current,
     lifetime,
     actionSnapshot,
-    captured: {
-      client,
-      auth: {
-        currentAuthEra: () => ({ identity: null, credentialGeneration: 0 }),
-      },
-      cloud: capturedOrigin(),
-      answer: {
-        environmentId: ENVIRONMENT_ID,
-        viewerId: VIEWER_ID,
-        authInstance: 1,
-        generation: 1,
-        authzEpoch: 0,
-        authorized: true,
-        sequence: 1,
-      },
-      query,
-    },
+    // The press mints its own attempt, armed to the answer it rendered, which
+    // is what Connect runs every step under.
+    token: startConnectorAttempt(
+      { environmentId: ENVIRONMENT_ID, catalogueId },
+      captured,
+    ),
+    captured,
   };
 }
 
@@ -237,12 +247,12 @@ function listedOrNull(request: RecordedRequest): {
 /** The one hand-off a watch was registered with, for this environment. */
 function registeredHandoff(
   watch: Mock<UnifiedConnectorConnectRuntime["watchReturn"]>,
-): ConnectorHandoff {
+): ConnectorAttemptSubject {
   const call = watch.mock.calls.at(0);
   if (call === undefined) throw new Error("no return watch was registered");
-  expect(call[0]).toBe(ENVIRONMENT_ID);
-  expect(typeof call[1].lifetime).toBe("function");
-  return call[1];
+  expect(call[0].environmentId).toBe(ENVIRONMENT_ID);
+  expect(typeof call[0].lifetime).toBe("function");
+  return call[0];
 }
 
 interface BotRefreshSpies {

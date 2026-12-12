@@ -21,11 +21,14 @@ import {
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
 import {
   connectorServiceConnected,
-  retireConnectorServicesRead,
-  retireUnreplacedConnectorRead,
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
-import type { ConnectorHandoff } from "@/hooks/environment/use-direct-connector-action";
+import {
+  attemptRunning,
+  endConnectorAttempt,
+  type ConnectorAttemptSubject,
+  type ConnectorAttemptToken,
+} from "@/hooks/environment/connector-attempt-owner";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 
 const REFUSED = "Couldn't connect. Try again.";
@@ -53,27 +56,31 @@ export interface UnifiedConnectorConnectRuntime {
   readonly invalidate: (environmentId: string) => void;
   readonly invalidateBotConnectorSettings: () => void;
   /**
-   * After a browser hand-off: on its own captured sign-in and view lifetime
-   * and the press's, not the rendered answer the write was fenced to, which
-   * this attempt's own refresh retires. Refreshes bot reads only once a fresh
-   * row reads the written part connected, and starts the step this service
-   * still owes against that fresh row.
+   * After a browser hand-off: starts the attempt that owns the return, which
+   * supersedes the press that opened the page. The returned watch reads on its
+   * own captured sign-in and view and the press's lifetime, refreshes bot reads
+   * only once a fresh row reads the written part connected, and starts the step
+   * this service still owes against that fresh row.
    */
-  readonly watchReturn: (
-    environmentId: string,
-    handoff: ConnectorHandoff,
-  ) => void;
+  readonly watchReturn: (subject: ConnectorAttemptSubject) => void;
 }
 
 interface ConnectAttempt {
   readonly current: () => boolean;
   /** The press's sign-in and view, which a refreshed read does not end. */
   readonly lifetime: () => boolean;
+  /** The press's attempt, compared at every step that would have an effect. */
+  readonly token: ConnectorAttemptToken;
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly signInUrl: string | null;
   readonly teamHandle: string | null;
   readonly runtime: UnifiedConnectorConnectRuntime;
+  /**
+   * The rendered read the press's stamps come from, for the reload a spend
+   * needs. The owner holds the same read as this attempt's armed answer and is
+   * the only thing that retires it.
+   */
   readonly captured: ConnectorServicesFencedRead;
 }
 
@@ -150,16 +157,30 @@ function refuse(): never {
   throw new EnvironmentCloudError("no_response", REFUSED);
 }
 
-/** Before a write: the row on screen must still be the one that was read. */
+/**
+ * Before a write: the row on screen must still be the one that was read, and
+ * this press must still be the service's current attempt - a later press on
+ * the same service stops this one here rather than sending beside it.
+ */
 function proceed(attempt: ConnectAttempt): void {
-  if (!attempt.current()) refuse();
+  if (!attempt.current() || !attemptRunning(attempt.token)) refuse();
 }
 
 /**
- * After a write: the rendered answer is gone by design, so only the press's
- * sign-in and view decide whether its follow-on step may run.
+ * After a write: the rendered answer is gone by design, so the press's sign-in
+ * and view decide whether its follow-on step may run, together with this
+ * attempt still being the service's current one.
  */
 function proceedAfterWrite(attempt: ConnectAttempt): void {
+  if (!attempt.lifetime() || !attemptRunning(attempt.token)) refuse();
+}
+
+/**
+ * Between placing a return watch and opening the page it waits for: the watch's
+ * own attempt has superseded this press by then, which is the hand-off working
+ * as intended, so only the press's sign-in and view are read again here.
+ */
+function proceedToPage(attempt: ConnectAttempt): void {
   if (!attempt.lifetime()) refuse();
 }
 
@@ -182,21 +203,20 @@ function definitiveReadRefusal(error: unknown): error is EnvironmentCloudError {
   );
 }
 
+/**
+ * The list itself is no longer readable on this sign-in: the attempt ends and
+ * the owner retires the read it was fenced to outright, since no reload of it
+ * can answer.
+ */
 async function retireMissingRead(attempt: ConnectAttempt): Promise<void> {
-  const captured = attempt.captured;
-  await retireConnectorServicesRead({
-    client: captured.client,
-    auth: captured.auth,
-    cloud: attempt.cloud,
-    answer: captured.answer,
-    query: captured.query,
-  });
+  await endConnectorAttempt(attempt.token, "unreadable");
 }
 
 /**
- * Refreshes the read the press was fenced to. A refresh that leaves that same
- * answer in place - a rejected body, a failed reload - retires it instead, so
- * a manual retry has to wait for a read that rendered after this attempt.
+ * Refreshes the read the press was fenced to and ends the attempt as a spend.
+ * A refresh that leaves that same answer in place - a rejected body, a failed
+ * reload - has the owner retire it, so a manual retry has to wait for a read
+ * that rendered after this attempt.
  */
 async function refreshCapturedServices(attempt: ConnectAttempt): Promise<void> {
   const captured = attempt.captured;
@@ -208,7 +228,7 @@ async function refreshCapturedServices(attempt: ConnectAttempt): Promise<void> {
     await retireMissingRead(attempt);
     return;
   }
-  await retireUnreplacedConnectorRead(captured);
+  await endConnectorAttempt(attempt.token, "refused");
 }
 
 async function readConnectors(
@@ -254,12 +274,13 @@ interface HandoffSubject {
   readonly next: "github" | null;
 }
 
-/** The watch's own fence: the part written, and the press's lifetime. */
+/** The return attempt's own facts: the part written, and the press's lifetime. */
 function handoffOf(
   attempt: ConnectAttempt,
   subject: HandoffSubject,
-): ConnectorHandoff {
+): ConnectorAttemptSubject {
   return {
+    environmentId: attempt.environmentId,
     catalogueId: subject.catalogueId,
     part: subject.part,
     serverId: subject.serverId,
@@ -279,11 +300,8 @@ async function openAuthorization(
   url: string,
 ): Promise<void> {
   proceedAfterWrite(attempt);
-  attempt.runtime.watchReturn(
-    attempt.environmentId,
-    handoffOf(attempt, subject),
-  );
-  proceedAfterWrite(attempt);
+  attempt.runtime.watchReturn(handoffOf(attempt, subject));
+  proceedToPage(attempt);
   await attempt.runtime.openLink(url, "auth");
 }
 
@@ -338,7 +356,6 @@ async function openGithubTeam(
     proceed(attempt);
   }
   attempt.runtime.watchReturn(
-    attempt.environmentId,
     handoffOf(attempt, {
       catalogueId: "github",
       part: "events",
@@ -346,7 +363,7 @@ async function openGithubTeam(
       next: null,
     }),
   );
-  proceedAfterWrite(attempt);
+  proceedToPage(attempt);
   await attempt.runtime.openLink(
     teamGithubDashboardUrl(attempt.signInUrl, attempt.teamHandle),
     "account",
@@ -366,17 +383,33 @@ async function createAbsentServer(
     attempt.environmentId,
   );
   proceed(attempt);
-  const created = await createConfigurationOAuthMcpServer(
-    attempt.cloud,
-    attempt.environmentId,
-    catalogueServerName(
+  let created: {
+    readonly outcome: string;
+    readonly serverId: string | null;
+  };
+  try {
+    created = await createConfigurationOAuthMcpServer(
+      attempt.cloud,
+      attempt.environmentId,
+      catalogueServerName(
+        entry.id,
+        listed.servers.map((server) => server.name),
+      ),
+      entry.url,
       entry.id,
-      listed.servers.map((server) => server.name),
-    ),
-    entry.url,
-    entry.id,
-    { catalogueId: entry.id, actionSnapshot: rendered },
-  );
+      { catalogueId: entry.id, actionSnapshot: rendered },
+    );
+  } catch (error) {
+    // This create left, and whether it committed is unknown: the absence this
+    // press read may not fence another send either way, so the attempt spends
+    // it here rather than only on a returned outcome.
+    if (definitiveReadRefusal(error)) {
+      await retireMissingRead(attempt);
+    } else {
+      await refreshCapturedServices(attempt);
+    }
+    throw error;
+  }
   if (created.outcome !== "saved" || created.serverId === null) {
     // A refused fence, and a create that answered anything but saved: the
     // absence this press read is no longer what the next one may send.
@@ -530,6 +563,11 @@ async function performUnifiedConnect(
  * Re-reads that row and continues only while it still carries the rendered
  * snapshot; a moved row reloads the rendered read and sends nothing.
  * Already connected resolves without a write.
+ *
+ * The press mints the attempt this runs under and ends it on every exit; each
+ * step here compares that attempt with the service's current one before it
+ * writes, so a later press on the same service stops this one instead of
+ * sending beside it.
  */
 export async function connectUnifiedConnectorService(
   input: UnifiedConnectorConnectInput,
@@ -542,6 +580,7 @@ export async function connectUnifiedConnectorService(
   const attempt: ConnectAttempt = {
     current: input.current,
     lifetime: input.lifetime,
+    token: input.token,
     cloud,
     environmentId: input.environmentId,
     signInUrl: runtime.signInUrl,

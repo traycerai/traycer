@@ -13,17 +13,23 @@ import {
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
-  connectorServicesScopeKey,
-  retireUnreplacedConnectorRead,
-  type ConnectorServicesFencedRead,
-} from "@/hooks/environment/use-connector-services";
+  attemptCurrent,
+  endConnectorAttempt,
+  type ConnectorAttemptSubject,
+  type ConnectorAttemptToken,
+} from "@/hooks/environment/connector-attempt-owner";
 import {
   onPressedSignIn,
   useCloudSavePress,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  convergeAfterCommit,
+  environmentReadMatches,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -36,28 +42,6 @@ import {
 type DirectStartProvider = "slack";
 type DirectDisconnectCatalogue = "slack" | "sentry" | "github";
 
-/**
- * What a service still owes once the part a hand-off wrote reads connected.
- * A further direct provider is a variant beside this one, and every consumer
- * is exhaustive over the union, so adding it is a type-checked change.
- */
-export type ConnectorOwedStep = { readonly kind: "github-team" };
-
-/**
- * One browser hand-off: which part of the service was written, the tools
- * server that write connected, what the service still owes, and the press's
- * own lifetime - its sign-in, its view, and for a card its committed
- * proposal. The rendered answer the write was fenced to is deliberately not
- * part of it: what follows a return fences against a freshly read row.
- */
-export interface ConnectorHandoff {
-  readonly catalogueId: string;
-  readonly part: "tools" | "events";
-  readonly serverId: string | null;
-  readonly owed: ConnectorOwedStep | null;
-  readonly lifetime: () => boolean;
-}
-
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
@@ -69,11 +53,11 @@ interface DirectConnectorScope {
 export type DirectConnectorAction = DirectConnectorScope & {
   readonly actionSnapshot: ConnectorServiceActionSnapshot;
   /**
-   * The rendered combined read `actionSnapshot` was taken from, captured in
-   * the render that produced it. A refused write spends that answer, and only
-   * that answer may be retired when the reload leaves it in place.
+   * The attempt this write belongs to. The owner holds the rendered answer
+   * `actionSnapshot` was taken from, so the settle ends the attempt and lets
+   * the owner decide what happens to that answer rather than carrying it.
    */
-  readonly read: ConnectorServicesFencedRead | null;
+  readonly token: ConnectorAttemptToken;
 } & (
     | { readonly kind: "start"; readonly provider: DirectStartProvider }
     | {
@@ -127,25 +111,25 @@ export async function invalidateBotConnectorSettings(
   await queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
 }
 
-/** The part a hand-off wrote, read back from a freshly read row. */
-function handoffPartConnected(
-  handoff: ConnectorHandoff,
+/** The part an attempt wrote, read back from a freshly read row. */
+function attemptPartConnected(
+  subject: ConnectorAttemptSubject,
   row: EnvironmentConnectorSummary,
 ): boolean {
-  if (handoff.part === "events") {
+  if (subject.part === "events") {
     return row.events !== null && row.events.status === "connected";
   }
   return (
     row.tools !== null &&
     row.tools.status === "connected" &&
-    (handoff.serverId === null || row.tools.serverId === handoff.serverId)
+    (subject.serverId === null || row.tools.serverId === subject.serverId)
   );
 }
 
 /**
- * What one read on a browser return says about the part the hand-off wrote:
- * it connected, the row moved off the server that write was for, or neither
- * yet. "moved" is terminal for the hand-off - its write can no longer be the
+ * What one read on a browser return says about the part the attempt wrote: it
+ * connected, the row it was for is not this attempt's to connect any more, or
+ * neither yet. "moved" is terminal - the attempt's write can no longer be the
  * one that connects this part - while "pending" is the ordinary answer before
  * the vendor page is finished and leaves the watch in place.
  */
@@ -155,54 +139,57 @@ export type HandoffReturn =
   | { readonly kind: "pending" };
 
 const HANDOFF_PENDING: HandoffReturn = { kind: "pending" };
+const HANDOFF_MOVED: HandoffReturn = { kind: "moved" };
 
-/** The row's tools part now names a different server than this write connected. */
-function handoffServerMoved(
-  handoff: ConnectorHandoff,
+/**
+ * Whether this read is the list's own answer that the attempt's write is not
+ * the one that connects its part: the row selects another tools server, it
+ * selects none at all, or it offers no tools part. Each is authoritative, so
+ * reading any of them as an ordinary early return is what leaves a watch alive
+ * to be revived by a later read that finds the first server connected again.
+ */
+function attemptRowMoved(
+  subject: ConnectorAttemptSubject,
   row: EnvironmentConnectorSummary,
 ): boolean {
-  if (handoff.part !== "tools" || handoff.serverId === null) return false;
+  if (subject.part !== "tools" || subject.serverId === null) return false;
   const tools = row.tools;
-  return (
-    tools !== null &&
-    tools.serverId !== null &&
-    tools.serverId !== handoff.serverId
-  );
+  return tools === null || tools.serverId !== subject.serverId;
 }
 
 /**
- * A browser return counts only when the part this hand-off wrote now reads
+ * A browser return counts only when the part this attempt wrote now reads
  * connected on the same sign-in, and for a tools part only while the row
  * still selects the server that write connected. Opening the page alone is
  * not a connect, and a service that still owes a step is not connected as a
  * whole, so the whole-service test would never pass for it.
  *
  * A connected answer carries the row it read, which is the only snapshot a
- * step owed after this return may fence against. A moved answer is reported
- * apart from an ordinary early one, so a selection that moves while the page
- * is open ends the watch instead of leaving it to be revived by a later read
- * that finds the first server connected again.
+ * step owed after this return may fence against. A read that cannot be used -
+ * the lifetime ended, the list was unreadable - is pending, so the watch
+ * waits for one that can.
  */
-export async function readHandoffReturn(
+export async function readAttemptReturn(
   cloud: EnvironmentCloud,
-  environmentId: string,
-  handoff: ConnectorHandoff,
+  subject: ConnectorAttemptSubject,
   current: () => boolean,
 ): Promise<HandoffReturn> {
   if (!current() || !cloud.onOriginSignIn()) return HANDOFF_PENDING;
   let listed;
   try {
-    listed = await listConfigurationConnectors(cloud, environmentId);
+    listed = await listConfigurationConnectors(cloud, subject.environmentId);
   } catch {
     return HANDOFF_PENDING;
   }
   if (!current() || !cloud.onOriginSignIn()) return HANDOFF_PENDING;
   const row = listed.connectors.find(
-    (item) => item.catalogueId === handoff.catalogueId,
+    (item) => item.catalogueId === subject.catalogueId,
   );
-  if (row === undefined) return HANDOFF_PENDING;
-  if (handoffServerMoved(handoff, row)) return { kind: "moved" };
-  if (!handoffPartConnected(handoff, row)) return HANDOFF_PENDING;
+  // A service the list no longer offers ends the attempt like a moved row:
+  // the part this write was for is not there to be connected.
+  if (row === undefined) return HANDOFF_MOVED;
+  if (attemptRowMoved(subject, row)) return HANDOFF_MOVED;
+  if (!attemptPartConnected(subject, row)) return HANDOFF_PENDING;
   return { kind: "connected", row };
 }
 
@@ -280,26 +267,43 @@ export function useDirectConnectorAction() {
       await invalidateBotConnectorSettings(queries);
     },
     onSettled: async (_result, error, action) => {
-      invalidateConfigurationReads(queries, action.environmentId, [
-        "environment.configuration.mcpServers.list",
-        "environment.configuration.items",
-      ]);
-      await queries.invalidateQueries({
+      const reached = !(error instanceof UnsentDirectWriteError);
+      const owned = attemptCurrent(action.token);
+      const combined = {
         queryKey: connectorServicesScopeKey(action.environmentId, viewerId),
-      });
-      // A request that left spends the snapshot it carried. When it failed
-      // and the reload above left the rendered answer in place - it failed
-      // too, or answered a body this build cannot read - a retry would send
-      // that same stamp again, so the row goes back to a read instead.
-      const read = action.read;
-      if (
-        error === null ||
-        error instanceof UnsentDirectWriteError ||
-        read === null
-      ) {
-        return;
+      };
+      if (reached) {
+        // The reads this write moved converge after the commit, whoever holds
+        // the row by now. A press a later one replaced pulls no account-wide
+        // read behind them.
+        await convergeAfterCommit(queries, {
+          predicate: (query) =>
+            environmentReadMatches(query.queryKey, action.environmentId, [
+              "environment.configuration.mcpServers.list",
+              "environment.configuration.items",
+            ]),
+        });
+        await convergeAfterCommit(queries, combined);
+        if (owned) {
+          invalidateConfigurationReads(queries, action.environmentId, [
+            "environment.configuration.mcpServers.list",
+            "environment.configuration.items",
+          ]);
+        }
+      } else if (owned) {
+        await queries.invalidateQueries(combined);
       }
-      await retireUnreplacedConnectorRead(read);
+      // A request that left spends the snapshot it carried; a press that
+      // stopped before its request left spends nothing, and one whose row a
+      // later press took has nothing of that row's to spend. The owner
+      // disarms the attempt either way, and retires the answer a spent one
+      // was fenced to when the reload above left it in place.
+      await endConnectorAttempt(
+        action.token,
+        error !== null && reached && attemptCurrent(action.token)
+          ? "refused"
+          : "released",
+      );
     },
   });
 }

@@ -24,10 +24,14 @@ import {
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import {
+  endConnectorAttempt,
+  startConnectorAttempt,
+  type ConnectorAttemptToken,
+} from "@/hooks/environment/connector-attempt-owner";
+import {
   captureConnectorServicesContinuation,
   captureRenderedConnectorServices,
   connectorServicesScopeKey,
-  retireConnectorServicesRead,
   useConnectorServices,
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
@@ -257,6 +261,7 @@ async function runConnectPress(
   client: QueryClient,
   settle: () => void,
 ): Promise<void> {
+  let token: ConnectorAttemptToken | null = null;
   try {
     if (!captured.current()) {
       throw new Error("Could not connect.");
@@ -270,12 +275,23 @@ async function runConnectPress(
     if (actionSnapshot === null) {
       throw new Error("Could not connect.");
     }
+    // The press itself starts this service's attempt, which supersedes
+    // whatever an earlier press on the same service left watching or in
+    // flight, and arms it to the answer the card rendered.
+    token = startConnectorAttempt(
+      {
+        environmentId: captured.continuation.environmentId,
+        catalogueId: captured.catalogueId,
+      },
+      captured.continuation,
+    );
     await Promise.resolve(
       captured.connect({
         environmentId: captured.continuation.environmentId,
         catalogueId: captured.catalogueId,
         current: captured.current,
         lifetime: captured.lifetime,
+        token,
         captured: captured.continuation,
         actionSnapshot,
       }),
@@ -289,9 +305,18 @@ async function runConnectPress(
         captured.continuation.viewerId,
       ),
     });
+    // The press is finished: a hand-off has already started the attempt that
+    // owns its return, and nothing is left for this one to spend or watch.
+    await endConnectorAttempt(token, "released");
   } catch (error) {
-    if (connectorReadMissing(error)) {
-      await retireConnectorServicesRead(captured.continuation);
+    // The owner decides what becomes of the armed answer: a read that is no
+    // longer readable retires it, and anything else leaves it to whatever the
+    // attempt already spent. A press that never minted has nothing to end.
+    if (token !== null) {
+      await endConnectorAttempt(
+        token,
+        connectorReadMissing(error) ? "unreadable" : "released",
+      );
     }
     throw error;
   } finally {

@@ -462,9 +462,9 @@ describe("Unified catalogue service rows", () => {
 });
 
 describe("Connector sign-in", () => {
-  it.each([false, true])(
-    "creates a connector and can stop waiting after connection: %s",
-    async (stopAfterConnection) => {
+  it.each(["connects", "stops waiting", "stops during the hand-over"] as const)(
+    "creates a connector and then %s",
+    async (mode) => {
       negotiateMethods(ALL_METHODS);
       const entry = CONNECTOR_CATALOGUE.find(
         (candidate) => candidate.id === "github",
@@ -485,6 +485,16 @@ describe("Connector sign-in", () => {
       let secondPollResolved = false;
       let firstPendingListRead: (() => void) | undefined;
       let secondPendingListRead: (() => void) | undefined;
+      let releaseHandOver: (() => void) | undefined;
+      const handOverHeld =
+        mode === "stops during the hand-over"
+          ? new Promise<void>((resolve) => {
+              releaseHandOver = resolve;
+            })
+          : null;
+      if (handOverHeld !== null) {
+        connectorHandOver.mockImplementationOnce(() => handOverHeld);
+      }
       const firstPollRead = new Promise<void>((resolve) => {
         firstPendingListRead = resolve;
       });
@@ -693,7 +703,7 @@ describe("Connector sign-in", () => {
         name: "Disconnect",
       });
       expect(disconnect).toHaveProperty("disabled", true);
-      if (stopAfterConnection) {
+      if (mode === "stops waiting") {
         act(() => {
           fireEvent.click(stop);
         });
@@ -725,6 +735,35 @@ describe("Connector sign-in", () => {
         },
       ]);
       expect(declarations[0]?.item?.key).toBe(entry.id);
+      if (handOverHeld === null) return;
+      // The hand-over is in flight for this wait. Stop waiting ends the
+      // attempt that owns it, so the hand-over's own completion is no longer
+      // the service's: it may not clear a wait, refresh the list it was
+      // started for, or start the step the service owes. Removing the token
+      // check in that completion makes this release refetch the combined list
+      // and clear the row again, which is what the counts below catch.
+      expect(connectorHandOver).toHaveBeenCalledTimes(1);
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+      });
+      expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+      const readsBeforeRelease = harness.cloudRequests.length;
+      const opensBeforeRelease = openConnectorAuthorization.mock.calls.length;
+      releaseHandOver?.();
+      await act(async () => {
+        await handOverHeld;
+      });
+      expect(harness.cloudRequests).toHaveLength(readsBeforeRelease);
+      expect(openConnectorAuthorization.mock.calls).toHaveLength(
+        opensBeforeRelease,
+      );
+      expect(screen.queryByRole("button", { name: "Stop waiting" })).toBeNull();
+      expect(connectorHandOver).toHaveBeenCalledTimes(1);
+      expect(
+        within(serverRow(entry.name)).getByRole("button", {
+          name: "Disconnect",
+        }),
+      ).toHaveProperty("disabled", false);
     },
   );
 
@@ -2109,13 +2148,13 @@ describe("Guarded catalogue writes from the combined list", () => {
   }): TeamPageHarness {
     negotiateMethods(ALL_METHODS);
     const selected = linearDeclaration();
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
         servers: () => [selected, ...input.custom],
         hostServers: [],
       }),
-    );
+      "environment.configuration.items": () => ({ items: [] }),
+    });
     harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
       status: 200,
       text: JSON.stringify({
@@ -2413,22 +2452,36 @@ describe("Guarded catalogue writes from the combined list", () => {
     return { key: entry[0], sequence: held.sequence };
   }
 
-  it("keeps a newer answer that reached the cache while a conflicted Connect was in flight", async () => {
+  it("spends a newer retained answer after its failed reload, so a second refusal cannot leave it pressable", async () => {
     const harness = mountLinear({
       status: "disconnected",
       snapshot: () => FIRST,
       custom: [],
     });
+    const defaults = harness.queryClient.getDefaultOptions();
+    harness.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: {
+        ...defaults.queries,
+        gcTime: Number.POSITIVE_INFINITY,
+      },
+    });
     harness.cloudResponses.set(`POST ${connectPath}`, () => ({
       status: 409,
       text: JSON.stringify({ code: "revision_conflict" }),
+    }));
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [oauthAuthnServer(linearDeclaration(), "DISCONNECTED", false)],
+      }),
     }));
 
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", { name: "Remove Linear" });
 
-    // Every later read fails, so nothing but the answer written below can be
-    // what the row renders once this press settles.
+    // Only the combined services GET fails. MCP server and directory handlers
+    // remain healthy so their rows do not disappear during the reload.
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
       status: 500,
       text: JSON.stringify({}),
@@ -2437,12 +2490,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     const connect = within(serverRow("Linear")).getByRole("button", {
       name: "Connect",
     });
+    const readsBeforeA = combinedReads(harness);
 
-    // The newer answer lands before the click is handled and after the row it
-    // presses was rendered, so the press carries the snapshot on screen while
-    // the cache already holds the next one. Dispatching the event inside the
-    // same act keeps that order: a flush between the two would re-render the
-    // row and the press would carry the newer snapshot instead.
+    // B reaches the cache after A rendered but before A's event is handled.
     await act(async () => {
       harness.queryClient.setQueryData(held.key, {
         sequence: held.sequence + 1,
@@ -2465,28 +2515,84 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
 
     await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
-    expect(postsTo(harness, connectPath).at(0)?.body).toEqual({
+    expect(postsTo(harness, connectPath)[0]?.body).toEqual({
       catalogueId: "linear",
       actionSnapshot: FIRST,
     });
 
-    // The refused press spent the answer it carried, not the one that replaced
-    // it: the newer answer is unspent, so the row stays readable and its next
-    // press sends that snapshot.
-    expect(
-      await screen.findByText("Couldn't connect. Try again."),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    // A's failed reload keeps B's data in the same cache entry but marks the
+    // Query errored. Wait for both automatic GET attempts to settle.
+    await waitFor(
+      () => {
+        const current = harness.queryClient.getQueryCache().find({
+          queryKey: held.key,
+        });
+        expect(current?.state.status).toBe("error");
+        expect(combinedReads(harness)).toBeGreaterThanOrEqual(readsBeforeA + 2);
+      },
+      { timeout: 7000 },
+    );
+    const heldQuery = harness.queryClient.getQueryCache().find({
+      queryKey: held.key,
+    });
+    if (heldQuery === undefined) throw new Error("connector query disappeared");
+    expect(harness.queryClient.getQueryData(held.key)).toMatchObject({
+      sequence: held.sequence + 1,
+      value: {
+        connectors: [
+          {
+            catalogueId: "linear",
+            actionSnapshot: FRESH,
+          },
+        ],
+      },
+    });
+
+    // B is the rendered answer now. Its own refused write and failed reload
+    // must consume B too; the same spent stamp cannot make a third POST.
     fireEvent.click(
       within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
     );
     await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(2));
-    expect(
-      postsTo(harness, connectPath).map((request) => request.body),
-    ).toEqual([
-      { catalogueId: "linear", actionSnapshot: FIRST },
-      { catalogueId: "linear", actionSnapshot: FRESH },
-    ]);
+    expect(postsTo(harness, connectPath)[1]?.body).toEqual({
+      catalogueId: "linear",
+      actionSnapshot: FRESH,
+    });
+    await waitFor(
+      () => {
+        expect(harness.queryClient.getQueryData(held.key)).toMatchObject({
+          sequence: held.sequence + 1,
+          value: {
+            connectors: [{ catalogueId: "linear", actionSnapshot: FRESH }],
+          },
+        });
+      },
+      { timeout: 7000 },
+    );
+    await waitFor(
+      () => {
+        expect(combinedReads(harness)).toBeGreaterThanOrEqual(readsBeforeA + 4);
+        const rowButton = within(serverRow("Linear")).getByRole("button", {
+          name: "Connect",
+        });
+        expect(rowButton).toHaveProperty("disabled", false);
+      },
+      { timeout: 7000 },
+    );
+    const retry = within(serverRow("Linear")).getByRole("button", {
+      name: "Connect",
+    });
+    fireEvent.click(retry);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(postsTo(harness, connectPath)).toHaveLength(2);
+    expect(harness.queryClient.getQueryData(held.key)).toMatchObject({
+      sequence: held.sequence + 1,
+      value: {
+        connectors: [{ catalogueId: "linear", actionSnapshot: FRESH }],
+      },
+    });
   });
 
   it("keeps the typed token when Save conflicts, and the second Save sends the fresh snapshot", async () => {
@@ -2691,19 +2797,311 @@ describe("Guarded catalogue writes from the combined list", () => {
     );
     expect(bot.reads()).toBe(1);
 
-    // The early focus read it disconnected: the wait never dropped, so the
-    // watch from the first press is still in place and a second press
-    // registers no new one.
+    // The early focus read it disconnected, so the wait never dropped. A
+    // second press is a second attempt on the same service: it replaces the
+    // first one's watch in the same step - one listener removed, one added -
+    // rather than waiting beside it, and nothing is refreshed by either.
+    const removeListener = vi.spyOn(window, "removeEventListener");
     addListener.mockClear();
     await pressSlackConnect(harness);
-    expect(addListener.mock.calls.some(([type]) => type === "focus")).toBe(
-      false,
-    );
+    expect(
+      addListener.mock.calls.filter(([type]) => type === "focus"),
+    ).toHaveLength(1);
+    expect(
+      removeListener.mock.calls.filter(([type]) => type === "focus"),
+    ).toHaveLength(1);
     expect(bot.reads()).toBe(1);
 
     connect();
     focusWindow();
     await waitFor(() => expect(bot.reads()).toBe(2));
+  });
+
+  it("ignores a held Slack focus return after a newer same-key start owns the wait", async () => {
+    const { harness, bot, connect } = mountSlack();
+    const connected = { value: false };
+    render(
+      <>
+        <EnvironmentMcpServersPage />
+        <bot.Probe />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => expect(bot.reads()).toBe(1));
+    const readsBeforeStart = combinedReads(harness);
+    await pressSlackConnect(harness);
+    await waitFor(() =>
+      expect(combinedReads(harness)).toBeGreaterThan(readsBeforeStart),
+    );
+
+    const heldControl: {
+      resolve: ((answer: { status: number; text: string }) => void) | null;
+    } = { resolve: null };
+    const heldRead = new Promise<{ status: number; text: string }>(
+      (resolve) => {
+        heldControl.resolve = resolve;
+      },
+    );
+    let responseCount = 0;
+    harness.cloudResponses.set("GET " + CONNECTOR_SERVICES_PATH, () => {
+      responseCount += 1;
+      if (responseCount === 2) {
+        return heldRead;
+      }
+      return {
+        status: 200,
+        text: JSON.stringify(
+          connected.value
+            ? {
+                connectors: [
+                  {
+                    catalogueId: "slack",
+                    tools: null,
+                    events: {
+                      status: "connected",
+                      installs: [
+                        {
+                          id: SLACK_INSTALL_KEY,
+                          environmentId: "env-a",
+                          provider: "slack",
+                          vendorAccountId: null,
+                          vendorAccountLabel: null,
+                          botAddress: null,
+                          status: "connected",
+                          statusReason: null,
+                        },
+                      ],
+                    },
+                    actionSnapshot: {
+                      tools: null,
+                      install: {
+                        installKey: SLACK_INSTALL_KEY,
+                        ownershipGeneration:
+                          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        credentialRevision: 1,
+                      },
+                    },
+                  },
+                ],
+              }
+            : {
+                connectors: [
+                  {
+                    catalogueId: "slack",
+                    tools: null,
+                    events: { status: "disconnected", installs: [] },
+                    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+                  },
+                ],
+              },
+        ),
+      };
+    });
+
+    const readsBeforeHeldFocus = combinedReads(harness);
+    focusWindow();
+    await waitFor(() =>
+      expect(combinedReads(harness)).toBeGreaterThanOrEqual(
+        readsBeforeHeldFocus + 2,
+      ),
+    );
+
+    // This press replaces the return owner while the first focus GET is in
+    // flight. Its late connected answer must not refresh or retire the new wait.
+    await pressSlackConnect(harness);
+    const release = heldControl.resolve;
+    if (release === null) throw new Error("focus read was not held");
+    await act(async () => {
+      release({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "slack",
+              tools: null,
+              events: {
+                status: "connected",
+                installs: [
+                  {
+                    id: SLACK_INSTALL_KEY,
+                    environmentId: "env-a",
+                    provider: "slack",
+                    vendorAccountId: null,
+                    vendorAccountLabel: null,
+                    botAddress: null,
+                    status: "connected",
+                    statusReason: null,
+                  },
+                ],
+              },
+              actionSnapshot: {
+                tools: null,
+                install: {
+                  installKey: SLACK_INSTALL_KEY,
+                  ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                  credentialRevision: 1,
+                },
+              },
+            },
+          ],
+        }),
+      });
+      await heldRead;
+    });
+    expect(bot.reads()).toBe(1);
+
+    connect();
+    connected.value = true;
+    focusWindow();
+    await waitFor(() => expect(bot.reads()).toBe(2));
+    expect(bot.reads()).toBe(2);
+  });
+
+  it("ignores a held Slack focus return after a newer same-key start owns the wait", async () => {
+    const { harness, bot, connect } = mountSlack();
+    const connected = { value: false };
+    render(
+      <>
+        <EnvironmentMcpServersPage />
+        <bot.Probe />
+      </>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => expect(bot.reads()).toBe(1));
+    const readsBeforeStart = combinedReads(harness);
+    await pressSlackConnect(harness);
+    await waitFor(() =>
+      expect(combinedReads(harness)).toBeGreaterThan(readsBeforeStart),
+    );
+
+    const heldControl: {
+      resolve: ((answer: { status: number; text: string }) => void) | null;
+    } = { resolve: null };
+    const heldRead = new Promise<{ status: number; text: string }>(
+      (resolve) => {
+        heldControl.resolve = resolve;
+      },
+    );
+    let responseCount = 0;
+    harness.cloudResponses.set("GET " + CONNECTOR_SERVICES_PATH, () => {
+      responseCount += 1;
+      if (responseCount === 2) {
+        return heldRead;
+      }
+      return {
+        status: 200,
+        text: JSON.stringify(
+          connected.value
+            ? {
+                connectors: [
+                  {
+                    catalogueId: "slack",
+                    tools: null,
+                    events: {
+                      status: "connected",
+                      installs: [
+                        {
+                          id: SLACK_INSTALL_KEY,
+                          environmentId: "env-a",
+                          provider: "slack",
+                          vendorAccountId: null,
+                          vendorAccountLabel: null,
+                          botAddress: null,
+                          status: "connected",
+                          statusReason: null,
+                        },
+                      ],
+                    },
+                    actionSnapshot: {
+                      tools: null,
+                      install: {
+                        installKey: SLACK_INSTALL_KEY,
+                        ownershipGeneration:
+                          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        credentialRevision: 1,
+                      },
+                    },
+                  },
+                ],
+              }
+            : {
+                connectors: [
+                  {
+                    catalogueId: "slack",
+                    tools: null,
+                    events: { status: "disconnected", installs: [] },
+                    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+                  },
+                ],
+              },
+        ),
+      };
+    });
+
+    const readsBeforeHeldFocus = combinedReads(harness);
+    focusWindow();
+    await waitFor(() =>
+      expect(combinedReads(harness)).toBeGreaterThanOrEqual(
+        readsBeforeHeldFocus + 2,
+      ),
+    );
+    const readsWithFocusHeld = combinedReads(harness);
+    await act(async () => {
+      focusWindow();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(combinedReads(harness)).toBe(readsWithFocusHeld);
+
+    // This press replaces the return owner while the first focus GET is in
+    // flight. Its late connected answer must not refresh or retire the new wait.
+    await pressSlackConnect(harness);
+    const release = heldControl.resolve;
+    if (release === null) throw new Error("focus read was not held");
+    await act(async () => {
+      release({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "slack",
+              tools: null,
+              events: {
+                status: "connected",
+                installs: [
+                  {
+                    id: SLACK_INSTALL_KEY,
+                    environmentId: "env-a",
+                    provider: "slack",
+                    vendorAccountId: null,
+                    vendorAccountLabel: null,
+                    botAddress: null,
+                    status: "connected",
+                    statusReason: null,
+                  },
+                ],
+              },
+              actionSnapshot: {
+                tools: null,
+                install: {
+                  installKey: SLACK_INSTALL_KEY,
+                  ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                  credentialRevision: 1,
+                },
+              },
+            },
+          ],
+        }),
+      });
+      await heldRead;
+    });
+    expect(bot.reads()).toBe(1);
+
+    connect();
+    connected.value = true;
+    focusWindow();
+    await waitFor(() => expect(bot.reads()).toBe(2));
+    expect(bot.reads()).toBe(2);
   });
 
   it("refreshes bot reads once after a focus whose combined read shows Slack connected", async () => {

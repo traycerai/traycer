@@ -346,18 +346,41 @@ function servicesQuery(
   });
 }
 
-function renderedAnswerCached(
+/**
+ * Whether the cache still holds the answer a row was rendered from. The
+ * status is deliberately not read: a background read that fails leaves the
+ * answer it had in place with an error beside it, the rows keep rendering and
+ * pressing that answer, and a write fenced to it still spends it - so what
+ * arms a press for rollback has to be what the rows render.
+ */
+function renderedAnswerHeld(
   client: QueryClient,
   answer: ConnectorServicesAnswerScope,
 ): boolean {
   const query = servicesQuery(client, answer);
-  if (query === undefined || query.state.status !== "success") return false;
+  if (query === undefined) return false;
   const data = client.getQueryData<ConnectorServicesAnswer>(
     connectorServicesKey(answer),
   );
   if (data === undefined || data.sequence !== answer.sequence) return false;
   const retired = deniedAnswers.get(query);
   return retired === undefined || data.sequence !== retired;
+}
+
+/**
+ * The answer a press may send from: held, and read without an error of its
+ * own. A chat card offers Connect only from such an answer.
+ */
+function renderedAnswerCached(
+  client: QueryClient,
+  answer: ConnectorServicesAnswerScope,
+): boolean {
+  const query = servicesQuery(client, answer);
+  return (
+    query !== undefined &&
+    query.state.status === "success" &&
+    renderedAnswerHeld(client, answer)
+  );
 }
 
 function renderedAnswerRetained(
@@ -470,6 +493,12 @@ export async function retireConnectorServicesRead(input: {
   readonly cloud: EnvironmentCloud | null;
   readonly answer: ConnectorServicesAnswerScope;
   readonly query: Query;
+  /**
+   * Whether the attempt this refusal belongs to still holds its row. Stopping
+   * the read is awaited, so a press made while it stops takes the row, and
+   * this refusal must then publish nothing at all.
+   */
+  readonly owned: () => boolean;
 }): Promise<void> {
   const auth = input.auth;
   const cloud = input.cloud;
@@ -481,10 +510,10 @@ export async function retireConnectorServicesRead(input: {
     client: input.client,
     query: input.query,
   };
-  if (!matchedActionRefusal(matched)) return;
+  if (!matchedActionRefusal(matched) || !input.owned()) return;
   // revert would put the pre-fetch success back after this refusal.
   await input.query.cancel({ revert: false });
-  if (!matchedActionRefusal(matched)) return;
+  if (!matchedActionRefusal(matched) || !input.owned()) return;
   deniedAnswers.set(input.query, input.answer.sequence);
   rememberEnvironmentDenial(
     auth,
@@ -507,9 +536,10 @@ export async function retireConnectorServicesRead(input: {
  */
 export async function retireUnreplacedConnectorRead(
   read: ConnectorServicesFencedRead,
+  owned: () => boolean,
 ): Promise<void> {
   if (!renderedAnswerRetained(read.client, read.answer, read.query)) return;
-  await retireConnectorServicesRead(read);
+  await retireConnectorServicesRead({ ...read, owned });
 }
 
 /** A direct authn read; this key is not a host RPC. */
@@ -563,11 +593,15 @@ function renderedServicesAnswer(input: {
 
 /**
  * The combined read the rows on screen were rendered from, captured in that
- * render. Every stamp a guarded press carries is built from those rows, so the
- * press and its rollback hold the answer the stamp came from. Reading the
- * cache when the press runs instead would hand a late answer to the rollback:
- * a refusal for the answer on screen would then retire whichever answer
- * arrived while the write was in flight.
+ * render, to arm the press made on them. Every stamp a guarded press carries
+ * is built from those rows, so the press and its rollback hold the answer the
+ * stamp came from. Reading the cache when the press runs instead would hand a
+ * late answer to the rollback: a refusal for the answer on screen would then
+ * retire whichever answer arrived while the write was in flight.
+ *
+ * This is the rendered rule, not the sending rule: an answer whose own last
+ * read failed is still what the rows render and press, so it is armed too and
+ * a refusal can retire it. What a chat card may send from stays stricter.
  */
 export function useRenderedConnectorServicesRead(
   answer: ConnectorServicesAnswerScope | null,
@@ -578,13 +612,16 @@ export function useRenderedConnectorServicesRead(
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  return captureRenderedConnectorServices({
-    answer,
-    auth,
-    cloud: source?.() ?? null,
-    authorized,
-    client,
-  });
+  const cloud = source?.() ?? null;
+  if (answer === null || auth === null || cloud === null) return null;
+  if (!renderedAnswerMatchesLive(answer, auth, authorized)) return null;
+  if (!renderedAnswerHeld(client, answer)) return null;
+  const query = servicesQuery(client, answer);
+  if (query === undefined) return null;
+  if (environmentDenied(auth, answer.environmentId, answer.viewerId)) {
+    return null;
+  }
+  return { client, auth, cloud, answer, query };
 }
 
 /** A response may only enter the cache for the sign-in and environment that sent it. */

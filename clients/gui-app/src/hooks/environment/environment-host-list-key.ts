@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -97,6 +97,52 @@ export function invalidateConfigurationReads(
     predicate: (query) =>
       configurationReadMatches(query.queryKey, environmentId, reads),
   });
+}
+
+/**
+ * Marks only the named reads of one environment stale, on every requesting
+ * host, and nothing else: no directory, no role, no provider keys, no host
+ * list. For a write that must converge the projections its own requests
+ * changed without pulling an account-wide read behind it.
+ */
+export function invalidateEnvironmentReads(
+  queryClient: QueryClient,
+  environmentId: string,
+  reads: ReadonlyArray<keyof HostRpcRegistry & string>,
+): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) =>
+      environmentReadMatches(query.queryKey, environmentId, reads),
+  });
+}
+
+/**
+ * Makes the reads a committed request moved answer from after that commit.
+ *
+ * An invalidation alone cannot promise that. A key whose first read is still
+ * in flight has no data to restart from, so the invalidation joins that read,
+ * takes its pre-commit answer and clears the staleness it has just set
+ * (query-core 5.101.4, `query.ts` fetch). Cancelling leaves the key idle, so
+ * the read the invalidation then starts is a new one, issued after the
+ * commit. A key that does hold data restarts either way.
+ */
+export async function convergeAfterCommit(
+  queries: QueryClient,
+  filters: QueryFilters,
+): Promise<void> {
+  await queries.cancelQueries(filters, { revert: false, silent: true });
+  await queries.invalidateQueries(filters, { cancelRefetch: true });
+}
+
+/** Matches only the named reads of one environment, on every requesting host. */
+export function environmentReadMatches(
+  queryKey: readonly unknown[],
+  environmentId: string,
+  reads: ReadonlyArray<keyof HostRpcRegistry & string>,
+): boolean {
+  return reads.some(
+    (method) => readEnvironmentId(queryKey, method) === environmentId,
+  );
 }
 
 /** Matches the configuration reads shared by writes and revision recovery. */

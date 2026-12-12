@@ -1,5 +1,4 @@
-import { useEffect, useEffectEvent, useRef } from "react";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { useEffect, useEffectEvent } from "react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentCloud,
@@ -12,10 +11,18 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
   invalidateBotConnectorSettings,
-  readHandoffReturn,
-  type ConnectorHandoff,
-  type ConnectorOwedStep,
+  readAttemptReturn,
 } from "@/hooks/environment/use-direct-connector-action";
+import {
+  attemptWatch,
+  endConnectorAttempt,
+  liveAttemptSubject,
+  startConnectorReturnAttempt,
+  type ConnectorAttemptReturn,
+  type ConnectorAttemptSubject,
+  type ConnectorAttemptToken,
+  type ConnectorOwedStep,
+} from "@/hooks/environment/connector-attempt-owner";
 import {
   captureConnectorServicesContinuation,
   connectorServicesScopeKey,
@@ -65,78 +72,72 @@ function signInStillCurrent(
 }
 
 interface ConnectorReturnWatch {
-  readonly environmentId: string;
-  /** What the press wrote, with the press's own lifetime. */
-  readonly handoff: ConnectorHandoff;
-  /** The watch's sign-in and view, captured where it was placed. */
+  /** The attempt this watch belongs to; nothing it reads outlives that. */
+  readonly token: ConnectorAttemptToken;
+  /** The watch's own sign-in and view, captured where it was placed. */
   readonly watching: ConnectorServicesContinuation;
   readonly cloudSource: EnvironmentCloudSource | null;
-  readonly onConnected: (
-    environmentId: string,
-    handoff: ConnectorHandoff,
-    row: EnvironmentConnectorSummary,
-  ) => void;
+  readonly onConnected: (returned: ConnectorAttemptReturn) => void;
 }
 
 /**
- * Watches for the return from a hand-off, and answers with the function that
- * retires it. An early focus - back in the app before the vendor page is
- * finished - leaves the watch in place; it is retired by the return that reads
- * the written part connected, by a return that reads the row moved off the
- * server this write was for, or by either lifetime ending: the watch's own
- * sign-in and view, and the press's, which for a chat card includes the
- * proposal it was pressed on. The watch holds no rendered answer, so the
- * write's own refresh does not end it.
+ * Watches for the return from a browser hand-off, and answers with the
+ * function that retires it. An early focus - back in the app before the
+ * vendor page is finished - leaves the watch in place; it is retired by the
+ * return that reads the written part connected, by a return that reads the row
+ * this attempt can no longer connect, by the watch's own sign-in or view
+ * ending, or by a later press superseding the attempt.
  *
- * A moved row is terminal because this write can no longer be the one that
- * connects the part; leaving the watch in place would let a later read that
- * finds the first server connected again - by another press, or by the
- * selection moving back - run the step this hand-off owed.
- *
- * The row it answers with is freshly read, and is the only snapshot a step
- * owed after this return may be started against.
+ * Eligibility is read at the moment an effect would run, never when the work
+ * was issued: a combined read already in flight when a second press supersedes
+ * this attempt resolves into a no-op, so no result depends on which of them
+ * arrives first.
  */
 function watchConnectorReturn(watch: ConnectorReturnWatch): () => void {
   let checking = false;
-  const alive = (): boolean =>
-    watch.watching.current() && watch.handoff.lifetime();
+  const live = (): ConnectorAttemptSubject | null =>
+    watch.watching.current() ? liveAttemptSubject(watch.token) : null;
   const stop = (): void => {
     window.removeEventListener("focus", returned);
   };
   const returned = (): void => {
     if (checking) return;
-    if (!alive()) {
+    const subject = live();
+    if (subject === null) {
       stop();
       return;
     }
     const cloud = watch.cloudSource?.() ?? null;
     if (cloud === null) return;
     checking = true;
-    void readHandoffReturn(
-      cloud,
-      watch.environmentId,
-      watch.handoff,
-      alive,
-    ).then((answer) => {
-      checking = false;
-      if (answer.kind === "moved") {
+    void readAttemptReturn(cloud, subject, () => live() !== null).then(
+      (answer) => {
+        checking = false;
+        const still = live();
+        if (still === null) {
+          stop();
+          return;
+        }
+        if (answer.kind === "moved") {
+          // The list's own answer that this attempt is not the one connecting
+          // the part. Nothing was spent by the move, so the attempt is
+          // released rather than retired, and it reads no further return.
+          stop();
+          void endConnectorAttempt(watch.token, "released");
+          return;
+        }
+        if (answer.kind === "pending" || !cloud.onOriginSignIn()) return;
         stop();
-        return;
-      }
-      if (answer.kind === "pending" || !alive() || !cloud.onOriginSignIn()) {
-        return;
-      }
-      stop();
-      watch.onConnected(watch.environmentId, watch.handoff, answer.row);
-    });
+        watch.onConnected({
+          token: watch.token,
+          subject: still,
+          row: answer.row,
+        });
+      },
+    );
   };
   window.addEventListener("focus", returned);
   return stop;
-}
-
-/** One watch per part of one service: a later attempt replaces the earlier one. */
-function watchKey(environmentId: string, handoff: ConnectorHandoff): string {
-  return [environmentId, handoff.catalogueId, handoff.part].join("\u0000");
 }
 
 /** Binds the signed-in app's Connect so a chat card can run it. */
@@ -151,50 +152,49 @@ export function UnifiedConnectorConnectMount(): null {
     authorizesCloudCapability(state.status),
   );
   const environments = useEnvironmentListQuery(authorized);
-  const watches = useRef(new Map<string, () => void>());
-  function placeWatch(environmentId: string, handoff: ConnectorHandoff): void {
+  /**
+   * One attempt per service owns the return: minting it supersedes whatever
+   * the earlier press left watching, and the watch it registers is retired in
+   * that same step.
+   */
+  function placeWatch(subject: ConnectorAttemptSubject): void {
     const watching = captureConnectorServicesContinuation({
-      environmentId,
+      environmentId: subject.environmentId,
       viewerId,
       auth,
       cloud: cloudSource?.() ?? null,
       authorized,
     });
     if (watching === null) return;
-    const key = watchKey(environmentId, handoff);
-    // A second attempt on the same part of the same service replaces the watch
-    // the first one placed. Two live watches would read the same return - a
-    // card's committed proposal outlives either press - and each would start
-    // the step that return still owes.
-    watches.current.get(key)?.();
+    const token = startConnectorReturnAttempt(subject);
     const stop = watchConnectorReturn({
-      environmentId,
-      handoff,
+      token,
       watching,
       cloudSource,
-      onConnected: (returnedEnvironmentId, press, row) => {
-        watches.current.delete(key);
+      onConnected: (returned) => {
+        void endConnectorAttempt(returned.token, "released");
         void queries.invalidateQueries({
-          queryKey: connectorServicesScopeKey(returnedEnvironmentId, viewerId),
+          queryKey: connectorServicesScopeKey(
+            returned.subject.environmentId,
+            viewerId,
+          ),
         });
         void invalidateBotConnectorSettings(queries);
-        startOwedStep(returnedEnvironmentId, press, row);
+        startOwedStep(returned);
       },
     });
-    watches.current.set(key, stop);
+    attemptWatch(token, stop);
   }
   /**
    * The step the service still owes, started against the row this return read
    * and only while that row still owes it. The step opens a page of its own,
-   * so its own return is watched too, on the same press's lifetime.
+   * so it becomes the service's attempt and its own return is watched, on the
+   * same press's lifetime.
    */
-  function startOwedStep(
-    environmentId: string,
-    press: ConnectorHandoff,
-    row: EnvironmentConnectorSummary,
-  ): void {
-    const owed = press.owed;
+  function startOwedStep(returned: ConnectorAttemptReturn): void {
+    const owed = returned.subject.owed;
     if (owed === null) return;
+    const row = returned.row;
     const events = row.events;
     // Whatever the step, the part it would write must still be owed.
     if (events === null || events.status === "connected") return;
@@ -203,6 +203,7 @@ export function UnifiedConnectorConnectMount(): null {
     // Each start decides what its own events shape must be.
     const starts: Record<ConnectorOwedStep["kind"], () => void> = {
       "github-team": () => {
+        const environmentId = returned.subject.environmentId;
         const handle = teamHandleFor(environments.data, environmentId);
         if (
           row.catalogueId !== "github" ||
@@ -212,12 +213,13 @@ export function UnifiedConnectorConnectMount(): null {
         ) {
           return;
         }
-        placeWatch(environmentId, {
+        placeWatch({
+          environmentId,
           catalogueId: row.catalogueId,
           part: "events",
           serverId: null,
           owed: null,
-          lifetime: press.lifetime,
+          lifetime: returned.subject.lifetime,
         });
         void openLink(
           teamGithubDashboardUrl(runner.signInUrl, handle),
@@ -247,8 +249,8 @@ export function UnifiedConnectorConnectMount(): null {
     invalidateBotConnectorSettings: () => {
       void invalidateBotConnectorSettings(queries);
     },
-    watchReturn: (environmentId, handoff) => {
-      placeWatch(environmentId, handoff);
+    watchReturn: (subject) => {
+      placeWatch(subject);
     },
   }));
   useEffect(() => {

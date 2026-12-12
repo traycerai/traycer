@@ -146,7 +146,9 @@ const WRITE_CALLS: {
   "environment.configuration.mcpServers.delete": (cloud, request) =>
     deleteConfigurationMcpServer(cloud, request, null),
   "environment.configuration.mcpServers.setEnabled": (cloud, request) =>
-    setConfigurationMcpServerEnabled(cloud, request, null),
+    // A host-RPC switch carries no rendered fence and no connector attempt:
+    // its authority is the request it was called with.
+    setConfigurationMcpServerEnabled(cloud, request, null, () => true),
   "environment.configuration.policy.put": putConfigurationPolicy,
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,
