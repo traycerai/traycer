@@ -24,7 +24,15 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import type { BrowserScreencastMetadata } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastMetadata,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
+
+type TextFieldFrame = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "textField" }
+>;
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -92,8 +100,12 @@ function overlayButton(): HTMLElement {
   return screen.getByRole("button", { name: "Browser screencast controls" });
 }
 
-function imeInput(): HTMLElement {
-  return screen.getByRole("textbox", { name: "Browser IME input" });
+function imeInput(): HTMLTextAreaElement {
+  const input = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(input instanceof HTMLTextAreaElement)) {
+    throw new Error("Browser IME input is not a textarea");
+  }
+  return input;
 }
 
 function peekTile(): HTMLElement {
@@ -105,6 +117,44 @@ function framesOfKind(
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+function textFieldFrame(
+  overrides: Partial<TextFieldFrame> | undefined,
+): TextFieldFrame {
+  return {
+    kind: "textField",
+    hasBinaryPayload: false,
+    documentToken: "document-1",
+    targetToken: "field-1",
+    mode: "mirrored",
+    inputType: "textarea",
+    inputMode: null,
+    enterKeyHint: null,
+    autocapitalize: null,
+    autocorrect: null,
+    spellcheck: null,
+    multiline: true,
+    text: "",
+    windowStart: 0,
+    selectionStart: 0,
+    selectionEnd: 0,
+    composingStart: null,
+    composingEnd: null,
+    rect: { x: 10, y: 20, width: 120, height: 32 },
+    appliedSeq: 0,
+    ...overrides,
+  };
+}
+
+function emitMirroredField(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+      null,
+    );
+    stream.emit(textFieldFrame(undefined), null);
+  });
 }
 
 /** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
@@ -342,37 +392,8 @@ describe("BrowserPeekTile input capture", () => {
 
     expect(imeInput().tagName).toBe("TEXTAREA");
     armPeekTile(stream);
-    act(() => {
-      stream.emit(
-        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
-        null,
-      );
-      stream.emit(
-        {
-          kind: "textField",
-          hasBinaryPayload: false,
-          documentToken: "document-1",
-          targetToken: "field-1",
-          mode: "mirrored",
-          inputType: "textarea",
-          inputMode: null,
-          enterKeyHint: null,
-          autocapitalize: null,
-          autocorrect: null,
-          spellcheck: null,
-          multiline: true,
-          text: "",
-          windowStart: 0,
-          selectionStart: 0,
-          selectionEnd: 0,
-          composingStart: null,
-          composingEnd: null,
-          rect: { x: 10, y: 20, width: 120, height: 32 },
-          appliedSeq: 0,
-        },
-        null,
-      );
-    });
+    emitMirroredField(stream);
+    fireEvent.focus(imeInput());
 
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
     await waitFor(() => {
@@ -382,6 +403,60 @@ describe("BrowserPeekTile input capture", () => {
       { kind: "textEdit", editSeq: 1, text: "pasted once" },
     ]);
     expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps native paste and hides toolbar Paste for keys-only and unsupported fields", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const stream = renderInputTile();
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          targetToken: "opaque-shadow-or-frame-target",
+          mode: "keys",
+          inputType: "password",
+          multiline: false,
+        }),
+        null,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    fireEvent.paste(imeInput(), {
+      clipboardData: { getData: () => "keys paste" },
+    });
+    imeInput().value = "k";
+    imeInput().setSelectionRange(1, 1);
+    fireEvent.keyDown(imeInput(), { key: "k", code: "KeyK" });
+    fireEvent(imeInput(), insertTextEvent("k"));
+    fireEvent.keyUp(imeInput(), { key: "k", code: "KeyK" });
+    expect(framesOfKind(stream, "insertText")).toMatchObject([
+      { kind: "insertText", text: "keys paste" },
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { kind: "keyboard", type: "rawKeyDown", code: "KeyK", key: "k" },
+      { kind: "keyboard", type: "char", code: "KeyK", key: "k" },
+      { kind: "keyboard", type: "keyUp", code: "KeyK", key: "k" },
+    ]);
+
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: false },
+        null,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    fireEvent.paste(imeInput(), {
+      clipboardData: { getData: () => "legacy paste" },
+    });
+    expect(framesOfKind(stream, "insertText")).toMatchObject([
+      { kind: "insertText", text: "keys paste" },
+      { kind: "insertText", text: "legacy paste" },
+    ]);
   });
 
   it("captures pointerId 1 on the overlay button at pointerdown", () => {

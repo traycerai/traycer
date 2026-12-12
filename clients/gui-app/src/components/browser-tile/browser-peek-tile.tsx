@@ -963,7 +963,7 @@ function BrowserFieldPasteButton({
 }: {
   readonly session: ScreencastSession;
 }) {
-  if (!session.textFieldFocused) return null;
+  if (!session.canPasteToField) return null;
   return (
     <Button
       type="button"
@@ -971,9 +971,11 @@ function BrowserFieldPasteButton({
       size="sm"
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => {
+        const paste = session.preparePaste();
+        if (paste === null) return;
         void Promise.resolve()
           .then(() => navigator.clipboard.readText())
-          .then(session.pasteText)
+          .then(paste)
           .catch(() => toast.error("Could not read the clipboard."));
       }}
     >

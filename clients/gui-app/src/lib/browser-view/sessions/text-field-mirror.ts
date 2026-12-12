@@ -58,6 +58,14 @@ function clamp(value: number, length: number): number {
   return Math.max(0, Math.min(value, length));
 }
 
+// Wire deletion lengths count UTF-16 code units; boundaries must not split a pair.
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  if (offset <= 0 || offset >= text.length) return false;
+  const left = text.charCodeAt(offset - 1);
+  const right = text.charCodeAt(offset);
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
+}
+
 function matchingPrefix(
   base: FieldState | null,
   states: readonly FieldState[],
@@ -106,6 +114,18 @@ function changedTextRange(
   if (oldEnd < before.selectionEnd) {
     newEnd += before.selectionEnd - oldEnd;
     oldEnd = before.selectionEnd;
+  }
+  if (
+    splitsSurrogatePair(before.text, start) ||
+    splitsSurrogatePair(after.text, start)
+  )
+    start -= 1;
+  if (
+    splitsSurrogatePair(before.text, oldEnd) ||
+    splitsSurrogatePair(after.text, newEnd)
+  ) {
+    oldEnd += 1;
+    newEnd += 1;
   }
   return { start, oldEnd, newEnd };
 }

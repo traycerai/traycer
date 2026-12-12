@@ -197,7 +197,9 @@ export interface ScreencastImeHandlers {
  * render ever reads, which is why it does not live in the hook.
  */
 export interface ScreencastControllerListeners {
-  readonly onTextFieldChange: (field: Pick<TextField, "rect"> | null) => void;
+  readonly onTextFieldChange: (
+    field: Pick<TextField, "rect" | "mode"> | null,
+  ) => void;
   /**
    * The viewer took CONTROL of this tab - a press, a nav, focus in the IME -
    * as opposed to merely holding the host-side claim a hover pre-arm raised.
@@ -303,7 +305,7 @@ export interface ScreencastController {
   readonly noteNativeInputSupport: (supported: boolean) => void;
   readonly noteTextFieldReady: (supported: boolean) => void;
   readonly noteTextField: (frame: TextField) => void;
-  readonly pasteText: (text: string) => void;
+  readonly preparePaste: () => ((text: string) => void) | null;
   readonly hasTextFocusSupport: () => boolean;
   readonly noteLocalFocusChange: () => void;
   readonly noteCompositionEnded: (frame: CompositionEnded) => void;
@@ -831,6 +833,7 @@ export function createScreencastController(options: {
   let textFocusSupported: boolean | null = null;
   let textFocusDocument: number | null = null;
   let localFocusVersion = 0;
+  let pasteTargetVersion = 0;
   let nextFocusTap = 0;
   let pendingFocusTap: PendingTextFocusTap | null = null;
   let textFocusEditable: boolean | null = null;
@@ -1382,7 +1385,9 @@ export function createScreencastController(options: {
     }
     textField = frame;
     listeners.onTextFieldChange(
-      frame.targetToken === null ? null : { rect: frame.rect },
+      frame.targetToken === null
+        ? null
+        : { rect: frame.rect, mode: frame.mode },
     );
     const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
     const { value, renumbered, matchedTail } = reconciliation;
@@ -1456,6 +1461,41 @@ export function createScreencastController(options: {
     beforeMirrorInput = readMirrorControl(input);
     input.setRangeText(text, input.selectionStart, input.selectionEnd, "end");
     recordMirrorInput(input);
+  };
+
+  const preparePaste = (): ((text: string) => void) | null => {
+    const input = keyInput();
+    const epoch = activeArmEpoch;
+    const field = textField;
+    if (
+      !isMirroring() ||
+      field === null ||
+      field.targetToken === null ||
+      input === null ||
+      document.activeElement !== input ||
+      epoch === null
+    )
+      return null;
+    const documentToken = field.documentToken;
+    const targetToken = field.targetToken;
+    const focusVersion = localFocusVersion;
+    const targetVersion = pasteTargetVersion;
+    const documentRevision = textFocusDocument;
+    return (text) => {
+      if (
+        !isMirroring() ||
+        keyInput() !== input ||
+        document.activeElement !== input ||
+        activeArmEpoch !== epoch ||
+        localFocusVersion !== focusVersion ||
+        pasteTargetVersion !== targetVersion ||
+        textFocusDocument !== documentRevision ||
+        (textField?.documentToken ?? null) !== documentToken ||
+        (textField?.targetToken ?? null) !== targetToken
+      )
+        return;
+      pasteText(text);
+    };
   };
 
   // The chain describes what the page received, using the original press
@@ -1592,12 +1632,13 @@ export function createScreencastController(options: {
     if (!preserveFieldOnLoss) {
       cancelFieldSelection();
       if (!preserveKeyboard && isCoarsePointer()) closeTextKeyboard(null);
+      const legacyReady = !textFieldSupported || textField?.mode === "keys";
       textField = null;
       fieldMirror.reset(lastSentEditSeq);
       heldFieldActions = [];
       mirrorValue = null;
       mirrorComposing = false;
-      mirrorReadyToSend = false;
+      mirrorReadyToSend = legacyReady;
       listeners.onTextFieldChange(null);
     }
     settlePressWaiters();
@@ -2401,6 +2442,13 @@ export function createScreencastController(options: {
 
   /** Commit ahead of the press and carry any deferred IME focus move. */
   const commitCompositionForPress = (): PressImeFocus => {
+    if (mirrorComposing) {
+      const input = keyInput();
+      if (input !== null) endFieldComposition(input);
+      discardCompositionEnd = true;
+      endNativeComposition();
+      return "current";
+    }
     const open = openComposition;
     if (open !== null && open.mirror !== null) {
       if (!composing) return null;
@@ -3514,10 +3562,34 @@ export function createScreencastController(options: {
     if (isMirroring() && !mirrorComposing) flushFieldSelection();
     return (
       composing ||
+      (isMirroring() && event.key === "Unidentified") ||
       isInputMethodKey(event.nativeEvent, event.key) ||
       mirrorAcceptsKey(event) ||
       holdFieldKey(event)
     );
+  };
+
+  const handlePhysicalFieldKey = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+  ): boolean => {
+    const key = event.key;
+    if (
+      !isMirroring() ||
+      composing ||
+      key === "Unidentified" ||
+      isInputMethodKey(event.nativeEvent, key) ||
+      MODIFIER_KEYS.has(key) ||
+      isScreencastPasteChord(event.nativeEvent)
+    )
+      return false;
+    flushFieldSelection();
+    event.preventDefault();
+    if (activeArmEpoch === null) armForGesture();
+    const { identity, down } = prepareKeyDown(event, typedStamp());
+    forwardKeyDown(identity, down);
+    if (key.length === 1 && !event.ctrlKey && !event.metaKey)
+      sendInput({ ...down.frame, type: "char" });
+    return true;
   };
 
   const onImeKeyDown = (
@@ -3527,6 +3599,7 @@ export function createScreencastController(options: {
     abandonedKey = null;
     if (activeDialog !== null) return;
     const key = event.key;
+    if (handlePhysicalFieldKey(event)) return;
     if (handledFieldKey(event)) return;
     if (activeArmEpoch === null) {
       // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
@@ -3740,10 +3813,20 @@ export function createScreencastController(options: {
     return true;
   };
 
-  const handleFieldInput = (input: ScreencastTextControl): boolean => {
-    if (discardCompositionEnd) return true;
+  const handleFieldInput = (
+    event: ReactInputEvent<ScreencastTextControl>,
+  ): boolean => {
+    const native = event.nativeEvent;
+    if (
+      discardCompositionEnd &&
+      native instanceof InputEvent &&
+      (native.isComposing ||
+        native.inputType === "insertCompositionText" ||
+        native.inputType === "insertFromComposition")
+    )
+      return true;
     if (!isMirroring()) return false;
-    recordMirrorInput(input);
+    recordMirrorInput(event.currentTarget);
     return true;
   };
 
@@ -3837,6 +3920,7 @@ export function createScreencastController(options: {
     },
     noteTextFocus,
     noteTextField,
+    preparePaste,
     noteNativeInputSupport: (supported) => {
       if (!supported) disableFieldMirror();
     },
@@ -3844,7 +3928,6 @@ export function createScreencastController(options: {
       if (supported) textFieldSupported = true;
       else disableFieldMirror();
     },
-    pasteText,
     noteTextFocusReady: (supported) => {
       if (textFocusSupported !== null) return;
       textFocusSupported = supported;
@@ -4130,6 +4213,7 @@ export function createScreencastController(options: {
       onPointerDown: (event) => {
         if (!inputEnabled) return;
         if (options.readInputHeld?.() === true) return;
+        pasteTargetVersion += 1;
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;
@@ -4288,6 +4372,7 @@ export function createScreencastController(options: {
       onCompositionStart: (event) => {
         if (!inputEnabled) return;
         if (isMirroring()) {
+          discardCompositionEnd = false;
           queueFieldSelection(event.currentTarget);
           flushFieldSelection();
           mirrorComposing = true;
@@ -4355,7 +4440,7 @@ export function createScreencastController(options: {
       },
       onInput: (event) => {
         if (!inputEnabled) return;
-        if (handleFieldInput(event.currentTarget)) return;
+        if (handleFieldInput(event)) return;
         if (event.currentTarget === spentMirroredInput) {
           event.currentTarget.value = "";
           return;

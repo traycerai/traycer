@@ -178,8 +178,8 @@ export interface ScreencastSession {
     readonly width: number;
     readonly height: number;
   } | null;
-  readonly textFieldFocused: boolean;
-  readonly pasteText: (text: string) => void;
+  readonly canPasteToField: boolean;
+  readonly preparePaste: ScreencastController["preparePaste"];
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
   /** See {@link ScreencastController.afterPressReachesHost}. */
@@ -422,9 +422,8 @@ export function useScreencastSession(
   );
   const [textField, setTextField] = useState<Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect"
+    "rect" | "mode"
   > | null>(null);
-  const [legacyTextFocused, setLegacyTextFocused] = useState(false);
   const hostEntry = useHostDirectoryEntry(hostId);
   const registeredHosts = useRegisteredHosts();
   const hostPlatform = registeredHosts.data?.hosts
@@ -581,7 +580,6 @@ export function useScreencastSession(
   );
   const resetLocalArmState = useCallback(() => {
     setComposing(false);
-    setLegacyTextFocused(false);
     setDialogState(null);
     setArmedState(null);
   }, []);
@@ -1060,7 +1058,6 @@ export function useScreencastSession(
           controller.noteTextFocusReady(frame.supported);
           return true;
         case "textFocus":
-          setLegacyTextFocused(frame.editable === true);
           controller.noteTextFocus(frame);
           return true;
         case "compositionEnded":
@@ -1593,8 +1590,8 @@ export function useScreencastSession(
     armedEpoch,
     dialog,
     composing,
-    ...textFieldPresentation(textField, legacyTextFocused),
-    pasteText: controller.pasteText,
+    ...textFieldPresentation(textField),
+    preparePaste: controller.preparePaste,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
     afterPressReachesHost: controller.afterPressReachesHost,
@@ -1836,27 +1833,27 @@ function watchInputAcks(update: (stalled: boolean) => void): InputAckWatch {
 function textFieldPresentation(
   field: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect"
+    "rect" | "mode"
   > | null,
-  legacyFocused: boolean,
-): Pick<ScreencastSession, "textFieldRect" | "textFieldFocused"> {
+): Pick<ScreencastSession, "textFieldRect" | "canPasteToField"> {
   return {
     textFieldRect: field?.rect ?? null,
-    textFieldFocused: field !== null || legacyFocused,
+    canPasteToField: field?.mode === "mirrored",
   };
 }
 
 function sameTextFieldRect(
   left: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect"
+    "rect" | "mode"
   > | null,
   right: Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
-    "rect"
+    "rect" | "mode"
   > | null,
 ): boolean {
   if (left === null || right === null) return left === right;
+  if (left.mode !== right.mode) return false;
   if (left.rect === null || right.rect === null)
     return left.rect === right.rect;
   return (
