@@ -82,7 +82,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   );
   await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
-  expect(await paneTopPadding(page)).toBe("48px");
+  await expect.poll(() => paneTopPadding(page)).toBe("48px");
   await shot(page, testInfo, "after-send-eye");
 
   await eye(page).click();
