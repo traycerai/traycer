@@ -103,7 +103,6 @@ function botsOf(
     tree: TREE,
     rootIds: TREE.rootIds,
     visibleIds: null,
-    visibleIds: null,
     cloudChats: [],
     kindOf,
     appearanceOf: () => null,
