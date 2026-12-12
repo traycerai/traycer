@@ -10,7 +10,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   invalidateBotConnectorSettings,
-  returnedHandoffRow,
+  readHandoffReturn,
   type ConnectorHandoff,
 } from "../use-direct-connector-action";
 
@@ -68,7 +68,7 @@ function githubRow(input: {
   };
 }
 
-describe("returnedHandoffRow", () => {
+describe("readHandoffReturn", () => {
   it("answers the fresh row when the tools part connected and the service still owes its events", async () => {
     const reads: string[] = [];
     const cloud = cloudServing(
@@ -82,7 +82,7 @@ describe("returnedHandoffRow", () => {
       reads,
     );
 
-    const row = await returnedHandoffRow(
+    const answer = await readHandoffReturn(
       cloud,
       ENVIRONMENT_ID,
       githubHandoff("tools"),
@@ -91,15 +91,18 @@ describe("returnedHandoffRow", () => {
 
     // The whole service is not connected here: a step it still owes is
     // started from this row's own snapshot.
-    expect(row?.catalogueId).toBe("github");
-    expect(row?.tools?.serverId).toBe(TOOLS_SERVER_ID);
-    expect(row?.actionSnapshot.tools?.updatedAt).toBe(
-      "2026-12-12T09:00:00.000Z",
-    );
+    expect(answer).toMatchObject({
+      kind: "connected",
+      row: {
+        catalogueId: "github",
+        tools: { serverId: TOOLS_SERVER_ID },
+        actionSnapshot: { tools: { updatedAt: "2026-12-12T09:00:00.000Z" } },
+      },
+    });
     expect(reads).toEqual([`GET ${SERVICES_PATH}`]);
   });
 
-  it("answers nothing when the fresh row connected a different tools server", async () => {
+  it("reports the selection moved when the fresh row names a different tools server", async () => {
     const reads: string[] = [];
     const cloud = cloudServing(
       [
@@ -112,14 +115,39 @@ describe("returnedHandoffRow", () => {
       reads,
     );
 
+    // Apart from an early return: this write can no longer be the one that
+    // connects the part, so the watch that placed it is finished.
     await expect(
-      returnedHandoffRow(
+      readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
         githubHandoff("tools"),
         () => true,
       ),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ kind: "moved" });
+  });
+
+  it("holds the hand-off open while its own tools server is still disconnected", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        githubRow({
+          tools: "disconnected",
+          events: "disconnected",
+          toolsServerId: TOOLS_SERVER_ID,
+        }),
+      ],
+      reads,
+    );
+
+    await expect(
+      readHandoffReturn(
+        cloud,
+        ENVIRONMENT_ID,
+        githubHandoff("tools"),
+        () => true,
+      ),
+    ).resolves.toEqual({ kind: "pending" });
   });
 
   it("answers nothing while the part the hand-off wrote still reads disconnected", async () => {
@@ -136,13 +164,13 @@ describe("returnedHandoffRow", () => {
     );
 
     await expect(
-      returnedHandoffRow(
+      readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
         githubHandoff("events"),
         () => true,
       ),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ kind: "pending" });
   });
 
   it("answers the row once the events part reads connected, with its tools still disconnected", async () => {
@@ -158,14 +186,17 @@ describe("returnedHandoffRow", () => {
       reads,
     );
 
-    const row = await returnedHandoffRow(
+    const answer = await readHandoffReturn(
       cloud,
       ENVIRONMENT_ID,
       githubHandoff("events"),
       () => true,
     );
 
-    expect(row?.events?.status).toBe("connected");
+    expect(answer).toMatchObject({
+      kind: "connected",
+      row: { events: { status: "connected" } },
+    });
   });
 
   it("reads nothing once the lifetime that placed the watch has ended", async () => {
@@ -173,13 +204,13 @@ describe("returnedHandoffRow", () => {
     const cloud = cloudServing([], reads);
 
     await expect(
-      returnedHandoffRow(
+      readHandoffReturn(
         cloud,
         ENVIRONMENT_ID,
         githubHandoff("tools"),
         () => false,
       ),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ kind: "pending" });
     expect(reads).toEqual([]);
   });
 });

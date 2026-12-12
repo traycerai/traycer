@@ -884,9 +884,19 @@ describe("ConnectorProposalLive", () => {
     };
   }
 
-  it("starts the GitHub step the service still owes on the return that connected its tools", async () => {
+  /**
+   * The mounted runtime over GitHub's row, whose events are finished in GitHub:
+   * a tools write there leaves the team step owed, and the whole service is
+   * never connected on the return that answers it.
+   */
+  function mountGithubToolsPress(input: {
+    readonly tools: () => "connected" | "disconnected";
+    readonly toolsServerId: () => string;
+  }): {
+    readonly botRefreshes: () => number;
+    readonly focusWindow: () => void;
+  } {
     const connectPath = `/api/v3/environments/${ENVIRONMENT_ID}/mcp-servers/${SERVER_ID}/connect`;
-    let toolsConnected = false;
     transport?.restore();
     transport = installOwnEnvironmentTransport(
       (request) => {
@@ -935,24 +945,28 @@ describe("ConnectorProposalLive", () => {
       },
       { environments: githubTeam.environments },
     );
-    // GitHub's events are finished in GitHub, so the tools write leaves a step
-    // owed and the whole service is never connected on this return.
     servicesRoute = () =>
       jsonResponse(200, {
         connectors: [
           {
             catalogueId: "github",
             tools: {
-              status: toolsConnected ? "connected" : "disconnected",
-              serverId: SERVER_ID,
+              status: input.tools(),
+              serverId: input.toolsServerId(),
             },
             events: {
               kind: "managed_elsewhere",
               status: "disconnected",
               installs: [],
             },
+            // A row's snapshot names the server its tools part selects: the
+            // reader rejects a row where the two disagree, so a moved
+            // selection moves the snapshot with it.
             actionSnapshot: {
-              tools: { serverId: SERVER_ID, updatedAt: UPDATED_AT },
+              tools: {
+                serverId: input.toolsServerId(),
+                updatedAt: UPDATED_AT,
+              },
               install: null,
             },
           },
@@ -970,39 +984,54 @@ describe("ConnectorProposalLive", () => {
       catalogueId: "github",
     });
     const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
-    const botRefreshes = (): number =>
-      invalidate.mock.calls.filter((call) => {
-        const key = call[0]?.queryKey;
-        return Array.isArray(key) && key[0] === "bot-connector-settings";
-      }).length;
-    const focusWindow = (): void => {
-      act(() => {
-        window.dispatchEvent(new Event("focus"));
-      });
-    };
-
     openedLinks.open.mockClear();
+    return {
+      botRefreshes: () =>
+        invalidate.mock.calls.filter((call) => {
+          const key = call[0]?.queryKey;
+          return Array.isArray(key) && key[0] === "bot-connector-settings";
+        }).length,
+      focusWindow: () => {
+        act(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+      },
+    };
+  }
+
+  /** One Connect press on the mounted card, through to the page it opens. */
+  async function pressGithubConnect(opened: number): Promise<void> {
     fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
-    expect(openedLinks.open).toHaveBeenCalledWith(
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(opened));
+    expect(openedLinks.open).toHaveBeenLastCalledWith(
       "https://github.example.test/oauth/authorize",
       "auth",
       null,
     );
+  }
+
+  it("starts the GitHub step the service still owes on the return that connected its tools", async () => {
+    let toolsConnected = false;
+    const press = mountGithubToolsPress({
+      tools: () => (toolsConnected ? "connected" : "disconnected"),
+      toolsServerId: () => SERVER_ID,
+    });
+
+    await pressGithubConnect(1);
 
     // Still disconnected: the watch holds, and the owed step does not start.
     const readsBefore = servicesCalls.length;
-    focusWindow();
+    press.focusWindow();
     await waitFor(() =>
       expect(servicesCalls.length).toBeGreaterThan(readsBefore),
     );
-    expect(botRefreshes()).toBe(0);
+    expect(press.botRefreshes()).toBe(0);
     expect(openedLinks.open).toHaveBeenCalledTimes(1);
 
     toolsConnected = true;
-    focusWindow();
+    press.focusWindow();
 
-    await waitFor(() => expect(botRefreshes()).toBe(1));
+    await waitFor(() => expect(press.botRefreshes()).toBe(1));
     await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(2));
     // The team's own GitHub page, where the install is finished.
     expect(openedLinks.open).toHaveBeenLastCalledWith(
@@ -1010,7 +1039,79 @@ describe("ConnectorProposalLive", () => {
       "account",
       null,
     );
-    expect(botRefreshes()).toBe(1);
+    expect(press.botRefreshes()).toBe(1);
+  });
+
+  it("starts nothing on a later return once a return read the selection moved to another server", async () => {
+    const OTHER_SERVER_ID = "22222222-2222-4222-8222-222222222222";
+    let selected = SERVER_ID;
+    let toolsConnected = false;
+    const press = mountGithubToolsPress({
+      tools: () => (toolsConnected ? "connected" : "disconnected"),
+      toolsServerId: () => selected,
+    });
+
+    await pressGithubConnect(1);
+
+    // The row now selects another server, connected: whatever connected it,
+    // this press did not, so its hand-off is finished.
+    selected = OTHER_SERVER_ID;
+    toolsConnected = true;
+    const readsBefore = servicesCalls.length;
+    press.focusWindow();
+    await waitFor(() =>
+      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
+    );
+    expect(press.botRefreshes()).toBe(0);
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+
+    // The selection moves back, still connected, which is what this press's
+    // own write finishing would have read. The watch retired on the move, so
+    // this focus reads nothing, the owed page stays shut, and no bot read is
+    // refreshed.
+    selected = SERVER_ID;
+    const readsMoved = servicesCalls.length;
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls.length).toBe(readsMoved);
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+    expect(press.botRefreshes()).toBe(0);
+  });
+
+  it("opens the owed team page once when two presses on one card wait for the same return", async () => {
+    let toolsConnected = false;
+    const press = mountGithubToolsPress({
+      tools: () => (toolsConnected ? "connected" : "disconnected"),
+      toolsServerId: () => SERVER_ID,
+    });
+
+    // Two attempts, one card: the proposal they were pressed on is the same,
+    // so neither press's lifetime ends the other's watch.
+    await pressGithubConnect(1);
+    await pressGithubConnect(2);
+
+    toolsConnected = true;
+    press.focusWindow();
+
+    await waitFor(() => expect(press.botRefreshes()).toBe(1));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(3));
+    expect(openedLinks.open).toHaveBeenLastCalledWith(
+      expect.stringContaining("/team/acme/environment/github"),
+      "account",
+      null,
+    );
+
+    // The later attempt superseded the earlier watch, so the return that
+    // connected the tools opened the owed page once and refreshed bot reads
+    // once.
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openedLinks.open).toHaveBeenCalledTimes(3);
+    expect(press.botRefreshes()).toBe(1);
   });
 
   it("refreshes bot reads on the mounted watcher's return that reads Slack connected", async () => {

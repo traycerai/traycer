@@ -35,8 +35,7 @@ import { listConfigurationConnectors } from "@traycer-clients/shared/environment
 import {
   connectorServicesScopeKey,
   retireUnreplacedConnectorRead,
-  useConnectorServicesPressRead,
-  type ConnectorPressRollback,
+  type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -92,26 +91,37 @@ export function useConfigurationMcpServersQuery(
   });
 }
 
+/**
+ * A rendered row's stamp and the combined read that row was rendered from.
+ * They travel together on every guarded write, so a refusal retires the
+ * answer the stamp came from and never a later one that reached the cache
+ * while the write was in flight.
+ */
+export interface GuardedConnectorFence {
+  readonly stamp: RenderedMcpServerFence;
+  readonly read: ConnectorServicesFencedRead | null;
+}
+
 type ConnectorAction =
   | {
       kind: "create";
       environmentId: string;
       entry: ConnectorCatalogueEntry;
       name: string;
-      fence: RenderedMcpServerFence | null;
+      fence: GuardedConnectorFence | null;
       current: () => boolean;
     }
   | {
       kind: "connect";
       environmentId: string;
       serverId: string;
-      fence: RenderedMcpServerFence | null;
+      fence: GuardedConnectorFence | null;
     }
   | {
       kind: "disconnect";
       environmentId: string;
       serverId: string;
-      fence: RenderedMcpServerFence | null;
+      fence: GuardedConnectorFence | null;
     };
 
 interface ConnectorActionResult {
@@ -212,7 +222,7 @@ async function createConnectorServer(
           action.name,
           action.entry.url,
           action.entry.id,
-          action.fence,
+          action.fence?.stamp ?? null,
         )
       : await putConfigurationMcpServer(
           cloud,
@@ -230,7 +240,7 @@ async function createConnectorServer(
             credential: { kind: "none" },
           },
           null,
-          action.fence,
+          action.fence?.stamp ?? null,
         );
   if (saved.outcome !== "saved") {
     return {
@@ -296,7 +306,7 @@ async function performConnectorAction(
       cloud,
       action.environmentId,
       action.serverId,
-      action.fence,
+      action.fence?.stamp ?? null,
     );
     await handOver(action.environmentId);
     return {
@@ -312,7 +322,7 @@ async function performConnectorAction(
       {
         environmentId: action.environmentId,
         serverId: action.serverId,
-        fence: action.fence,
+        fence: action.fence?.stamp ?? null,
       },
       handOver,
     );
@@ -344,15 +354,15 @@ async function refreshGuardedServices(input: {
   readonly queries: QueryClient;
   readonly environmentId: string;
   readonly viewerId: string;
-  readonly fence: RenderedMcpServerFence | null;
-  readonly rollback: ConnectorPressRollback | undefined;
+  readonly fence: GuardedConnectorFence | null;
   readonly spent: boolean;
 }): Promise<void> {
-  if (input.fence === null) return;
+  const fence = input.fence;
+  if (fence === null) return;
   await input.queries.invalidateQueries({
     queryKey: connectorServicesScopeKey(input.environmentId, input.viewerId),
   });
-  const read = input.rollback?.read ?? null;
+  const read = fence.read;
   if (!input.spent || read === null) return;
   await retireUnreplacedConnectorRead(read);
 }
@@ -372,15 +382,12 @@ export function useConnectorAction() {
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
-  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     ConnectorActionResult,
     HostRpcError,
     ConnectorAction,
-    PressedCloudSave,
-    ConnectorPressRollback
+    PressedCloudSave
   >(() => press(null), {
-    onMutate: (action) => ({ read: pressRead(action.environmentId) }),
     mutationKey: environmentMutationKeys.configurationMcpServersPut(),
     mutationFn: (action, pressed) =>
       onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
@@ -404,7 +411,7 @@ export function useConnectorAction() {
       }
       await invalidateBotConnectorSettings(queries);
     },
-    onSettled: async (result, error, action, rollback) => {
+    onSettled: async (result, error, action) => {
       invalidateConfigurationReads(
         queries,
         action.environmentId,
@@ -415,7 +422,6 @@ export function useConnectorAction() {
         environmentId: action.environmentId,
         viewerId: viewerId.current,
         fence: action.fence,
-        rollback,
         spent: spentRenderedSnapshot(
           result !== undefined && result.sent && result.reason !== null,
           error,
@@ -477,7 +483,7 @@ export interface McpServerSave {
     "credential"
   >;
   readonly seenItemRevision: number | null;
-  readonly fence: RenderedMcpServerFence | null;
+  readonly fence: GuardedConnectorFence | null;
 }
 
 const SAVE_METHOD = "environment.configuration.mcpServers.put";
@@ -505,18 +511,15 @@ export function useConfigurationMcpServerSave(
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
-  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     EnvironmentConfigurationMcpServerPutResponseV11 & {
       enableOutcome: McpServerEnableOutcome;
     },
     HostRpcError,
     McpServerSave,
-    PressedCloudSave,
-    ConnectorPressRollback
+    PressedCloudSave
   >(() => press(null), {
     mutationKey: environmentMutationKeys.configurationMcpServersPut(),
-    onMutate: ({ request }) => ({ read: pressRead(request.environmentId) }),
     mutationFn: ({ request, seenItemRevision, fence }, pressed) =>
       onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
         withHostQueryErrorBoundary(SAVE_METHOD, async () => {
@@ -529,7 +532,7 @@ export function useConfigurationMcpServerSave(
               cloud,
               { ...request, credential },
               seenItemRevision,
-              fence,
+              fence?.stamp ?? null,
             );
             if (
               !enableAfterSave ||
@@ -548,7 +551,7 @@ export function useConfigurationMcpServerSave(
                   serverId: request.serverId,
                   enabled: true,
                 },
-                fence,
+                fence?.stamp ?? null,
               );
               await handOver(request.environmentId);
               return {
@@ -570,13 +573,12 @@ export function useConfigurationMcpServerSave(
         request.environmentId,
         MCP_SERVER_READS,
       ),
-    onSettled: async (result, error, { request, fence }, rollback) => {
+    onSettled: async (result, error, { request, fence }) => {
       await refreshGuardedServices({
         queries,
         environmentId: request.environmentId,
         viewerId: viewerId.current,
         fence,
-        rollback,
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,
@@ -635,7 +637,6 @@ export function useFencedMcpServerSetEnabled() {
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
-  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
     HostRpcError,
@@ -643,12 +644,10 @@ export function useFencedMcpServerSetEnabled() {
       readonly environmentId: string;
       readonly serverId: string;
       readonly enabled: boolean;
-      readonly fence: RenderedMcpServerFence;
+      readonly fence: GuardedConnectorFence;
     },
-    PressedCloudSave,
-    ConnectorPressRollback
+    PressedCloudSave
   >(() => press(null), {
-    onMutate: (request) => ({ read: pressRead(request.environmentId) }),
     mutationKey: environmentMutationKeys.configurationMcpServersSetEnabled(),
     mutationFn: ({ environmentId, serverId, enabled, fence }, pressed) =>
       onPressedSignIn(pressed, SET_ENABLED_METHOD, SAVE_FAILED, (cloud) =>
@@ -660,14 +659,14 @@ export function useFencedMcpServerSetEnabled() {
             return await setConfigurationMcpServerEnabled(
               cloud,
               { environmentId, serverId, enabled },
-              fence,
+              fence.stamp,
             );
           } catch (error) {
             throw environmentCloudHostError(SET_ENABLED_METHOD, error);
           }
         }),
       ),
-    onSettled: async (result, error, request, rollback) => {
+    onSettled: async (result, error, request) => {
       invalidateConfigurationReads(
         queries,
         request.environmentId,
@@ -678,7 +677,6 @@ export function useFencedMcpServerSetEnabled() {
         environmentId: request.environmentId,
         viewerId: viewerId.current,
         fence: request.fence,
-        rollback,
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,
@@ -693,19 +691,16 @@ export function useFencedMcpServerRemove() {
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
-  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
     HostRpcError,
     {
       readonly environmentId: string;
       readonly serverId: string;
-      readonly fence: RenderedMcpServerFence;
+      readonly fence: GuardedConnectorFence;
     },
-    PressedCloudSave,
-    ConnectorPressRollback
+    PressedCloudSave
   >(() => press(null), {
-    onMutate: (request) => ({ read: pressRead(request.environmentId) }),
     mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
     mutationFn: ({ environmentId, serverId, fence }, pressed) =>
       onPressedSignIn(
@@ -728,7 +723,7 @@ export function useFencedMcpServerRemove() {
                 return await deleteConfigurationMcpServer(
                   cloud,
                   { environmentId, serverId },
-                  fence,
+                  fence.stamp,
                 );
               } catch (error) {
                 throw environmentCloudHostError(
@@ -739,7 +734,7 @@ export function useFencedMcpServerRemove() {
             },
           ),
       ),
-    onSettled: async (result, error, request, rollback) => {
+    onSettled: async (result, error, request) => {
       invalidateConfigurationReads(
         queries,
         request.environmentId,
@@ -750,7 +745,6 @@ export function useFencedMcpServerRemove() {
         environmentId: request.environmentId,
         viewerId: viewerId.current,
         fence: request.fence,
-        rollback,
         spent: spentRenderedSnapshot(
           result !== undefined && result.outcome !== "saved",
           error,
