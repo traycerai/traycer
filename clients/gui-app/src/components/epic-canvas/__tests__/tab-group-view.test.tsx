@@ -106,6 +106,7 @@ import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -3556,6 +3557,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       true,
     );
     useSurfaceHostSelectionStore.getState().resetForTests();
+    useChatTreeViewStore.setState({ viewByTabId: {} });
     useEpicLeftPanelStore.setState(
       useEpicLeftPanelStore.getInitialState(),
       true,
@@ -3749,6 +3751,61 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1 });
     expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
+  });
+
+  function renderArchivedChatTab(): void {
+    warmEpic("epic-1", [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })]);
+    const session = __getOpenEpicRegistryForTests().peek("epic-1");
+    if (session === null) throw new Error("epic-1 is not warm");
+    const tabs = [SPEC, CHAT];
+    seedCanvas(tabs, SPEC.instanceId);
+    render(
+      <EpicSessionContext.Provider value={session}>
+        {groupView(tabs, SPEC.instanceId, true)}
+      </EpicSessionContext.Provider>,
+    );
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+  }
+
+  it("reveals an archived chat's tab in the Agents tree on desktop, showing every bot with Working off", () => {
+    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
+    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+    renderArchivedChatTab();
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    );
+
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1 });
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "chats",
+    );
+    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
+      pick: { bot: null },
+      working: false,
+    });
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab on a phone", () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string): MediaQueryList =>
+        Object.defineProperty(realMatchMedia(query), "matches", {
+          configurable: true,
+          value: true,
+        }),
+    );
+    try {
+      renderArchivedChatTab();
+
+      expect(
+        screen.queryByRole("menuitem", { name: "Reveal in Sidebar" }),
+      ).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("targets a host-bound terminal row", () => {
