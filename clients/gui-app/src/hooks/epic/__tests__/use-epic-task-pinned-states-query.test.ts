@@ -13,16 +13,23 @@ import {
   type ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
-  chunkTaskIds,
   combineLocalPinReadings,
   combineTaskPinnedStateResults,
-  keepAnsweredOverTransientUnknown,
   overlayLocalHomedPinnedStates,
   useRetryUnansweredTaskPinReading,
   type TaskPinnedState,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import {
+  chunkOpenTaskReads,
+  keepAnsweredOverTransientUnknown,
+  openTaskContextReadKey,
+} from "@/hooks/epic/use-open-task-context-reads";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ hostId: "host-retry" }),
+}));
 
 function listTaskLight(epicId: string | null, pinned: boolean): ListTaskLight {
   return {
@@ -60,14 +67,14 @@ function taskContexts(
   return { tasks, localHomedTaskIds };
 }
 
-describe("chunkTaskIds", () => {
+describe("chunkOpenTaskReads", () => {
   it("splits requests that exceed the task-context request limit", () => {
     const taskIds = Array.from(
       { length: GET_TASK_CONTEXTS_MAX_IDS + 1 },
       (_value, index) => `epic-${index}`,
     );
 
-    expect(chunkTaskIds(taskIds)).toEqual([
+    expect(chunkOpenTaskReads(taskIds)).toEqual([
       taskIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS),
       taskIds.slice(GET_TASK_CONTEXTS_MAX_IDS),
     ]);
@@ -820,9 +827,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
     });
 
     // This chunk asks for "epic-a" and settles without resolving it.
-    const unansweredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-a",
-    ]);
+    const unansweredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
     let unansweredFetches = 0;
     const unansweredObserver = new QueryObserver<GetTaskContextsResponse>(
       queryClient,
@@ -847,9 +852,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
 
     // This chunk asks for a DIFFERENT epic ("epic-b") and already answered
     // it - it must not be disturbed by a retry for "epic-a".
-    const answeredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-b",
-    ]);
+    const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
     let answeredFetches = 0;
     const answeredObserver = new QueryObserver<GetTaskContextsResponse>(
       queryClient,
@@ -915,10 +918,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
     expect(result.current).toBe(retry);
     let fetches = 0;
     const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
-      queryKey: hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-        "epic-a",
-        "epic-b",
-      ]),
+      queryKey: openTaskContextReadKey(HOST_ID, USER_ID, "epic-b"),
       queryFn: () => {
         fetches += 1;
         return Promise.resolve(taskContexts({}, undefined));
@@ -942,9 +942,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
       defaultOptions: { queries: { retry: false } },
     });
 
-    const answeredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-a",
-    ]);
+    const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
     let fetches = 0;
     const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
       queryKey: answeredKey,

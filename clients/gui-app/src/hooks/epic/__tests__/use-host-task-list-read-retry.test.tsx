@@ -67,9 +67,14 @@ function renderRead() {
   });
   const wrapper = ({ children }: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, children);
-  return renderHook(() => useHostTaskListRead(HOST_ID, TASK_IDS, USER_ID), {
-    wrapper,
-  });
+  return renderHook(
+    (taskIds: readonly string[]) =>
+      useHostTaskListRead(HOST_ID, taskIds, USER_ID),
+    {
+      wrapper,
+      initialProps: TASK_IDS,
+    },
+  );
 }
 
 /** Lets what is due by now run, and what that starts. */
@@ -100,12 +105,12 @@ afterEach(() => {
 
 describe("useHostTaskListRead after a failed read", () => {
   it("asks once for the open tasks and not again when the read is answered", async () => {
-    requestWithSignal.mockResolvedValue(answer("first"));
+    requestWithSignal.mockResolvedValue(answer("task-1"));
     const { result } = renderRead();
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
-    expect(result.current).toEqual(answer("first"));
+    expect(result.current).toEqual(answer("task-1"));
 
     await elapse(10 * 60 * SECOND);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
@@ -113,7 +118,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("asks again after the first back-off step, not before", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("second"));
+    requestWithSignal.mockResolvedValue(answer("task-1"));
     renderRead();
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
@@ -158,7 +163,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("asks again at once when the host's connection comes back (guard: already so through `enabled`)", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("after the reconnect"));
+    requestWithSignal.mockResolvedValue(answer("task-1"));
     const { result } = renderRead();
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
@@ -175,13 +180,13 @@ describe("useHostTaskListRead after a failed read", () => {
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(2);
-    expect(result.current).toEqual(answer("after the reconnect"));
+    expect(result.current).toEqual(answer("task-1"));
   });
 
   it("shows the answer of a later ask that succeeds", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("third"));
+    requestWithSignal.mockResolvedValue(answer("task-1"));
     const { result } = renderRead();
     await elapse(0);
     expect(result.current).toBeUndefined();
@@ -193,7 +198,7 @@ describe("useHostTaskListRead after a failed read", () => {
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(3);
-    expect(result.current).toEqual(answer("third"));
+    expect(result.current).toEqual(answer("task-1"));
 
     // Answered, so the back-off is over.
     await elapse(10 * 60 * SECOND);
@@ -212,4 +217,27 @@ describe("useHostTaskListRead after a failed read", () => {
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it("asks only about the task added to a settled task list", async () => {
+  requestWithSignal.mockImplementation(
+    async (_method, params: { taskIds: string[] }) => ({
+      tasks: Object.fromEntries(
+        params.taskIds.map((id) => [id, { status: "confirmed-absent" }]),
+      ),
+    }),
+  );
+  const { result, rerender } = renderRead();
+  await elapse(0);
+  expect(Object.keys(result.current?.tasks ?? {})).toEqual(TASK_IDS);
+
+  rerender([...TASK_IDS, "new-task"]);
+  await elapse(0);
+  expect(
+    requestWithSignal.mock.calls.map(([, params]) => params.taskIds),
+  ).toEqual([TASK_IDS, ["new-task"]]);
+  expect(Object.keys(result.current?.tasks ?? {})).toEqual([
+    ...TASK_IDS,
+    "new-task",
+  ]);
 });
