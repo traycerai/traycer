@@ -1264,6 +1264,41 @@ test.describe("the comment draft composer", () => {
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
   });
 
+  test("one press of Comments asks once whether to discard typed text, and keeps the box when declined", async ({
+    page,
+  }) => {
+    const questions: string[] = [];
+    let accept = false;
+    page.on("dialog", (dialog) => {
+      questions.push(dialog.message());
+      return accept ? dialog.accept() : dialog.dismiss();
+    });
+    const question = "Discard this comment draft? Unsaved text will be lost.";
+    const newComment = page.getByRole("dialog", { name: "New comment" });
+    await open(page);
+    await openArtifactDraft(page);
+    const editor = page.locator('[contenteditable="true"]');
+    await editor.fill("a few typed words");
+
+    await commentsToggle(page).click();
+
+    expect(questions).toEqual([question]);
+    // A second question would come from the same press, after the first
+    // answer, so look again once the page has had its frames.
+    await nextFrames(page, 5);
+    expect(questions).toEqual([question]);
+    await expect(newComment).toBeVisible();
+    await expect(editor).toHaveText("a few typed words");
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+
+    accept = true;
+    await commentsToggle(page).click();
+
+    await expect(newComment).toHaveCount(0);
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    expect(questions).toEqual([question, question]);
+  });
+
   test("posting through the real create call leaves comment mode exactly as it was", async ({
     page,
   }) => {
