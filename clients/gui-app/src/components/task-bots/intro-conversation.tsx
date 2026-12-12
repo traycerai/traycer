@@ -35,7 +35,6 @@ import {
   INTRO_SCRIPTS,
   NEW_BOT_SCRIPT,
   NEW_FACTORY_SCRIPT,
-  NEW_TASK_SCRIPT,
   type IntroChoice,
   type IntroScript,
 } from "./intro-scripts";
@@ -43,11 +42,10 @@ import { useNameNewBot, type NewBotGreeting } from "./new-bot-conversation";
 
 const SOMETHING_ELSE = "Something else";
 
-/** A new task's or factory's greeting, above its draft's composer. */
-export function IntroDraftHero(props: {
-  readonly intro: Pick<IntroDraft, "draftId" | "kind" | "openedAt">;
-}): ReactNode {
-  const factory = props.intro.kind === "factory";
+/** A new factory's greeting, above its draft's composer. */
+export function NewFactoryHero(
+  props: Pick<IntroDraft, "draftId" | "openedAt">,
+): ReactNode {
   return (
     <div
       data-testid="intro-draft-hero"
@@ -59,19 +57,15 @@ export function IntroDraftHero(props: {
           COURIER_BOT_OUTLINE,
         )}
       >
-        {factory ? (
-          <FactoryBadge color={null} className={undefined} />
-        ) : (
-          <BotMascot chatId={props.intro.draftId} appearance={null} />
-        )}
-        {factory ? "New factory" : "New bot"}
+        <FactoryBadge color={null} className={undefined} />
+        New factory
       </span>
       <IntroThread
-        composerKey={props.intro.draftId}
-        at={props.intro.openedAt}
-        script={factory ? NEW_FACTORY_SCRIPT : NEW_TASK_SCRIPT}
+        composerKey={props.draftId}
+        at={props.openedAt}
+        script={NEW_FACTORY_SCRIPT}
         choose={(choice) => {
-          chooseIntroChoice(props.intro.draftId, choice.label);
+          chooseIntroChoice(props.draftId, choice.label);
         }}
       />
     </div>

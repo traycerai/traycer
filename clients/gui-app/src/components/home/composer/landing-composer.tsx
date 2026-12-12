@@ -198,7 +198,7 @@ import {
   introDraftMarker,
   introDraftOwnerNow,
   introDraftPinsOwner,
-  useIntroDraft,
+  useNewFactoryDraft,
   useIntroDraftOwner,
 } from "@/components/task-bots/intro-drafts";
 import { newTaskSendHold } from "@/components/task-bots/new-conversation-actions";
@@ -548,8 +548,8 @@ function ComputerLandingComposer(
   // list belongs to the environment it was started under.
   const placementOwner = useLandingOwner(resolvedHostId);
   const owner = useIntroDraftOwner(props.draftId, placementOwner);
-  // A draft opened from the task list starts with the answer to its greeting.
-  const greeting = useIntroDraft(props.draftId) !== null;
+  // Only a new factory opens on a greeting; a new task opens on the start page.
+  const greeting = useNewFactoryDraft(props.draftId) !== null;
   const hostClient = placementTarget.client;
   const activityEnabled = useSurfaceActivity();
   const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);

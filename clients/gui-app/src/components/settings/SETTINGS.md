@@ -102,7 +102,8 @@ is on screen (`settings-master-detail-area.ts`):
   keywords name only what that first area holds.
 - **A link from outside Settings** to something that is not in the first area
   arms the same reveal a search result does, with the group's anchor (the
-  rate-limit popover's link to the status bar row).
+  start page's "Customize start page" button, and the rate-limit popover's
+  link to the status bar row).
 
 ## Getting started
 
@@ -410,7 +411,7 @@ different answers:
   A subgroup IS indexed, anchored on its inset card, so a result for one of
   its rows lands on the switch that reveals the row.
 - **Gated on DATA** ("Detected dev origins" and its Browser card, which render
-  only once a terminal has printed a local URL; the Wallpaper group's Wallpaper
+  only once a terminal has printed a local URL; the start page's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
   which exist only for providers the watched host has reported) —
@@ -2084,7 +2085,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Existing store keys and their legacy migrations remain unchanged.
 - `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
   master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Wallpaper**, **Interface**, **Fonts and text**,
+  **Themes**, **Start page**, **Interface**, **Fonts and text**,
   **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
   titled groups; at thirty rows it is the long page of the Application group,
   which is what the rail is for (see "Page shapes").
@@ -2123,9 +2124,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Modal backdrops use shadcn Radix Nova's default blur without a setting;
     reduced-transparency preferences disable the filter. Theme mode and the
     light/dark selectors retain their settings search anchors.
-  - **Wallpaper** (`start-page-settings-section.tsx`): the personal backdrop
-    behind a new task's greeting. Plain rows only, like every other group
-    here - that surface itself is the preview. Its body scrolls when the composer and expanded
+  - **Start page** (`start-page-settings-section.tsx`): the personal landing
+    backdrop. Plain rows only, like every other group here - the start page
+    itself is the preview. Its body scrolls when the composer and expanded
     sandbox setup status exceed the available height. Rows: Wallpaper (56x34 thumbnail + "Choose
     image..." + Remove; secondary text is the stored file name, "Custom image"
     when the image has no stored name, or "None" when no image is loaded),
@@ -2135,7 +2136,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Strong endpoints, for every effect: it sets the neutral veil behind the
     composer, and for dot pattern and film grain the texture as well), Tint wallpaper
     with theme accent color (`Switch`, dot pattern only; off dithers each RGB channel on its
-    own so the image keeps its own colours). The style,
+    own so the image keeps its own colours), Greeting and
+    Recent tasks (`showGreeting` / `showRecentHistory` switches). The style,
     intensity, tint, the chosen file's `name` and the `curatedId` all live in
     the settings store (`startPageWallpaper`); the bytes live only in the
     appearance blob store.
@@ -2144,8 +2146,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `removeStartPageWallpaper`), and each
     writes BOTH stores - that is what keeps a name from outliving the bytes it
     describes, and is why the name can be an ordinary settings field rather
-    than a `File` subclass smuggled through IndexedDB. There is no
-    separate appearance editor.
+    than a `File` subclass smuggled through IndexedDB. The start
+    page's own `Palette` button opens this panel - there is no separate
+    appearance editor.
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
