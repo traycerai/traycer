@@ -1,6 +1,6 @@
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
-import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import { TileStatusIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { useMobileTileReading } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -70,11 +70,10 @@ function SwitcherLastTileRowBody(props: {
     >
       <SwitcherListRow
         icon={
-          <TabItemIcon
+          <TileStatusIcon
             epicId={epicId}
             tab={last.ref}
             titleGenerationPending={false}
-            browserPresentation={null}
           />
         }
         label={title.display}

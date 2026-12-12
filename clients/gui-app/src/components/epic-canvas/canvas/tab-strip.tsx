@@ -50,7 +50,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
+import {
+  TaskChatMark,
+  TaskChatTabIcon,
+} from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
@@ -132,7 +135,10 @@ import {
   TabStripContextMenu,
   type TabStripContextMenuProps,
 } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
-import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import {
+  EpicNodeTabIcon,
+  StaticEpicNodeIcon,
+} from "@/components/epic-canvas/epic-node-tab-icon";
 import { useHorizontalWheelScroll } from "@/hooks/use-horizontal-wheel-scroll";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
@@ -1729,6 +1735,37 @@ export function WorkerTabIcon(props: {
       titleGenerationPending={props.titleGenerationPending}
       browserPresentation={null}
       chatRestingIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
+}
+
+/**
+ * A tile's icon where every chat kind shows its live status (the phone's last
+ * open tile): a working, needs-you or read-only chat shows that, and at rest a
+ * chat wears its mark, a bot its mascot and a thread or an agent its mark;
+ * any other tile its tab's icon.
+ */
+export function TileStatusIcon(props: {
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+}): ReactNode {
+  const chat = tileChatIdentity(props.tab);
+  return (
+    <TabIconBody
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={null}
+      chatRestingIcon={
+        chat === null ? undefined : (
+          <TaskChatMark
+            chat={chat}
+            className="size-3.5"
+            fallback={<StaticEpicNodeIcon type="chat" className="size-3.5" />}
+          />
+        )
+      }
     />
   );
 }
