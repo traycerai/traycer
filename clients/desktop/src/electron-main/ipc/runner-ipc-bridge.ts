@@ -229,6 +229,8 @@ export interface IpcManagedWindow {
   focus(): void;
   readonly webContents: {
     send(channel: string, payload: unknown): void;
+    on?(event: "unresponsive", listener: () => void): void;
+    removeListener?(event: "unresponsive", listener: () => void): void;
   };
 }
 
@@ -873,6 +875,7 @@ export class RunnerIpcBridge {
     Map<string, { signature: string; revision: number }>
   >();
   private nextWorkRevision = 0;
+  private readonly rendererEpochs = new Map<string, number>();
 
   recordUnsyncedSnapshot(
     windowId: string,
@@ -1366,7 +1369,11 @@ export class RunnerIpcBridge {
   requestWindowUnsyncedSnapshots(
     windowId: string | null,
     timeoutMs: number,
-    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+    options: {
+      readonly fenceId?: string;
+      readonly reviewOnly: boolean;
+      readonly requireHostAck?: boolean;
+    },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
     const records = this.windowRegistry
       .records()
@@ -1380,12 +1387,18 @@ export class RunnerIpcBridge {
             ),
           ];
         }
-        // A renderer that never mounted AppShell holds no Epic sessions.
         // A previously ready renderer may still have a cached dirty snapshot.
+        // Quit also needs an answer for a window that has not reported ready.
         const snapshot = this.unsyncedEditsSnapshots.get(record.windowId);
-        return snapshot === undefined
+        return snapshot === undefined && options.requireHostAck !== true
           ? []
-          : [Promise.resolve({ record, snapshot, fresh: false })];
+          : [
+              Promise.resolve({
+                record,
+                snapshot: snapshot ?? [],
+                fresh: false,
+              }),
+            ];
       }),
     );
   }
@@ -1505,7 +1518,16 @@ export class RunnerIpcBridge {
     await this.browserViewManager?.closeNativeSessionsForWindow(windowId);
   }
 
+  /**
+   * Counts the renderer resets of a window. A fence is held by one renderer:
+   * a changed count means the renderer that answered is gone.
+   */
+  rendererEpoch(windowId: string): number {
+    return this.rendererEpochs.get(windowId) ?? 0;
+  }
+
   markRendererUnavailable(windowId: string): void {
+    this.rendererEpochs.set(windowId, this.rendererEpoch(windowId) + 1);
     this.sandboxArtifacts.dropWindow(windowId);
     this.appLifecycleReadyWindowIds.delete(windowId);
     this.exitFenceCapableWindowIds.delete(windowId);
@@ -1532,18 +1554,40 @@ export class RunnerIpcBridge {
     kind: QuitRequest["kind"],
     snapshot: UnsyncedEditsSnapshot,
   ): Promise<QuitDecision> {
-    return this.quitDecisions.request(
-      target,
-      (windowId, requestId) =>
-        this.safeSendToWindow(windowId, RunnerHostEvent.quitRequested, {
+    let requestId: string | undefined;
+    const contents = kind === "quit" ? target?.window.webContents : undefined;
+    const onUnresponsive = () => {
+      if (target !== null && requestId !== undefined) {
+        this.quitDecisions.rejectRequest(
+          target.windowId,
           requestId,
-          kind,
-          snapshot,
-        } satisfies QuitRequest),
-      kind === "close-window"
-        ? { requireReady: true, answerTimeoutMs: 30_000 }
-        : { requireReady: true },
-    );
+          new Error("Window became unresponsive during quit"),
+        );
+      }
+    };
+    contents?.on?.("unresponsive", onUnresponsive);
+    return this.quitDecisions
+      .request(
+        target,
+        (windowId, id) => {
+          requestId = id;
+          return this.safeSendToWindow(
+            windowId,
+            RunnerHostEvent.quitRequested,
+            {
+              requestId: id,
+              kind,
+              snapshot,
+            } satisfies QuitRequest,
+          );
+        },
+        kind === "close-window"
+          ? { requireReady: true, answerTimeoutMs: 30_000 }
+          : { requireReady: true },
+      )
+      .finally(() =>
+        contents?.removeListener?.("unresponsive", onUnresponsive),
+      );
   }
 
   /**
@@ -1739,7 +1783,11 @@ export class RunnerIpcBridge {
   private requestWindowSnapshot(
     record: IpcWindowRecord,
     timeoutMs: number,
-    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+    options: {
+      readonly fenceId?: string;
+      readonly reviewOnly: boolean;
+      readonly requireHostAck?: boolean;
+    },
   ): Promise<{
     readonly snapshot: UnsyncedEditsSnapshot;
     readonly fresh: boolean;
@@ -1797,6 +1845,7 @@ export class RunnerIpcBridge {
               ? {}
               : { fenceId: options.fenceId }),
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.requireHostAck ? { requireHostAck: true } : {}),
           },
         )
       ) {

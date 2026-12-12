@@ -119,6 +119,12 @@ interface Scenario {
   readonly mode: HostLifecycleMode;
   readonly installing: boolean;
   readonly gate: "proceed" | "stay-open";
+  /** A window registered after the review, before the quit commits. */
+  readonly windowJoined: boolean;
+  /** No join at the first check; one by the check inside the flush callback. */
+  readonly joinsDuringFlush: boolean;
+  /** Whether the gate grants its seal: it does not once a window has joined. */
+  readonly seal: "grant" | "refuse";
   readonly stops: readonly StopScript[];
   readonly prompts: readonly PromptScript[];
   readonly deadlineMs: number;
@@ -167,6 +173,9 @@ const DEFAULT_SCENARIO: Scenario = {
   mode: "background",
   installing: false,
   gate: "proceed",
+  windowJoined: false,
+  joinsDuringFlush: false,
+  seal: "grant",
   stops: [],
   prompts: [],
   deadlineMs: 5_000,
@@ -192,6 +201,7 @@ interface Rig {
   readonly state: { mode: HostLifecycleMode; installing: boolean };
   readonly counts: {
     gate: number;
+    seal: number;
     readPolicy: number;
     authorize: number;
     authorizeNow: number;
@@ -230,6 +240,7 @@ function buildRigWithForegroundReader(
 ): Rig {
   const events: string[] = [];
   const stopRequests: StopHostRequest[] = [];
+  let joinChecks = 0;
   const prompts: HostQuitPrompt[] = [];
   const states: HostQuitStateEvent[] = [];
   const setModeRequests: HostLifecycleSetRequest[] = [];
@@ -240,6 +251,7 @@ function buildRigWithForegroundReader(
   };
   const counts = {
     gate: 0,
+    seal: 0,
     readPolicy: 0,
     authorize: 0,
     authorizeNow: 0,
@@ -544,8 +556,18 @@ function buildRigWithForegroundReader(
           events.push("gate");
           return Promise.resolve(scenario.gate === "proceed");
         },
-        seal: async () => () => undefined,
+        seal: async () => {
+          counts.seal += 1;
+          return scenario.seal === "grant" ? () => undefined : undefined;
+        },
         restorePresentation: () => undefined,
+        windowJoined: () => {
+          joinChecks += 1;
+          return (
+            scenario.windowJoined ||
+            (scenario.joinsDuringFlush && joinChecks > 1)
+          );
+        },
       }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
@@ -1337,6 +1359,70 @@ describe("user quit: unsynced-edits gate", () => {
       expect(rig.setModeRequests).toEqual([]);
       expect(rig.prompts).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
+    });
+
+    it(`${mode}: a seal the gate refuses authorizes no host stop and leaves the app open`, async () => {
+      const rig = buildRig(
+        scenario({
+          mode,
+          seal: "refuse",
+          prompts:
+            mode === "ask"
+              ? [
+                  {
+                    via: "renderer",
+                    decision: { kind: "stop", force: false, remember: false },
+                  },
+                ]
+              : [],
+        }),
+      );
+      await quit(rig);
+      expect(rig.counts.seal).toBe(1);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
+    });
+
+    it(`${mode}: a window that registered during the flush stops the commit`, async () => {
+      const rig = buildRig(
+        scenario({
+          mode,
+          joinsDuringFlush: true,
+          prompts:
+            mode === "ask"
+              ? [
+                  {
+                    via: "renderer",
+                    decision: { kind: "keep", remember: false },
+                  },
+                ]
+              : [],
+        }),
+      );
+      await quit(rig);
+      if (mode === "ask") expect(rig.prompts).toHaveLength(1);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
+    });
+
+    it("ask: a window that registered after the review saves no remembered mode", async () => {
+      const rig = buildRig(
+        scenario({
+          mode: "ask",
+          windowJoined: true,
+          prompts: [
+            { via: "renderer", decision: { kind: "keep", remember: true } },
+          ],
+        }),
+      );
+      await quit(rig);
+      expect(rig.setModeRequests).toEqual([]);
+      expect(
+        rig.events.filter((event) => event.startsWith("verdict:")),
+      ).toEqual([]);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
     });
   }
 });

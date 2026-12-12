@@ -95,6 +95,7 @@ interface AppLifecycleWindowBridge {
       readonly requestId: string;
       readonly fenceId?: string;
       readonly reviewOnly?: boolean;
+      readonly requireHostAck?: boolean;
     }) => void,
   ) => { dispose: () => void };
   onReleaseUnsyncedExitFence?: (handler: (fenceId: string) => void) => {
@@ -199,9 +200,16 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     // answer until it lets go: an edit that lands meanwhile is held, not new
     // work under the same seal.
     const fences = new Map<string, ReadonlyArray<UnsyncedExitRow> | null>();
-    const exitSnapshot = (fenceId: string | undefined) => {
+    const exitSnapshot = (
+      fenceId: string | undefined,
+      requireHostAck: boolean,
+    ) => {
       const sealed = fenceId === undefined ? null : fences.get(fenceId);
-      const snapshot = sealed ?? registry.getUnsyncedExitSnapshot();
+      const snapshot =
+        sealed ??
+        (requireHostAck
+          ? registry.getUnsyncedQuitSnapshot()
+          : registry.getUnsyncedExitSnapshot());
       if (fenceId !== undefined && fences.has(fenceId))
         fences.set(fenceId, snapshot);
       return snapshot;
@@ -228,15 +236,19 @@ export function QuitInterceptBridge(): null | React.ReactElement {
             ? { heldFenceId: request.fenceId }
             : {}),
           snapshot:
-            releaseSubscription === undefined
+            releaseSubscription === undefined && request.requireHostAck !== true
               ? registry.getUnsyncedEdits()
-              : exitSnapshot(request.fenceId),
+              : exitSnapshot(request.fenceId, request.requireHostAck === true),
         });
       if (request.reviewOnly === true) {
-        const settled =
+        const settled = Promise.all([
+          request.requireHostAck === true
+            ? registry.waitForHeldBodyReads()
+            : Promise.resolve(),
           request.fenceId === undefined
             ? Promise.resolve()
-            : settleAdmittedEpicWrites();
+            : settleAdmittedEpicWrites(),
+        ]);
         void settled.then(reply).catch((error: unknown) => {
           appLogger.error(
             "[quit-intercept] exit review reply failed",
@@ -285,8 +297,13 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         void appLifecycle.acknowledgeQuitRequest?.(request.requestId);
       }
       if (
-        request.snapshot.length === 0 ||
-        (request.kind !== null && registry.getUnsyncedEdits().length === 0)
+        (request.kind !== "quit" || !registry.hasUnresolvedHeldBodyReads()) &&
+        (request.snapshot.length === 0 ||
+          (request.kind !== null &&
+            (request.kind === "quit"
+              ? registry.getUnsyncedQuitSnapshot()
+              : registry.getUnsyncedEdits()
+            ).length === 0))
       ) {
         void appLifecycle.respondToQuitRequest(
           buildQuitDecisionPayload(request.requestId, "proceed"),
@@ -342,7 +359,15 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     if (quitRequest === null) return;
     const check = (): void => {
       if (currentRequest.current !== quitRequest) return;
-      if (registry.getUnsyncedEdits().length === 0) respond("proceed");
+      if (quitRequest.kind === "quit" && registry.hasUnresolvedHeldBodyReads())
+        return;
+      if (
+        (quitRequest.kind === "quit"
+          ? registry.getUnsyncedQuitSnapshot()
+          : registry.getUnsyncedEdits()
+        ).length === 0
+      )
+        respond("proceed");
     };
     const unsubscribe = registry.subscribe(check);
     check();
