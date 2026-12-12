@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { epicAgentMentionEntriesFromEpic } from "../use-mention-items";
@@ -29,6 +30,7 @@ function stateOf(chats: ReadonlyArray<ChatProjection>) {
     },
     artifacts: EMPTY_PROJECTED_SLICES.artifacts,
     deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
 

@@ -23,11 +23,13 @@ export function landingBotTiles(args: {
   readonly taskId: string;
   readonly chats: ChatsSlice;
   readonly artifactIds: ReadonlyArray<string>;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly sessionHostId: string;
 }): ReadonlyArray<EpicCanvasTileRef> {
   const census = censusOf({
     chatIds: args.chats.allIds,
     artifactIds: args.artifactIds,
+    uncheckedChatIds: args.uncheckedChatIds,
   });
   const records: ClassifiableTaskChat[] = [];
   for (const id of args.chats.allIds) {
@@ -60,10 +62,12 @@ export function landingBotTiles(args: {
 export function legacyTaskPaneRoles(args: {
   readonly chats: ChatsSlice;
   readonly artifactIds: ReadonlyArray<string>;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
 }): (chatId: string) => TilePaneRole | null {
   const census = censusOf({
     chatIds: args.chats.allIds,
     artifactIds: args.artifactIds,
+    uncheckedChatIds: args.uncheckedChatIds,
   });
   return (chatId) => {
     if (!Object.hasOwn(args.chats.byId, chatId)) return null;

@@ -3,11 +3,14 @@ import {
   censusOf,
   classifiableChat,
   settledTaskChatRole,
-  taskArtifactIds,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  taskChatCensus,
+  uncheckedTaskChatIds,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 export function chatRow(
   chats: Readonly<Record<string, ChatProjection>>,
@@ -29,7 +32,10 @@ export function threadParentId(chat: ChatProjection | null): string | null {
  * holds no such chat.
  */
 export function taskChatRole(
-  s: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
+  s: Pick<
+    OpenEpicState,
+    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  >,
   chatId: string,
 ): TaskChatRole | null {
   if (!Object.hasOwn(s.chats.byId, chatId)) return null;
@@ -48,6 +54,7 @@ export function taskChatRole(
         Object.hasOwn(s.deletedArtifacts.byId, parentId))
         ? [parentId]
         : [],
+    uncheckedChatIds: uncheckedTaskChatIds(s),
   });
   return settledTaskChatRole(classifiableChat(chat), census);
 }
@@ -60,15 +67,15 @@ export function taskChatRole(
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
-  state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
+  state: Pick<
+    OpenEpicState,
+    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  >,
   chatId: string,
 ): TaskPanelChatList {
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null || chat.archivedAt !== null) return null;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   switch (settledTaskChatRole(classifiableChat(chat), census)) {
     case "bot":
       return "bots";
@@ -92,7 +99,10 @@ export function taskPanelChatList(
  * keeps its own status.
  */
 export function isTaskBotOrThread(
-  state: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
+  state: Pick<
+    OpenEpicState,
+    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  >,
   chatId: string,
 ): boolean {
   const list = taskPanelChatList(state, chatId);

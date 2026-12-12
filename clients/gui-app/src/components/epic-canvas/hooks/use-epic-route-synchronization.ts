@@ -153,7 +153,6 @@ import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pa
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
-  censusOf,
   classifiableChat,
   isSettledBot,
   settledTaskChatRole,
@@ -170,6 +169,10 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  taskChatCensus,
+  uncheckedTaskChatIds,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -1215,10 +1218,7 @@ function autoOpenCandidates(
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
   const chats = epicState.chats.byId;
-  const census = censusOf({
-    chatIds: epicState.chats.allIds,
-    artifactIds: taskArtifactIds(epicState),
-  });
+  const census = taskChatCensus(epicState);
   return records.filter((record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
@@ -1389,6 +1389,7 @@ function holdForLandingBotTabs(args: {
     taskId: args.epicId,
     chats: landingChoosableChats(epicState, args.session.sessionHostId),
     artifactIds: taskArtifactIds(epicState),
+    uncheckedChatIds: uncheckedTaskChatIds(epicState),
     sessionHostId: args.handle.hostId,
   }).map(
     (node) =>
@@ -1488,10 +1489,7 @@ function targetOpenedWithoutTile(args: {
 function isSettledBotChat(chatId: string, epicState: OpenEpicState): boolean {
   const chats = epicState.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return false;
-  const census = censusOf({
-    chatIds: epicState.chats.allIds,
-    artifactIds: taskArtifactIds(epicState),
-  });
+  const census = taskChatCensus(epicState);
   return isSettledBot(classifiableChat(chats[chatId]), census);
 }
 
@@ -1519,6 +1517,7 @@ function useLegacyTaskPaneRoles(args: {
       legacyTaskPaneRoles({
         chats: epicState.chats,
         artifactIds: taskArtifactIds(epicState),
+        uncheckedChatIds: uncheckedTaskChatIds(epicState),
       }),
     );
   }, [handle, ready, records, root, tabId]);

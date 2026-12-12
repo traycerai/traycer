@@ -978,6 +978,9 @@ function collectRawTreeRecords(
   const census = censusOf({
     chatIds: chats.allIds,
     artifactIds: artifacts.allIds,
+    // The worker holds no chat update answer: an unchecked chat with no title
+    // keeps the name of a chat whose parent has not arrived.
+    uncheckedChatIds: [],
   });
   for (const id of chats.allIds) {
     const chat = chats.byId[id];

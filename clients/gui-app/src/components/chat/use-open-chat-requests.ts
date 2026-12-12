@@ -119,7 +119,11 @@ function descendantAgentChats(
   chats: ChatsSlice,
   rootId: string,
 ): ReadonlyArray<ChildRequestChat> {
-  const census = censusOf({ chatIds: chats.allIds, artifactIds: null });
+  const census = censusOf({
+    chatIds: chats.allIds,
+    artifactIds: null,
+    uncheckedChatIds: [],
+  });
   const seen = new Set([rootId]);
   const found: ChildRequestChat[] = [];
   let parents = new Set([rootId]);

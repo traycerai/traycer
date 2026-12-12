@@ -923,6 +923,7 @@ function conversationLookupOf(
     census: censusOf({
       chatIds: ancestry.chats.allIds,
       artifactIds: null,
+      uncheckedChatIds: [],
     }),
   };
 }

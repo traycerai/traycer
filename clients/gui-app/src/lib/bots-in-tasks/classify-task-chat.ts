@@ -49,21 +49,27 @@ export interface TaskChatSource {
  * Ids of every chat and artifact in the task, archived and deleted
  * included. `artifactIds` is `null` where the task's artifacts are
  * not known (a task that is not open, read from its chat records alone).
+ * `uncheckedChatIds` are the chats the task's chat update on their own
+ * computer could not check (`uncheckedTaskChatIds`): empty where that
+ * computer's answer is not known.
  */
 export interface TaskChatCensus {
   readonly chatIds: ReadonlySet<string>;
   readonly artifactIds: ReadonlySet<string> | null;
+  readonly uncheckedChatIds: ReadonlySet<string>;
 }
 
 export interface TaskChatCensusIds {
   readonly chatIds: ReadonlyArray<string>;
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
 }
 
 export function censusOf(ids: TaskChatCensusIds): TaskChatCensus {
   return {
     chatIds: new Set(ids.chatIds),
     artifactIds: ids.artifactIds === null ? null : new Set(ids.artifactIds),
+    uncheckedChatIds: new Set(ids.uncheckedChatIds),
   };
 }
 
@@ -96,7 +102,9 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
 /**
  * A role, and whether a bot's rests on a parent the census does not hold: a
  * parent that may be a chat of this task that has not arrived yet, and would
- * make the chat a child once it does.
+ * make the chat a child once it does. A chat its own computer could not check
+ * waits for no parent: that computer has read the task and found none, and the
+ * chat is listed read-only by its powers rather than hidden.
  */
 interface TaskChatReading {
   readonly role: TaskChatRole;
@@ -133,7 +141,10 @@ function readTaskChat(
     return settled("artifact-chat");
   }
   if (parentInTask) return settled("agent");
-  return { role: "bot", parentUnresolved: true };
+  return {
+    role: "bot",
+    parentUnresolved: !census.uncheckedChatIds.has(record.id),
+  };
 }
 
 /**

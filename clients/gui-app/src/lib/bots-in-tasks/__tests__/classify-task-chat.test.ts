@@ -25,10 +25,12 @@ const DELETED_ARTIFACT = "artifact-deleted";
 const OPEN_TASK = censusOf({
   chatIds: [PARENT_CHAT],
   artifactIds: [LIVE_ARTIFACT, DELETED_ARTIFACT],
+  uncheckedChatIds: [],
 });
 const CLOSED_TASK = censusOf({
   chatIds: [PARENT_CHAT],
   artifactIds: null,
+  uncheckedChatIds: [],
 });
 
 function chat(overrides: Partial<TaskChatSource>): ClassifiableTaskChat {
@@ -96,6 +98,7 @@ describe("classifyTaskChat", () => {
     const shared = censusOf({
       chatIds: [PARENT_CHAT, LIVE_ARTIFACT],
       artifactIds: [LIVE_ARTIFACT],
+      uncheckedChatIds: [],
     });
     const record = chat({ chatKind: null, parentId: LIVE_ARTIFACT });
     expect(classifyTaskChat(record, shared)).toBe("artifact-chat");

@@ -117,6 +117,7 @@ export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   /**
@@ -128,6 +129,7 @@ export function summarizeTaskBots(input: {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const roles = new Map(
@@ -251,6 +253,7 @@ export function taskBotAgents(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   /** As {@link summarizeTaskBots} takes them, by `chatFailureKey`. */
@@ -259,6 +262,7 @@ export function taskBotAgents(input: {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const agentRows = input.chats
@@ -328,6 +332,7 @@ export function taskAgentsOutsideBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   readonly failures: ReadonlyMap<string, boolean>;
@@ -335,6 +340,7 @@ export function taskAgentsOutsideBots(input: {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const placed = new Set(
     input.placed.flatMap((group) => group.agents.map((row) => row.chat.id)),
@@ -372,10 +378,12 @@ export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
 }): ReadonlyArray<ArchivedTaskBot> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const threadIdsByBot = archivedThreadIdsByBot(input.chats);
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
@@ -405,11 +413,13 @@ export function botGroup(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly archived: boolean;
 }): BotGroup {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
   const threads = input.chats.filter(
     (chat) =>

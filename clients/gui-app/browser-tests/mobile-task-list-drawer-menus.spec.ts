@@ -121,7 +121,10 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
   for (const [where, dx] of [
     ["the row's centre", null],
     ["x=100", 100],
-    [`the narrowest press point, x=${String(edgePressX(phone))}`, edgePressX(phone)],
+    [
+      `the narrowest press point, x=${String(edgePressX(phone))}`,
+      edgePressX(phone),
+    ],
   ] as const) {
     test(`a row's menu opened at ${where} is wholly on screen, and so is its Add to group submenu`, async ({
       page,
@@ -205,9 +208,10 @@ function defineTouchMenuRowTests(mode: Mode, phone: Phone): void {
       const menus = await readNarrowMenus(page, edgePressX(phone));
       expect(menus.submenu.length).toBeGreaterThanOrEqual(2);
       for (const row of menus.submenu) {
-        expect(row.overflow, `${row.name} runs out of its row`).toBeLessThanOrEqual(
-          0.5,
-        );
+        expect(
+          row.overflow,
+          `${row.name} runs out of its row`,
+        ).toBeLessThanOrEqual(0.5);
       }
     });
   });
@@ -255,9 +259,7 @@ function defineBrowserKeyboardTest(mode: Mode, phone: Phone): void {
     const natural = (await editor.boundingBox())?.height ?? 0;
 
     const reduced = phone.height - KEYBOARD_PX;
-    await page.evaluate(
-      `window.__setVisualViewportHeight(${String(reduced)})`,
-    );
+    await page.evaluate(`window.__setVisualViewportHeight(${String(reduced)})`);
     await nextFrames(page, 10);
 
     // Room below the label for the whole editor: it keeps its height, and
