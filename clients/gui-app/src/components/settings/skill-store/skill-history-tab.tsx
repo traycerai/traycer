@@ -3,10 +3,7 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  useComparedVersions,
-  useSkillHistoryQuery,
-} from "@/hooks/skill-store/use-skill-store-reads";
+import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillRestore,
@@ -17,7 +14,10 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { HISTORY_DIFF_HEADINGS, READ_SKILL_FAILED } from "./skill-dialog-words";
 import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import { SkillVersionComparison } from "./skill-version-comparison";
+import {
+  SkillVersionComparison,
+  useComparedChange,
+} from "./skill-version-comparison";
 
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
@@ -139,7 +139,7 @@ function EntryComparison(props: {
   readonly version: string;
   readonly action: ReactNode;
 }): ReactNode {
-  const versions = useComparedVersions(
+  const compared = useComparedChange(
     props.environmentId,
     props.skill.skillId,
     props.beforeVersion,
@@ -149,7 +149,7 @@ function EntryComparison(props: {
     <SkillVersionComparison
       environmentId={props.environmentId}
       skill={props.skill}
-      versions={versions}
+      compared={compared}
       headings={HISTORY_DIFF_HEADINGS}
       readFailed={READ_SKILL_FAILED}
       action={props.action}

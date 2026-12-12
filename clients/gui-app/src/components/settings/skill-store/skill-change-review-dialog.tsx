@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  WIDENED_REASON,
   useSkillSettle,
   useSkillWriteOnItsWay,
   type SkillSettlement,
@@ -33,10 +34,11 @@ import {
   otherChangesLine,
 } from "./skill-dialog-words";
 import {
-  useComparedVersions,
-  type ComparedVersions,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import { SkillVersionComparison, movesOnly } from "./skill-version-comparison";
+  SkillVersionComparison,
+  movesOnly,
+  useComparedChange,
+  type VersionChange,
+} from "./skill-version-comparison";
 
 /**
  * One waiting change against the skill's shared copy: Now on the left,
@@ -50,14 +52,14 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
-  const versions = useComparedVersions(
+  const compared = useComparedChange(
     props.environmentId,
     props.skill.skillId,
     props.skill.shared,
     props.change.version,
   );
   const [drawn, setDrawn] = useState(false);
-  const failedRead = versions.kind === "failed";
+  const failedRead = compared.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
   if (failedRead !== failedReadSeen) {
     setFailedReadSeen(failedRead);
@@ -68,7 +70,7 @@ export function SkillChangeReviewDialog(props: {
     if (failedReadSeen) setDrawn(false);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawn && versions.kind === "read";
+  const shown = drawn && compared.kind === "read";
   return (
     <Dialog
       open
@@ -107,20 +109,20 @@ export function SkillChangeReviewDialog(props: {
           </DialogClose>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-          <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-            {props.change.reason}
-          </p>
+          {/* The Skills page's own widening records a fixed reason, which
+              History keeps; the move line below says it here. */}
+          {widenedFromSkillsPage(props.change) ? null : (
+            <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+              {props.change.reason}
+            </p>
+          )}
           {/* What a choice does, before the person makes it. Only the
               reviewer has a choice. */}
           {props.skill.reviewer ? (
             <DecisionNotes
               skill={props.skill}
               change={props.change}
-              restores={restoresSkill(versions, props.change)}
-              movesOnly={
-                versions.kind === "read" &&
-                movesOnly(versions.before, versions.after)
-              }
+              compared={compared.kind === "read" ? compared.change : null}
             />
           ) : null}
         </div>
@@ -128,7 +130,7 @@ export function SkillChangeReviewDialog(props: {
           <SkillVersionComparison
             environmentId={props.environmentId}
             skill={props.skill}
-            versions={versions}
+            compared={compared}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
@@ -155,25 +157,30 @@ export function SkillChangeReviewDialog(props: {
   );
 }
 
+/** A person's widening from the Skills page, which records the fixed reason and no bot. */
+function widenedFromSkillsPage(change: WaitingChange): boolean {
+  return change.reason === WIDENED_REASON && change.by.bot === null;
+}
+
 /**
  * A change made where the skill is not frozen is already in use there, and a
  * decision settles every change waiting on the skill, not only this one.
- * Accepting a live proposal of a skill that was removed brings it back. A
+ * Accepting a live proposal of a skill that was removed brings it back. What
+ * depends on the change itself waits until both versions are read, and a
  * change that only moves the skill, as a widening does, gets no line about
  * use: declining it moves the skill back rather than removing it.
  */
 function DecisionNotes(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** The versions have been read, and accepting this change restores the skill. */
-  readonly restores: boolean;
-  /** The versions have been read, and this change moves the skill and changes no file. */
-  readonly movesOnly: boolean;
+  /** What the change does against the shared copy; null until both are read. */
+  readonly compared: VersionChange | null;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
+  const { compared } = props;
   return (
     <>
-      {props.skill.frozen || props.movesOnly ? null : (
+      {props.skill.frozen || compared === null || movesOnly(compared) ? null : (
         <p className="text-muted-foreground">
           {alreadyInUseLine(props.change.environment)}
         </p>
@@ -181,27 +188,12 @@ function DecisionNotes(props: {
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}
-      {props.restores ? (
+      {/* A waiting removal does not restore, and a skill never shared has
+          nothing to restore. */}
+      {compared !== null && compared.restores && !props.change.gone ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
     </>
-  );
-}
-
-/**
- * The shared copy was removed, and this proposal puts a skill back. A waiting
- * removal does not, and a skill that was never shared has nothing to restore.
- */
-function restoresSkill(
-  versions: ComparedVersions,
-  change: WaitingChange,
-): boolean {
-  return (
-    versions.kind === "read" &&
-    versions.before !== null &&
-    versions.before.gone &&
-    !versions.after.gone &&
-    !change.gone
   );
 }
 

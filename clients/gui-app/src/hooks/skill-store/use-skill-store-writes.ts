@@ -328,45 +328,48 @@ function settledResult(
   return skill.shared === null ? { gone: true } : { version: skill.shared };
 }
 
+/** The reason a widening from the Skills page records, which History shows. */
+export const WIDENED_REASON = "Widened";
+
 /**
- * A skill its place chip offers to widen: the store offered wider places, and
- * no change the person can see waits on it. The reviewer widens the shared
- * copy directly. A member widens the copy in use here, which is the version
- * their environment holds while nothing of theirs waits.
+ * The version a widening of `skill` names as its base: the shared version for
+ * the reviewer, who acts directly, else the copy in use here, which is the
+ * version a member's environment holds while nothing of theirs waits. Null
+ * where the reviewer has nothing shared to widen.
  */
-export interface WidenableSkill {
-  readonly skillId: string;
-  readonly name: string;
-  readonly base: string;
+export function widenBase(skill: SkillWithCopy): string | null {
+  return skill.reviewer ? skill.shared : skill.inUse.version;
 }
 
-/** The skill as Widen takes it, or null where its chip offers no widening. */
-export function widenableSkill(skill: SkillWithCopy): WidenableSkill | null {
-  if (skill.waiting.length > 0 || skill.inUse.wider.length === 0) return null;
-  const base = skill.reviewer ? skill.shared : skill.inUse.version;
-  if (base === null) return null;
-  return { skillId: skill.skillId, name: skill.inUse.name, base };
+/**
+ * One widening as it is sent: the destination and the base, both taken when
+ * the person chose it, so a newer base read meanwhile answers stale rather
+ * than being widened unseen.
+ */
+export interface SkillWidenWrite {
+  readonly to: SkillWidening;
+  readonly base: string;
 }
 
 /** Widen: the skill applies at `to`, which replaces the narrower places it covers. */
 export function useSkillWiden(
   environmentId: string,
-  skill: WidenableSkill,
-): UseMutationResult<SkillWriteResult, Error, SkillWidening> {
+  skill: { readonly skillId: string; readonly name: string },
+): UseMutationResult<SkillWriteResult, Error, SkillWidenWrite> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "widen"),
-    (to: SkillWidening) => ({
+    ({ to, base }: SkillWidenWrite) => ({
       operation: {
-        kind: "widen",
+        kind: "place",
         skillId: skill.skillId,
-        base: skill.base,
+        base,
         to:
           to.kind === "factory"
             ? { kind: "factory", taskId: to.taskId }
             : { kind: to.kind },
-        reason: "Widened",
+        reason: WIDENED_REASON,
       },
       failure: `Couldn't widen ${skill.name}.`,
       notice: widenedNotice,

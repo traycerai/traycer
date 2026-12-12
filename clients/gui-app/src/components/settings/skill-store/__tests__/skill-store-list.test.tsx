@@ -32,7 +32,6 @@ function skillAt(
       places,
       changedAt: fields.changedAt,
       usedInstead: null,
-      wider: [],
     },
   });
 }
@@ -423,7 +422,6 @@ describe("what marks a row", () => {
         places: [{ kind: "all_users" }],
         changedAt: minutesAgo(10),
         usedInstead: "review",
-        wider: [],
       },
     });
     shell.skills = [used, overridden];

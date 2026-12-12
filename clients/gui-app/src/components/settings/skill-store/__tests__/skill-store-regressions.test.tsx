@@ -99,7 +99,6 @@ function notesHistory(): SkillStoreShell {
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
         usedInstead: null,
-        wider: [],
       },
     }),
   ];
@@ -264,7 +263,6 @@ describe("an offline restore of a loaded version", () => {
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
           usedInstead: null,
-          wider: [],
         },
       }),
     ];
@@ -393,7 +391,6 @@ function skillAt(
       places,
       changedAt: minutesAgo(10),
       usedInstead: null,
-      wider: [],
     },
   });
 }
@@ -567,7 +564,6 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
         places: [WHOLE_ENVIRONMENT],
         changedAt: minutesAgo(10),
         usedInstead: null,
-        wider: [],
       },
       waiting: [waitingChange({ version: "w-back", name: "notes" })],
       ...fields,
@@ -646,7 +642,6 @@ describe("Accepting restores this skill", () => {
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
           usedInstead: null,
-          wider: [],
         },
         waiting: [waitingChange({ version: "w-back", name: "notes" })],
       }),
@@ -680,7 +675,6 @@ describe("Accepting restores this skill", () => {
           places: [WHOLE_ENVIRONMENT],
           changedAt: minutesAgo(10),
           usedInstead: null,
-          wider: [],
         },
         waiting: [
           waitingChange({ version: "w-back", name: "notes", gone: true }),

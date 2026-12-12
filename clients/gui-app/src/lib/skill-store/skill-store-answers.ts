@@ -79,8 +79,6 @@ const inUseSchema = z.object({
   changedAt: z.number(),
   /** Set when this skill wins for no agent it reaches: the listed skill used instead. */
   usedInstead: z.string().nullable(),
-  /** Where the person may widen it to from here, narrowest first; empty at its widest. */
-  wider: z.array(wideningSchema),
 });
 export type SkillInUse = z.infer<typeof inUseSchema>;
 
@@ -183,6 +181,11 @@ export const skillVersionSchema = z.object({
   /** Every place for the reviewer; those that apply here for anyone else. */
   places: z.array(placeSchema),
   files: z.array(versionFileSchema),
+  /**
+   * Where the person may widen this version to from here, narrowest first.
+   * Absent from a server that offers no widening, which leaves the chip plain.
+   */
+  wider: z.array(wideningSchema).optional(),
 });
 export type SkillVersion = z.infer<typeof skillVersionSchema>;
 
