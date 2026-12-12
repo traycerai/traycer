@@ -41,6 +41,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import {
+  hostStatusSupportsIdleActivation,
+  noteHostUpdateIdleCapability,
+} from "@traycer/protocol/framework/host-update-idle-capability";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -1122,6 +1126,94 @@ describe("host query/mutation HostRpcError boundary", () => {
       method: "host.status",
       message: "select exploded",
     });
+  });
+
+  it("hands a caller a narrowing select's value, keeps its identity and render count when a refetch repeats it, and leaves the cached answer whole with its recorded capability", async () => {
+    // TanStack hands an answer to its observers on a zero-delay timer; the fake
+    // clock is what lets the test flush it, so a render that is owed has
+    // happened before it is counted.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const fixture = createHostQueryFixture(undefined);
+    fixture.client.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-1",
+      }),
+    );
+    const first = { ...STATUS_RESPONSE, busySessionCount: 1 };
+    noteHostUpdateIdleCapability("host.status", first, true);
+    let answer: ResponseOfMethod<HostRpcRegistry, "host.status"> = first;
+    fixture.messenger.setHandlers({ "host.status": () => answer });
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    const selectVersion = (
+      status: ResponseOfMethod<HostRpcRegistry, "host.status">,
+    ) => ({ hostVersion: status.hostVersion });
+    let renders = 0;
+    const settle = async (): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    const refetch = async (): Promise<void> => {
+      await act(async () => {
+        await fixture.queryClient.refetchQueries();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+
+    const rendered = renderHook(
+      () => {
+        renders += 1;
+        return useHostQuery<
+          HostRpcRegistry,
+          "host.status",
+          { hostVersion: string }
+        >({
+          cacheKeyIdentity: undefined,
+          client,
+          method: "host.status",
+          params: {},
+          options: { select: selectVersion, staleTime: Infinity },
+        });
+      },
+      { wrapper: fixture.Wrapper },
+    );
+
+    try {
+      await settle();
+      expect(rendered.result.current.data).toEqual({ hostVersion: "1.2.3" });
+      const selected = rendered.result.current.data;
+      const rendersBefore = renders;
+      expect(
+        hostStatusSupportsIdleActivation(
+          queryForMethod(fixture.queryClient, "host.status").state.data,
+        ),
+      ).toBe(true);
+
+      // Other fields move; the part the caller selected repeats.
+      answer = { ...STATUS_RESPONSE, busySessionCount: 9 };
+      await refetch();
+
+      expect(
+        queryForMethod(fixture.queryClient, "host.status").state.data,
+      ).toMatchObject({ busySessionCount: 9 });
+      expect(rendered.result.current.data).toBe(selected);
+      expect(renders).toBe(rendersBefore);
+
+      // The selected part moves: a new value, one render.
+      answer = { ...STATUS_RESPONSE, hostVersion: "1.2.4" };
+      await refetch();
+
+      expect(rendered.result.current.data).toEqual({ hostVersion: "1.2.4" });
+      expect(renders).toBe(rendersBefore + 1);
+    } finally {
+      rendered.unmount();
+      fixture.client.dispose();
+      fixture.queryClient.clear();
+      vi.useRealTimers();
+    }
   });
 
   it("normalizes a bare throw from onMutate into a HostRpcError", async () => {
