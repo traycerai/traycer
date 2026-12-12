@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
@@ -65,6 +65,30 @@ const CHANGE = waitingChange({
   at: 1_000,
   by: byBot("Scribe"),
 });
+
+/** Draft's own waiting change, older than Notes', so its line is first on the strip. */
+const DRAFT_CHANGE = waitingChange({
+  version: "d1",
+  name: "draft",
+  at: 500,
+  by: byBot("Scribe"),
+});
+
+function draftWith(waiting: ListedSkill["waiting"]): ListedSkill {
+  return listedSkill({
+    skillId: "draft",
+    shared: "dv1",
+    inUse: {
+      version: "dv1",
+      name: "draft",
+      description: null,
+      places: [{ kind: "environment" }],
+      changedAt: 500,
+      usedInstead: null,
+    },
+    waiting,
+  });
+}
 
 function shellWith(waiting: ListedSkill["waiting"]): SkillStoreShell {
   const shell = new SkillStoreShell();
@@ -146,6 +170,48 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
+
+/**
+ * Draft is decided and its review closed while that decision is on its way;
+ * then the bell opens Notes, whose change the store no longer offers this
+ * person (`notes`). The confirmation reads before the store has the Draft
+ * decision, and the decision lands while it is out.
+ */
+async function decideDraftWhileNotesIsConfirmed(
+  notes: "gone" | "refused",
+): Promise<void> {
+  const user = userEvent.setup();
+  const shell = shellWith([CHANGE]);
+  shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([CHANGE])];
+  shell.addVersion("dv1", { "SKILL.md": "old draft\n" }, {});
+  shell.addVersion("d1", { "SKILL.md": "new draft\n" }, { name: "draft" });
+  const mounted = mountSkillsPage(shell, "team", "admin");
+  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const releaseWrite = shell.hold("write");
+  await user.click(within(strip).getAllByRole("button", { name: "Review" })[0]);
+  const review = await screen.findByRole("dialog", { name: "draft" });
+  await within(review).findByText("Proposed");
+  await user.click(within(review).getByRole("button", { name: "Accept" }));
+  await waitFor(() => expect(shell.writes()).toHaveLength(1));
+  await user.click(within(review).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([])];
+  refusing = notes === "refused";
+  holdSnapshots(mounted.harness, shell);
+  holdLists = true;
+  act(() => armNotes());
+  await waitFor(() => expect(listCalls).toBe(1));
+  shell.skills = [draftWith([]), skillWith([])];
+  listGeneration = 1;
+  releaseWrite();
+  await waitFor(() =>
+    expect(
+      within(strip).getAllByRole("button", { name: "Review" }),
+    ).toHaveLength(1),
+  );
+  await releaseGeneration(0);
+}
 
 describe("a review opened from the bell onto the Skills page", () => {
   it("opens the review from Deleted when that version is still waiting", async () => {
@@ -272,6 +338,21 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(
       screen.queryByRole("searchbox", { name: "Search skills" }),
     ).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says a change went when its confirmation finds it gone while another decision lands, and keeps that decision", async () => {
+    await decideDraftWhileNotesIsConfirmed("gone");
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  });
+
+  it("opens nothing when its confirmation is refused while another decision lands", async () => {
+    await decideDraftWhileNotesIsConfirmed("refused");
+
+    expect(await screen.findByText(REFUSED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

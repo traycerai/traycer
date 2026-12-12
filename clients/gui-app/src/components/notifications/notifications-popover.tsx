@@ -497,23 +497,12 @@ export function NotificationsPopover(
       entry.feedId.startsWith("app-local:") ||
       entry.feedId.startsWith("global:"),
   );
-  // A skill request is a row the reader can miss while scrolled away too.
-  // It has no notification row, so it joins the arrival order where it is
-  // drawn, ahead of the notifications, with its feed id as its occurrence.
-  const arrivalOrder = useMemo(
-    () => [
-      ...skillRequests.map((request) => {
-        const feedId = skillReviewFeedId(request);
-        return { feedId, occurrenceKey: feedId };
-      }),
-      ...fullOccurrenceOrder,
-    ],
-    [skillRequests, fullOccurrenceOrder],
-  );
   const occurrenceKeyByFeedId = useMemo(
     () =>
-      new Map(arrivalOrder.map((entry) => [entry.feedId, entry.occurrenceKey])),
-    [arrivalOrder],
+      new Map(
+        fullOccurrenceOrder.map((entry) => [entry.feedId, entry.occurrenceKey]),
+      ),
+    [fullOccurrenceOrder],
   );
   const visibleOccurrenceKeys = useMemo(
     () =>
@@ -525,7 +514,7 @@ export function NotificationsPopover(
   const { newCount: newArrivalCount, reveal: revealArrivals } =
     useNotificationCenterArrivals({
       isAtTop,
-      fullOrder: arrivalOrder,
+      fullOrder: fullOccurrenceOrder,
       visibleOccurrenceKeys,
     });
   const revealNewArrivals = useCallback(() => {

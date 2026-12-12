@@ -4,6 +4,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type QueryKey,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -14,7 +15,7 @@ import {
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
-import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   deletedSkillsSchema,
   skillFilesSchema,
@@ -188,6 +189,37 @@ export function skillListQueryOptions(
 }
 
 /**
+ * A change the app makes to the person's lists before any read shows it: a
+ * decision's settled versions leaving them.
+ */
+type LocalListChange = (
+  list: SkillListAnswer | undefined,
+) => SkillListAnswer | undefined;
+
+/** The Review confirmations on their way, each told of every local change made while it is out. */
+const confirmationsOut = new Set<
+  (changedFor: string | null, change: LocalListChange) => void
+>();
+
+/**
+ * Makes `change` in every list the person holds, and in the answer of each
+ * Review confirmation still on its way (`useConfirmedSkillList`): that
+ * answer may have been read before the store had the change, and must not
+ * bring back what it took out.
+ */
+export function changeSkillListsLocally(
+  queryClient: QueryClient,
+  userId: string | null,
+  change: LocalListChange,
+): void {
+  queryClient.setQueriesData<SkillListAnswer>(
+    { predicate: (query) => isSkillListOf(userId, query.queryKey) },
+    change,
+  );
+  for (const takeChange of confirmationsOut) takeChange(userId, change);
+}
+
+/**
  * The list a Review press (`reviewId`) is confirmed against.
  *
  * The press reads the list itself, under a key of its own rather than the
@@ -195,10 +227,12 @@ export function skillListQueryOptions(
  * refresh can drop it, and the same press asked twice joins its own read.
  *
  * While `stillAsked()` holds when it answers, the answer, a list or the
- * store's refusal, replaces the shared list, unless that list has since
- * taken something newer: a read sent after the press, or the person's own
- * write, stays. A shared read sent before the press is older, whenever it
- * lands; one still on its way is dropped, so it cannot land over the answer.
+ * store's refusal, replaces the shared list, unless a read sent after the
+ * press has reached it: that read is newer, and stays. A shared read sent
+ * before the press is older, whenever it lands; one still on its way is
+ * dropped, so it cannot land over the answer. The app's own changes are not
+ * reads: one made while the answer was out is made in the answer too
+ * (`changeSkillListsLocally`), and the answer still replaces the list.
  *
  * Resolves with the shared list as it then stands, or `undefined` when the
  * press's read failed or is no longer asked.
@@ -228,11 +262,20 @@ export function useConfirmedSkillList(
       if (
         event.type === "updated" &&
         event.action.type === "success" &&
-        matchQuery({ queryKey: sharedKey, exact: true }, event.query) &&
-        (event.action.manual === true || event.query.promise !== readAtPress)
+        event.action.manual !== true &&
+        event.query.promise !== readAtPress &&
+        matchQuery({ queryKey: sharedKey, exact: true }, event.query)
       )
         newerLanded = true;
     });
+    const localChanges: LocalListChange[] = [];
+    const takeLocalChange = (
+      changedFor: string | null,
+      change: LocalListChange,
+    ): void => {
+      if (changedFor === userId) localChanges.push(change);
+    };
+    confirmationsOut.add(takeLocalChange);
     try {
       const answer = await queryClient
         .fetchQuery(
@@ -261,12 +304,17 @@ export function useConfirmedSkillList(
           shared.promise === readAtPress
         )
           await queryClient.cancelQueries({ queryKey: sharedKey, exact: true });
-        if (!newerSincePress())
-          queryClient.setQueryData<SkillListAnswer>(sharedKey, answer);
+        const confirmed = localChanges.reduce<SkillListAnswer | undefined>(
+          (list, change) => change(list),
+          answer,
+        );
+        if (!newerSincePress() && confirmed !== undefined)
+          queryClient.setQueryData<SkillListAnswer>(sharedKey, confirmed);
       }
       return queryClient.getQueryData<SkillListAnswer>(sharedKey);
     } finally {
       stopWatching();
+      confirmationsOut.delete(takeLocalChange);
     }
   };
 }

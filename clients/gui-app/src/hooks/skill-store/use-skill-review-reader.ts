@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  CancelledError,
   queryOptions,
   useQueries,
   useQuery,
@@ -113,31 +112,23 @@ export function useSkillReviewReader(): void {
         let unsent: readonly string[] = environmentIds;
         // Coming back while the round still runs joins it rather than
         // starting another, so what it skipped meanwhile is sent before it
-        // ends. So is a list whose read was dropped on its way: a write
-        // drops the reads sent before it, and the new round it asks for
-        // joins this one. Each pass sends every list still unsent, or ends
-        // the round.
+        // ends. Each pass sends at least one list, or ends the round.
         while (unsent.length > 0 && mayRead()) {
+          // Each list keeps its own answer or failure in its own entry, so a
+          // round never fails: it only asks again.
           const sent = await mapWithConcurrency(
             unsent,
             LISTS_READ_AT_ONCE,
             async (environmentId) => {
               if (!mayRead()) return false;
-              return queryClient
-                .fetchQuery({
-                  ...skillListQueryOptions(auth, userId, environmentId),
-                  staleTime: 0,
-                  // A bell read that fails waits for the next round rather
-                  // than trying again later, when the person may have left.
-                  retry: false,
-                })
-                .then(
-                  () => true,
-                  // A list that fails keeps its last answer in its own
-                  // entry, so a round never fails on one: only a dropped
-                  // read goes again.
-                  (error: unknown) => !(error instanceof CancelledError),
-                );
+              await queryClient.prefetchQuery({
+                ...skillListQueryOptions(auth, userId, environmentId),
+                staleTime: 0,
+                // A bell read that fails waits for the next round rather
+                // than trying again later, when the person may have left.
+                retry: false,
+              });
+              return true;
             },
           );
           unsent = unsent.filter((_, index) => !sent[index]);

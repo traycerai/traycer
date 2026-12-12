@@ -742,6 +742,43 @@ describe("the bell's skill requests", () => {
     ).toBeTruthy();
   });
 
+  it("reads a list again after a write drops its read in a later sign-in's first round, over a list it already holds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    signIn(USER_A);
+    const harness = mountBell(manyTeams(5), { page: false, accept: notes });
+    await waitFor(() => expect(listCalls).toHaveLength(5));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    act(() => signOut());
+    holdLists = true;
+    // A new sign-in's first round, over the lists the last one read: four
+    // are out and the fifth waits its turn when the write drops them.
+    act(() => signIn(USER_A));
+    await waitFor(() => expect(heldCalls).toHaveLength(4));
+    const beforeWrite = heldCalls.splice(0);
+    lists.set("env-0", {
+      kind: "skills",
+      skills: [proposal("Fresh", "w2", 2_000, true)],
+    });
+    readGeneration += 1;
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+    await waitFor(() =>
+      expect(
+        heldCalls.some(
+          (call) => call.environmentId === "env-0" && call.generation === 1,
+        ),
+      ).toBe(true),
+    );
+    holdLists = false;
+    for (const call of heldCalls.splice(0)) call.release();
+    for (const call of beforeWrite) call.release();
+    expect(
+      await screen.findByRole("listitem", { name: "Fresh w2 env-0" }),
+    ).toBeTruthy();
+  });
+
   it("reads a list it skipped while the person was away when they come back after the round ended", async () => {
     await expectSkippedListReadOnReturn(4);
   });

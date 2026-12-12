@@ -1485,7 +1485,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       ).toBe(250);
     });
 
-    it("counts a skill request that arrives while scrolled away as new", async () => {
+    it("counts an ordinary arrival while a skill request stays on the feed", async () => {
       applyHostSnapshot({
         entries: [hostDone("baseline", 100, null)],
         summary: { unreadCount: 1, attentionCount: 0 },
@@ -1501,15 +1501,21 @@ describe("NotificationsPopover feed controls (T05)", () => {
         },
         contextMetadata: { userId: "user-a", username: "a" },
       });
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingNotesRequest()],
+      });
       renderPopover();
       await screen.findByTestId("notification-entry");
       setScrollTop(screen.getByTestId("notifications-feed-scrollport"), 80);
 
       act(() => {
-        useSkillReviewRequestsStore.setState({
-          userId: "user-a",
-          requests: [waitingNotesRequest()],
-        });
+        useHostNotificationsStore
+          .getState()
+          .applyUpsertFrame(hostDone("live-new", 200, null), [], {
+            unreadCount: 2,
+            attentionCount: 0,
+          });
       });
 
       expect(

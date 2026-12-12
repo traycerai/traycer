@@ -30,6 +30,7 @@ import {
 import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import {
+  changeSkillListsLocally,
   useSkillStoreViewer,
   type SkillListAnswer,
 } from "./use-skill-store-reads";
@@ -134,9 +135,8 @@ function useSkillStoreWrite<TVariables>(
       // so the bell's item and the strip's line go now, whatever reads next.
       const described = describe(variables);
       if (result?.kind === "written" && "settles" in described)
-        queryClient.setQueriesData<SkillListAnswer>(
-          { predicate: isList },
-          (list) => withoutSettled(list, skillId, described.settles),
+        changeSkillListsLocally(queryClient, userId, (list) =>
+          withoutSettled(list, skillId, described.settles),
         );
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
@@ -152,10 +152,14 @@ function useSkillStoreWrite<TVariables>(
       });
       // The bell's items come from every configuration's list, and the same
       // change shows in a team's list and in Personal: a new round reads them
-      // all, joining the reads just started here.
-      void queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.reviewRounds(userId),
-      });
+      // all, joining the reads just started here. A round already on its way
+      // may count a read this write dropped as done, and an invalidation
+      // joins a first round rather than restarting it, so it is cancelled
+      // first.
+      const rounds = skillStoreQueryKeys.reviewRounds(userId);
+      void queryClient
+        .cancelQueries({ queryKey: rounds })
+        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
       return reread;
     },
   });
