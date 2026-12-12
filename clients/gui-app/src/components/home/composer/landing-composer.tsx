@@ -32,7 +32,7 @@ import {
 } from "react";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { createStore } from "zustand/vanilla";
-import { useStore } from "zustand";
+import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -191,6 +191,7 @@ import {
   type ComposerHostNoticeState,
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
+import { NewTaskIdeas } from "@/components/home/new-task-ideas";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -852,6 +853,28 @@ function ComputerLandingComposer(
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const sendHeld = useSendHeld(draftId);
+  // An idea fills the box only while it is empty and free to edit - no send
+  // in flight, held or stamped from elsewhere - as the person's own edit,
+  // and leaves the caret after it so they can finish the sentence. Checked
+  // again on the press, so a stale row never writes into a box that changed.
+  const pickIdea = useCallback(
+    (text: string): void => {
+      const editor = editorRef.current;
+      if (
+        editor === null ||
+        !editor.isReady() ||
+        boxHoldsAnything(editor.getJSON()) ||
+        mutationsDisabled ||
+        sendHeld
+      ) {
+        return;
+      }
+      editor.insertDictatedText(text);
+      editor.focusAtEnd("reveal-caret");
+    },
+    [mutationsDisabled, sendHeld],
+  );
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
     draftKey: draftId ?? props.pendingCreateId,
@@ -1684,10 +1707,10 @@ function ComputerLandingComposer(
       // not sent.
       const hold = newTaskSendHold(sendingDraftId);
       if (hold !== null && sendingDraftId !== null) {
-        if (draftsWithHeldSend.has(sendingDraftId)) return false;
-        draftsWithHeldSend.add(sendingDraftId);
+        if (sendHeldNow(sendingDraftId)) return false;
+        setSendHeld(sendingDraftId, true);
         return hold.then(() => {
-          draftsWithHeldSend.delete(sendingDraftId);
+          setSendHeld(sendingDraftId, false);
           // A composer gone meanwhile has no editor to send from: nothing is
           // sent, and the draft keeps its text for the next send.
           return composerMountedRef.current &&
@@ -1795,7 +1818,15 @@ function ComputerLandingComposer(
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         placeholder={landingComposerPlaceholder(greeting, introPlaceholder)}
-        header={null}
+        header={
+          <NewTaskIdeas
+            factory={greeting}
+            boxHoldsAnything={boxHoldsAnything(runtimeState.content)}
+            editorBusy={mutationsDisabled}
+            sendHeld={sendHeld}
+            onPick={pickIdea}
+          />
+        }
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
         topBanner={
@@ -2075,9 +2106,43 @@ function markerField(intro: LandingDraftIntro | null): {
 
 /**
  * Drafts whose send is held for the environment directory: one held send per
- * draft, whichever of its composer mounts asked.
+ * draft, whichever of its composer mounts asked. Watched by the ideas row,
+ * which offers nothing while a held send will take the box's text.
  */
-const draftsWithHeldSend = new Set<string>();
+const useHeldSendStore = create<{ readonly ids: ReadonlySet<string> }>()(
+  () => ({ ids: new Set<string>() }),
+);
+
+function sendHeldNow(draftId: string): boolean {
+  return useHeldSendStore.getState().ids.has(draftId);
+}
+
+function setSendHeld(draftId: string, held: boolean): void {
+  useHeldSendStore.setState((state) => {
+    const ids = new Set(state.ids);
+    if (held) ids.add(draftId);
+    else ids.delete(draftId);
+    return { ids };
+  });
+}
+
+function useSendHeld(draftId: string | null): boolean {
+  return useHeldSendStore(
+    (state) => draftId !== null && state.ids.has(draftId),
+  );
+}
+
+/**
+ * Whether the box holds anything at all - spaces and line breaks included -
+ * as the editor's own emptiness reads it: blank is one empty paragraph.
+ */
+function boxHoldsAnything(content: JsonContent): boolean {
+  const blocks = content.content ?? [];
+  if (blocks.length === 0) return false;
+  if (blocks.length > 1) return true;
+  const [only] = blocks;
+  return only.type !== "paragraph" || (only.content ?? []).length > 0;
+}
 
 /** Whether draft `draftId` is still open: not sent, closed or put away. */
 function landingDraftOpenNow(draftId: string | null): boolean {
