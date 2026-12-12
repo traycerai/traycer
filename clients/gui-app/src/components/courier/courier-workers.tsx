@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -75,12 +76,19 @@ export function useCourierWorkerLists(): CourierWorkerLists {
   return use(CourierWorkersContext);
 }
 
+const NO_FAILURES: ReadonlyMap<string, boolean> = new Map();
+
 /**
  * Provides the worker lists of the chat `chatId` while it is drawn as a bot's
- * conversation, and nothing otherwise. Each worker's failure is read under its
- * own host, folded here and not provided below, so nothing else under this
- * chat reads other indicators than before. A list that empties is closed, so
- * it does not open again by itself with the next worker.
+ * conversation, and nothing otherwise. A list that empties is closed, so it
+ * does not open again by itself with the next worker.
+ *
+ * Each worker's failure is read under its own host by a reader mounted beside
+ * the children only while the chat has workers, so a chat with none (every
+ * chat outside the bots view) asks no host anything. The reader folds the
+ * answers itself and hands them up rather than providing them below, so
+ * nothing else under this chat reads other indicators than before. Its slot
+ * comes first and is kept when empty, so the children are never remounted.
  */
 export function CourierWorkersProvider(props: {
   readonly epicId: string;
@@ -91,18 +99,8 @@ export function CourierWorkersProvider(props: {
   const enabled = useCourierSkin();
   const rows = useChatWorkerRows(chatId, enabled);
   const activity = useEpicAgentActivity(epicId);
-  const scopes = useTaskChatIndicatorHostScopes(epicId, rows.chats);
-  const { indicators } = useChatIndicatorHostScopes(scopes);
-  const entities = useMemo(
-    () =>
-      rows.chats.flatMap((chat) =>
-        chat.hostId === null
-          ? []
-          : [{ epicId, chatId: chat.id, originHostId: chat.hostId }],
-      ),
-    [epicId, rows],
-  );
-  const failures = useChatFailuresIn(entities, indicators);
+  const [failures, setFailures] =
+    useState<ReadonlyMap<string, boolean>>(NO_FAILURES);
   const lists = useStableValue(
     useMemo(
       () => courierWorkerLists(rows, activity, failures),
@@ -112,10 +110,47 @@ export function CourierWorkersProvider(props: {
   );
   useCloseEmptiedList(chatId, lists);
   return (
-    <CourierWorkersContext value={lists}>
-      {props.children}
-    </CourierWorkersContext>
+    <>
+      {rows.chats.length === 0 ? null : (
+        <WorkerFailuresReader
+          epicId={epicId}
+          chats={rows.chats}
+          onFailures={setFailures}
+        />
+      )}
+      <CourierWorkersContext value={lists}>
+        {props.children}
+      </CourierWorkersContext>
+    </>
   );
+}
+
+/**
+ * Reads each of `chats`' failure under its own host, by the rule a chat's icon
+ * draws its failure tone with, and reports every new answer. Draws nothing.
+ */
+function WorkerFailuresReader(props: {
+  readonly epicId: string;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly onFailures: (failures: ReadonlyMap<string, boolean>) => void;
+}): ReactNode {
+  const { epicId, chats, onFailures } = props;
+  const scopes = useTaskChatIndicatorHostScopes(epicId, chats);
+  const { indicators } = useChatIndicatorHostScopes(scopes);
+  const entities = useMemo(
+    () =>
+      chats.flatMap((chat) =>
+        chat.hostId === null
+          ? []
+          : [{ epicId, chatId: chat.id, originHostId: chat.hostId }],
+      ),
+    [epicId, chats],
+  );
+  const failures = useChatFailuresIn(entities, indicators);
+  useEffect(() => {
+    onFailures(failures);
+  }, [failures, onFailures]);
+  return null;
 }
 
 export interface WorkerRows {
