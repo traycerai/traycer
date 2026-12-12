@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -75,6 +76,8 @@ let client: HostClient<HostRpcRegistry>;
 let clock = 0;
 /** How many times the host was asked for the task's list. */
 let listRequests = 0;
+/** Whether the host refuses every list request after the first answer. */
+let refuseAfterFirst = false;
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -105,6 +108,7 @@ function unlabelledAnswer(chatId: string) {
 beforeEach(() => {
   clock = 1000;
   listRequests = 0;
+  refuseAfterFirst = false;
   vi.spyOn(Date, "now").mockImplementation(() => clock);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -117,8 +121,20 @@ beforeEach(() => {
     registry: hostRpcRegistry,
     requestId: () => "unlabelled-hook",
     handlers: {
-      "epic.listCloudChats": () => {
+      "epic.listCloudChats": async () => {
         listRequests += 1;
+        // A refusal no retry can change: the list's own retry policy adds nothing.
+        if (refuseAfterFirst && listRequests > 1) {
+          // The refusal takes a moment, so the list shows as fetching meanwhile.
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          throw new HostRpcError({
+            code: "E_INVALID_ARGUMENT",
+            message: "The host refuses the list",
+            requestId: "unlabelled-hook",
+            method: "epic.listCloudChats",
+            fatalDetails: null,
+          });
+        }
         return {
           chats: [row(LABELLED, { chatKind: "bot" }), row(UNLABELLED, {})],
         };
@@ -270,6 +286,70 @@ describe("useUnlabelledCloudChat", () => {
     });
     await waitFor(() => {
       expect(unlabelled.result.current).toBe(true);
+    });
+  });
+
+  describe("when the host refuses the list again", () => {
+    /** Lets every pending fetch, retry and effect run, several times over. */
+    async function settleSeveralTimes(): Promise<void> {
+      for (let tick = 0; tick < 5; tick += 1) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+      }
+    }
+
+    /** Cached rows, older than the moment the hook first reads the host. */
+    async function mountOverStaleCachedRows() {
+      refuseAfterFirst = true;
+      recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
+      const reader = mountListReader();
+      await waitFor(() => {
+        expect(reader.result.current.data).toBeDefined();
+      });
+      clock = 2000;
+      return mountThenFetchAfter(UNLABELLED);
+    }
+
+    it("asks once more for the stale rows, not again and again, and stays false", async () => {
+      const unlabelled = await mountOverStaleCachedRows();
+
+      await waitFor(() => {
+        expect(listRequests).toBe(2);
+      });
+      await settleSeveralTimes();
+      clock += 1;
+      await settleSeveralTimes();
+
+      expect(listRequests).toBe(2);
+      expect(unlabelled.result.current).toBe(false);
+    });
+
+    it("may ask once more after what the host states changes, and then stops again", async () => {
+      const unlabelled = await mountOverStaleCachedRows();
+      await waitFor(() => {
+        expect(listRequests).toBe(2);
+      });
+      await settleSeveralTimes();
+      expect(listRequests).toBe(2);
+
+      // The list stops stating kinds, and later states them again: a new moment.
+      act(() => {
+        recordNegotiatedHostManifest(HOST_ID, NOT_STATING_KINDS);
+      });
+      clock = 4000;
+      act(() => {
+        recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
+      });
+      clock = 4001;
+
+      // The re-enabled list fetches itself once, and the hook asks once more.
+      await waitFor(() => {
+        expect(listRequests).toBe(4);
+      });
+      await settleSeveralTimes();
+      expect(listRequests).toBe(4);
+      expect(unlabelled.result.current).toBe(false);
     });
   });
 });
