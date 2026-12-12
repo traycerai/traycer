@@ -4,6 +4,11 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import {
+  browserFieldReaderSampleSchema,
+  type BrowserFieldReaderSample,
+} from "@traycer/protocol/host/browser/field-reader";
 import type {
   BrowserViewDebugger,
   BrowserViewWebContents,
@@ -38,6 +43,11 @@ interface CdpEvent {
   readonly method: string;
   readonly params: Record<string, unknown>;
   readonly sessionId: string | undefined;
+}
+
+export interface BrowserFieldEditResult {
+  readonly outcome: "applied" | "target-changed";
+  readonly sample: BrowserFieldReaderSample | null;
 }
 
 /** One consumer's claim on the guest's attached debugger. */
@@ -87,6 +97,11 @@ export class BrowserDebugSession {
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
   private touchEmulation = false;
+  private fieldEditHandler:
+    | ((
+        operation: BrowserCdpTextEditOperation,
+      ) => Promise<BrowserFieldEditResult>)
+    | null = null;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
   private deviceMetricsSetsIssued = 0;
   /**
@@ -279,10 +294,18 @@ export class BrowserDebugSession {
     );
   }
 
+  setFieldEditHandler(
+    handler: (
+      operation: BrowserCdpTextEditOperation,
+    ) => Promise<BrowserFieldEditResult>,
+  ): void {
+    this.fieldEditHandler = handler;
+  }
+
   /**
-   * `dispatch`, with `around` making the command's one raw call through
-   * `send`, after any frame routing: Chromium moves keyboard focus for
-   * injected input inside that call. A throw from `around` fails the command.
+   * `dispatch`, with `around` making the input operation through `send` after
+   * frame routing. A field edit can make several ordered calls inside that
+   * operation. A throw from `around` fails the command.
    * `issuedAt` is {@link inputResetCount} when the command arrived; after a
    * later renewal the command is not sent. `refusal` is read in the same step
    * that sends the command: a reason it gives fails the command unsent.
@@ -308,6 +331,35 @@ export class BrowserDebugSession {
     try {
       const route = await this.frameRoutes.resolveTarget(target);
       this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (command.kind === "cdpApplyTextEdit") {
+        const outcome = await around(async () => {
+          this.frameRoutes.requireCurrentTargetRoute(route, false);
+          if (issuedAt !== this.inputResets)
+            throw new Error(INPUT_RESET_MESSAGE);
+          const refused = refusal();
+          if (refused !== null) throw new Error(refused);
+          if (route.sessionId !== null || this.fieldEditHandler === null)
+            return { outcome: "target-changed", sample: null };
+          return this.fieldEditHandler(command.operation);
+        });
+        if (
+          !isRecord(outcome) ||
+          (outcome.outcome !== "applied" &&
+            outcome.outcome !== "target-changed")
+        )
+          throw new Error("The field edit returned an invalid result");
+        const sample =
+          outcome.sample === null
+            ? null
+            : browserFieldReaderSampleSchema.parse(outcome.sample);
+        const result: BrowserCdpResult = {
+          kind: command.kind,
+          ok: true as const,
+          outcome: outcome.outcome,
+          sample,
+        };
+        return result;
+      }
       const result = await dispatchCuratedCdp(
         (method, params) =>
           around(async () => {
@@ -349,6 +401,14 @@ export class BrowserDebugSession {
       }
       return result;
     } catch (error) {
+      if (command.kind === "cdpApplyTextEdit") {
+        return cdpFailure(
+          command,
+          this.isAttached() ? "cdp_error" : "not_attached",
+          "The field edit could not be applied.",
+          null,
+        );
+      }
       return this.commandFailure(command, error);
     }
   }

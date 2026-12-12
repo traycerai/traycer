@@ -5,6 +5,7 @@ import type {
   NativeCaptureStoppedReason,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 
 export interface NativeCaptureSourceFrame {
   readonly jpeg: Uint8Array;
@@ -49,6 +50,17 @@ export interface NativeCaptureSource {
   enableTextFocus?(
     report: (observation: NativeCaptureFocusObservation | null) => void,
     ready: (supported: boolean) => void,
+  ): void;
+  enableTextField?(
+    report: (
+      sample: BrowserFieldReaderSample,
+      observationGeneration: number,
+    ) => void,
+    ready: (supported: boolean) => void,
+  ): void;
+  setTextFieldObservation?(
+    enabled: boolean,
+    observationGeneration: number,
   ): void;
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void;
   /** New parameters, and one fresh frame as soon as the guest can draw. */

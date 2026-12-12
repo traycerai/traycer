@@ -1256,6 +1256,18 @@ export class BrowserViewManager {
     if (this.findExactNativeEntry(input) !== entry) {
       return electronTabNotFound(input);
     }
+    if (
+      command.kind === "cdpApplyTextEdit" &&
+      command.operation.kind === "read"
+    ) {
+      return debugSession.dispatchAround(
+        input.target,
+        command,
+        issuedAt,
+        (send) => send(),
+        input.refusal,
+      );
+    }
     if (isBrowserCdpInputCommand(command)) {
       const dispatch = (
         refusal: () => string | null,

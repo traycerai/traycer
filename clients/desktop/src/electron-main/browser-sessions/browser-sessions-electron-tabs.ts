@@ -1014,7 +1014,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ok: false,
         error: {
           kind: "cdp_error",
-          message: cause instanceof Error ? cause.message : String(cause),
+          message:
+            request.command.kind === "cdpApplyTextEdit"
+              ? "The field edit could not be applied."
+              : cause instanceof Error
+                ? cause.message
+                : String(cause),
           code: null,
         },
       };

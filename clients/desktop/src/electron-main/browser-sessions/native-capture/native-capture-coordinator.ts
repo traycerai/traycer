@@ -1,4 +1,5 @@
 import type { NativeCaptureFocusObservation } from "@traycer/protocol/host/browser/native-capture";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import { log } from "../../app/logger";
 import type {
   NativeCaptureParams,
@@ -46,6 +47,11 @@ export interface NativeCaptureStreamHandlers {
    */
   readonly onOpened: () => void;
   readonly onTextFocusEnabled?: () => void;
+  readonly onTextFieldEnabled?: () => void;
+  readonly onTextFieldObservation?: (
+    enabled: boolean,
+    observationGeneration: number,
+  ) => void;
   readonly onAck: (sequence: number) => void;
   readonly onConfigure: (params: NativeCaptureParams) => void;
   /**
@@ -61,6 +67,11 @@ export interface NativeCaptureStream extends NativeCaptureOutput {
   readonly sendTextFocusReady?: (supported: boolean) => void;
   readonly sendTextFocus?: (
     observation: NativeCaptureFocusObservation | null,
+  ) => void;
+  readonly sendTextFieldReady?: (supported: boolean) => void;
+  readonly sendTextField?: (
+    sample: BrowserFieldReaderSample,
+    observationGeneration: number,
   ) => void;
 }
 
@@ -197,6 +208,33 @@ export class NativeCaptureCoordinator {
             if (current()) active?.stream?.sendTextFocusReady?.(supported);
           },
         );
+      },
+      onTextFieldEnabled: () => {
+        if (!current()) return;
+        if (
+          source.enableTextField === undefined ||
+          source.setTextFieldObservation === undefined
+        ) {
+          active?.stream?.sendTextFieldReady?.(false);
+          return;
+        }
+        try {
+          source.enableTextField(
+            (sample, observationGeneration) => {
+              if (current())
+                active?.stream?.sendTextField?.(sample, observationGeneration);
+            },
+            (supported) => {
+              if (current()) active?.stream?.sendTextFieldReady?.(supported);
+            },
+          );
+        } catch {
+          active?.stream?.sendTextFieldReady?.(false);
+        }
+      },
+      onTextFieldObservation: (enabled, observationGeneration) => {
+        if (current())
+          source.setTextFieldObservation?.(enabled, observationGeneration);
       },
       onOpened: () => {
         if (current()) producer.start();

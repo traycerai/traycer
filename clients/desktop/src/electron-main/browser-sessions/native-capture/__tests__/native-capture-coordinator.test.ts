@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type {
   NativeCaptureSource,
   NativeCaptureSourceSink,
@@ -39,10 +40,28 @@ function setup() {
   const reported: Array<{ generation: number; reason: string }> = [];
   const frames: number[] = [];
   const drawStates: string[] = [];
+  const fieldObservationModes: Array<{
+    enabled: boolean;
+    observationGeneration: number;
+  }> = [];
+  const fieldReports = new Map<
+    string,
+    (sample: BrowserFieldReaderSample, observationGeneration: number) => void
+  >();
+  const sentFieldSamples: Array<{
+    sample: BrowserFieldReaderSample;
+    observationGeneration: number;
+  }> = [];
   let sourceStarts = 0;
   const coordinator = new NativeCaptureCoordinator({
     canCapture: () => true,
     createSource: (binding) => ({
+      enableTextField: (report, ready) => {
+        fieldReports.set(binding.registrationId, report);
+        ready(true);
+      },
+      setTextFieldObservation: (enabled, observationGeneration) =>
+        fieldObservationModes.push({ enabled, observationGeneration }),
       start: (_params, sink) => {
         sourceStarts += 1;
         sinks.set(Number(binding.registrationId.split("-")[1]), sink);
@@ -60,6 +79,9 @@ function setup() {
         },
         sendDrawState: (report) => {
           drawStates.push(report.state);
+        },
+        sendTextField: (sample, observationGeneration) => {
+          sentFieldSamples.push({ sample, observationGeneration });
         },
         close: () => {
           closed.push(capture.captureGeneration);
@@ -79,11 +101,53 @@ function setup() {
     reported,
     frames,
     drawStates,
+    fieldObservationModes,
+    fieldReports,
+    sentFieldSamples,
     sourceStarts: () => sourceStarts,
   };
 }
 
 describe("NativeCaptureCoordinator", () => {
+  it("forwards field observation generations from stream control through source reports", () => {
+    const h = setup();
+    const capture = start("registration-1", 2);
+    h.coordinator.handleStart(capture);
+    const handlers = h.handlers.get(2);
+    if (handlers === undefined) throw new Error("expected stream handlers");
+
+    handlers.onTextFieldEnabled?.();
+    handlers.onTextFieldObservation?.(true, 13);
+    const fieldSample: BrowserFieldReaderSample = {
+      documentToken: "document-token",
+      sampleSeq: 4,
+      targetToken: null,
+      mode: "keys",
+      inputType: "",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+      multiline: false,
+      text: "",
+      windowStart: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      composingStart: null,
+      composingEnd: null,
+      rect: null,
+    };
+    h.fieldReports.get("registration-1")?.(fieldSample, 13);
+
+    expect(h.fieldObservationModes).toEqual([
+      { enabled: true, observationGeneration: 13 },
+    ]);
+    expect(h.sentFieldSamples).toEqual([
+      { sample: fieldSample, observationGeneration: 13 },
+    ]);
+  });
+
   it("drops a replay after its generation has stopped", () => {
     const h = setup();
     h.coordinator.handleStart(start("registration-1", 1));
