@@ -231,7 +231,7 @@ export function useNotUpdatedWords(
   if (older) {
     return {
       line: CHAT_POWERS_ROW_LINE.older,
-      notice: olderComputerNotice(computerName, "agent"),
+      notice: olderComputerNotice(computerName, "chat"),
     };
   }
   return {
