@@ -79,8 +79,10 @@ import type {
   DesktopEpicVisibilityEntry,
   DesktopJsonValue,
   DesktopOwnershipEntry,
+  DesktopPerWindowStateCapabilities,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
+  DesktopPerWindowStateUpdateAcknowledgement,
   DesktopWindowSummary,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
@@ -749,6 +751,82 @@ describe("<WindowsBridgeProvider />", () => {
     });
     expect(useEpicCanvasStore.getState().tabsById["tab-new"]).toBeDefined();
     expect(useEpicCanvasStore.getState().tabsById["tab-old"]).toBeUndefined();
+  });
+
+  it("checks the tab update acknowledgement against a revision observed while the snapshot read is pending", async () => {
+    const fake = createDesktopWindowsBridge();
+    const deferredSnapshot = createDeferred<DesktopPerWindowSnapshot>();
+    const deferredCapabilities =
+      createDeferred<DesktopPerWindowStateCapabilities>();
+    const capabilitiesRead = vi.fn(() => deferredCapabilities.promise);
+    const acknowledgement: DesktopPerWindowStateUpdateAcknowledgement = {
+      capabilities: {
+        schemaVersion: 2,
+        features: ["tab-strip-layout-v2", "active-route-v1"],
+      },
+      revision: 6,
+    };
+    const update = vi.fn(() => Promise.resolve(acknowledgement));
+    const racedBridge = {
+      ...fake.bridge,
+      perWindowState: {
+        ...fake.bridge.perWindowState,
+        get: () => deferredSnapshot.promise,
+        capabilities: capabilitiesRead,
+        update,
+      },
+    } satisfies DesktopWindowsBridge;
+
+    render(
+      <RunnerHostProvider runnerHost={createRunnerHostWithWindows(racedBridge)}>
+        <WindowsBridgeProvider>
+          <HydrationProbe />
+        </WindowsBridgeProvider>
+      </RunnerHostProvider>,
+    );
+
+    expect(screen.getByTestId("hydration-state").textContent).toBe("pending");
+    expect(capabilitiesRead).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+
+    fake.emitPerWindowSnapshot({
+      ...emptyPerWindowSnapshot(),
+      revision: 7,
+      epicTabs: [{ id: "tab-newest", epicId: "epic-newest", name: "Newest" }],
+      activeTabId: "tab-newest",
+    });
+    await act(async () => {
+      deferredCapabilities.resolve({
+        schemaVersion: 2,
+        features: ["tab-strip-layout-v2", "active-route-v1"],
+      });
+      await deferredCapabilities.promise;
+    });
+    expect(screen.getByTestId("hydration-state").textContent).toBe("pending");
+    expect(update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      deferredSnapshot.resolve({
+        ...emptyPerWindowSnapshot(),
+        revision: 5,
+        epicTabs: [{ id: "tab-stale", epicId: "epic-stale", name: "Stale" }],
+        activeTabId: "tab-stale",
+      });
+      await deferredSnapshot.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("hydration-state").textContent).toBe(
+        "hydrated",
+      );
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(update.mock.invocationCallOrder[0]).toBeGreaterThan(
+      capabilitiesRead.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(useEpicCanvasStore.getState().tabsById["tab-newest"]).toBeDefined();
+    expect(useEpicCanvasStore.getState().tabsById["tab-stale"]).toBeUndefined();
+    expect(getTabSplitCompatibility().supported).toBe(false);
   });
 
   it("still marks hydration complete when the per-window snapshot fetch rejects", async () => {

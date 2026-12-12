@@ -592,6 +592,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
   },
+  "shared/host-transport/remote/dial-initiator.ts::noted": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Which part of this app asked for a computer's dial, one fixed token per host id for the dial-failure line; written by this client, never a host or mint answer",
+  },
   "shared/host-transport/remote/pool-session-presence.ts::holds": {
     class: "HOST-ID-LIFETIME",
     reason: "Pool presence holds per host id; a restart is an evidence event",

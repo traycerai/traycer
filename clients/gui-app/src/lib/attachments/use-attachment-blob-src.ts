@@ -10,11 +10,8 @@ import {
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { FetchArtifactAttachmentFound } from "@traycer/protocol/host/epic/artifact-attachment";
 
-import {
-  useMaybeOpenEpicHandle,
-  useOpenEpicHandle,
-} from "@/providers/use-open-epic-handle";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   buildScopedImageCacheKey,
   type ImageBytesFetcher,
@@ -569,17 +566,21 @@ function signalUntilArmChanges(
   return { signal: controller.signal, clear: detach };
 }
 
-/** Synchronously checks the currently-open epic's local attachment replica. */
+/** Checks the local attachment replica once the opened task can describe it. */
 export function useEpicAttachmentBytesPresence():
   | ((hash: string) => boolean)
   | null {
-  const handle = useOpenEpicHandle();
-  const snapshotLoaded = useEpicSnapshotLoaded();
+  const handle = useMaybeOpenEpicHandle();
+  const snapshotLoaded = useMaybeEpicStore(
+    (state) => state.snapshotLoaded,
+    false,
+  );
   const hasAttachmentBytes = useCallback(
-    (hash: string) => handle.store.getState().hasAttachmentBytes(hash),
+    (hash: string) =>
+      handle?.store.getState().hasAttachmentBytes(hash) === true,
     [handle],
   );
-  return snapshotLoaded ? hasAttachmentBytes : null;
+  return handle !== null && snapshotLoaded ? hasAttachmentBytes : null;
 }
 
 /**

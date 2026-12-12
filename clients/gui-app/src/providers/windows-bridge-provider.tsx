@@ -1,4 +1,7 @@
-import { bindStartupKeysToChat } from "@/lib/composer/startup-keys";
+import {
+  bindStartupKeysToChat,
+  type StartupChatTile,
+} from "@/lib/composer/startup-keys";
 import { restoredChatTile } from "@/lib/composer/focused-chat-tile";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -9,11 +12,15 @@ import {
 import {
   useLayoutEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
-import type { WindowsBridgeContextValue } from "@/providers/windows-bridge-context";
+import type {
+  RestoredWindowChat,
+  WindowsBridgeContextValue,
+} from "@/providers/windows-bridge-context";
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
@@ -171,16 +178,43 @@ export function WindowsBridgeProvider(
     hydrationRequest === null
       ? browserHydrated
       : completedRequest === hydrationRequest;
+  const [restoredChat, setRestoredChat] = useState<{
+    readonly request: WindowsBridgeHydrationRequest;
+    readonly chat: RestoredWindowChat;
+  } | null>(null);
 
   useLayoutEffect(() => {
     if (bridge === null) return installMissingDesktopWindowsBridge();
     if (hydrationRequest === null) return;
-    return installDesktopWindowsBridge(bridge, hydrationRequest);
-  }, [bridge, hydrationRequest]);
+    return installDesktopWindowsBridge(
+      bridge,
+      hydrationRequest,
+      (tile, isCancelled) => {
+        if (!runnerHost.hasLocalHost) return;
+        return runnerHost
+          .getLastKnownLocalHostId()
+          .then((localHostId) => {
+            if (localHostId === null || isCancelled()) return;
+            setRestoredChat({
+              request: hydrationRequest,
+              chat: { tile, localHostId },
+            });
+          })
+          .catch(() => undefined);
+      },
+    );
+  }, [bridge, hydrationRequest, runnerHost]);
 
   const value = useMemo<WindowsBridgeContextValue>(
-    () => ({ bridge, hasHydrated }),
-    [bridge, hasHydrated],
+    () => ({
+      bridge,
+      hasHydrated,
+      restoredChat:
+        hasHydrated && restoredChat?.request === hydrationRequest
+          ? restoredChat.chat
+          : null,
+    }),
+    [bridge, hasHydrated, hydrationRequest, restoredChat],
   );
   return (
     <WindowsBridgeContext.Provider value={value}>
@@ -222,6 +256,10 @@ function installMissingDesktopWindowsBridge(): () => void {
 function installDesktopWindowsBridge(
   bridge: DesktopWindowsBridge,
   hydrationRequest: WindowsBridgeHydrationRequest,
+  onRestoredChat: (
+    tile: StartupChatTile,
+    isCancelled: () => boolean,
+  ) => void | Promise<void>,
 ): () => void {
   const lifecycle = { cancelled: false };
   let tabsCompatible = false;
@@ -318,11 +356,16 @@ function installDesktopWindowsBridge(
   void (async () => {
     if (isCancelled()) return;
     try {
+      // The capability read does not depend on the snapshot. Observe both
+      // while the initial subscriptions are installed, then validate the
+      // write acknowledgement against the freshest revision as before.
+      const capabilities = readDesktopTabsCapability(bridge);
       const snapshot = await bridge.perWindowState.get();
       if (isCancelled()) return;
       applyNewestSnapshot(snapshot);
       const verification = await verifyDesktopTabsCompatibility(
         bridge,
+        capabilities,
         () => snapshotObservation.latest?.revision ?? 0,
       );
       if (isCancelled()) return;
@@ -351,7 +394,10 @@ function installDesktopWindowsBridge(
       );
       // The chat tile the restored layout focuses is the one text typed while
       // the window starts is kept for.
-      bindStartupKeysToChat(restoredChatTile(hydratedTabs.route));
+      const tile = restoredChatTile(hydratedTabs.route);
+      bindStartupKeysToChat(tile);
+      if (tile !== null && tabsCompatible)
+        void onRestoredChat(tile, isCancelled);
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
@@ -393,18 +439,33 @@ function installDesktopWindowsBridge(
   };
 }
 
+async function readDesktopTabsCapability(
+  bridge: DesktopWindowsBridge,
+): Promise<boolean> {
+  if (typeof bridge.perWindowState.capabilities !== "function") {
+    return false;
+  }
+  try {
+    return isDesktopTabsCapabilitySupported(
+      await bridge.perWindowState.capabilities(),
+    );
+  } catch (error) {
+    appLogger.warn("[windows-bridge] desktop tab persistence unavailable", {
+      error: loggableDesktopStateIpcError(error),
+    });
+    return false;
+  }
+}
+
 async function verifyDesktopTabsCompatibility(
   bridge: DesktopWindowsBridge,
+  capabilities: Promise<boolean>,
   minimumRevision: () => number,
 ): Promise<DesktopTabsVerification> {
-  if (typeof bridge.perWindowState.capabilities !== "function") {
+  if (!(await capabilities)) {
     return { supported: false, acknowledgedRevision: null };
   }
   try {
-    const capabilities = await bridge.perWindowState.capabilities();
-    if (!isDesktopTabsCapabilitySupported(capabilities)) {
-      return { supported: false, acknowledgedRevision: null };
-    }
     const acknowledgement = await bridge.perWindowState.update({});
     const supported =
       acknowledgement !== undefined &&

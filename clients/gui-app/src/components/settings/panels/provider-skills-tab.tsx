@@ -1338,9 +1338,8 @@ function SkillRow({
 }
 
 /**
- * What sits beside a row: the promote for a shared folder's skill, which the
- * host only reads (at global scope, the one a promote takes), else the Personal
- * mark.
+ * What sits beside a row: the Personal mark, except for a shared folder's
+ * skill the environment did not apply, which such a host only reads.
  */
 function SkillRowAction({
   skill,
@@ -1351,9 +1350,15 @@ function SkillRowAction({
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
 }): ReactNode {
+  const personal = usePersonalEntryApplied(
+    "skills",
+    markTarget.providerId === "antigravity" ? null : skill.name,
+    markTarget.scope,
+  );
   if (skill.source === "managed" || markTarget.providerId === "antigravity")
     return null;
-  if (hostRunsEnvironments !== false && isSharedFolderSkill(skill)) return null;
+  if (!personal && hostRunsEnvironments !== false && isSharedFolderSkill(skill))
+    return null;
   return <PersonalEntryMark target={markTarget} name={skill.name} />;
 }
 
