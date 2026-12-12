@@ -1,7 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  COMPOSER_MENTION_FOCUS_MS,
   COMPOSER_MENTION_LIFETIME_MS,
+  composerMentionWantsFocus,
   requestComposerMention,
   subscribeComposerMentions,
   takeComposerMention,
@@ -69,5 +71,40 @@ describe("a chip left for a chat's message box", () => {
     unsubscribeOther();
     requestComposerMention(BOT, chip("worker-2"));
     expect(own).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the focus a box that took its chip keeps wanting", () => {
+  const FOCUSED = { epicId: "epic-1", chatId: "bot-focus" };
+
+  it("is not wanted before the chip is taken, is after, and is not once the window has passed", () => {
+    expect(composerMentionWantsFocus(FOCUSED)).toBe(false);
+    requestComposerMention(FOCUSED, chip("worker-1"));
+    expect(composerMentionWantsFocus(FOCUSED)).toBe(false);
+
+    takeComposerMention(FOCUSED);
+    expect(composerMentionWantsFocus(FOCUSED)).toBe(true);
+
+    vi.advanceTimersByTime(COMPOSER_MENTION_FOCUS_MS);
+    expect(composerMentionWantsFocus(FOCUSED)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(composerMentionWantsFocus(FOCUSED)).toBe(false);
+  });
+
+  it("is wanted by the chat that took the chip only", () => {
+    const taken = { epicId: "epic-1", chatId: "bot-focus-taken" };
+    requestComposerMention(taken, chip("worker-1"));
+    takeComposerMention(taken);
+
+    expect(composerMentionWantsFocus(taken)).toBe(true);
+    expect(composerMentionWantsFocus(OTHER_BOT)).toBe(false);
+  });
+
+  it("hands no chip over a second time while the focus is wanted", () => {
+    const again = { epicId: "epic-1", chatId: "bot-focus-again" };
+    requestComposerMention(again, chip("worker-1"));
+    expect(takeComposerMention(again)).toEqual(chip("worker-1"));
+
+    expect(takeComposerMention(again)).toBeNull();
   });
 });
