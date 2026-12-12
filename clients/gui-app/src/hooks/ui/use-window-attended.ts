@@ -13,12 +13,13 @@ import {
 export function useWindowAttended(): boolean {
   return useSyncExternalStore(
     subscribeAttention,
-    windowAttended,
-    windowAttended,
+    isWindowAttended,
+    isWindowAttended,
   );
 }
 
-function windowAttended(): boolean {
+/** The same answer read at a moment, for work that starts later than the render that allowed it. */
+export function isWindowAttended(): boolean {
   return isDocumentVisible() && document.hasFocus();
 }
 

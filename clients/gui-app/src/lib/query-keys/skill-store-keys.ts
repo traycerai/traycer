@@ -30,13 +30,46 @@ export const skillStoreQueryKeys = {
   /** Content never changes under one fingerprint, whichever version names it. */
   fileText: (userId: string | null, sha256: string | null) =>
     ["skillStore", userId, "fileText", sha256] as const,
+  /**
+   * The bell's configurations for one sign-in: the raw directory of Personal
+   * and the person's teams, each team set its own read.
+   */
+  directory: (
+    userId: string | null,
+    signIn: number,
+    teamIds: readonly string[],
+  ) => ["skillStore", userId, "directory", signIn, teamIds] as const,
   /** Every round of the bell's reads for the person: what a write invalidates. */
   reviewRounds: (userId: string | null) =>
     ["skillStore", userId, "reviewRound"] as const,
-  /** The bell's round over these environments' lists; a new set of environments is a new round. */
-  reviewRound: (userId: string | null, environmentIds: readonly string[]) =>
-    [...skillStoreQueryKeys.reviewRounds(userId), environmentIds] as const,
+  /**
+   * The bell's round over these environments' lists for one sign-in; a new
+   * sign-in or set of environments is a new round.
+   */
+  reviewRound: (
+    userId: string | null,
+    signIn: number,
+    environmentIds: readonly string[],
+  ) =>
+    [
+      ...skillStoreQueryKeys.reviewRounds(userId),
+      signIn,
+      environmentIds,
+    ] as const,
 };
+
+/** Whether `queryKey` is one of the person's lists, in any environment. */
+export function isSkillListOf(
+  userId: string | null,
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    queryKey[0] === "skillStore" &&
+    queryKey[1] === userId &&
+    queryKey[3] === "changing" &&
+    queryKey[4] === "list"
+  );
+}
 
 export const skillStoreMutationKeys = {
   /** Every write on one skill, whichever control sent it: how the page knows one is on its way. */

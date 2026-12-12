@@ -27,10 +27,11 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   readSkillStore,
+  SkillStoreNotAdmittedError,
   SkillStoreUnreachableError,
   type SkillStoreAuth,
 } from "@/lib/skill-store/skill-store-call";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /** The person signed in, and the service that sends as them. */
 export interface SkillStoreViewer {
@@ -40,11 +41,7 @@ export interface SkillStoreViewer {
 
 export function useSkillStoreViewer(): SkillStoreViewer {
   const auth = useHostBinding()?.auth ?? null;
-  const userId = useAuthStore((state) =>
-    state.status === "signed-in"
-      ? (state.contextMetadata?.userId ?? null)
-      : null,
-  );
+  const userId = useAuthStore(signedInUserId);
   return { auth, userId };
 }
 
@@ -119,39 +116,58 @@ export function useRereadSkillStoreOnFocus(environmentId: string | null): void {
 /**
  * The page's one read: its rows, the Needs approval strip, the sidebar's
  * count and every control's on or off. `environmentId` is null while the
- * sidebar has not resolved it.
+ * sidebar has not resolved it. `null` data: the store refused this person
+ * the environment ({@link SkillListAnswer}).
  */
 export function useSkillListQuery(
   environmentId: string | null,
-): UseQueryResult<SkillList> {
+): UseQueryResult<SkillListAnswer> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.list(userId, environmentId),
     environmentId === null
       ? null
       : (auth, userId) => readSkillList(auth, userId, environmentId),
     "changing",
-    null,
-  );
-}
-
-function readSkillList(
-  auth: SkillStoreAuth,
-  userId: string,
-  environmentId: string,
-): Promise<SkillList> {
-  return readSkillStore(
-    { auth, environmentId, userId },
-    "list",
-    {},
-    skillListSchema,
+    refusedList,
   );
 }
 
 /**
- * The page's list read as the bell shares it: the same entry, so a read by
- * either is the other's. It sets no freshness of its own: the page keeps its
- * list current while it is shown, and the bell reads in rounds
- * (`useSkillReviewReader`).
+ * A list as the store answered it, or `null` when it refused the person the
+ * environment: they left the team or were removed. The refusal replaces the
+ * list it held, as History's does, so no retry or later outage brings the
+ * old list back; only a list read that succeeds does. Any other failure
+ * throws and leaves what was read before.
+ */
+export type SkillListAnswer = SkillList | null;
+
+function refusedList(answer: SkillListAnswer): boolean {
+  return answer === null;
+}
+
+async function readSkillList(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+): Promise<SkillListAnswer> {
+  try {
+    return await readSkillStore(
+      { auth, environmentId, userId },
+      "list",
+      {},
+      skillListSchema,
+    );
+  } catch (error) {
+    if (error instanceof SkillStoreNotAdmittedError) return null;
+    throw error;
+  }
+}
+
+/**
+ * The page's list read as the bell shares it: the same entry and the same
+ * answer, so a read by either is the other's. It sets no freshness of its
+ * own: the page keeps its list current while it is shown, and the bell reads
+ * in rounds (`useSkillReviewReader`).
  */
 export function skillListQueryOptions(
   auth: SkillStoreAuth | null,
@@ -162,12 +178,37 @@ export function skillListQueryOptions(
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return queryOptions({
     queryKey: skillStoreQueryKeys.list(userId, environmentId),
-    meta: signInReadMeta(userId, null),
+    meta: signInReadMeta(userId, refusedList),
     queryFn: () => {
       if (auth === null || userId === null) throw new Error();
       return readSkillList(auth, userId, environmentId);
     },
   });
+}
+
+/**
+ * A list read that starts now: one already on its way is dropped rather than
+ * joined, so its older answer never lands. Resolves with this read's answer,
+ * or `undefined` when it failed or was itself dropped for a later read before
+ * it answered. Never a list read before the call.
+ */
+export function useFreshSkillListRead(
+  environmentId: string,
+): () => Promise<SkillListAnswer | undefined> {
+  const { userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  return async () => {
+    const queryKey = skillStoreQueryKeys.list(userId, environmentId);
+    const before = queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+    await queryClient.refetchQueries(
+      { queryKey, exact: true },
+      { cancelRefetch: true },
+    );
+    const read = queryClient.getQueryState<SkillListAnswer>(queryKey);
+    return read?.status === "success" && read.dataUpdateCount > before
+      ? read.data
+      : undefined;
+  };
 }
 
 /** The Deleted tab, newest deletion first. */

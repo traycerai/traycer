@@ -4,7 +4,7 @@ import type {
   ListedSkill,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * One change waiting for this person's decision: an item in the bell's Needs
@@ -39,11 +39,7 @@ export const useSkillReviewRequestsStore = create<{
  * the reader has read for the new one.
  */
 export function useSkillReviewRequests(): readonly SkillReviewRequest[] {
-  const userId = useAuthStore((state) =>
-    state.status === "signed-in"
-      ? (state.contextMetadata?.userId ?? null)
-      : null,
-  );
+  const userId = useAuthStore(signedInUserId);
   return useSkillReviewRequestsStore((state) =>
     userId !== null && state.userId === userId ? state.requests : NO_REQUESTS,
   );

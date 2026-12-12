@@ -14,7 +14,11 @@ import {
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  isSkillListOf,
+  skillStoreMutationKeys,
+  skillStoreQueryKeys,
+} from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
@@ -23,7 +27,10 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import { useSkillStoreViewer } from "./use-skill-store-reads";
+import {
+  useSkillStoreViewer,
+  type SkillListAnswer,
+} from "./use-skill-store-reads";
 
 /**
  * How a write ended. `stale`: it came too late (someone else decided,
@@ -106,7 +113,13 @@ function useSkillStoreWrite<TVariables>(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: () => {
+    onSettled: async () => {
+      // A list read already on its way left before the write and may still
+      // hold what the write changed. It is dropped, so every list below is
+      // read after the write.
+      await queryClient.cancelQueries({
+        predicate: (query) => isSkillListOf(userId, query.queryKey),
+      });
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
       // leaves what was already shown.
@@ -302,7 +315,9 @@ export function useSkillSettle(
   environmentId: string,
   skill: ListedSkill,
 ): UseMutationResult<SkillWriteResult, Error, SkillSettlement> {
-  return useSkillStoreWrite(
+  const { userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const settle = useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "settle"),
@@ -324,6 +339,51 @@ export function useSkillSettle(
       };
     },
   );
+  // The decision is known exactly: the versions it settled leave every list
+  // this person holds the moment it is made, so the bell's item and the
+  // strip's line go at once. The reads started after the write bring the
+  // rest; the ones from before it were dropped.
+  const mutate: typeof settle.mutate = (settlement, options) =>
+    settle.mutate(settlement, {
+      ...options,
+      onSuccess: (result, variables, context, mutation) => {
+        if (result.kind === "written")
+          queryClient.setQueriesData<SkillListAnswer>(
+            { predicate: (query) => isSkillListOf(userId, query.queryKey) },
+            (list) =>
+              withoutSettled(
+                list,
+                skill.skillId,
+                skill.waiting.map((waiting) => waiting.version),
+              ),
+          );
+        options?.onSuccess?.(result, variables, context, mutation);
+      },
+    });
+  return { ...settle, mutate };
+}
+
+/** `list` without the settled versions of `skillId`'s waiting changes; another version on it still waits. */
+function withoutSettled(
+  list: SkillListAnswer | undefined,
+  skillId: string,
+  settled: readonly string[],
+): SkillListAnswer | undefined {
+  if (list === undefined || list === null) return list;
+  return {
+    skills: list.skills.flatMap((skill): ListedSkill[] => {
+      if (skill.skillId !== skillId) return [skill];
+      const waiting = skill.waiting.filter(
+        (change) => !settled.includes(change.version),
+      );
+      if (skill.inUse !== null) return [{ ...skill, waiting }];
+      // A new skill that only waited is not listed once nothing waits on it.
+      const [first, ...rest] = waiting;
+      return waiting.length === 0
+        ? []
+        : [{ ...skill, waiting: [first, ...rest] }];
+    }),
+  };
 }
 
 function settledResult(

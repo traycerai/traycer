@@ -39,7 +39,7 @@ export interface SettingsOpenIntent {
   /**
    * The open's act, counted by the Environment pick store when it names a
    * machine or a review: either steers the page only while no later act
-   * happened ({@link settingsOpenIntentHostId}, {@link settingsOpenIntentReview}).
+   * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
    */
   readonly act: number;
   /** A waiting change the Skills page opens its review on ({@link armSkillReviewOpenIntent}). */
@@ -114,14 +114,36 @@ export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
   });
 }
 
-/** The review the intent asked for, while the open is still the newest act. */
-export function settingsOpenIntentReview(
-  intent: SettingsOpenIntent,
-): SkillReviewAsked | null {
-  if (intent.review === null) return null;
-  return useSettingsEnvironmentPickStore.getState().acts === intent.act
-    ? intent.review
-    : null;
+/** A review the bell asked the Skills page to open, with the act that asked. */
+export interface SkillReviewIntent {
+  readonly id: number;
+  readonly act: number;
+  readonly review: SkillReviewAsked;
+}
+
+/**
+ * The review asked of the Skills page showing `environmentId`, while that
+ * Review is still the person's newest act: a pick or another account since
+ * then drops it before it moves the page.
+ */
+export function useSkillReviewAsked(
+  environmentId: string,
+): SkillReviewIntent | null {
+  const intent = useSettingsOpenIntent("skills");
+  const acts = useSettingsEnvironmentPickStore((state) => state.acts);
+  if (
+    intent === null ||
+    intent.review === null ||
+    intent.review.environmentId !== environmentId ||
+    intent.act !== acts
+  )
+    return null;
+  return { id: intent.id, act: intent.act, review: intent.review };
+}
+
+/** Whether no act has happened since the Review that asked for `intent`. */
+export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
+  return useSettingsEnvironmentPickStore.getState().acts === intent.act;
 }
 
 /**
