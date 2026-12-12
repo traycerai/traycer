@@ -50,6 +50,8 @@ import {
 import {
   clearCourierReply,
   readCourierReply,
+  type CourierQuotedMessage,
+  type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
@@ -101,6 +103,25 @@ import type {
 const NOOP = (): void => undefined;
 
 const NO_EDITABLE_MESSAGES: ReadonlySet<string> = new Set();
+
+/** The pending reply an edit's send clears once the host takes the edit. */
+interface ReplyClearOnTake {
+  readonly clientActionId: string;
+  /** The replacement message the edit adds. */
+  readonly messageId: string;
+  readonly replyKey: CourierReplyKey;
+  readonly quoted: CourierQuotedMessage;
+}
+
+function sameQuotedMessage(
+  left: CourierQuotedMessage,
+  right: CourierQuotedMessage,
+): boolean {
+  if (left.kind === "block") {
+    return right.kind === "block" && right.blockId === left.blockId;
+  }
+  return right.kind === "message" && right.messageId === left.messageId;
+}
 
 function deliveringUserMessageActions(
   phase: ChatMessageDeliveryPhase | null,
@@ -522,6 +543,8 @@ export function useChatMessageActions(
     [canModifyMessages, messages, profile],
   );
 
+  /** A pending reply an edit in flight clears once the host takes it. */
+  const replyClearOnTakeRef = useRef<ReplyClearOnTake | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
   // An agent's chat takes no person's edit: one open when the chat was
@@ -683,7 +706,8 @@ export function useChatMessageActions(
         confirmingDeleteMessageId: null,
       });
       // A reply the message box holds to a message this edit clears would
-      // quote, and lead to, a message that is gone.
+      // quote, and lead to, a message that is gone once the host takes the
+      // edit; one it refuses keeps it.
       const replyKey = { hostId: tabHostId, chatId };
       const reply = readCourierReply(replyKey);
       if (
@@ -695,7 +719,12 @@ export function useChatMessageActions(
           quoted: reply.quoted,
         })
       ) {
-        clearCourierReply(replyKey);
+        replyClearOnTakeRef.current = {
+          clientActionId: sent.clientActionId,
+          messageId: sent.messageId,
+          replyKey,
+          quoted: reply.quoted,
+        };
       }
     },
     [
@@ -711,6 +740,27 @@ export function useChatMessageActions(
       transcriptWindow,
     ],
   );
+  // Settles the reply owed a clear by an edit sent above: cleared once the
+  // host takes the edit (its action accepted, or its replacement row in the
+  // transcript), kept once it refuses it, and only while the box still holds
+  // the same quote.
+  useEffect(() => {
+    const owed = replyClearOnTakeRef.current;
+    if (owed === null) return;
+    const taken =
+      Object.hasOwn(acceptedActions, owed.clientActionId) ||
+      messages.some(
+        (message) =>
+          message.role === "user" && message.messageId === owed.messageId,
+      );
+    if (!taken && Object.hasOwn(pendingActions, owed.clientActionId)) return;
+    replyClearOnTakeRef.current = null;
+    if (!taken) return;
+    const reply = readCourierReply(owed.replyKey);
+    if (reply !== null && sameQuotedMessage(reply.quoted, owed.quoted)) {
+      clearCourierReply(owed.replyKey);
+    }
+  }, [acceptedActions, messages, pendingActions]);
   // The LATEST send, for the continuation below: `submitPreparedEdit` gets a
   // fresh identity whenever its own inputs move, and a value captured before an
   // await is stale by construction. LAYOUT-timed so it is in place before the

@@ -21,6 +21,10 @@ import {
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import type {
+  AcceptedChatAction,
+  PendingChatAction,
+} from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
 
@@ -241,8 +245,60 @@ describe("whether an open edit says it clears later messages", () => {
   });
 });
 
+/** An edit the host has not answered yet. */
+function pendingEdit(clientActionId: string): PendingChatAction {
+  return {
+    clientActionId,
+    action: "editUserMessage",
+    queueItemId: null,
+    checkpointId: null,
+    revertArtifacts: null,
+    interviewBlockId: null,
+    interviewDeliveryRetry: null,
+    messageId: "sent-1",
+    restore: null,
+    sentContentHashes: null,
+    sender: null,
+    settings: null,
+    accountContext: null,
+    sentFromHostId: null,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+    displayWorktreeIntent: null,
+    messageConfirmedByHost: false,
+    hashOnlyRetry: false,
+    wireContent: null,
+    createdAt: 1,
+    connectionEpoch: 0,
+  };
+}
+
+/** An edit the host has taken. */
+function acceptedEdit(clientActionId: string): AcceptedChatAction {
+  return {
+    clientActionId,
+    action: "editUserMessage",
+    queueItemId: null,
+    checkpointId: null,
+    revertArtifacts: null,
+    interviewBlockId: null,
+    interviewDeliveryRetry: null,
+    messageId: "sent-1",
+    acceptedAt: 2,
+    restore: null,
+    sender: null,
+    settings: null,
+    accountContext: null,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+    displayWorktreeIntent: null,
+    connectionEpoch: 0,
+  };
+}
+
 describe("a reply the message box holds when an edit is sent", () => {
   const REPLY_KEY = { hostId: "host-1", chatId: "chat-1" };
+  const ACTION_ID = "action-1";
   const MESSAGES: ReadonlyArray<OpenMessage> = [
     sentBy("me", "first", 1),
     sentBy("me", "second", 2),
@@ -253,40 +309,116 @@ describe("a reply the message box holds when an edit is sent", () => {
     clearCourierReply(REPLY_KEY);
   });
 
-  function sendEditOfSecondWithReplyTo(quotedMessageId: string): void {
+  function quoting(messageId: string): void {
     setCourierReply(REPLY_KEY, {
       author: "You",
       text: "quoted",
-      quoted: { kind: "message", messageId: quotedMessageId },
+      quoted: { kind: "message", messageId },
     });
+  }
+
+  /** The edit of `second` sent, the host not yet answered. */
+  function sendEditOfSecond() {
     const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => ({
-      clientActionId: "action-1",
+      clientActionId: ACTION_ID,
       messageId: "sent-1",
     }));
-    const { result } = renderHook(
-      () =>
-        useChatMessageActions(
-          inputWith({
-            messages: MESSAGES,
-            activeInlineEdit: editOf("second"),
-            chatActions: fakeChatActions(editUserMessage),
-          }),
-        ),
-      { wrapper },
+    const inputFor = (
+      answer: Pick<
+        ChatMessageActionsInput,
+        "pendingActions" | "acceptedActions"
+      >,
+    ): ChatMessageActionsInput =>
+      inputWith({
+        messages: MESSAGES,
+        activeInlineEdit: editOf("second"),
+        chatActions: fakeChatActions(editUserMessage),
+        ...answer,
+      });
+    const { result, rerender } = renderHook(
+      (props: { readonly input: ChatMessageActionsInput }) =>
+        useChatMessageActions(props.input),
+      {
+        wrapper,
+        initialProps: {
+          input: inputFor({ pendingActions: {}, acceptedActions: {} }),
+        },
+      },
     );
     act(() => {
       result.current.revertOnEdit.onDontRevert();
     });
     expect(editUserMessage).toHaveBeenCalledTimes(1);
+    const clientActionId =
+      editUserMessage.mock.results[0]?.value?.clientActionId;
+    if (clientActionId === undefined) throw new Error("the edit was not sent");
+    rerender({
+      input: inputFor({
+        pendingActions: { [clientActionId]: pendingEdit(clientActionId) },
+        acceptedActions: {},
+      }),
+    });
+    return {
+      hostTakes: () =>
+        rerender({
+          input: inputFor({
+            pendingActions: {},
+            acceptedActions: {
+              [clientActionId]: acceptedEdit(clientActionId),
+            },
+          }),
+        }),
+      hostRefuses: () =>
+        rerender({
+          input: inputFor({ pendingActions: {}, acceptedActions: {} }),
+        }),
+    };
   }
 
-  it("is gone when the edit clears the message it quotes", () => {
-    sendEditOfSecondWithReplyTo("third");
+  it("is still there while the edit is pending, and gone once the host takes an edit that clears the message it quotes", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "third",
+    });
+
+    edit.hostTakes();
+
     expect(readCourierReply(REPLY_KEY)).toBeNull();
   });
 
+  it("stays when the host refuses the edit", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+
+    edit.hostRefuses();
+
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "third",
+    });
+  });
+
+  it("stays when the box holds a different quote by the time the host takes the edit", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+    quoting("second");
+
+    edit.hostTakes();
+
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "second",
+    });
+  });
+
   it("stays when it quotes a message before the edited one", () => {
-    sendEditOfSecondWithReplyTo("first");
+    quoting("first");
+    const edit = sendEditOfSecond();
+
+    edit.hostTakes();
+
     expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
       kind: "message",
       messageId: "first",

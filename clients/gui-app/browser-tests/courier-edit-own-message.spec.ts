@@ -14,8 +14,38 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const EDITOR = "[data-courier-user-message-editor]";
 const NOTE = "Sending replaces this and clears the messages after it.";
-/** Layout settles within a frame or two; a bubble may shift by rounding only. */
+/** A bubble may shift by rounding only. */
 const JUMP_TOLERANCE_PX = 2;
+/**
+ * The list re-seats its rows when it comes to rest: on `scrollend`, or after
+ * 750 ms with no scroll for a browser without it (`CHAT_ANCHOR_SETTLE_
+ * FALLBACK_MS` in `chat-messages.tsx`). A measurement taken sooner could miss
+ * the jump that re-seating makes.
+ */
+const REST_MS = 900;
+
+/** Waits until the list has had no scroll for `REST_MS`, then two frames. */
+async function waitForListAtRest(page: Page): Promise<void> {
+  await page.evaluate(
+    ({ selector, quietMs }) =>
+      new Promise<void>((resolve) => {
+        const node = document.querySelector(selector);
+        if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+        let timer = window.setTimeout(done, quietMs);
+        function done(): void {
+          node.removeEventListener("scroll", restart);
+          resolve();
+        }
+        function restart(): void {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(done, quietMs);
+        }
+        node.addEventListener("scroll", restart);
+      }),
+    { selector: SCROLLER, quietMs: REST_MS },
+  );
+  await nextFrames(page, 2);
+}
 
 /**
  * Scrolls the list up into its middle and returns the message nearest the
@@ -29,7 +59,7 @@ async function scrollToMiddleRow(page: Page): Promise<Locator> {
     if (!(node instanceof HTMLElement)) throw new Error("no scroller");
     node.scrollTop = node.scrollHeight / 2;
   }, SCROLLER);
-  await nextFrames(page, 20);
+  await waitForListAtRest(page);
   const id = await page.evaluate((selector) => {
     const node = document.querySelector(selector);
     if (!(node instanceof HTMLElement)) throw new Error("no scroller");
@@ -100,14 +130,14 @@ test.describe("a bubble in the middle of a scrolled list", () => {
 
     await pressEdit(page, row);
     await expect(row.locator(EDITOR)).toBeVisible();
-    await nextFrames(page, 10);
+    await waitForListAtRest(page);
     expect(Math.abs((await box(row)).y - before)).toBeLessThanOrEqual(
       JUMP_TOLERANCE_PX,
     );
 
     await row.getByRole("button", { name: "Cancel" }).click();
     await expect(row.locator(EDITOR)).toHaveCount(0);
-    await nextFrames(page, 10);
+    await waitForListAtRest(page);
     expect(Math.abs((await box(row)).y - before)).toBeLessThanOrEqual(
       JUMP_TOLERANCE_PX,
     );
