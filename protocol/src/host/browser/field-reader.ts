@@ -60,13 +60,13 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const value = attribute(element, name);
     return value === null ? null : value.toLowerCase() !== "false" && value.toLowerCase() !== "off";
   };
-  const classify = (element) => {
+  const classify = (element, descendants) => {
     const tag = element.localName;
     const type = tag === "input" ? element.type.toLowerCase() : tag;
     const autocomplete = (attribute(element, "autocomplete") || "").toLowerCase().split(/\\s+/);
     if (autocomplete.some((value) => value.startsWith("cc-") || ["one-time-code", "current-password", "new-password"].includes(value))) return "keys";
     if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "keys";
-    if (element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "keys";
+    if (descendants && element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "keys";
     return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
   };
   const active = () => {
@@ -122,6 +122,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   // One linear representation supplies both snapshots and DOM selection points.
   const contentMap = (element) => {
     const segments = [];
+    const textSegments = new WeakMap();
+    const textNodes = [];
     const ignored = new WeakSet();
     let text = "", ambiguousWhitespace = false;
     const point = (node, end) => {
@@ -139,7 +141,9 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       if (!value.length) return;
       const from = text.length;
       text += value;
-      segments.push({ from, to: text.length, before, after, node });
+      const segment = { from, to: text.length, before, after, node };
+      segments.push(segment);
+      if (node) { textSegments.set(node, segment); textNodes.push({ node, value }); }
     };
     const walk = (parent) => {
       const children = parent.childNodes;
@@ -172,10 +176,13 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     walk(element);
     const offsetOf = (node, offset) => {
       if (ignored.has(node)) return null;
+      const direct = textSegments.get(node);
+      if (direct) return direct.from + Math.min(offset, direct.to - direct.from);
+      if (node === element && offset === 0) return 0;
+      if (node === element && offset === element.childNodes.length) return text.length;
       const probe = element.ownerDocument.createRange();
       probe.setStart(node, offset); probe.collapse(true);
       for (const segment of segments) {
-        if (segment.node === node) return segment.from + Math.min(offset, segment.to - segment.from);
         if (probe.comparePoint(segment.before[0], segment.before[1]) > 0) return segment.from;
         const comparison = probe.comparePoint(segment.after[0], segment.after[1]);
         if (comparison > 0) return segment.from;
@@ -184,13 +191,16 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       return text.length;
     };
     const locate = (offset) => {
-      for (let index = 0; index < segments.length; index++) {
-        const segment = segments[index];
+      let low = 0, high = segments.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (segments[middle].to < offset) low = middle + 1; else high = middle;
+      }
+      if (low < segments.length) {
+        const segment = segments[low];
         if (offset < segment.to) return segment.node ? [segment.node, offset - segment.from] : segment.before;
-        if (offset === segment.to) {
-          const next = segments[index + 1];
-          return next && !next.node && next.from === offset ? next.before : segment.after;
-        }
+        const next = segments[low + 1];
+        return next && !next.node && next.from === offset ? next.before : segment.after;
       }
       if (!segments.length) {
         let empty = element;
@@ -199,8 +209,42 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       }
       return [element, element.childNodes.length];
     };
-    return { text, offsetOf, locate, ambiguousWhitespace };
+    return { text, offsetOf, locate, ambiguousWhitespace, textNodes };
   };
+  let editorCache = null, lastReadMap = null, publishedMap = null, preparedEditor = null, editorRevision = 0, reconcileRequired = false;
+  const requireReconciliation = () => { reconcileRequired = true; return false; };
+  const clearEditorCache = () => {
+    if (editorCache) editorCache.observer.disconnect();
+    editorCache = null;
+  };
+  const activeEditorCache = (element) => {
+    if (!running) return null;
+    if (editorCache && editorCache.observer.takeRecords().length) { editorCache.dirty = true; editorRevision++; }
+    if (!editorCache || editorCache.element !== element || editorCache.dirty) {
+      clearEditorCache();
+      const entry = { element, observer: null, dirty: true, map: null, mappable: false };
+      entry.observer = new element.ownerDocument.defaultView.MutationObserver(() => { entry.dirty = true; editorRevision++; });
+      entry.observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true });
+      for (let child = element, ancestor = child.parentNode; ancestor; child = ancestor, ancestor = ancestor.parentNode || ancestor.host || null) {
+        entry.observer.observe(ancestor, { childList: true, attributes: true });
+        for (const sibling of ancestor.childNodes) {
+          if (sibling !== child && sibling.nodeType === 1) entry.observer.observe(sibling, { attributes: true });
+        }
+      }
+      editorCache = entry;
+    }
+    return editorCache;
+  };
+  const editorMap = (element, cache, fresh) => {
+    if (!cache) return { mappable: mappableContent(element), map: contentMap(element) };
+    if (fresh || cache.dirty || !cache.map) {
+      cache.mappable = mappableContent(element);
+      cache.map = contentMap(element);
+      cache.dirty = false;
+    }
+    return cache;
+  };
+  const sameTextNodes = (left, right) => left.textNodes.length === right.textNodes.length && left.textNodes.every((entry, index) => entry.node === right.textNodes[index].node && entry.value === right.textNodes[index].value);
   const contentSelection = (element) => {
     const selection = element.ownerDocument.getSelection();
     return selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode) ? selection : null;
@@ -220,7 +264,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   function frameLoaded(event) {
     if (!running) return;
     const frame = event.target;
-    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) connectFrame(frame);
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; previous = ""; connectFrame(frame); }
   }
   function scan(root) {
     if (!running || scanned.has(root)) return;
@@ -238,14 +282,14 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (watched.has(doc)) return;
     watched.add(doc);
     doc.addEventListener("load", frameLoaded, true);
-    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
     doc.addEventListener("focusin", (event) => {
       if (!running) return;
       const element = event.composedPath()[0];
       if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
       uncertainDocs.delete(doc);
-      if (!element || !editable(element) || classify(element) !== "keys") return;
-      if (target !== element) { target = element; targetToken = token(); composingStart = composingEnd = null; }
+      if (!element || !editable(element) || classify(element, true) !== "keys") return;
+      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; }
       mode = "keys"; privateFocus = true;
       watch(element.ownerDocument);
     }, true);
@@ -253,31 +297,38 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
   }
-  const read = (emitted = true) => {
+  const read = (emitted = true, quick = false) => {
     const focus = active();
     const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
     if (element) watch(element.ownerDocument);
     if (element !== target) {
+      clearEditorCache();
+      lastReadMap = publishedMap = preparedEditor = null;
+      reconcileRequired = false;
       target = element;
       targetToken = element ? token() : null;
-      mode = element ? classify(element) : "keys";
+      mode = element ? classify(element, true) : "keys";
       privateFocus = !!element && mode === "keys";
       composingStart = composingEnd = null;
     }
+    const cache = element && element.isContentEditable && !privateFocus ? activeEditorCache(element) : null;
     if (element) {
-      const classification = editable(element) ? classify(element) : "keys";
+      const classification = editable(element) ? classify(element, !quick || !!cache?.dirty) : "keys";
       if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
       mode = privateFocus ? "keys" : classification;
+      if (mode === "keys") { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; }
     }
     let text = "", start = 0, end = 0, windowStart = 0;
+    lastReadMap = null;
     if (element && mode === "mirrored") {
       if (element.isContentEditable) {
         const selection = contentSelection(element);
-        if (mappableContent(element) && selection) {
-          const map = contentMap(element), range = selection.getRangeAt(0);
+        const mapping = editorMap(element, cache, !quick);
+        if (mapping.mappable && selection) {
+          const map = mapping.map, range = selection.getRangeAt(0);
           const from = map.offsetOf(range.startContainer, range.startOffset), to = map.offsetOf(range.endContainer, range.endOffset);
           if (map.ambiguousWhitespace || from === null || to === null) { mode = "keys"; composingStart = composingEnd = null; }
-          else { text = map.text; start = from; end = to; }
+          else { text = map.text; start = from; end = to; lastReadMap = map; }
         } else { mode = "keys"; composingStart = composingEnd = null; }
       } else {
         text = element.value;
@@ -292,7 +343,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       text = text.slice(windowStart, windowEnd);
     }
     const bounds = element?.getBoundingClientRect();
-    return {
+    const sample = {
       documentToken, sampleSeq: emitted ? sampleSeq++ : sampleSeq, targetToken, mode,
       inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
       inputMode: element ? attribute(element, "inputmode") : null,
@@ -306,13 +357,20 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       composingEnd: mode === "mirrored" ? composingEnd : null,
       rect: bounds ? { x: bounds.x * focus.scaleX + focus.x, y: bounds.y * focus.scaleY + focus.y, width: bounds.width * focus.scaleX, height: bounds.height * focus.scaleY } : null,
     };
+    if (emitted) { publishedMap = lastReadMap; reconcileRequired = false; }
+    return sample;
   };
   const tick = () => {
     if (!running) return;
-    const sample = read(false);
-    const { sampleSeq: ignored, ...state } = sample;
-    const comparison = JSON.stringify(state);
-    if (comparison !== previous) { previous = comparison; sample.sampleSeq = sampleSeq++; globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample)); }
+    let sample = read(false, true);
+    let { sampleSeq: ignored, ...state } = sample;
+    let comparison = JSON.stringify(state);
+    if (comparison !== previous) {
+      sample = read(false);
+      ({ sampleSeq: ignored, ...state } = sample);
+      comparison = JSON.stringify(state);
+      if (comparison !== previous) { previous = comparison; sample.sampleSeq = sampleSeq++; globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample)); publishedMap = lastReadMap; reconcileRequired = false; }
+    }
     animation = requestAnimationFrame(tick);
   };
   const select = (element, from, to) => {
@@ -337,15 +395,66 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return true;
   };
   const setSelection = (input) => {
+    if (reconcileRequired) return false;
+    const previousMap = publishedMap;
     const sample = read(false);
     if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
-    return select(target, input.selectionStart, input.selectionEnd);
+    let from = input.selectionStart, to = input.selectionEnd;
+    if (target.isContentEditable && (!previousMap || !lastReadMap)) return requireReconciliation();
+    if (target.isContentEditable && previousMap && lastReadMap && previousMap.text !== lastReadMap.text) {
+      if (!sameTextNodes(previousMap, lastReadMap)) return requireReconciliation();
+      from = Math.max(0, Math.min(previousMap.text.length, from));
+      to = Math.max(from, Math.min(previousMap.text.length, to));
+      if (splitsPair(previousMap.text, from)) from -= 1;
+      if (splitsPair(previousMap.text, to)) to -= 1;
+      const start = previousMap.locate(from), end = previousMap.locate(to);
+      if (start[0].nodeType !== 3 || end[0].nodeType !== 3 || !target.contains(start[0]) || !target.contains(end[0])) return requireReconciliation();
+      from = lastReadMap.offsetOf(start[0], start[1]);
+      to = lastReadMap.offsetOf(end[0], end[1]);
+      if (from === null || to === null) return requireReconciliation();
+    }
+    return select(target, from, to);
   };
-  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored" && editable(target) && classify(target) === "mirrored" && (!target.isContentEditable || (mappableContent(target) && !!contentSelection(target)));
+  const matches = (identity) => {
+    const prepared = preparedEditor;
+    preparedEditor = null;
+    const reject = () => prepared ? requireReconciliation() : false;
+    if (reconcileRequired) return false;
+    if (documentToken !== identity.documentToken || targetToken !== identity.targetToken || !target || active().element !== target || !editable(target)) return reject();
+    if (classify(target, true) === "keys" || uncertainDocs.has(target.ownerDocument)) {
+      privateFocus = true; mode = "keys";
+      clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null;
+      return reject();
+    }
+    if (privateFocus || mode !== "mirrored") return reject();
+    if (!target.isContentEditable) return true;
+    activeEditorCache(target);
+    if (prepared && (prepared.element !== target || prepared.revision !== editorRevision)) return reject();
+    const selection = contentSelection(target);
+    if (!selection || !mappableContent(target)) return reject();
+    const map = contentMap(target);
+    if (map.ambiguousWhitespace) return reject();
+    if (!prepared) return true;
+    const range = selection.getRangeAt(0);
+    const matchesPrepared = map.text === prepared.map.text && sameTextNodes(map, prepared.map) && range.startContainer === prepared.startNode && range.startOffset === prepared.startOffset && range.endContainer === prepared.endNode && range.endOffset === prepared.endOffset;
+    return matchesPrepared || reject();
+  };
+  const recordPreparation = (element, map) => {
+    if (!element.isContentEditable) return true;
+    const cache = activeEditorCache(element);
+    if (!map || (running && (!cache || cache.dirty || cache.map !== map))) return false;
+    const selection = contentSelection(element);
+    if (!selection) return false;
+    const range = selection.getRangeAt(0);
+    preparedEditor = { element, revision: editorRevision, map, startNode: range.startContainer, startOffset: range.startOffset, endNode: range.endContainer, endOffset: range.endOffset };
+    return true;
+  };
   const prepareEdit = (edit) => {
+    if (reconcileRequired) return false;
+    preparedEditor = null;
     const sample = read(false);
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return false;
-    if (edit.replaceComposing && composingStart !== null) return true;
+    if (edit.replaceComposing && composingStart !== null) return recordPreparation(target, lastReadMap) || requireReconciliation();
     const value = target.isContentEditable ? contentMap(target).text : target.value;
     const length = value.length;
     const end = Math.min(length, sample.selectionEnd);
@@ -353,12 +462,12 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     let to = Math.min(length, end + edit.deleteAfter);
     if (from === to && splitsPair(value, from)) { from -= 1; to = from; }
     else { if (splitsPair(value, from)) from -= 1; if (splitsPair(value, to)) to += 1; }
-    return select(target, from, to);
+    return (select(target, from, to) && recordPreparation(target, lastReadMap)) || requireReconciliation();
   };
   watch(document);
   globalThis.traycerFieldReader = {
     read, prepareEdit, setSelection, matches,
     start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
-    stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
+    stop() { running = false; clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
   };
 })();`;
