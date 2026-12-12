@@ -233,6 +233,7 @@ import {
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   courierHidesUnloadedRow,
   projectCourierTranscript,
@@ -447,7 +448,16 @@ function courierRowView(
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
   for (const message of messages) {
-    if (!drawnIds.has(message.id)) withheldRowIds.add(message.id);
+    if (drawnIds.has(message.id)) continue;
+    // A turn's transient live copy is not its body: the stored turn can hold
+    // a send the copy missed, so its row keeps its placeholder and loads.
+    if (
+      message.persistentMessageId !== null &&
+      isTransientLiveAssistantMessageId(message.persistentMessageId)
+    ) {
+      continue;
+    }
+    withheldRowIds.add(message.id);
   }
   return {
     withheldRowIds,

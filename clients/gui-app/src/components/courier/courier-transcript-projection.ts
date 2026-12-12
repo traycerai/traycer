@@ -113,16 +113,16 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
 }
 
 /**
- * Whether the bot view never draws a row as a row of its own, from its index
- * entry alone, before its body loads: a message another agent sent (the rule
- * {@link projectCourierTranscript} applies to the body), or a person's
- * reaction to a send. Every other row is decided by its body.
+ * Whether the bot view never draws a row, from its index entry alone, before
+ * its body loads: a message another agent sent, which
+ * {@link projectCourierTranscript} drops unless it is the person's answer to
+ * a request. Every other row is decided by its body.
  */
 export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
-  if (entry.role !== "user") return false;
-  if (entry.personReaction === true) return true;
   return (
-    entry.sentByAgent === true && requestIdOfAnswerMessage(entry.rowId) === null
+    entry.role === "user" &&
+    entry.sentByAgent === true &&
+    requestIdOfAnswerMessage(entry.rowId) === null
   );
 }
 
