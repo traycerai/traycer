@@ -1347,6 +1347,100 @@ describe("a computer's group, as the list lays it out", () => {
     ]);
   });
 
+  describe("the headings over its groups", () => {
+    const environments = taskListEnvironments(
+      [PERSONAL, TEAM],
+      [{ hostId: HOST_A, label: "Ada's Mac" }],
+    );
+    const everyId = new Set(environments.map((environment) => environment.id));
+    const mine = row("mine", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_1,
+      creatorId: USER_1,
+    });
+    const inTeam = (id: string, kind: "task" | "factory") => ({
+      ...row(id, {
+        homeLocal: false,
+        localHostId: null,
+        accessType: undefined,
+        permissionUserId: undefined,
+        creatorId: USER_1,
+      }),
+      kind,
+      ownerEnvironmentId: TEAM.environmentId,
+    });
+    const shared = row("shared", {
+      homeLocal: false,
+      localHostId: null,
+      accessType: "direct",
+      permissionUserId: USER_2,
+      creatorId: USER_2,
+    });
+    const onComputer = row("only-there", {
+      homeLocal: true,
+      localHostId: HOST_A,
+      accessType: undefined,
+      permissionUserId: undefined,
+      creatorId: null,
+    });
+
+    function headings(
+      rows: readonly TaskListGroupInput[],
+      options: {
+        readonly tickedIds?: ReadonlySet<string>;
+        readonly openTaskId?: string | null;
+      } = {},
+    ): readonly (string | null)[] {
+      return groupTaskList({
+        rows,
+        environments,
+        viewerId: USER_1,
+        tickedIds: options.tickedIds ?? everyId,
+        openTaskId: options.openTaskId ?? null,
+      })
+        .categories.flatMap((category) => category.sections)
+        .map((section) => section.heading);
+    }
+
+    it("names no group while every task is in Personal", () => {
+      expect(headings([mine])).toEqual([null]);
+    });
+
+    it("names both groups once a task sits in a team too", () => {
+      expect(headings([mine, inTeam("t", "task")])).toEqual([
+        "Personal",
+        "acme",
+      ]);
+    });
+
+    it("counts a factory in a team as a group beside a Personal task", () => {
+      expect(headings([mine, inTeam("f", "factory")])).toEqual([
+        "acme",
+        "Personal",
+      ]);
+    });
+
+    it("names Shared with me beside Personal, and not when it is alone", () => {
+      expect(headings([mine, shared])).toEqual(["Personal", "Shared with me"]);
+      expect(headings([shared])).toEqual([null]);
+    });
+
+    it("keeps a computer's name over its group alone while several environments show", () => {
+      expect(headings([onComputer])).toEqual(["Ada's Mac"]);
+    });
+
+    it("counts the open task of an unticked team as a group", () => {
+      expect(
+        headings([mine, inTeam("t", "task")], {
+          tickedIds: new Set(["personal"]),
+          openTaskId: "t",
+        }),
+      ).toEqual(["Personal", "acme"]);
+    });
+  });
+
   it("says The host, as a host's heading does, while the computer has no name", async () => {
     connect(HOST_A, HOST_A).keeps.add("epic-a1");
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
