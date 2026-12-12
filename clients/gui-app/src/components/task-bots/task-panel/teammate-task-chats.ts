@@ -1,8 +1,10 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import {
   cloudChatLastActiveAt,
   cloudChatRowKey,
 } from "@/lib/chats/unified-chat-list";
+import { cloudChatRoles } from "./cloud-chat-roles";
 
 /**
  * A teammate's bot in the task, as the task's cloud chat list shows it, with
@@ -12,6 +14,11 @@ export interface TeammateTaskBot {
   /** The row's identity triple (`cloudChatRowKey`): a `chatId` alone is not unique. */
   readonly key: string;
   readonly chat: CloudChatSummaryV13;
+  /**
+   * Its own computer has not labelled it yet: it is listed by its position,
+   * and the threads that computer would make of its chats are not known.
+   */
+  readonly unlabelled: boolean;
   /** Most recently active first. */
   readonly threads: ReadonlyArray<CloudChatSummaryV13>;
 }
@@ -62,15 +69,23 @@ function compareIds(left: string, right: string): number {
  * The teammates' bots among a task's cloud chat rows, in the order they were
  * added, each with its threads.
  *
- * Only what each chat's own computer stated is read: a `bot` is a bot, and a
- * `thread` is listed under the bot its `threadOf` names under the same owner.
- * A row with no stated kind is never placed by its position; it, an agent,
- * a thread whose bot is not listed and a thread nobody has written in yet
- * (no title) stay in the side list only.
+ * A row is a bot by its role (`cloudChatRoles`): a stated `bot`, or a row its
+ * own computer has not labelled yet that sits at the top of the task, which
+ * is listed marked as such. A `thread` is listed under the bot its
+ * `threadOf` names under the same owner. An agent, a thread whose bot is not
+ * listed and a thread nobody has written in yet (no title) stay in the side
+ * list only.
  */
 export function teammateTaskBots(
   rows: ReadonlyArray<CloudChatSummaryV13>,
+  task: {
+    /** Whether the list states kinds (`cloudChatRowsStateKinds`). */
+    readonly statesKinds: boolean;
+    /** The task's artifacts, deleted ones included; `null` until known. */
+    readonly artifactIds: ReadonlyArray<string> | null;
+  },
 ): ReadonlyArray<TeammateTaskBot> {
+  const roles = cloudChatRoles({ rows, ...task, ownChatIds: [] });
   const listed = rows.filter(isTeammateChat);
   const threadsByBot = new Map<string, CloudChatSummaryV13[]>();
   for (const chat of listed) {
@@ -86,13 +101,14 @@ export function teammateTaskBots(
     else list.push(chat);
   }
   return listed
-    .filter((chat) => chat.chatKind === "bot")
+    .filter((chat) => roles.get(cloudChatRowKey(chat.identity)) === "bot")
     .sort(inOrderAdded)
     .map((chat) => {
       const key = cloudChatRowKey(chat.identity);
       return {
         key,
         chat,
+        unlabelled: isUnlabelledCloudChat(chat),
         threads: (threadsByBot.get(key) ?? []).sort(newestFirst),
       };
     });

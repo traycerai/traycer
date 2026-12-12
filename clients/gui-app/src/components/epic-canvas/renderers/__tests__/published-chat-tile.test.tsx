@@ -1,6 +1,7 @@
 import {
   appHost,
   chatTileSessionViewCalls,
+  cloudChatList,
   collaboratorList,
   deadTileBannerContainerProps,
   environments,
@@ -48,7 +49,17 @@ import type {
   EnvironmentHostRecordV12,
   EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { manifestOf } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -76,8 +87,10 @@ import {
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
 import {
+  __getOpenEpicRegistryForTests,
   EpicSessionContext,
   EpicSessionHostClientContext,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -1307,6 +1320,76 @@ describe("PublishedChatTile - footer ownership", () => {
         "This agent belongs to Ada Lovelace — showing this device's synced copy.",
       );
     });
+  });
+
+  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+    signInAsAnotherUser();
+    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    collaboratorList.entries = [
+      collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" }),
+    ];
+    const unlabelledRow: CloudChatSummaryV13 = {
+      identity: {
+        taskId: "epic-1",
+        chatId: NODE.chatId,
+        ownerUserId: NODE.ownerUserId,
+      },
+      ownerHostId: NODE.ownerHostId,
+      createdAt: 1,
+      visibility: "task",
+      title: "Some agent",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 2,
+      headSha256: null,
+      publishedAt: null,
+      throughRecordSeq: null,
+      isOwnedByViewer: false,
+    };
+    cloudChatList.rows = [unlabelledRow];
+    recordNegotiatedHostManifest(
+      "host-1",
+      manifestOf(["epic.listCollaborators", "epic.listCloudChats"], {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    warmEpic("epic-1", [chatProjection("local-chat", {})]);
+    const handle = __getOpenEpicRegistryForTests().peek("epic-1");
+    if (handle === null) throw new Error("epic-1 is not warm");
+    handleHostIds.set(handle, "host-1");
+    mockUseCloudChatTranscript.mockReturnValue(
+      await readyState([FIRST_COHORT]),
+    );
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+
+    try {
+      render(
+        <EpicSessionContext value={handle}>
+          <EpicSessionHostClientContext
+            value={runtimeClient().createRequesterForHostId("host-1")}
+          >
+            <PublishedChatTile
+              node={NODE}
+              viewTabId="tab-1"
+              tileId="pane-1"
+              isActive
+              epicId="epic-1"
+            />
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>,
+      );
+
+      await waitFor(() => {
+        expect(footerText()).toContain(
+          "This chat is Ada Lovelace's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
+        );
+      });
+      expect(footerText()).not.toContain("belongs to");
+    } finally {
+      coolAllEpics();
+    }
   });
 
   it("falls back to the email when the profile has no display name", async () => {

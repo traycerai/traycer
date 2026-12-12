@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -26,7 +26,7 @@ import {
   SET_ASIDE_REPORT_CONTEXT,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -69,6 +69,7 @@ import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { TeammateBotRows } from "./task-panel-teammate-rows";
 import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
+import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -126,11 +127,13 @@ function TaskBotsList(props: {
 }): ReactNode {
   const { epicId, showArchived } = props;
   const addBot = addBotAction;
+  // Every row listed under the heading: the person's bots and a teammate's.
+  const teammateBots = use(TeammateTaskBotsContext);
   return (
     <>
       <PanelGroupHeading
         label="Bots"
-        count={props.bots.length}
+        count={props.bots.length + teammateBots.length}
         end={null}
         add={
           addBot === null ? null : (
@@ -425,7 +428,7 @@ function TaskBotRow(props: {
 }): ReactNode {
   const { epicId, bot, line, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
-  const powers = useChatPowers(bot.chat.id, bot.chat.hostId);
+  const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   // A set-aside row offers Report and nothing else, so it is always shown.
   const controlsShown = revealed || powers === "set-aside";
   // A thread is started only under a chat a person may write to, as its
@@ -632,7 +635,7 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
   });
   const inFront = useInFrontOnCanvas([thread.chat.id]);
-  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
+  const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const {
     setNodeRef: dragRef,
