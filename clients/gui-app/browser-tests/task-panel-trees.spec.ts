@@ -299,6 +299,11 @@ for (const width of [360, 390] as const) {
 
       await longPress(row(page, TICKET));
 
+      // The menu is the row's own "…" dropdown.
+      await expect(menuOf(page, TICKET)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
       await expect(
         page.getByRole("menuitem", { name: "Rename" }),
       ).toBeVisible();
@@ -316,6 +321,10 @@ for (const width of [360, 390] as const) {
 
       await longPress(row(page, WORKER));
 
+      await expect(menuOf(page, WORKER)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
       await expect(
         page.getByRole("menuitem", { name: "Rename" }),
       ).toBeVisible();

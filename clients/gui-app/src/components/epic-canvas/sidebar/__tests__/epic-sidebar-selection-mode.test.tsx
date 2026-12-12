@@ -7779,19 +7779,12 @@ describe("artifact tree on a mounting surface", () => {
     ).not.toContain("h-11");
   });
 
-  it("opens a finger's long-press menu from the row's trailing edge, not from the finger", () => {
+  it("opens a finger's long press as the row's own … menu", () => {
     vi.useFakeTimers();
-    const rowRight = 321;
-    const rect = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(8, 100, rowRight - 8, 44));
-    const menuPoints: number[] = [];
-    const onContextMenu = (event: MouseEvent): void => {
-      menuPoints.push(event.clientX);
-    };
-    document.addEventListener("contextmenu", onContextMenu, true);
     try {
       renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const trigger = screen.getByTestId("epic-sidebar-more-spec-root");
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
       fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
         pointerType: "touch",
@@ -7802,11 +7795,32 @@ describe("artifact tree on a mounting surface", () => {
         vi.advanceTimersByTime(700);
       });
 
-      expect(menuPoints).toEqual([rowRight]);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a mouse right-click as the context menu at the pointer", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+    const rowButton = screen.getByTestId("epic-sidebar-item-spec-root");
+    const forwarded: number[] = [];
+    const onContextMenu = (event: MouseEvent): void => {
+      if (event.target !== rowButton) forwarded.push(event.clientX);
+    };
+    document.addEventListener("contextmenu", onContextMenu, true);
+    try {
+      fireEvent.contextMenu(rowButton, { clientX: 50, clientY: 60 });
+
+      expect(forwarded).toEqual([50]);
+      expect(
+        screen
+          .getByTestId("epic-sidebar-more-spec-root")
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
     } finally {
       document.removeEventListener("contextmenu", onContextMenu, true);
-      rect.mockRestore();
-      vi.useRealTimers();
     }
   });
 
