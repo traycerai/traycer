@@ -27,6 +27,10 @@ export {
 export { configMutationKeys } from "@/lib/query-keys/config-mutation-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
 export { environmentQueryKeys } from "@/lib/query-keys/environment-query-keys";
+export {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys/bot-connector-query-keys";
 export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
 export {
   chatAutoArchiveMutationKeys,

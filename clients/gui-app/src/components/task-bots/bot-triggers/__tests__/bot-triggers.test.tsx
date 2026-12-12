@@ -1,0 +1,1004 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingRead,
+  ConnectorBindingWrite,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import {
+  BotConnectorSettingsClientContext,
+  sameSignIn,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
+import { useBotTriggers } from "@/hooks/bot-triggers/use-bot-triggers";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+const BOT: ConnectorBotKey = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-1",
+};
+const STAMP = "2026-12-12T08:30:00.000Z";
+const LATER = "2026-12-12T10:00:00.000Z";
+
+const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [{ key: "branch", type: "string", required: true }],
+    },
+  ],
+};
+
+const LINEAR: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: "L1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const LINEAR_DISCONNECTED: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: null,
+  connected: false,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const LINEAR_NO_INSTALL: BotTriggerServiceAdvertisement = {
+  provider: "linear",
+  installKey: null,
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const WEBHOOK: BotTriggerServiceAdvertisement = {
+  provider: "webhook",
+  installKey: null,
+  connected: false,
+  descriptor: PUSH_DESCRIPTOR,
+};
+const GITHUB: BotTriggerServiceAdvertisement = {
+  provider: "github",
+  installKey: "G1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
+
+function stored(input: {
+  readonly id: string;
+  readonly provider: ConnectorBindingWrite["provider"];
+  readonly installKey: string;
+  readonly scopeKey: string;
+  readonly triggers: ConnectorBindingWrite["triggers"];
+}): ConnectorBindingWrite {
+  return {
+    id: input.id,
+    provider: input.provider,
+    installKey: input.installKey,
+    ...BOT,
+    scopeKey: input.scopeKey,
+    triggers: input.triggers,
+    createdByUserId: "user-1",
+    createdAt: STAMP,
+    updatedAt: STAMP,
+  };
+}
+
+const MAIN_ONLY = stored({
+  id: "b1",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:1",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
+/** Two push instances and a kind this form does not show. */
+const MULTI = stored({
+  id: "b1",
+  provider: "linear",
+  installKey: "L1",
+  scopeKey: "repo:1",
+  triggers: [
+    { kind: "push", parameters: { branch: "main", extra: "kept" } },
+    { kind: "push", parameters: { branch: "other", extra: "second" } },
+    { kind: "future_kind", parameters: { depth: 3 } },
+  ],
+});
+const SLACK_ROW = stored({
+  id: "s1",
+  provider: "slack",
+  installKey: "T1",
+  scopeKey: "channel:C1",
+  triggers: [{ kind: "mention", parameters: {} }],
+});
+
+interface ServerState {
+  bindings: ConnectorBindingRead[];
+  options: Array<{ key: string; label: string }>;
+  optionsFailure: BotConnectorSettingsFailure | null;
+  bindingsFailure: BotConnectorSettingsFailure | null;
+  writeFailure: BotConnectorSettingsFailure | null;
+  listHold: Promise<void> | null;
+}
+
+/**
+ * A class instance, as the session's client is: the app keys a query by an
+ * instance's identity, where a plain object would be hashed by its fields.
+ */
+/**
+ * The sign-in the fake clients answer for: the session moves on every change
+ * of who is signed in, so the same person signing out and in is a new one.
+ */
+let signInSession = 0;
+let liveIdentity: string | null = null;
+
+function moveIdentity(next: string | null): void {
+  if (liveIdentity === next) return;
+  liveIdentity = next;
+  signInSession += 1;
+}
+
+class FakeClient implements BotConnectorSettingsClient {
+  readonly #respond: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult>;
+  readonly #credential = 0;
+
+  constructor(
+    respond: (
+      request: BotConnectorSettingsRequest,
+    ) => Promise<BotConnectorSettingsResult>,
+  ) {
+    this.#respond = respond;
+  }
+
+  signIn(): BotConnectorSignIn | null {
+    const { status, contextMetadata } = useAuthStore.getState();
+    const identity = contextMetadata?.userId ?? null;
+    if (status !== "signed-in" || identity === null) return null;
+    return {
+      identity,
+      session: signInSession,
+      credential: this.#credential,
+    };
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+    origin: BotConnectorSignIn | null,
+  ): Promise<BotConnectorSettingsResult> {
+    if (origin !== null && !sameSignIn(this.signIn(), origin)) {
+      return Promise.resolve({ kind: "unauthorized" });
+    }
+    return this.#respond(request);
+  }
+}
+
+interface Server {
+  readonly state: ServerState;
+  readonly requests: BotConnectorSettingsRequest[];
+  readonly client: FakeClient;
+}
+
+function createServer(init: Partial<ServerState>): Server {
+  const state: ServerState = {
+    bindings: [],
+    options: [
+      { key: "repo:1", label: "Repo One" },
+      { key: "repo:2", label: "Repo Two" },
+    ],
+    optionsFailure: null,
+    bindingsFailure: null,
+    writeFailure: null,
+    listHold: null,
+    ...init,
+  };
+  const requests: BotConnectorSettingsRequest[] = [];
+  const answer = (
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult => {
+    switch (request.op) {
+      case "bindings.list":
+        return (
+          state.bindingsFailure ?? {
+            kind: "ok",
+            answer: { op: "bindings.list", bindings: [...state.bindings] },
+          }
+        );
+      case "options.list":
+        return (
+          state.optionsFailure ?? {
+            kind: "ok",
+            answer: {
+              op: "options.list",
+              page: { options: state.options, nextCursor: null },
+            },
+          }
+        );
+      case "bindings.create":
+        if (state.writeFailure !== null) return state.writeFailure;
+        state.bindings = [...state.bindings, request.binding];
+        return {
+          kind: "ok",
+          answer: { op: "bindings.create", binding: request.binding },
+        };
+      case "bindings.update": {
+        if (state.writeFailure !== null) return state.writeFailure;
+        const updated = { ...request.binding, updatedAt: LATER };
+        state.bindings = state.bindings.map((row) =>
+          row.id === updated.id ? updated : row,
+        );
+        return {
+          kind: "ok",
+          answer: { op: "bindings.update", binding: updated },
+        };
+      }
+      case "bindings.remove":
+        if (state.writeFailure !== null) return state.writeFailure;
+        state.bindings = state.bindings.filter(
+          (row) => row.id !== request.query.bindingId,
+        );
+        return { kind: "ok", answer: { op: "bindings.remove" } };
+      default:
+        return { kind: "unavailable" };
+    }
+  };
+  const client = new FakeClient(async (request) => {
+    requests.push(request);
+    if (request.op === "bindings.list" && state.listHold !== null) {
+      await state.listHold;
+    }
+    return answer(request);
+  });
+  return { state, requests, client };
+}
+
+function only<Op extends BotConnectorSettingsRequest["op"]>(
+  server: Server,
+  op: Op,
+): Array<Extract<BotConnectorSettingsRequest, { readonly op: Op }>> {
+  return server.requests.filter(
+    (
+      request,
+    ): request is Extract<BotConnectorSettingsRequest, { readonly op: Op }> =>
+      request.op === op,
+  );
+}
+
+function single<T>(list: readonly T[]): T {
+  const [first, ...rest] = list;
+  if (first === undefined || rest.length > 0) {
+    throw new Error(`expected exactly one, got ${list.length}`);
+  }
+  return first;
+}
+
+let issued = 0;
+function newId(): string {
+  issued += 1;
+  return issued === 1 ? "id-new" : `id-new-${issued}`;
+}
+
+function now(): string {
+  return STAMP;
+}
+
+interface MountOptions {
+  readonly injected: boolean;
+  readonly bot: ConnectorBotKey;
+  readonly environmentKind: "personal" | "team" | null;
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+  readonly onConnectors: () => void;
+}
+
+const BASE: MountOptions = {
+  injected: true,
+  bot: BOT,
+  environmentKind: "team",
+  services: [LINEAR],
+  onConnectors: () => undefined,
+};
+
+function Harness(props: MountOptions) {
+  const controller = useBotTriggers({
+    bot: props.bot,
+    environmentKind: props.environmentKind,
+    services: props.services,
+    now,
+    newId,
+  });
+  return (
+    <BotTriggersSection
+      controller={controller}
+      bot={props.bot}
+      showSave
+      onConnectors={props.onConnectors}
+    />
+  );
+}
+
+function mount(server: Server, options: MountOptions): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
+    },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext
+        value={options.injected ? server.client : null}
+      >
+        <Harness {...options} />
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>,
+  );
+  return queryClient;
+}
+
+function signIn(userId: string): void {
+  moveIdentity(userId);
+  act(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+      contextMetadata: { userId, username: userId },
+      subscriptionStatus: "FREE",
+    });
+  });
+}
+
+function signOut(): void {
+  moveIdentity(null);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+}
+
+beforeEach(() => {
+  issued = 0;
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  signOut();
+});
+
+/** Radix's select: open with the keyboard, then commit the named option. */
+function openCombobox(name: string): void {
+  fireEvent.keyDown(screen.getByRole("combobox", { name }), {
+    key: "ArrowDown",
+  });
+}
+
+function chooseOption(name: string): void {
+  const item = screen.getByRole("option", { name });
+  fireEvent.focus(item);
+  fireEvent.keyDown(item, { key: "Enter" });
+}
+
+function saveButton(): HTMLButtonElement {
+  const element = screen.getByRole("button", { name: "Save" });
+  if (!(element instanceof HTMLButtonElement)) throw new Error("Save");
+  return element;
+}
+
+function namedInput(name: string): HTMLInputElement {
+  const element = screen.getByRole("textbox", { name });
+  if (!(element instanceof HTMLInputElement)) throw new Error(name);
+  return element;
+}
+
+function branchInput(): HTMLInputElement {
+  return namedInput("branch");
+}
+
+function nth(list: readonly HTMLElement[], index: number): HTMLElement {
+  const element = list.at(index);
+  if (element === undefined) throw new Error(`no element at ${index}`);
+  return element;
+}
+
+function isChecked(element: HTMLElement): boolean {
+  return element.getAttribute("aria-checked") === "true";
+}
+
+/** The service section has drawn: the bindings read answered and the scope list is in. */
+async function scopeLoaded(): Promise<HTMLElement> {
+  return screen.findByRole("combobox", { name: "Scope" });
+}
+
+describe("Triggers section while closed", () => {
+  it("draws only the heading and asks for nothing when signed out", () => {
+    signOut();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, BASE);
+
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(server.requests).toEqual([]);
+  });
+
+  it("draws only the heading and asks for nothing when no client is injected", () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, { ...BASE, injected: false });
+
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(server.requests).toEqual([]);
+  });
+
+  it.each<BotConnectorSettingsFailure>([
+    { kind: "forbidden" },
+    { kind: "not_found" },
+    { kind: "unauthorized" },
+  ])(
+    "draws only the heading when the bindings read answers $kind",
+    async (failure) => {
+      const server = createServer({
+        bindings: [MAIN_ONLY],
+        bindingsFailure: failure,
+      });
+      mount(server, BASE);
+
+      await waitFor(() => {
+        expect(only(server, "bindings.list")).toHaveLength(1);
+        expect(screen.queryByTestId("bot-triggers-loading")).toBeNull();
+      });
+
+      expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+      expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText("Linear")).toBeNull();
+      expect(screen.queryByText("Repo One")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(only(server, "options.list")).toHaveLength(0);
+    },
+  );
+});
+
+describe("Triggers reads", () => {
+  it("asks the first options page without a cursor, by the service's install and scope kind", async () => {
+    const server = createServer({});
+    mount(server, BASE);
+
+    await scopeLoaded();
+
+    const asked = single(only(server, "options.list"));
+    expect(asked.query).toStrictEqual({
+      taskId: "task-1",
+      botOwnerKey: "owner-1",
+      botChatId: "chat-1",
+      provider: "linear",
+      installKey: "L1",
+      scopeKind: "repo",
+    });
+    expect(Object.hasOwn(asked.query, "cursor")).toBe(false);
+  });
+
+  it("keeps every binding the bot has in the shared cache while the view draws only its own services", async () => {
+    const server = createServer({ bindings: [MULTI, SLACK_ROW] });
+    const queryClient = mount(server, BASE);
+
+    await scopeLoaded();
+
+    expect(
+      queryClient.getQueryData(
+        botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+      ),
+    ).toStrictEqual([MULTI, SLACK_ROW]);
+    expect(screen.queryByText("channel:C1")).toBeNull();
+    expect(screen.queryByText("Slack")).toBeNull();
+    expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
+  });
+
+  it.each<"personal" | null>(["personal", null])(
+    "hides GitHub when the environment kind is %s",
+    async (environmentKind) => {
+      const server = createServer({});
+      mount(server, {
+        ...BASE,
+        environmentKind,
+        services: [GITHUB, LINEAR],
+      });
+
+      await screen.findByText("Linear");
+
+      expect(screen.queryByText("GitHub")).toBeNull();
+      expect(
+        only(server, "options.list").filter(
+          (request) => request.query.provider === "github",
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("shows GitHub for a team environment", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [GITHUB, LINEAR] });
+
+    await screen.findByText("GitHub");
+
+    expect(screen.getByText("Linear")).toBeTruthy();
+  });
+
+  it("asks for a scope kind only when the descriptor lists more than one", async () => {
+    const server = createServer({});
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(screen.queryByRole("combobox", { name: "Scope kind" })).toBeNull();
+    cleanup();
+
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
+        },
+      ],
+    });
+
+    expect(
+      await screen.findByRole("combobox", { name: "Scope kind" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("Triggers services", () => {
+  it("names Webhook and gives it no Connectors button", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [WEBHOOK] });
+
+    await screen.findByText("Webhook");
+
+    expect(screen.queryByTestId("bot-trigger-connectors-webhook")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+
+  it("links a service that is not connected to Connectors", async () => {
+    const onConnectors = vi.fn();
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+      onConnectors,
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Connectors" }));
+
+    expect(onConnectors).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+
+  it("links a connected service whose scope list answers not connected, with no scope select", async () => {
+    const onConnectors = vi.fn();
+    const server = createServer({ optionsFailure: { kind: "not_connected" } });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, onConnectors });
+
+    await user.click(
+      await screen.findByTestId("bot-trigger-connectors-linear"),
+    );
+
+    expect(onConnectors).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Push" })).toBeNull();
+  });
+
+  it("names a connected service with no install and draws no Connectors button or scope select", async () => {
+    const server = createServer({});
+    mount(server, { ...BASE, services: [LINEAR_NO_INSTALL] });
+
+    await screen.findByText("Linear");
+
+    expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+  });
+});
+
+describe("Triggers create", () => {
+  it("creates the unprefixed option key, and keeps Save off while a checked trigger lacks a required parameter", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    expect(branchInput().value).toBe("");
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.change(branchInput(), { target: { value: "main" } });
+    expect(saveButton().disabled).toBe(false);
+    await user.click(saveButton());
+
+    await screen.findByTestId("bot-trigger-remove-id-new");
+    const created = single(only(server, "bindings.create"));
+    expect(created.binding).toStrictEqual({
+      id: "id-new",
+      provider: "linear",
+      installKey: "L1",
+      ...BOT,
+      scopeKey: "repo:1",
+      triggers: [{ kind: "push", parameters: { branch: "main" } }],
+      createdByUserId: "user-1",
+      createdAt: STAMP,
+      updatedAt: STAMP,
+    });
+    expect(Object.hasOwn(created.binding, "environmentId")).toBe(false);
+    expect(only(server, "bindings.list")).toHaveLength(2);
+  });
+});
+
+describe("Triggers update", () => {
+  it("edits only the shown branch and sends every other stored trigger and parameter back as read", async () => {
+    const server = createServer({ bindings: [MULTI] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    expect(branchInput().value).toBe("main");
+
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding).toStrictEqual({
+      ...MULTI,
+      updatedAt: STAMP,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", extra: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+    expect(Object.hasOwn(update.binding, "environmentId")).toBe(false);
+  });
+
+  it("unchecking Push removes every push instance and keeps the kinds the form does not show", async () => {
+    const server = createServer({ bindings: [MULTI] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    const existingPush = nth(
+      screen.getAllByRole("checkbox", { name: "Push" }),
+      0,
+    );
+    expect(isChecked(existingPush)).toBe(true);
+
+    await user.click(existingPush);
+
+    expect(isChecked(existingPush)).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const update = single(only(server, "bindings.update"));
+    expect(update.binding.triggers).toStrictEqual([
+      { kind: "future_kind", parameters: { depth: 3 } },
+    ]);
+    expect(update.binding.updatedAt).toBe(STAMP);
+    expect(Object.hasOwn(update.binding, "environmentId")).toBe(false);
+  });
+
+  it("sends the stamp the last read gave on the next write", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    fireEvent.change(branchInput(), { target: { value: "hotfix" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    const [first, second] = only(server, "bindings.update");
+    expect(first.binding.updatedAt).toBe(STAMP);
+    expect(second.binding.updatedAt).toBe(LATER);
+  });
+});
+
+describe("Triggers remove", () => {
+  it("hides the row at once and sends the removal on Save", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
+    expect(screen.queryByText("Repo One")).toBeNull();
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    const removal = single(only(server, "bindings.remove"));
+    expect(removal.query).toStrictEqual({ ...BOT, bindingId: "b1" });
+    expect(Object.hasOwn(removal.query, "environmentId")).toBe(false);
+  });
+});
+
+const NOTE_DESCRIPTOR: ConnectorBindingSchema = {
+  scopeKinds: ["repo"],
+  triggers: [
+    {
+      kind: "push",
+      label: "Push",
+      sender: "either",
+      requiresExistingConversation: false,
+      addressesBot: false,
+      parameters: [
+        { key: "branch", type: "string", required: true },
+        { key: "note", type: "string", required: false },
+      ],
+    },
+  ],
+};
+
+describe("Triggers write answers", () => {
+  it("keeps a touched branch on a newer row and sends it on the next Save", async () => {
+    const row = stored({
+      id: "b1",
+      provider: "linear",
+      installKey: "L1",
+      scopeKey: "repo:1",
+      triggers: [
+        { kind: "push", parameters: { branch: "main", note: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+    const server = createServer({ bindings: [row] });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [{ ...LINEAR, descriptor: NOTE_DESCRIPTOR }],
+    });
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    const fresh: ConnectorBindingRead = {
+      ...row,
+      updatedAt: LATER,
+      triggers: [
+        { kind: "push", parameters: { branch: "main", note: "theirs" } },
+        { kind: "future_kind", parameters: { depth: 9 } },
+      ],
+    };
+    server.state.bindings = [fresh];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(branchInput().value).toBe("release");
+      expect(namedInput("note").value).toBe("theirs");
+    });
+    expect(
+      screen.getByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      updatedAt: STAMP,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", note: "kept" } },
+        { kind: "push", parameters: { branch: "other", extra: "second" } },
+        { kind: "future_kind", parameters: { depth: 3 } },
+      ],
+    });
+
+    server.state.writeFailure = null;
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    const second = only(server, "bindings.update")[1];
+    expect(second.binding).toStrictEqual({
+      ...fresh,
+      triggers: [
+        { kind: "push", parameters: { branch: "release", note: "theirs" } },
+        { kind: "future_kind", parameters: { depth: 9 } },
+      ],
+    });
+    expect(Object.hasOwn(second.binding, "environmentId")).toBe(false);
+  });
+
+  it("does not write a row the reread no longer has", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps the edit and reads nothing again when the write is unavailable", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.writeFailure = { kind: "unavailable" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(branchInput().value).toBe("release");
+    expect(
+      screen.getByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(only(server, "bindings.list")).toHaveLength(1);
+  });
+});
+
+describe("Triggers reads that fail", () => {
+  it("says the bindings read failed and loads on Retry", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      bindingsFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, BASE);
+
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Triggers" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(only(server, "options.list")).toHaveLength(0);
+
+    server.state.bindingsFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Linear")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+  });
+
+  it("keeps a branch edit through an outage and sends it after Retry", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindingsFailure = { kind: "unavailable" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+      });
+    });
+
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(screen.queryByText("Linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    server.state.bindingsFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(
+      single(only(server, "bindings.update")).binding.triggers,
+    ).toStrictEqual([{ kind: "push", parameters: { branch: "release" } }]);
+  });
+
+  it("keeps a branch edit while the bindings read is in flight", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    const gate = Promise.withResolvers<void>();
+    server.state.listHold = gate.promise;
+    act(() => {
+      void queryClient.resetQueries({
+        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+      });
+    });
+
+    expect(await screen.findByTestId("bot-triggers-loading")).toBeTruthy();
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+      expect(saveButton().disabled).toBe(false);
+    });
+  });
+});
+
+describe("Triggers scope labels", () => {
+  it("shows an option whose label sanitizes to nothing as its key", async () => {
+    const server = createServer({
+      options: [{ key: "repo:2", label: "‮ \n\t" }],
+    });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    openCombobox("Scope");
+
+    expect(screen.getByRole("option", { name: "repo:2" })).toBeTruthy();
+  });
+
+  it("shows a stored scope the loaded page does not list by its key", async () => {
+    const missing = { ...MAIN_ONLY, scopeKey: "repo:9" };
+    const server = createServer({ bindings: [missing] });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    expect(screen.getByText("repo:9")).toBeTruthy();
+    expect(branchInput().value).toBe("main");
+  });
+
+  it("shows a stored scope whose label sanitizes to nothing by its key", async () => {
+    const server = createServer({
+      bindings: [{ ...MAIN_ONLY, scopeKey: "repo:2" }],
+      options: [{ key: "repo:2", label: "‮ \n\t" }],
+    });
+    mount(server, BASE);
+    await scopeLoaded();
+
+    expect(screen.getByText("repo:2")).toBeTruthy();
+  });
+});
