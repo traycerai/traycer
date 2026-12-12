@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   deletedSkillsSchema,
   skillListSchema,
+  skillWrittenSchema,
   skillName,
 } from "../skill-store-answers";
 
@@ -111,6 +112,18 @@ describe("the deleted answer's built-in flag", () => {
     });
 
     expect(parsed.skills.map((skill) => skill.builtIn)).toEqual([true, false]);
+  });
+});
+
+describe("the write answer", () => {
+  it("names the environment's copy and the version a change builds on when a built-in was adopted", () => {
+    expect(
+      skillWrittenSchema.parse({
+        outcome: "adopted",
+        skillId: "copy-1",
+        version: "v1",
+      }),
+    ).toEqual({ outcome: "adopted", skillId: "copy-1", version: "v1" });
   });
 });
 

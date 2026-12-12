@@ -7,6 +7,7 @@ import {
   SkillStoreShell,
   answered,
   byBot,
+  byPerson,
   diffLines,
   findNotice,
   listedSkill,
@@ -50,6 +51,9 @@ function skillWith(
     ...fields,
   });
 }
+
+// Traycer's own text, filed by a computer: neither a person nor a bot asked for it.
+const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true };
 
 const CHANGE = waitingChange({
   version: "w1",
@@ -246,6 +250,42 @@ describe("the notes before a decision", () => {
       expect(within(review).getByText(line)).toBeTruthy();
     },
   );
+
+  it.each([
+    {
+      by: "a person",
+      change: waitingChange({
+        version: "w1",
+        name: "notes",
+        by: byPerson("Dana"),
+      }),
+    },
+    { by: "a bot", change: CHANGE },
+  ])(
+    "says a change from $by not held back is already in use",
+    async ({ change }) => {
+      const shell = shellWaiting([change], { frozen: false });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(within(review).getByText(/^Already in use on /)).toBeTruthy();
+    },
+  );
+
+  it("says nothing of use for Traycer's update on a skill that is not frozen, because it is used nowhere until accepted", async () => {
+    const shell = shellWaiting(
+      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
+      { frozen: false },
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const review = await openReview(user);
+
+    expect(within(review).queryByText(/Already in use/)).toBeNull();
+  });
 
   it("says nothing of use where the skill is frozen, because the change is used nowhere", async () => {
     const shell = shellWaiting([CHANGE], { frozen: true });
@@ -687,5 +727,45 @@ describe("deciding", () => {
         .getByRole("button", { name: "Decline" })
         .hasAttribute("disabled"),
     ).toBe(false);
+  });
+});
+
+describe("a change filed by Traycer", () => {
+  function shellWithTraycerChange(): SkillStoreShell {
+    return shellWaiting(
+      [waitingChange({ version: "w1", name: "notes", by: FILED_BY_TRAYCER })],
+      {},
+    );
+  }
+
+  it("reads Traycer as who asked on the strip's line", async () => {
+    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
+
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    expect(within(strip).getByText(/^Traycer · /)).toBeTruthy();
+  });
+
+  it("reads Traycer in the skill dialog's waiting line", async () => {
+    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(within(strip).getByRole("button", { name: "notes" }));
+
+    expect(
+      within(await screen.findByRole("dialog")).getByText(
+        "Traycer wants to change this.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reads Traycer in the review's byline", async () => {
+    mountSkillsPage(shellWithTraycerChange(), "team", "admin");
+    const user = userEvent.setup();
+
+    const review = await openReview(user);
+
+    expect(within(review).getByText(/^Change from Traycer/)).toBeTruthy();
   });
 });
