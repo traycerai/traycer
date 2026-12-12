@@ -17702,6 +17702,7 @@ describe("<ChatTile />", () => {
       recordFixed(EPIC_ID);
       renderChatTile();
       await waitForChatTileLoaded();
+      expect(screen.getByTestId("chat-greeting-intro")).not.toBeNull();
 
       act(() => {
         liveHandle().store.setState((session) => ({
