@@ -400,6 +400,8 @@ export function landIntroDraft(input: {
     chatId: input.chatId,
     taskId: input.epicId,
     script: intro.kind,
+    // A new task's and a new factory's draft greeted before the task existed.
+    mode: "fixed",
     at: intro.openedAt,
     opensInTabId: null,
   });
@@ -463,6 +465,7 @@ export function landIntroDraftWithoutChat(input: {
       chatId,
       taskId: input.epicId,
       script: intro.kind,
+      mode: "fixed",
       at: intro.openedAt,
       opensInTabId: null,
     });

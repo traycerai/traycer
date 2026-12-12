@@ -33,12 +33,14 @@ import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   ChatGreetingHeader,
-  NewBotIntro,
+  NewBotGreetingView,
 } from "@/components/task-bots/intro-conversation";
 import {
+  LiveGreetingContext,
   useLoadingNewBotGreeting,
   useNewBotStillGreeting,
 } from "@/components/task-bots/new-bot-conversation";
+import { liveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,
@@ -6469,6 +6471,15 @@ export function ChatSessionMessagesSurface(
     workingRow !== undefined,
     props.activeTurnId,
   );
+  const turnWorking = workingRow !== undefined || props.activeTurnId !== null;
+  const liveGreetingStateNow = liveGreetingState({
+    messages: props.messages,
+    working: turnWorking,
+  });
+  const liveGreeting = useMemo(
+    () => ({ state: liveGreetingStateNow, working: turnWorking }),
+    [liveGreetingStateNow, turnWorking],
+  );
   // Until the real `chat.subscribe` snapshot lands (~0.5s - the host is
   // local-first) the pre-content body owns this surface: the wait, the fatal
   // close the host will never follow with a snapshot, and the streak of failed
@@ -6500,7 +6511,7 @@ export function ChatSessionMessagesSurface(
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1">
-          <NewBotIntro greeting={loadingNewBot} />
+          <NewBotGreetingView greeting={loadingNewBot} />
         </div>
         <div className="shrink-0">{preContent}</div>
       </div>
@@ -6564,15 +6575,22 @@ export function ChatSessionMessagesSurface(
                     messages={props.messages}
                     transcriptWindow={props.transcriptWindow}
                   >
-                    <ChatGreetingHeader
-                      chatId={props.node.id}
-                      hasMessages={courierHasMessages(
-                        props.messages,
-                        props.transcriptWindow,
-                      )}
-                    >
-                      {messagesView}
-                    </ChatGreetingHeader>
+                    <LiveGreetingContext value={liveGreeting}>
+                      <ChatGreetingHeader
+                        chatId={props.node.id}
+                        // A chat with a greeting row draws no fixed greeting
+                        // above it: its transcript alone says how it greeted.
+                        hasMessages={
+                          liveGreetingStateNow === "absent" &&
+                          courierHasMessages(
+                            props.messages,
+                            props.transcriptWindow,
+                          )
+                        }
+                      >
+                        {messagesView}
+                      </ChatGreetingHeader>
+                    </LiveGreetingContext>
                   </CourierConversationScope>
                 </TileFindContext>
               ) : (

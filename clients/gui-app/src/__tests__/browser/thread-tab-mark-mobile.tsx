@@ -320,6 +320,7 @@ if (NEW_BOT) {
     chatId: NEW_BOT_ID,
     taskId: EPIC_ID,
     script: "bot",
+    mode: "fixed",
     at: Date.now(),
     opensInTabId: TAB_ID,
   });
