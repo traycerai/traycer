@@ -122,7 +122,7 @@ interface TaskDragProbe {
   readonly editorText: (tileInstanceId: string) => string;
   /** Lets Build runner's pending restore settle as writable. */
   readonly confirmRestore: () => void;
-  /** The tile the keyboard focus is in. */
+  /** The window's focused chat tile: the front tab of the active pane. */
   readonly focusedTile: () => string | null;
   /** Brings a chat's tab to the front of the one pane that holds both. */
   readonly select: (chatId: string) => void;
@@ -496,12 +496,59 @@ const RESTORED_TILE: StartupChatTile = {
   tileInstanceId: RUNNER_TILE_ID,
 };
 
-/** The tile of the record the keyboard focus is in, as the window's focused chat tile. */
+/**
+ * The window's focused chat tile: the front tab of the active pane. A pane
+ * becomes active when focus moves into it or a tab of it is pressed (as the
+ * canvas does), and the split layout does the same here.
+ */
 function focusedTileInstanceId(): string | null {
-  const record = document.activeElement?.closest(
-    "[data-hosted-tile-instance-id]",
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+  if (canvas === undefined) return null;
+  const active = panesOf(canvas.root).find(
+    (pane) => pane.id === canvas.activePaneId,
   );
-  return record?.getAttribute("data-hosted-tile-instance-id") ?? null;
+  return active?.activeTabId ?? null;
+}
+
+function activatePaneOfTile(tileInstanceId: string): void {
+  useEpicCanvasStore.setState((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    if (canvas === undefined) return state;
+    const pane = panesOf(canvas.root).find((candidate) =>
+      candidate.tabInstanceIds.includes(tileInstanceId),
+    );
+    if (pane === undefined || canvas.activePaneId === pane.id) return state;
+    return {
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [VIEW_TAB_ID]: { ...canvas, activePaneId: pane.id },
+      },
+    };
+  });
+}
+
+if (SPLIT) {
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      if (!(event.target instanceof Element)) return;
+      const id = event.target
+        .closest("[data-hosted-tile-instance-id]")
+        ?.getAttribute("data-hosted-tile-instance-id");
+      if (id !== null && id !== undefined) activatePaneOfTile(id);
+    },
+    true,
+  );
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!(event.target instanceof Element)) return;
+      const tab = event.target.closest('[data-testid^="tab-item-"]');
+      const id = tab?.getAttribute("data-testid")?.slice("tab-item-".length);
+      if (id !== undefined) activatePaneOfTile(id);
+    },
+    true,
+  );
 }
 
 // The split's restore settles when the page asks (`confirmRestore`), as the
@@ -523,19 +570,16 @@ function requestConfirm(): void {
 
 /**
  * Build runner's restore. Whole-page layout: it may be edited while its tab is
- * in front, and never settles. Split layout: it may be edited while no other
- * chat holds the focus, and may confirm once the page asks.
+ * in front, and never settles. Split layout: it may be edited while it is the
+ * focused chat tile, and may confirm once the page asks.
  */
 const RESTORED_BINDING: BoundRestoredChatDraft = {
   tile: RESTORED_TILE,
   hostId: HOST_ID,
   canRetain: () => true,
   mayConfirm: () => SPLIT && confirmRequested,
-  mayEdit: () => {
-    if (!SPLIT) return frontTileId() === RUNNER_TILE_ID;
-    const focused = focusedTileInstanceId();
-    return focused === null || focused === RUNNER_TILE_ID;
-  },
+  mayEdit: () =>
+    (SPLIT ? focusedTileInstanceId() : frontTileId()) === RUNNER_TILE_ID,
 };
 
 /** The live body of the restored chat: it settles the restore as writable when asked. */
@@ -606,7 +650,7 @@ function seedCanvas(): void {
     canvasByTabId: {
       ...state.canvasByTabId,
       [VIEW_TAB_ID]: {
-        activePaneId: SPLIT ? RIGHT_PANE_ID : PANE_ID,
+        activePaneId: SPLIT ? LEFT_PANE_ID : PANE_ID,
         root,
         tilesByInstanceId: Object.fromEntries(
           tiles.map((tile) => [tile.instanceId, tile] as const),
