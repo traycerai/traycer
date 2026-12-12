@@ -519,7 +519,7 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().arrangement.taskTabLayout).toBe("scroll");
     });
 
-    it("loads a version-11 rail that names the removed Skills entry, as a panel and inside a stack, without it", async () => {
+    it("loads a version-11 rail that names the removed Skills entry, dropping the panel and the whole stack that names it", async () => {
       // The stack id names Skills, which this build cannot read, so the join
       // is not kept: Bots and Artifacts come back standing alone. The Skills
       // override is a key this build does not read.
