@@ -1,6 +1,23 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { cn } from "@/lib/utils";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
+import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { ChatComposerInSlot } from "@/components/chat/composer/restored-chat-composer";
+import {
+  PaneFocusProbeContext,
+  PanePortalContainerContext,
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
+import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
@@ -93,6 +110,8 @@ interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  /** The labels of the chips in the editor a tab's record holds, live or restored. */
+  readonly editorChips: (tileInstanceId: string) => ReadonlyArray<string>;
   /** Brings a chat's tab to the front of the one pane that holds both. */
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
@@ -437,6 +456,35 @@ const PANE_ID = "task-drag-pane";
 const RELEASE_TILE_ID = "task-drag-tile-release";
 const RUNNER_TILE_ID = "task-drag-tile-runner";
 
+// `task-drag-mention-restored.html` hosts the chats the way the app does: in the
+// stable surface host, with Build runner a chat restored at startup whose
+// saved conversation has not arrived (its restore is pending).
+const STABLE_HOST = document.documentElement.dataset.canvas === "stable-host";
+const FIRST_FRONT_TILE_ID = STABLE_HOST ? RUNNER_TILE_ID : RELEASE_TILE_ID;
+
+function frontTileId(): string | null {
+  const root = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root;
+  return root !== undefined && root !== null && root.kind === "pane"
+    ? root.activeTabId
+    : null;
+}
+
+const RESTORED_TILE: StartupChatTile = {
+  epicId: EPIC_ID,
+  chatId: OTHER_BOT_ID,
+  viewTabId: VIEW_TAB_ID,
+  tileInstanceId: RUNNER_TILE_ID,
+};
+
+/** Build runner's restore: it may be edited while its tab is in front, and never settles. */
+const RESTORED_BINDING: BoundRestoredChatDraft = {
+  tile: RESTORED_TILE,
+  hostId: HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => false,
+  mayEdit: () => frontTileId() === RUNNER_TILE_ID,
+};
+
 function chatTile(
   id: string,
   instanceId: string,
@@ -460,9 +508,9 @@ function seedCanvas(): void {
           kind: "pane",
           id: PANE_ID,
           tabInstanceIds: tiles.map((tile) => tile.instanceId),
-          activeTabId: RELEASE_TILE_ID,
+          activeTabId: FIRST_FRONT_TILE_ID,
           previewTabId: null,
-          activationHistory: [RELEASE_TILE_ID],
+          activationHistory: [FIRST_FRONT_TILE_ID],
         },
         tilesByInstanceId: Object.fromEntries(
           tiles.map((tile) => [tile.instanceId, tile] as const),
@@ -486,6 +534,16 @@ function paneTabNames(): ReadonlyArray<ReadonlyArray<string>> {
     pane.tabInstanceIds.map(
       (instanceId) => canvas.tilesByInstanceId[instanceId]?.name ?? instanceId,
     ),
+  );
+}
+
+function editorChips(tileInstanceId: string): ReadonlyArray<string> {
+  const record = document.querySelector(
+    `[data-testid="stable-tile-surface-record-${tileInstanceId}"]`,
+  );
+  if (record === null) return [];
+  return Array.from(record.querySelectorAll("[data-composer-mention]")).map(
+    (chip) => chip.textContent ?? "",
   );
 }
 
@@ -699,6 +757,9 @@ function CourierSkinMirror(): ReactNode {
   return null;
 }
 
+// The stable host's chats put their composer through the restored owner's slot.
+const Composer = STABLE_HOST ? ChatComposerInSlot : ChatComposer;
+
 export function ChatPane(props: { readonly chatId: string }): ReactNode {
   const chatId = props.chatId;
   const { handle } = sessionOf(chatId);
@@ -807,7 +868,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             data-chat-lower-surfaces-overlay=""
           >
             <div className="pointer-events-none">
-              <ChatComposer
+              <Composer
                 taskId={chatId}
                 isActive
                 sendDisabled={false}
@@ -885,6 +946,72 @@ function ChatLayer(props: {
 }
 
 /**
+ * Where a chat's body is laid out in the stable surface host: the production
+ * slot, one per tab, under the front one. Build runner's is the restore's, a
+ * geometry-only slot that the dock of its restored composer fills.
+ */
+function StableChatSlot(props: {
+  readonly tile: EpicCanvasTileRef;
+  readonly paneId: string;
+  readonly selected: boolean;
+  readonly restored: boolean;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "absolute inset-0",
+        !props.selected && "pointer-events-none invisible",
+      )}
+    >
+      <TabBodySelectedContext value={props.selected}>
+        <TileSurfaceSlot
+          node={props.tile}
+          epicId={EPIC_ID}
+          paneId={props.paneId}
+          viewTabId={VIEW_TAB_ID}
+          tabSelected={props.selected}
+          canvasPaneActive
+          restoreGeometryOnly={props.restored}
+        />
+      </TabBodySelectedContext>
+    </div>
+  );
+}
+
+/**
+ * The contexts the hosted chat bridge restores around a chat's body in the
+ * stable surface host, around a fixture body in place of the real chat tile.
+ */
+function renderHostedChat(environment: ReadyTileSurfaceEnvironment): ReactNode {
+  return (
+    <PaneSurfaceActivityContext
+      value={{
+        visible: environment.presentation.topLevelVisible,
+        focused: environment.presentation.topLevelFocused,
+      }}
+    >
+      <PaneVisibilityContext value={environment.presentation.topLevelVisible}>
+        <PaneActivationFocusIntentContext
+          value={environment.paneActivation.focusIntent}
+        >
+          <PaneFocusProbeContext value={environment.services.isPaneFocusedNow}>
+            <PanePortalContainerContext
+              value={environment.services.panePortalContainer}
+            >
+              <TabBodySelectedContext
+                value={environment.canvasActivity.tabSelected}
+              >
+                <ChatPane chatId={environment.identity.contentId} />
+              </TabBodySelectedContext>
+            </PanePortalContainerContext>
+          </PaneFocusProbeContext>
+        </PaneActivationFocusIntentContext>
+      </PaneVisibilityContext>
+    </PaneSurfaceActivityContext>
+  );
+}
+
+/**
  * The task's canvas panes: each the production tab strip over a body and the
  * production pane drop zone. The first pane's body is the bot's conversation;
  * a pane a tab was split into has an empty body.
@@ -934,18 +1061,31 @@ export function CanvasPanes(): ReactNode {
           />
           <div className="relative flex min-h-0 flex-1 flex-col">
             {/* Build runner is mounted first, so it would win a tie with Release helper. */}
-            {CHAT_LAYERS.map((layer) =>
-              pane.tabInstanceIds.includes(layer.tileId) ? (
-                <ChatLayer
+            {CHAT_LAYERS.map((layer) => {
+              if (!pane.tabInstanceIds.includes(layer.tileId)) return null;
+              const selected =
+                pane.tabInstanceIds.length === 1 ||
+                pane.activeTabId === layer.tileId;
+              const tile = tilesByInstanceId?.[layer.tileId];
+              if (!STABLE_HOST) {
+                return (
+                  <ChatLayer
+                    key={layer.chatId}
+                    chatId={layer.chatId}
+                    selected={selected}
+                  />
+                );
+              }
+              return tile === undefined ? null : (
+                <StableChatSlot
                   key={layer.chatId}
-                  chatId={layer.chatId}
-                  selected={
-                    pane.tabInstanceIds.length === 1 ||
-                    pane.activeTabId === layer.tileId
-                  }
+                  tile={tile}
+                  paneId={pane.id}
+                  selected={selected}
+                  restored={layer.chatId === OTHER_BOT_ID}
                 />
-              ) : null,
-            )}
+              );
+            })}
             <PaneDropZone
               paneId={pane.id}
               viewTabId={VIEW_TAB_ID}
@@ -977,6 +1117,7 @@ export function Column(): ReactNode {
       mentions: mentionedChatIds,
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
+      editorChips,
       select: selectTab,
       panes: paneTabNames,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
@@ -1001,13 +1142,34 @@ export function Column(): ReactNode {
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
         <main
           data-testid="task-drag-main"
-          className="flex min-w-0 flex-1 flex-col"
+          className="relative flex min-w-0 flex-1 flex-col"
         >
           <CourierSkinMirror />
-          <CanvasPanes key={generation} />
+          <CanvasPanes key={STABLE_HOST ? 0 : generation} />
+          {STABLE_HOST ? (
+            <StableTileSurfaceHost renderRecordBody={renderHostedChat} />
+          ) : null}
         </main>
       </RootDndProvider>
     </div>
+  );
+}
+
+/** The window's restored chat, as the app's shell provides it at startup. */
+function RestoredChatProviders(props: { readonly children: ReactNode }) {
+  if (!STABLE_HOST) return props.children;
+  return (
+    <WindowsBridgeContext
+      value={{
+        bridge: null,
+        hasHydrated: true,
+        restoredChat: { tile: RESTORED_TILE, localHostId: HOST_ID },
+      }}
+    >
+      <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
+        {props.children}
+      </SelectedRestoredChatDraftContext>
+    </WindowsBridgeContext>
   );
 }
 
@@ -1025,7 +1187,9 @@ export function ColumnFixture(): ReactNode {
               <BrowserSessionsProvider epicId={EPIC_ID}>
                 <BrowserCatalogContext.Provider value={BROWSER_CATALOG}>
                   <BrowserSessionsContext.Provider value={BROWSER_SESSIONS}>
-                    <Column />
+                    <RestoredChatProviders>
+                      <Column />
+                    </RestoredChatProviders>
                   </BrowserSessionsContext.Provider>
                 </BrowserCatalogContext.Provider>
               </BrowserSessionsProvider>
