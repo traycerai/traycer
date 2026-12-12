@@ -81,6 +81,8 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  // Archived rows are hidden only where the host can archive.
+  "epic.setChatArchived": { major: 1, minor: 1 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "terminal.list": () => ({
