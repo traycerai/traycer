@@ -1,10 +1,12 @@
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
  * The chat a surface names. A live chat is `ownerUserId: null`; a published
  * copy names the person who published it. `hostId` is the host that serves
- * the chat, or `null` where the surface does not know it.
+ * the chat, or `null` where the surface does not know it; an empty id or the
+ * no-host placeholder counts as not knowing it.
  */
 export interface TaskChatTabIdentity {
   readonly chatId: string;
@@ -54,10 +56,12 @@ export function taskChatMarkKind(
 ): TaskChatMarkKind | null {
   const record = chatRow(state.chats.byId, chat.chatId);
   if (record === null) return null;
+  const surfaceHost = knownHost(chat.hostId);
+  const recordHost = knownHost(record.hostId);
   if (
-    chat.hostId !== null &&
-    record.hostId !== null &&
-    record.hostId !== chat.hostId
+    surfaceHost !== null &&
+    recordHost !== null &&
+    recordHost !== surfaceHost
   ) {
     return null;
   }
@@ -66,4 +70,14 @@ export function taskChatMarkKind(
   }
   const role = taskChatRole(state, chat.chatId);
   return role === "bot" || role === "thread" || role === "agent" ? role : null;
+}
+
+/**
+ * A host id that names a host, or `null`: a tile with no host carries a
+ * placeholder, and a published copy saved without its owner's host an empty
+ * string; neither can show a chat is another chat.
+ */
+function knownHost(hostId: string | null): string | null {
+  if (hostId === null || hostId.length === 0) return null;
+  return hostId === UNKNOWN_HOST_PLACEHOLDER ? null : hostId;
 }
