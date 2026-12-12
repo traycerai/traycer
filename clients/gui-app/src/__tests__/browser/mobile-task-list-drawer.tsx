@@ -94,8 +94,8 @@ const HOST_COUNT = countParam("hosts", 6, 6);
 const TASK_COUNT = countParam("tasks", 14, 14);
 const GROUPED = params.get("group") === "1";
 const GROUP_ID = "fixture-group";
-/** The tasks `?group=1` puts in the group. */
-const GROUPED_TASKS = [2, 3, 4];
+/** The tasks `?group=1` puts in the group: low in the list, where the editor under its label would reach a keyboard. */
+const GROUPED_TASKS = [6, 7, 8];
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
