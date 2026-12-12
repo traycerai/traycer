@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chatProjection,
   coolAllEpics,
@@ -16,6 +16,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { takeComposerMention } from "@/lib/composer/composer-mention-request";
 import type { MentionAttachment } from "@/lib/composer/types";
 import {
+  clearHostOlderThanDataRefusal,
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
@@ -29,7 +30,25 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { MessageBotButton } from "../message-bot-button";
 
+// A refusal the button is not told of: the decision a press re-reads changes
+// with no event, as the unheard case needs.
+const unheard = vi.hoisted(() => ({ refusing: false }));
+vi.mock("@/hooks/chats/use-host-refuses-epic-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-host-refuses-epic-store")
+    >();
+  return {
+    ...actual,
+    readHostRefusesEpicStore: (hostId: string | null, epicId: string) =>
+      unheard.refusing && hostId === REMOTE_HOST
+        ? true
+        : actual.readHostRefusesEpicStore(hostId, epicId),
+  };
+});
+
 const EPIC_ID = "epic-message-bot";
+const REMOTE_HOST = "host-remote";
 const HOST = "host-1";
 const WORKER_ID = "worker-1";
 const RELEASE_ID = "bot-release";
@@ -95,6 +114,7 @@ function chipFor(chatId: string): MentionAttachment | null {
 }
 
 afterEach(() => {
+  unheard.refusing = false;
   cleanup();
   coolAllEpics();
   takeComposerMention({ epicId: EPIC_ID, chatId: RELEASE_ID });
@@ -237,6 +257,67 @@ describe("Message <bot>", () => {
 
     expect(chipFor(BUILD_ID)).toBeNull();
     expect(openChatIds()).toEqual([]);
+  });
+
+  it("follows a bot's computer refusing the task's store after the button is shown: the other bot is offered and gets the chip", () => {
+    mount([
+      { ...RELEASE, hostId: REMOTE_HOST },
+      BUILD,
+      { ...WORKER, hostId: REMOTE_HOST },
+    ]);
+    expect(primaryLabel()).toBe("Message Release helper");
+
+    act(() => {
+      recordHostOlderThanDataRefusal({
+        hostId: REMOTE_HOST,
+        epicId: EPIC_ID,
+        hostVersion: null,
+        now: 1,
+      });
+    });
+
+    expect(primaryLabel()).toBe("Message Build runner");
+    fireEvent.click(screen.getByTestId("message-bot-primary"));
+    expect(chipFor(RELEASE_ID)).toBeNull();
+    expect(chipFor(BUILD_ID)).toMatchObject({ chatId: WORKER_ID });
+  });
+
+  it("brings the button back when the refusal of a sole bot's computer clears", () => {
+    act(() => {
+      recordHostOlderThanDataRefusal({
+        hostId: REMOTE_HOST,
+        epicId: EPIC_ID,
+        hostVersion: null,
+        now: 1,
+      });
+    });
+    mount([
+      { ...RELEASE, hostId: REMOTE_HOST },
+      { ...WORKER, hostId: REMOTE_HOST },
+    ]);
+    expect(screen.queryByTestId("message-bot-button")).toBeNull();
+
+    act(() => {
+      clearHostOlderThanDataRefusal({ hostId: REMOTE_HOST, epicId: EPIC_ID });
+    });
+
+    expect(primaryLabel()).toBe("Message Release helper");
+  });
+
+  it("opens nothing for a press on a bot that became unusable unheard, and shows what is offered now", () => {
+    mount([
+      { ...RELEASE, hostId: REMOTE_HOST },
+      BUILD,
+      { ...WORKER, hostId: REMOTE_HOST },
+    ]);
+    expect(primaryLabel()).toBe("Message Release helper");
+    unheard.refusing = true;
+
+    fireEvent.click(screen.getByTestId("message-bot-primary"));
+
+    expect(chipFor(RELEASE_ID)).toBeNull();
+    expect(openChatIds()).toEqual([]);
+    expect(primaryLabel()).toBe("Message Build runner");
   });
 
   it("shows no button for a worker the task holds no record of", () => {
