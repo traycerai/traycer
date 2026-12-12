@@ -158,6 +158,7 @@ export function TaskList(props: {
     introDrafts,
     environments,
     tickedIds,
+    activeItemId: controller.activeItemId,
   });
   const openEpicIds = facts.openEpicIds;
   const activeRow =

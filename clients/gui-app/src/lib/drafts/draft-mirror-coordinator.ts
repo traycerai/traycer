@@ -98,6 +98,7 @@ import {
   landingDraftsUseDesktopProjection,
   landingRowIsForeign,
   reopenLandingDraftView,
+  replacingLandingDraft,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
@@ -1153,23 +1154,27 @@ function rekeyLandingTabInPlace(
   if (ancestor === undefined || ancestor.closed) return false;
   let replaced: TabRef | null;
   try {
-    replaced = tabCommandCoordinator.replaceDraftWithDocument({
-      previousDraftId: ancestor.id,
-      nextDraftId: document.draftId,
-      installNext: () => {
-        // A document the store rejects (retired, or older than the row's
-        // current revision) installs nothing, and the command must not
-        // re-key the tab onto a row that never materialised.
-        if (!applyLandingHostDocument(document, document.portable.content)) {
-          return false;
-        }
-        // The strip item now names the successor, which must be open: a
-        // foreign row's `closed` is this device's view (the ancestor's was
-        // open), an own row on the placement follows the host's value.
-        reopenLandingDraftView(document.draftId);
-        return true;
-      },
-    });
+    // The successor and its ancestor are one draft, open together until the
+    // ancestor is retired.
+    replaced = replacingLandingDraft(() =>
+      tabCommandCoordinator.replaceDraftWithDocument({
+        previousDraftId: ancestor.id,
+        nextDraftId: document.draftId,
+        installNext: () => {
+          // A document the store rejects (retired, or older than the row's
+          // current revision) installs nothing, and the command must not
+          // re-key the tab onto a row that never materialised.
+          if (!applyLandingHostDocument(document, document.portable.content)) {
+            return false;
+          }
+          // The strip item now names the successor, which must be open: a
+          // foreign row's `closed` is this device's view (the ancestor's was
+          // open), an own row on the placement follows the host's value.
+          reopenLandingDraftView(document.draftId);
+          return true;
+        },
+      }),
+    );
   } catch (error: unknown) {
     // The transaction refused mid-flight (the successor could not be
     // installed, or a listener moved the ancestor underneath it): the

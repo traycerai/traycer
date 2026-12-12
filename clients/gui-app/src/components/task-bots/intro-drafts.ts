@@ -8,7 +8,6 @@ import {
   type TaskListBadgeColor,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
-import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
@@ -124,7 +123,8 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 
 /**
  * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`: `provisional` when
+ * there is one, else the device's one draft tab, marked with `spec` when it
+ * is empty or new (a draft with text opens as it is): `provisional` when
  * `spec` was read before the environment directory answered.
  */
 export function openIntroDraft(
@@ -138,6 +138,10 @@ export function openIntroDraft(
     navigateToTabIntent(navigate, draftTabIntent(existing), options);
     return;
   }
+  // One draft tab in all: the other kind's draft goes back to the Drafts
+  // control (or, empty, away) so this kind starts in a fresh one.
+  const other = openIntroDraftId(spec.kind === "task" ? "factory" : "task");
+  if (other !== null) useLandingDraftStore.getState().closeDraft(other);
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
@@ -599,9 +603,9 @@ function claimOpenedDraft(
 }
 
 /**
- * The draft a new-draft navigation made active. The installed mobile app
- * resumes its one draft instead of minting, so there an existing empty draft
- * counts.
+ * The draft a new-draft navigation made active. A new-draft navigation
+ * resumes the device's one open draft instead of minting, so an existing
+ * empty draft counts.
  */
 function openedDraftId(before: ReadonlySet<string>): string | null {
   const state = useLandingDraftStore.getState();
@@ -610,5 +614,5 @@ function openedDraftId(before: ReadonlySet<string>): string | null {
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
   if (!before.has(active)) return active;
-  return isMobileApp() && isLandingDraftEmpty(draft) ? active : null;
+  return isLandingDraftEmpty(draft) ? active : null;
 }

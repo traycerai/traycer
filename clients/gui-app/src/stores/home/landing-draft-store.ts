@@ -33,6 +33,7 @@ import {
   persist,
   type StateStorage,
 } from "zustand/middleware";
+import type { StateCreator, StoreMutatorIdentifier } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
@@ -44,7 +45,6 @@ import {
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
   selectWorkspaceFoldersBucket,
@@ -357,18 +357,17 @@ interface LandingDraftStoreState {
   readonly pendingLandingDraftId: string | null;
   readonly activeDraftId: string | null;
   /**
-   * The draft THIS device's "New task" comes back to: the one it last minted
-   * there or opened by hand. Never moved by a mirrored row, so a draft open
-   * on another device is not it. Read only by the installed mobile app
-   * (`resumableLandingDraftId`), whose one composer has no tab strip to pick
-   * a draft from; it may name a row since closed or removed, which reads as
-   * none.
+   * The draft THIS device last minted or opened by hand. Never moved by a
+   * mirrored row, so a draft open on another device is not it. When a write
+   * leaves several drafts open and none is in front, it is the one kept open
+   * (`keptOpenDraftId`); it may name a row since closed or removed, which
+   * reads as none.
    */
   readonly resumeDraftId: string | null;
   /**
    * Mints a fresh draft, sets it active and returns its id, on every shell:
    * its callers fill the draft they are handed, so it is never an existing
-   * one. The mobile app's "New task" resumes a draft through
+   * one. "New task" resumes the open draft through
    * `resumableLandingDraftId` instead.
    */
   createDraft: (settings: ChatRunSettings | null) => string;
@@ -1507,32 +1506,14 @@ function isUnseededLandingDraft(draft: LandingDraftTab): boolean {
 
 /**
  * The existing draft an id-less "new draft" activation lands on instead of
- * minting, `null` when there is none. In the installed mobile app that is
- * this device's own draft (`resumeDraftId`) while it is still open, whatever
- * its content: the phone has ONE stable composer and no tab strip to close a
- * second draft tab, and every open draft mirrored from another device is an
- * open row here too, so the newest of those is not what the person was
- * typing on this one. Keyed on the PRODUCT flag, never the viewport (see
- * `@/lib/mobile-app`): a responsively-narrow desktop browser keeps normal
- * multi-draft behavior. Elsewhere
- * it is the newest open draft, which the tab strip shows. A closed draft is
- * retained-but-hidden (see `closeDraft`) and is never resurrected implicitly;
- * it comes back only through `openDraft`.
+ * minting, `null` when there is none: the device's one open draft
+ * (`keepingOneOpenDraft`), whatever its content, so "New task" pressed again
+ * comes back to the same draft tab. A closed draft is retained-but-hidden
+ * (see `closeDraft`) and is never resurrected implicitly; it comes back only
+ * through `openDraft`.
  */
 export function resumableLandingDraftId(): string | null {
-  const state = useLandingDraftStore.getState();
-  return isMobileApp() ? openResumeDraft(state) : newestDraft(state.drafts);
-}
-
-function openResumeDraft(state: {
-  readonly drafts: ReadonlyArray<LandingDraftTab>;
-  readonly resumeDraftId: string | null;
-}): string | null {
-  const id = state.resumeDraftId;
-  return id !== null &&
-    state.drafts.some((draft) => draft.id === id && isOpenLandingDraft(draft))
-    ? id
-    : null;
+  return newestDraft(useLandingDraftStore.getState().drafts);
 }
 
 function newestDraft(drafts: ReadonlyArray<LandingDraftTab>): string | null {
@@ -1549,7 +1530,108 @@ function newestDraft(drafts: ReadonlyArray<LandingDraftTab>): string | null {
   return newest === null ? null : newest.id;
 }
 
-export const useLandingDraftStore = create<LandingDraftStoreState>()(
+/**
+ * The open draft that stays open when more than one is: the one in front,
+ * else the one this device last opened (`resumeDraftId`), else the newest.
+ */
+function keptOpenDraftId(state: LandingDraftStoreState): string | null {
+  for (const id of [state.activeDraftId, state.resumeDraftId]) {
+    if (
+      id !== null &&
+      state.drafts.some((draft) => draft.id === id && isOpenLandingDraft(draft))
+    ) {
+      return id;
+    }
+  }
+  return newestDraft(state.drafts);
+}
+
+let landingDraftStoreCreated = false;
+let closingExtraOpenDrafts = false;
+let replacingDrafts = 0;
+let checkedDrafts: ReadonlyArray<LandingDraftTab> | null = null;
+
+/**
+ * Run `replace`, which re-keys one open draft onto a successor (a fork, a
+ * host's re-mint): both are open until it retires the first, and they are
+ * one draft to the person, so the one-open-draft rule waits for its end.
+ */
+export function replacingLandingDraft<T>(replace: () => T): T {
+  replacingDrafts += 1;
+  try {
+    return replace();
+  } finally {
+    replacingDrafts -= 1;
+    closeExtraOpenDrafts();
+  }
+}
+
+/**
+ * Close every open draft but the kept one (`keptOpenDraftId`), as the person
+ * closing its tab would: one with anything in it is kept for the Drafts
+ * control, an empty one is dropped. Runs inside every write of the store, so
+ * a write that opens a second draft (an open, a new draft, a synced draft
+ * another device keeps open, a restore) leaves one open before it returns.
+ * A draft with a send in flight is left open: a close would end the send,
+ * and the draft leaves once the send lands.
+ */
+function closeExtraOpenDrafts(): void {
+  if (
+    !landingDraftStoreCreated ||
+    closingExtraOpenDrafts ||
+    replacingDrafts > 0
+  )
+    return;
+  const state = useLandingDraftStore.getState();
+  if (state.drafts === checkedDrafts) return;
+  const open = state.drafts.filter(isOpenLandingDraft);
+  if (open.length > 1) {
+    const kept = keptOpenDraftId(state);
+    closingExtraOpenDrafts = true;
+    try {
+      for (const draft of open) {
+        if (draft.id !== kept && !draftRuntimeRegistry.sending(draft.id))
+          useLandingDraftStore.getState().closeDraft(draft.id);
+      }
+    } finally {
+      closingExtraOpenDrafts = false;
+    }
+  }
+  checkedDrafts = useLandingDraftStore.getState().drafts;
+}
+
+type StoreMutators = [StoreMutatorIdentifier, unknown][];
+
+/**
+ * The store, keeping the device at most one open draft, so at most one draft
+ * tab: every write of the store, through its own actions or `setState`, ends
+ * with `closeExtraOpenDrafts`.
+ */
+function createKeepingOneOpenDraft<Mos extends StoreMutators>(
+  initialize: StateCreator<LandingDraftStoreState, [], Mos>,
+) {
+  return create<LandingDraftStoreState>()(keepingOneOpenDraft(initialize));
+}
+
+function keepingOneOpenDraft<Mos extends StoreMutators>(
+  initialize: StateCreator<LandingDraftStoreState, [], Mos>,
+): StateCreator<LandingDraftStoreState, [], Mos> {
+  return (set, get, api) => {
+    const guardedSet: typeof set = (...args) => {
+      set(...(args as Parameters<typeof set>));
+      closeExtraOpenDrafts();
+    };
+    const state = initialize(guardedSet, get, api);
+    const persistedSetState = api.setState;
+    api.setState = (...args) => {
+      persistedSetState(...(args as Parameters<typeof persistedSetState>));
+      closeExtraOpenDrafts();
+    };
+    return state;
+  };
+}
+
+export const useLandingDraftStore = createKeepingOneOpenDraft(
   persist(
     (set, get) => ({
       drafts: [],
@@ -2254,6 +2336,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
     },
   ),
 );
+
+landingDraftStoreCreated = true;
+// The hydration above wrote its drafts before the store existed to check them.
+closeExtraOpenDrafts();
 
 // The registry intentionally has no import back into this persisted source.
 // Wiring it after store construction keeps the renderer-local runtime free of

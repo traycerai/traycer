@@ -433,6 +433,10 @@ export class DraftRuntime {
     return !this.attached() && this.attempt === null;
   }
 
+  sending(): boolean {
+    return this.attempt !== null;
+  }
+
   /**
    * Ends this runtime for a clear that removed its draft: the write it was
    * waiting to make is dropped, not made, and a send that had not begun
@@ -535,6 +539,11 @@ export class DraftRuntimeRegistry {
 
   hasRuntime(draftId: string): boolean {
     return this.runtimes.has(draftId);
+  }
+
+  /** Whether draft `draftId` has a send in flight, which a close would end. */
+  sending(draftId: string): boolean {
+    return this.runtimes.get(draftId)?.sending() ?? false;
   }
 
   applyHostDocument(

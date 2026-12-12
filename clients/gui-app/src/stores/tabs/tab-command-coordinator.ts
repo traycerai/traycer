@@ -33,7 +33,6 @@ import {
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { isMobileApp } from "@/lib/mobile-app";
 import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
@@ -1208,21 +1207,17 @@ export class TabCommandCoordinator {
     target: Extract<CoordinatedTabActivationTarget, { kind: "draft" }>,
     layout: PersistedTabStripLayout,
   ): ResolvedCoordinatedActivation | null {
-    // The installed mobile app has ONE stable composer (no tab strip to close
-    // a second draft tab), so an id-less create lands on this device's own
-    // draft instead of minting.
-    const mobileNewTask =
-      target.draftId === null && target.create && isMobileApp();
-    const mobileStableDraftId = mobileNewTask
-      ? resumableLandingDraftId()
-      : null;
+    // The device keeps one open draft, so one draft tab: an id-less create
+    // lands on that draft instead of minting a second.
+    const newTask = target.draftId === null && target.create;
+    const stableDraftId = newTask ? resumableLandingDraftId() : null;
     const draftId =
       target.draftId ??
-      mobileStableDraftId ??
+      stableDraftId ??
       (target.create ? allocateLandingDraftId() : null);
     if (draftId === null) return null;
     if (
-      (target.draftId !== null || mobileStableDraftId !== null) &&
+      (target.draftId !== null || stableDraftId !== null) &&
       !landingDraftMayRestore(draftId)
     )
       return null;
@@ -1241,9 +1236,7 @@ export class TabCommandCoordinator {
           .getState()
           .createDraftWithId(draftId, target.settings);
         // The draft just minted is the one the next "New task" comes back to.
-        if (mobileNewTask) {
-          useLandingDraftStore.getState().setResumeDraft(draftId);
-        }
+        if (newTask) useLandingDraftStore.getState().setResumeDraft(draftId);
         return;
       }
       if (!open) {

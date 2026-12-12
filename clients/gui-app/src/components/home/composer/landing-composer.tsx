@@ -209,10 +209,7 @@ import {
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import {
-  ComposerDraftsControl,
-  type ComposerDraftsControlProps,
-} from "@/components/composer/drafts/composer-drafts-control";
+import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
@@ -1838,8 +1835,7 @@ function ComputerLandingComposer(
           </>
         }
         draftsControl={
-          <LandingDraftsControl
-            greeting={greeting}
+          <ComposerDraftsControl
             scope={{ surface: "landing", activeDraftId: draftId }}
             hostId={resolvedHostId}
             pickerStore={pickerStore}
@@ -2044,17 +2040,6 @@ export function LandingComposerAttachmentStrip(props: {
       sessionObjectUrl={sessionObjectUrl}
     />
   );
-}
-
-/**
- * The drafts rail, except under a greeting: a new task or factory is nothing
- * until its first message, and closing it discards it, so it keeps no drafts.
- */
-function LandingDraftsControl(
-  props: ComposerDraftsControlProps & { readonly greeting: boolean },
-): ReactNode {
-  const { greeting, ...control } = props;
-  return greeting ? null : <ComposerDraftsControl {...control} />;
 }
 
 /** `intro`, as an optional field: absent for a draft with no marker. */
