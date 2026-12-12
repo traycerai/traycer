@@ -2,6 +2,14 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+declare global {
+  interface Window {
+    __courierGroupChat?: {
+      readonly addMessage: (who: "viewer" | "teammate") => string;
+    };
+  }
+}
+
 // A bot's chat in the bubbles view when more than one person writes in it
 // (fixture `src/__tests__/browser/courier-group-chat.tsx`: the real list over
 // the viewer, a teammate and the bot; `?solo=1` is the same conversation with
