@@ -77,6 +77,10 @@ import {
   ChatTreeSurfaceContext,
   type ChatTreeSurface,
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import {
+  ArtifactTreeSurfaceContext,
+  type ArtifactTreeSurface,
+} from "@/components/epic-canvas/sidebar/artifact-tree-surface";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -7427,6 +7431,7 @@ describe("chat tree on a mounting surface", () => {
       searchQuery: null,
       startNewChat: () => undefined,
       newChatUnavailable: false,
+      newChatPending: false,
       ...overrides,
     };
   }
@@ -7595,6 +7600,166 @@ describe("chat tree on a mounting surface", () => {
     expect(
       desktop.container.querySelector('[class*="before:-inset-2"]'),
     ).toBeNull();
+  });
+
+  it("makes the header's Add agent the surface's create, not the New Conversation modal", () => {
+    seedChatTree();
+    useNewConversationModalOpenStore.getState().close();
+    const startNewChat = vi.fn();
+    renderOnSurface(mountedSurface({ startNewChat }));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-add-chat-root"));
+
+    expect(startNewChat).toHaveBeenCalledExactlyOnceWith(null);
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("disables the header's Add agent while a create is pending or the placement is unavailable", () => {
+    seedChatTree();
+    const startNewChat = vi.fn();
+    const pending = renderOnSurface(
+      mountedSurface({ newChatPending: true, startNewChat }),
+    );
+    const addWhilePending = screen.getByTestId("epic-sidebar-add-chat-root");
+    expect(addWhilePending.matches(":disabled")).toBe(true);
+    fireEvent.click(addWhilePending);
+    pending.unmount();
+
+    renderOnSurface(mountedSurface({ newChatUnavailable: true, startNewChat }));
+    const addWhenUnavailable = screen.getByTestId("epic-sidebar-add-chat-root");
+    expect(addWhenUnavailable.matches(":disabled")).toBe(true);
+    fireEvent.click(addWhenUnavailable);
+
+    expect(startNewChat).not.toHaveBeenCalled();
+  });
+
+  it("shows the row's controls at finger size when the surface reveals them, and as desktop's when not", () => {
+    seedChatTree();
+    const revealed = renderOnSurface(mountedSurface({}));
+    const menu = screen.getByTestId("epic-sidebar-more-chat-root");
+    expect(menu.className).toContain("opacity-100");
+    expect(menu.className).toContain("pointer-coarse:min-h-[44px]");
+    expect(
+      screen.getByTestId("epic-sidebar-item-chat-root").className,
+    ).toContain("min-h-11");
+    revealed.unmount();
+
+    renderOnSurface(mountedSurface({ revealRowControls: false }));
+    const hoverMenu = screen.getByTestId("epic-sidebar-more-chat-root");
+    expect(hoverMenu.className).toContain("opacity-0");
+    expect(hoverMenu.className).not.toContain("min-h-[44px]");
+    expect(
+      screen.getByTestId("epic-sidebar-item-chat-root").className,
+    ).not.toContain("min-h-11");
+  });
+});
+
+/**
+ * The artifact tree on the phone's task drawer, through the real tree and the
+ * real tile-open seam: the harness above is what standing it up costs.
+ */
+describe("artifact tree on a mounting surface", () => {
+  afterEach(cleanup);
+
+  function mountedArtifactSurface(
+    overrides: Partial<ArtifactTreeSurface>,
+  ): ArtifactTreeSurface {
+    return {
+      onRowActivated: () => undefined,
+      revealRowControls: true,
+      ...overrides,
+    };
+  }
+
+  function renderArtifactsOnSurface(surface: ArtifactTreeSurface | null) {
+    seedArtifactTree();
+    testState.activePanelId = "artifacts";
+    return render(
+      <ArtifactTreeSurfaceContext.Provider value={surface}>
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </ArtifactTreeSurfaceContext.Provider>,
+    );
+  }
+
+  it("opens the artifact and then hands the surface its tap", () => {
+    const onRowActivated = vi.fn();
+    renderArtifactsOnSurface(mountedArtifactSurface({ onRowActivated }));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(testState.preparedOpenRefs.map((ref) => ref.id)).toEqual([
+      "spec-root",
+    ]);
+    expect(onRowActivated).toHaveBeenCalledOnce();
+  });
+
+  it("hands the surface the tap of the artifact already in front too", () => {
+    testState.activeArtifactId = "spec-root";
+    const onRowActivated = vi.fn();
+    renderArtifactsOnSurface(mountedArtifactSurface({ onRowActivated }));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(onRowActivated).toHaveBeenCalledOnce();
+  });
+
+  it("opens an artifact on the desktop column, which mounts no surface", () => {
+    renderArtifactsOnSurface(null);
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(testState.preparedOpenRefs.map((ref) => ref.id)).toEqual([
+      "spec-root",
+    ]);
+  });
+
+  it("shows the row's controls at finger size when the surface reveals them", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+    for (const id of [
+      "epic-sidebar-more-spec-root",
+      "epic-sidebar-add-spec-root",
+    ]) {
+      const control = screen.getByTestId(id);
+      expect(control.className).not.toContain("opacity-0");
+      expect(control.className).toContain("pointer-coarse:min-h-[44px]");
+    }
+    expect(
+      screen.getByTestId("epic-sidebar-item-spec-root").className,
+    ).toContain("h-11");
+  });
+
+  it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {
+    renderArtifactsOnSurface(
+      mountedArtifactSurface({ revealRowControls: false }),
+    );
+
+    for (const id of [
+      "epic-sidebar-more-spec-root",
+      "epic-sidebar-add-spec-root",
+    ]) {
+      const control = screen.getByTestId(id);
+      expect(control.className).toContain("opacity-0");
+      expect(control.className).not.toContain("min-h-[44px]");
+    }
+    expect(
+      screen.getByTestId("epic-sidebar-item-spec-root").className,
+    ).not.toContain("h-11");
+  });
+
+  it("folds a branch from the finger chevron without opening the row", () => {
+    rowRenderMode.stable = true;
+    STABLE_EXPANSION_ACTIONS.collapse.mockClear();
+    try {
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+      fireEvent.click(screen.getByTestId("tree-finger-chevron"));
+
+      expect(STABLE_EXPANSION_ACTIONS.collapse).toHaveBeenCalledOnce();
+      expect(testState.preparedOpenRefs).toEqual([]);
+    } finally {
+      rowRenderMode.stable = false;
+    }
   });
 });
 

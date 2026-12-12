@@ -39,6 +39,7 @@ function renderMoreMenu(edge: "left" | "right" | null): void {
       nodeId={ROW_ID}
       label="Row actions"
       className=""
+      size="icon-xs"
       entries={entries()}
     />
   );
