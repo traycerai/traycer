@@ -16,8 +16,6 @@ interface PersonFace {
   readonly userId: string;
   readonly name: string;
   readonly avatarUrl: string | null;
-  /** Whether the row draws the name itself, as a Slack message's card does. */
-  readonly namedInRow: boolean;
 }
 
 /**
@@ -37,7 +35,6 @@ function usePersonFace(
       userId: slack.author.traycerUserId ?? slack.author.slackUserId,
       name: name.length > 0 ? name : "Slack user",
       avatarUrl: null,
-      namedInRow: true,
     };
   }
   if (message.senderUserId !== undefined) {
@@ -45,7 +42,6 @@ function usePersonFace(
       userId: message.senderUserId,
       name: courierPersonName(message.senderLabel, message.senderUserId),
       avatarUrl: message.senderAvatarUrl ?? null,
-      namedInRow: false,
     };
   }
   const identity = memberId === null ? null : identify(memberId);
@@ -53,7 +49,6 @@ function usePersonFace(
     userId: memberId ?? message.id,
     name: courierPersonName(identity?.displayName ?? null, memberId),
     avatarUrl: identity?.avatarUrl ?? null,
-    namedInRow: false,
   };
 }
 
@@ -94,11 +89,9 @@ export function CourierRowAuthor(props: {
   const bot = marks.group && message.role === "assistant";
   const other = marks.group && marks.otherPersonRows.has(rowKey);
   const opensRun = marks.authorStart.has(rowKey);
-  const face = usePersonFace(
-    message,
-    marks.otherPersonRows.get(rowKey) ?? null,
-  );
-  const named = other && opensRun && !face.namedInRow;
+  const memberId = marks.otherPersonRows.get(rowKey) ?? null;
+  // A Slack message's card names its author itself.
+  const named = other && opensRun && message.slackMessage === undefined;
   return (
     <div
       className="flex w-full min-w-0 gap-2"
@@ -107,32 +100,58 @@ export function CourierRowAuthor(props: {
       <div className={cn(FACE_COLUMN, !bot && !other && "hidden")}>
         {bot && opensRun ? <CourierBotFace /> : null}
         {other && opensRun ? (
-          <div
-            // Their name says who it is: the line above the bubble, or a Slack
-            // card's own.
-            aria-hidden
-            className={named ? "pt-5" : undefined}
-          >
-            <PersonAvatar
-              userId={face.userId}
-              name={face.name}
-              avatarUrl={face.avatarUrl}
-              size="sm"
-            />
-          </div>
+          <CourierPersonAvatar
+            message={message}
+            memberId={memberId}
+            named={named}
+          />
         ) : null}
       </div>
       <div className={CONTENT_COLUMN}>
         {named ? (
-          <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
-            {face.name}
-          </span>
+          <CourierPersonNameLine message={message} memberId={memberId} />
         ) : null}
         <CourierOtherPersonContext value={other}>
           {children}
         </CourierOtherPersonContext>
       </div>
     </div>
+  );
+}
+
+/**
+ * Another person's picture on the row their run opens with, beside the name
+ * line when there is one. Their name says who it is, so it is hidden from a
+ * screen reader.
+ */
+function CourierPersonAvatar(props: {
+  readonly message: ChatMessage;
+  readonly memberId: string | null;
+  readonly named: boolean;
+}): ReactNode {
+  const face = usePersonFace(props.message, props.memberId);
+  return (
+    <div aria-hidden className={props.named ? "pt-5" : undefined}>
+      <PersonAvatar
+        userId={face.userId}
+        name={face.name}
+        avatarUrl={face.avatarUrl}
+        size="sm"
+      />
+    </div>
+  );
+}
+
+/** Another person's name above the row their run opens with. */
+function CourierPersonNameLine(props: {
+  readonly message: ChatMessage;
+  readonly memberId: string | null;
+}): ReactNode {
+  const face = usePersonFace(props.message, props.memberId);
+  return (
+    <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
+      {face.name}
+    </span>
   );
 }
 
