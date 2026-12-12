@@ -96,7 +96,7 @@ export function NotificationMarkBadge(props: {
   return (
     <span
       data-testid="notification-mark-badge"
-      className="absolute -right-1.5 -bottom-1.5 flex size-3.5 items-center justify-center rounded-full bg-popover"
+      className="absolute -right-2 -bottom-2 flex size-3 items-center justify-center rounded-full bg-popover"
     >
       {props.children}
     </span>
