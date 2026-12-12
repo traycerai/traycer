@@ -47,6 +47,7 @@ import {
   chatSubscribeV152,
   chatSubscribeV153,
   chatSubscribeV154,
+  chatSubscribeV155,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17262,7 +17263,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 54,
+      latestMinor: 55,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17508,6 +17509,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.54: requests an agent raises for a person (stamp and events
         // stripped below; an open permission shows as an approval card).
         54: { contract: chatSubscribeV154 },
+        // @1.55: the previous-run retirement hold on snapshots and turn state.
+        55: { contract: chatSubscribeV155 },
       },
     },
   },

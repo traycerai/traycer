@@ -9166,6 +9166,17 @@ const personWriteFieldsV152 = {
   ),
 };
 
+/** A turn is waiting for its previous run to retire. */
+export const chatRetirementHoldSchema = lazySchema(() =>
+  z.object({ kind: z.literal("previous_run") }),
+);
+export type ChatRetirementHold = z.infer<typeof chatRetirementHoldSchema>;
+const retirementHoldFieldsV155 = {
+  retirementHold: lazySchema(() =>
+    chatRetirementHoldSchema.nullable().optional(),
+  ),
+};
+
 /**
  * `chat.subscribe@1.52`: the snapshot's `chatKind` and `personWriteRefusal`
  * changed. Sent to a subscriber only when they differ from what it was last
@@ -9190,6 +9201,7 @@ export const chatSnapshotSchema = lazySchema(() =>
     ...deliveryWorktreeIntentFields,
     ...pendingRequestsFields,
     ...personWriteFieldsV152,
+    ...retirementHoldFieldsV155,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
@@ -9200,6 +9212,7 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
     ...personWriteFieldsV152,
+    ...retirementHoldFieldsV155,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -9212,6 +9225,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...deliveryWorktreeIntentFields,
     ...pendingRequestsFields,
     ...personWriteFieldsV152,
+    ...retirementHoldFieldsV155,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9266,6 +9280,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
     queue: openChatQueueStateSchema,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...personWriteFieldsV152,
+    ...retirementHoldFieldsV155,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9300,6 +9315,16 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV144 = lazySchema(() =>
 const chatSubscribeTurnStateChangedServerFrameSchemaV146 = lazySchema(() =>
   chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(
     accountWaitFieldsV146,
+  ),
+);
+const chatSubscribeTurnStateChangedServerFrameSchemaV155 = lazySchema(() =>
+  chatSubscribeTurnStateChangedServerFrameSchemaV146.extend(
+    retirementHoldFieldsV155,
+  ),
+);
+const chatSubscribeTurnStateChangedServerFrameSchemaLive = lazySchema(() =>
+  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(
+    retirementHoldFieldsV155,
   ),
 );
 const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
@@ -9748,6 +9773,33 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
   ]),
 );
 
+/**
+ * The open server frame `chat.subscribe@1.55` ships: 1.54's frames with the
+ * previous-run retirement hold on the snapshot and turn-state frames.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        managedCommands: z.array(chatManagedCommandSchema).default([]),
+        tail: openChatTranscriptWindowSchema,
+        ...personWriteFieldsV152,
+        ...pendingRequestsFields,
+        ...retirementHoldFieldsV155,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -9755,7 +9807,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
       }),
-      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaLive,
       range: openChatRangeResponseSchema,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
@@ -9772,7 +9824,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     chatSubscribeSnapshotServerFrameSchema.extend({
       snapshot: chatSnapshotSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV144,
+    chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
@@ -10246,6 +10298,15 @@ export const chatSubscribeV154 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 
+/** 1.55 reports when a turn waits for its previous run to retire. */
+export const chatSubscribeV155 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 55 } as const,
+  openRequestSchema: chatSubscribeV154.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV155,
+  clientFrameSchema: chatSubscribeV154.clientFrameSchema,
+});
+
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
@@ -10279,7 +10340,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeRangeServerFrameSchema.extend({
       range: chatRangeResponseSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV144,
+    chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,

@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { RETIREMENT_HOLD_SHORT } from "@/components/chat/composer/chat-retirement-hold-context";
 interface ChatProgressIconProps {
   readonly epicId: string;
   readonly chatId: string;
@@ -88,6 +89,7 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
       <ChatProgressPresentation
         indicatorState={indicatorState}
         running={awarenessRunning}
+        retirementHeld={false}
         activityCoverage={awarenessCoverage}
         // An unopened row claims nothing: every task role may write, and
         // whether this particular chat is somebody else's is the session's own
@@ -136,6 +138,10 @@ function ChatProgressIconWithHandle(props: {
     chatActivityIndicator(state),
   );
   const access = useStore(props.handle.store, (state) => state.access);
+  const retirementHeld = useStore(
+    props.handle.store,
+    (state) => state.retirementHold?.kind === "previous_run",
+  );
   return (
     <ChatProgressPresentation
       indicatorState={props.indicatorState}
@@ -144,6 +150,7 @@ function ChatProgressIconWithHandle(props: {
       // awareness reports what the HOST classified. Awareness only backfills
       // the brief subscription-gap window where the store still reads idle.
       running={activity ?? props.awarenessRunning}
+      retirementHeld={retirementHeld}
       // An OPEN session is a direct subscription to this chat on its own host,
       // so the activity plane's reach is not what this icon depends on -
       // whatever that plane can or cannot see, this row has its own source.
@@ -165,6 +172,7 @@ function ChatProgressIconWithHandle(props: {
 function ChatProgressPresentation(props: {
   readonly indicatorState: NotificationIndicatorState;
   readonly running: IndicatorRunningKind;
+  readonly retirementHeld: boolean;
   readonly activityCoverage: AgentActivityCoverage;
   readonly isReadOnly: boolean;
   readonly subjectId: string;
@@ -209,7 +217,9 @@ function ChatProgressPresentation(props: {
       testIdPrefix={props.testId}
       className={icon.className}
       style={icon.style}
-      runningTitle="Agent in progress"
+      runningTitle={
+        props.retirementHeld ? RETIREMENT_HOLD_SHORT : "Agent in progress"
+      }
       defaultIcon={idleIcon}
       agentSurface="gui"
     />
