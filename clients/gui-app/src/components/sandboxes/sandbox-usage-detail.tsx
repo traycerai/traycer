@@ -1,5 +1,5 @@
-import { focusManager, queryOptions, useQuery } from "@tanstack/react-query";
-import { isDocumentVisible } from "@/lib/dom/document-visibility";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { isMobileApp } from "@/lib/mobile-app";
 import { useHostBinding } from "@/lib/host";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
@@ -399,7 +399,7 @@ function SelectedSandboxContent(
           )}
         </div>
       </div>
-      <SandboxResources sandboxId={summary.id} />
+      {isMobileApp() ? null : <SandboxResources sandboxId={summary.id} />}
       {summary.state === "awake" ? (
         <SandboxProcesses
           hostId={summary.hostId}
@@ -459,30 +459,23 @@ function SelectedSandboxContent(
 function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
   const client = useEpicSessionHostClient();
   const [hours, setHours] = useState(24);
-  const [end, setEnd] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (isDocumentVisible() && focusManager.isFocused()) setEnd(Date.now());
-    }, 300_000);
-    return () => window.clearInterval(timer);
-  }, []);
   const query = useSandboxResourcesQuery({
     client,
-    params: {
-      scope: { kind: "sandbox", sandboxId: props.sandboxId },
-      fromAtMs: end - hours * 3_600_000,
-      toAtMs: end,
-      timezone: getViewerTimeZone(),
-    },
+    scope: { kind: "sandbox", sandboxId: props.sandboxId },
+    window: { kind: "hours", hours },
+    timezone: getViewerTimeZone(),
     enabled: true,
-    rolling: true,
   });
   if (query.data?.coverage === "not-offered") return null;
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-ui-sm font-semibold">Resources</h4>
-        <div className="inline-flex overflow-hidden rounded-lg border">
+        <div
+          role="group"
+          aria-label="Range"
+          className="inline-flex overflow-hidden rounded-lg border"
+        >
           {[
             [6, "6h"],
             [24, "24h"],
@@ -498,7 +491,6 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
                 onClick={() => {
                   if (typeof value === "number") {
                     setHours(value);
-                    setEnd(Date.now());
                   }
                 }}
               >
@@ -509,7 +501,7 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
         </div>
       </div>
       <ResourceCharts
-        data={query.data?.coverage === "complete" ? query.data : null}
+        data={query.data ?? null}
         loading={query.isPending}
         unavailable={query.isError || query.data?.coverage === "unavailable"}
         retry={() => {

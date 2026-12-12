@@ -44,6 +44,10 @@ function date(at: number, grain: Response["grain"]): string {
   return grain === "day" ? day : `${day} ${timeFormatter.format(at)}`;
 }
 
+function totalSandboxCount(data: Response): number {
+  return data.sandboxes.length;
+}
+
 function option(
   data: Response,
   metric: Metric,
@@ -59,10 +63,7 @@ function option(
     if (!data.asleep[i]) continue;
     const start = i;
     while (i + 1 < data.asleep.length && data.asleep[i + 1]) i++;
-    asleep.push([
-      { xAxis: Math.max(0, start - 0.5), name: "Asleep" },
-      { xAxis: Math.min(i + 0.5, data.at.length - 1) },
-    ]);
+    asleep.push([{ xAxis: start, name: "Asleep" }, { xAxis: i + 1 }]);
   }
   const line = (
     name: string,
@@ -71,8 +72,16 @@ function option(
   ): LineSeriesOption => ({
     name,
     type: "line",
-    data: points,
-    showSymbol: false,
+    data: points.map((point, index) => [index + 0.5, point]),
+    showSymbol: true,
+    symbolSize: (_value, params) => {
+      const index = params.dataIndex;
+      return points[index] !== null &&
+        (index === 0 || points[index - 1] === null) &&
+        (index === points.length - 1 || points[index + 1] === null)
+        ? 6
+        : 0;
+    },
     connectNulls: false,
     lineStyle: { color, width: 1.75 },
     itemStyle: { color },
@@ -87,30 +96,37 @@ function option(
         data: asleep,
       },
     },
-    {
-      ...line(
-        "Peak base",
-        avg.map((v, i) => (peak[i] === null ? null : v)),
-        usedColor,
-      ),
-      stack: "peak",
-      lineStyle: { opacity: 0 },
-      silent: true,
-    },
-    {
-      ...line(
-        "Peak",
-        peak.map((v, i) =>
-          v === null || avg[i] === null ? null : Math.max(0, v - (avg[i] ?? 0)),
-        ),
-        usedColor,
-      ),
-      stack: "peak",
-      lineStyle: { opacity: 0 },
-      areaStyle: { color: usedColor, opacity: 0.18 },
-      silent: true,
-    },
   ];
+  if (metric.write === null)
+    series.push(
+      {
+        ...line(
+          "Peak base",
+          avg.map((v, i) => (peak[i] === null ? null : v)),
+          usedColor,
+        ),
+        showSymbol: false,
+        stack: "peak",
+        lineStyle: { opacity: 0 },
+        silent: true,
+      },
+      {
+        ...line(
+          "Peak",
+          peak.map((v, i) =>
+            v === null || avg[i] === null
+              ? null
+              : Math.max(0, v - (avg[i] ?? 0)),
+          ),
+          usedColor,
+        ),
+        showSymbol: false,
+        stack: "peak",
+        lineStyle: { opacity: 0 },
+        areaStyle: { color: usedColor, opacity: 0.18 },
+        silent: true,
+      },
+    );
   if (metric.given !== null)
     series.push({
       ...line("Given", values(metric.given, "avg"), "var(--muted-foreground)"),
@@ -134,15 +150,20 @@ function option(
     animation: false,
     grid: { left: 4, right: 12, top: 12, bottom: 4, containLabel: true },
     xAxis: {
-      type: "category",
-      boundaryGap: false,
-      data: data.at.map((at) => date(at, data.grain)),
+      type: "value",
+      min: 0,
+      max: Math.max(1, data.at.length),
       axisLabel: {
         color: "var(--muted-foreground)",
         fontSize: 10,
         hideOverlap: true,
+        formatter: (value: number) => {
+          const index = Math.min(data.at.length - 1, Math.floor(value));
+          return index < 0 ? "" : date(data.at[index], data.grain);
+        },
       },
       axisTick: { show: false },
+      splitLine: { show: false },
     },
     yAxis: {
       type: "value",
@@ -170,7 +191,7 @@ function option(
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
         const count = metric.used.sandboxes[index];
         if (totals && count !== null)
-          parts.push(`${count} of ${data.sandboxes.length} sandboxes`);
+          parts.push(`${count} of ${totalSandboxCount(data)} sandboxes`);
         return parts.join(" · ");
       },
     },
@@ -247,11 +268,17 @@ function frames(data: Response | null): Frame[] {
   }));
 }
 
-function isEmpty(metric: Metric | null): boolean {
+function isEmpty(metric: Metric | null, data: Response | null): boolean {
+  if (metric === null || data === null) return true;
+  const series = [metric.used, metric.given, metric.kept, metric.write];
   return (
-    metric === null ||
-    (metric.used.avg.every((v) => v === null) &&
-      (metric.write === null || metric.write.avg.every((v) => v === null)))
+    !data.asleep.some(Boolean) &&
+    series.every(
+      (item) =>
+        item === null ||
+        (item.avg.every((v) => v === null) &&
+          item.peak.every((v) => v === null)),
+    )
   );
 }
 
@@ -274,7 +301,7 @@ function ChartFrame(
         </Button>
       </>
     );
-  else if (data === null || metric === null || isEmpty(metric))
+  else if (data === null || metric === null || isEmpty(metric, data))
     content = "No resource data yet";
   else
     content = (
@@ -289,7 +316,10 @@ function ChartFrame(
   if (data?.grain === "hour") caption = "Hourly";
   if (data?.grain === "day") caption = "Daily";
   const state =
-    props.loading || props.unavailable || data === null || isEmpty(metric);
+    props.loading ||
+    props.unavailable ||
+    data === null ||
+    isEmpty(metric, data);
   return (
     <div className="min-w-0 space-y-1.5 rounded-lg border p-3">
       <div className="flex justify-between text-ui-xs">
@@ -322,9 +352,8 @@ function legendClass(label: string): string {
 
 export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   let columns = "@sm:grid-cols-2";
-  if (props.layout === "totals") columns = "@lg:grid-cols-4";
-  else if (props.data?.diskActivityMeasured === false)
-    columns = "@sm:grid-cols-3";
+  if (props.data?.diskActivityMeasured === false) columns = "@sm:grid-cols-3";
+  else if (props.layout === "totals") columns = "@lg:grid-cols-4";
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
   return (

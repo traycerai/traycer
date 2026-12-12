@@ -10,7 +10,12 @@ import { SandboxResourcesSummary } from "@/components/usage-analytics/sandbox-us
 
 const calls = vi.hoisted(() => ({
   options: [] as UsageChartOption[],
-  requests: [] as HostSandboxResourcesRequest[],
+  requests: [] as {
+    scope: HostSandboxResourcesRequest["scope"];
+    window: { kind: string; days: number };
+    timezone: string;
+    enabled: boolean;
+  }[],
 }));
 vi.mock("@/components/usage-analytics/echarts-container", () => ({
   EChartsContainer: (props: {
@@ -23,9 +28,12 @@ vi.mock("@/components/usage-analytics/echarts-container", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-resources-query", () => ({
   useSandboxResourcesQuery: (input: {
-    params: HostSandboxResourcesRequest;
+    scope: HostSandboxResourcesRequest["scope"];
+    window: { kind: string; days: number };
+    timezone: string;
+    enabled: boolean;
   }) => {
-    calls.requests.push(input.params);
+    calls.requests.push(input);
     return {
       data: undefined,
       isPending: true,
@@ -82,7 +90,7 @@ describe("resource charts", () => {
         layout="detail"
       />,
     );
-    expect(screen.getByText("No resource data yet")).toBeDefined();
+    expect(screen.getByRole("img", { name: "Memory over time" })).toBeDefined();
     expect(screen.queryByText("Disk activity")).toBeNull();
     expect(screen.queryByText("Read")).toBeNull();
     expect(screen.getAllByText("Hourly")).toHaveLength(3);
@@ -90,9 +98,13 @@ describe("resource charts", () => {
     expect(cpu.series).toBeInstanceOf(Array);
     if (!Array.isArray(cpu.series)) throw new Error("Expected chart series");
     expect(cpu.series[0]).toMatchObject({
-      data: [1, null, 3],
+      data: [
+        [0.5, 1],
+        [1.5, null],
+        [2.5, 3],
+      ],
       connectNulls: false,
-      markArea: { data: [[{ xAxis: 0.5, name: "Asleep" }, { xAxis: 1.5 }]] },
+      markArea: { data: [[{ xAxis: 1, name: "Asleep" }, { xAxis: 2 }]] },
     });
   });
   it("formats tooltip values and the served grain", () => {
@@ -184,8 +196,154 @@ describe("resource charts", () => {
       height: 132,
     });
     chart.setOption(calls.options[0]);
-    expect(chart.renderToSVGString()).toContain("Asleep");
+    const svg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    const polygon = svg.querySelector('polygon[fill="var(--accent)"]');
+    if (polygon === null) throw new Error("Expected asleep polygon");
+    const coordinates = polygon.getAttribute("points")?.split(" ").map(Number);
+    if (coordinates === undefined)
+      throw new Error("Expected polygon coordinates");
+    expect(coordinates[0]).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 1)),
+      0,
+    );
+    expect(coordinates[2]).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 2)),
+      0,
+    );
+    expect(coordinates[2] - coordinates[0]).toBeGreaterThan(0);
+    expect(
+      svg.querySelectorAll('path[ecmeta_series_index="0"][ecmeta_data_index]'),
+    ).toHaveLength(2);
+    cleanup();
+    calls.options = [];
+    render(
+      <ResourceCharts
+        data={{ ...response, asleep: [false, false, true] }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    chart.setOption(calls.options[0], { notMerge: true });
+    const lastSvg = new DOMParser().parseFromString(
+      chart.renderToSVGString(),
+      "image/svg+xml",
+    );
+    const lastPolygon = lastSvg.querySelector('polygon[fill="var(--accent)"]');
+    if (lastPolygon === null) throw new Error("Expected last bucket shading");
+    const last = lastPolygon.getAttribute("points")?.split(" ").map(Number);
+    if (last === undefined) throw new Error("Expected polygon coordinates");
+    expect(last[0]).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 2)),
+      0,
+    );
+    expect(last[2]).toBeCloseTo(
+      Number(chart.convertToPixel({ xAxisIndex: 0 }, 3)),
+      0,
+    );
+    expect(last[2] - last[0]).toBeGreaterThan(0);
     chart.dispose();
+  });
+  it("draws Given, Kept asleep and asleep when Used is absent, and reserves the empty state for an empty frame", () => {
+    const view = render(
+      <ResourceCharts
+        data={{
+          ...response,
+          cpuUsed: empty,
+          cpuGiven: series,
+          diskUsed: empty,
+          diskGiven: empty,
+          keptAsleep: series,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    expect(screen.getByRole("img", { name: "CPU over time" })).toBeDefined();
+    expect(screen.getByRole("img", { name: "Disk over time" })).toBeDefined();
+    view.rerender(
+      <ResourceCharts
+        data={{
+          ...response,
+          asleep: [false, false, false],
+          memoryGiven: empty,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    expect(screen.getByText("No resource data yet")).toBeDefined();
+  });
+  it("draws only Read and Write for disk activity", () => {
+    const read = {
+      avg: [2_000_000, 2_000_000, 2_000_000],
+      peak: [100_000_000, 100_000_000, 100_000_000],
+      sandboxes: [1, 1, 1],
+    };
+    const write = {
+      avg: [3_000_000, 3_000_000, 3_000_000],
+      peak: [3_000_000, 3_000_000, 3_000_000],
+      sandboxes: [1, 1, 1],
+    };
+    render(
+      <ResourceCharts
+        data={{
+          ...response,
+          diskActivityMeasured: true,
+          diskRead: read,
+          diskWrite: write,
+        }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    expect(calls.options[3].series).toMatchObject([
+      {
+        name: "Used",
+        data: [
+          [0.5, 2],
+          [1.5, 2],
+          [2.5, 2],
+        ],
+      },
+      {
+        name: "Write",
+        data: [
+          [0.5, 3],
+          [1.5, 3],
+          [2.5, 3],
+        ],
+      },
+    ]);
+  });
+  it("keeps an unavailable response's three-frame shape", () => {
+    render(
+      <ResourceCharts
+        data={{ ...response, coverage: "unavailable" }}
+        loading={false}
+        unavailable
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+    expect(screen.queryByText("Disk activity")).toBeNull();
+    expect(screen.queryByText("Read")).toBeNull();
   });
   it("shows loading and unavailable states in the frames", () => {
     const view = render(
@@ -217,15 +375,15 @@ describe("resource charts", () => {
       <SandboxResourcesSummary
         client={null}
         owner={{ kind: "none" }}
-        window={{ fromAtMs: 10, toAtMs: 20 }}
+        windowDays={7}
         timezone="UTC"
       />,
     );
-    expect(calls.requests[0]).toEqual({
+    expect(calls.requests[0]).toMatchObject({
       scope: { kind: "owner", owner: { kind: "mine" } },
-      fromAtMs: 10,
-      toAtMs: 20,
+      window: { kind: "calendar", days: 7 },
       timezone: "UTC",
+      enabled: true,
     });
   });
 });

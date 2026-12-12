@@ -1,3 +1,4 @@
+import { setMobileApp } from "@/lib/mobile-app";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -389,6 +390,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   cleanup();
   resourcesRegistry.disposeAll();
   vi.useRealTimers();
@@ -397,9 +399,18 @@ afterEach(() => {
 });
 
 describe("sandbox resource history", () => {
+  it("leaves installed mobile usage unchanged", async () => {
+    setMobileApp(true);
+    mountUsage("a", false, "task");
+    await screen.findByText("Loading running processes…");
+    expect(screen.queryByRole("heading", { name: "Resources" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Range" })).toBeNull();
+  });
+
   it("starts at 24 hours and changes the selected range", async () => {
     mountUsage("a", false, "task");
     await screen.findByRole("heading", { name: "Resources" });
+    expect(screen.getByRole("group", { name: "Range" })).toBeDefined();
     expect(
       screen.getByRole("button", { name: "24h" }).getAttribute("aria-pressed"),
     ).toBe("true");

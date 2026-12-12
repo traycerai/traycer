@@ -3,7 +3,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   UsageOwnerScope,
-  HostSandboxResourcesRequest,
+  HostSandboxResourcesResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
@@ -404,10 +404,38 @@ function modelCost(model: UsageSummaryResponse | null): string {
   return `${formatUsd(model.summary.totals.knownCostUsd)}${modelHasEstimatedRate(model) ? "*" : ""}`;
 }
 
+function rosterHasSelection(
+  selected: string,
+  roster: { readonly sandboxId: string }[] | null,
+): boolean {
+  return (
+    selected !== "all" &&
+    roster !== null &&
+    roster.some((sandbox) => sandbox.sandboxId === selected)
+  );
+}
+
+function rosterRejectedSelection(
+  selected: string,
+  roster: { readonly sandboxId: string }[] | null,
+  valid: boolean,
+): boolean {
+  return roster !== null && selected !== "all" && !valid;
+}
+
+function resourceNotOffered(
+  all: HostSandboxResourcesResponse | undefined,
+  selected: HostSandboxResourcesResponse | undefined,
+): boolean {
+  return (
+    all?.coverage === "not-offered" || selected?.coverage === "not-offered"
+  );
+}
+
 export function SandboxResourcesSummary(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly owner: UsageOwnerScope;
-  readonly window: { readonly fromAtMs: number; readonly toAtMs: number };
+  readonly windowDays: number;
   readonly timezone: string;
 }): ReactNode {
   const labelId = useId();
@@ -415,29 +443,27 @@ export function SandboxResourcesSummary(props: {
   // The sandbox summary reads none and mine as the caller's own payer.
   const owner =
     props.owner.kind === "none" ? { kind: "mine" as const } : props.owner;
-  const params: HostSandboxResourcesRequest = {
-    scope: { kind: "owner", owner },
-    ...props.window,
-    timezone: props.timezone,
-  };
   const all = useSandboxResourcesQuery({
     client: props.client,
-    params,
+    scope: { kind: "owner", owner },
+    window: { kind: "calendar", days: props.windowDays },
+    timezone: props.timezone,
     enabled: true,
-    rolling: false,
   });
+  const roster = all.data?.coverage === "complete" ? all.data.sandboxes : null;
+  const validSelection = rosterHasSelection(selected, roster);
+  if (rosterRejectedSelection(selected, roster, validSelection))
+    setSelected("all");
   const one = useSandboxResourcesQuery({
     client: props.client,
-    params: { ...params, scope: { kind: "sandbox", sandboxId: selected } },
-    enabled: selected !== "all",
-    rolling: false,
+    scope: { kind: "sandbox", sandboxId: selected },
+    window: { kind: "calendar", days: props.windowDays },
+    timezone: props.timezone,
+    enabled: validSelection,
   });
-  const query = selected === "all" ? all : one;
-  if (
-    all.data?.coverage === "not-offered" ||
-    query.data?.coverage === "not-offered"
-  )
-    return null;
+  const active = validSelection ? selected : "all";
+  const query = validSelection ? one : all;
+  if (resourceNotOffered(all.data, query.data)) return null;
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -446,7 +472,7 @@ export function SandboxResourcesSummary(props: {
           <span id={labelId} className="text-ui-xs text-muted-foreground">
             Sandbox
           </span>
-          <Select value={selected} onValueChange={setSelected}>
+          <Select value={active} onValueChange={setSelected}>
             <SelectTrigger size="sm" aria-labelledby={labelId}>
               <SelectValue />
             </SelectTrigger>
@@ -462,13 +488,13 @@ export function SandboxResourcesSummary(props: {
         </div>
       </div>
       <ResourceCharts
-        data={query.data?.coverage === "complete" ? query.data : null}
+        data={query.data ?? null}
         loading={query.isPending}
         unavailable={query.isError || query.data?.coverage === "unavailable"}
         retry={() => {
           void query.refetch();
         }}
-        totals={selected === "all"}
+        totals={active === "all"}
         layout="totals"
       />
     </section>

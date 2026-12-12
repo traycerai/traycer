@@ -1,3 +1,4 @@
+import { isMobileApp } from "@/lib/mobile-app";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -470,12 +471,12 @@ function AccountSandboxUsage(props: {
         model={props.model}
         onSelect={null}
       />
-      {enabled && query.data !== undefined ? (
+      {enabled && !isMobileApp() ? (
         <SandboxResourcesSummary
           key={ownerScope}
           client={props.client}
           owner={props.owner}
-          window={query.data.window}
+          windowDays={props.windowDays}
           timezone={query.timezone}
         />
       ) : null}
