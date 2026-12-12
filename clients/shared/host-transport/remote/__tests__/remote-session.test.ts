@@ -7757,6 +7757,19 @@ describe("local multiplexed RemoteSession transport", () => {
           binary: null,
         },
       ]);
+      const sentBeforeOversizedProvision = sent.length;
+      expect(
+        await session.pushHostCredentialProvision(
+          {
+            token: "x".repeat(BULK_CHUNK_SIZE_BYTES),
+            refreshToken: "oversized-refresh",
+            familyId: "family-oversized",
+            provisionedAt: "2026-12-12T00:00:00.000Z",
+          },
+          () => true,
+        ),
+      ).toBe(false);
+      expect(sent).toHaveLength(sentBeforeOversizedProvision);
       expect(
         await session.pushHostCredentialProvision(
           {

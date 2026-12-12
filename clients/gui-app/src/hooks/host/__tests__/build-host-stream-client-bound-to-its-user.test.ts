@@ -61,6 +61,7 @@ import {
   MuxFrameType,
   type MuxFrameTypeValue,
   QosClass,
+  FINE_INBOUND_CREDIT_GRANT_BATCH,
   SESSION_CONTROL_STREAM_ID,
 } from "@traycer/protocol/host-transport/mux";
 import {
@@ -2307,6 +2308,11 @@ describe("buildHostStreamClient for a local host", () => {
       expect(originalResults).toEqual([
         { kind: "complete", deleted: true, hasBinaryPayload: false },
       ]);
+      expect(
+        muxMessagesSent(originalMux).filter(
+          ({ type }) => type === MuxFrameType.CLOSE,
+        ),
+      ).toEqual([]);
     } finally {
       discovery?.close();
       firstStream?.close();
@@ -2317,7 +2323,7 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
-  it("drops a queued credential rotation on a retired mux before a contiguous cloud demotion", async () => {
+  it("drops a queued credential rotation and sends one cloud demotion on retirement", async () => {
     const target: HostDirectoryEntry = {
       ...mockLocalHostEntry,
       hostId: "one-shot-endpoint-return-control-sequence",
@@ -2326,8 +2332,7 @@ describe("buildHostStreamClient for a local host", () => {
     observeFreshHostInstance(target.hostId);
     const provider = newProvider();
     signIn(provider, USER_A, "token-a");
-    let cloudAuthorized = true;
-    const cloudVerdict = (): boolean => cloudAuthorized;
+    const cloudVerdict = (): boolean => true;
     const endpointA = target.websocketUrl;
     if (endpointA === null)
       throw new Error("the control-sequence fixture needs a websocket URL");
@@ -2402,6 +2407,7 @@ describe("buildHostStreamClient for a local host", () => {
       };
 
       ownerA.notifyBearerRotated();
+      ownerA.notifyCloudVerdictChanged();
       const endpointB = new URL(endpointA);
       endpointB.port = endpointB.port === "4765" ? "4766" : "4765";
       websocketUrl = endpointB.toString();
@@ -2421,27 +2427,29 @@ describe("buildHostStreamClient for a local host", () => {
       ).toBe(false);
 
       websocketUrl = endpointA;
-      cloudAuthorized = false;
-      ownerA.notifyCloudVerdictChanged();
       await demotionSent.promise;
       const controlFrames = originalMux.sentBinary
         .map(decodeMuxFrame)
         .filter(({ streamId }) => streamId === SESSION_CONTROL_STREAM_ID);
       const controlTypes = controlFrames.map(({ type }) => type);
       expect(controlTypes).not.toContain(MuxFrameType.CREDENTIAL_UPDATE);
-      const demotionIndex = controlTypes.indexOf(
-        MuxFrameType.CLOUD_VERDICT_UPDATE,
-      );
-      expect(demotionIndex).toBeGreaterThan(0);
-      const demotion = controlFrames[demotionIndex];
-      const previousControl = controlFrames[demotionIndex - 1];
-      expect(demotion.seq).toBe(previousControl.seq + 1);
-      expect(postReadyMessages).toContainEqual(
+      expect(
+        postReadyMessages.filter(
+          ({ type }) => type === MuxFrameType.CLOUD_VERDICT_UPDATE,
+        ),
+      ).toEqual([
         expect.objectContaining({
           type: MuxFrameType.CLOUD_VERDICT_UPDATE,
           json: { cloudAuthorized: false },
         }),
+      ]);
+      const verdictIndex = controlTypes.indexOf(
+        MuxFrameType.CLOUD_VERDICT_UPDATE,
       );
+      expect(verdictIndex).toBeGreaterThan(0);
+      const verdict = controlFrames[verdictIndex];
+      const previousControl = controlFrames[verdictIndex - 1];
+      expect(verdict.seq).toBe(previousControl.seq + 1);
 
       const received: unknown[] = [];
       const delivered = Promise.withResolvers<void>();
@@ -2467,6 +2475,222 @@ describe("buildHostStreamClient for a local host", () => {
       ownerBWork?.close();
       ownerB?.close("test-finished");
       ownerA.close("test-finished");
+    }
+  });
+
+  it("seals only the sent stream close and replenishes credits for retired bulk frames", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "mux-local-seal-close-race",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    let cloudAuthorized = true;
+    const cloudVerdict = (): boolean => cloudAuthorized;
+    const endpointA = target.websocketUrl;
+    if (endpointA === null)
+      throw new Error("the local-seal fixture needs a websocket URL");
+    let websocketUrl = endpointA;
+    const client = await buildForWithWakeEligibility(
+      provider,
+      cloudVerdict,
+      target,
+      {
+        auth: null,
+        proactiveWakeEligible: false,
+        endpointUrl: () => websocketUrl,
+      },
+    );
+    let discovery: IStreamSession | null = null;
+    let retiredStream: IStreamSession | null = null;
+    let siblingStream: IStreamSession | null = null;
+    let unsentStream: IStreamSession | null = null;
+    try {
+      const discoverySocketCreated = nextCreatedSocket();
+      discovery = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/local-seal-discovery",
+        scripts: null,
+        stopOwners: false,
+      });
+      const discoverySocket = await discoverySocketCreated;
+      const discoveryOpen = waitForTextFrame(discoverySocket, "open");
+      discoverySocket.fireOpen();
+      await discoveryOpen;
+      const discoverySubscribe = waitForTextFrame(discoverySocket, "subscribe");
+      discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await discoverySubscribe;
+
+      const muxSocketCreated = nextCreatedSocket();
+      retiredStream = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/local-seal-retired",
+        scripts: null,
+        stopOwners: false,
+      });
+      siblingStream = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/local-seal-sibling",
+        scripts: null,
+        stopOwners: false,
+      });
+      const muxSocket = await muxSocketCreated;
+      await openMuxAndWaitForSubscriptionsWithCapabilities(muxSocket, 2, [
+        "stream.mux.v1",
+        STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
+      ]);
+      expect(retiredStream.hasSentOpenRequest()).toBe(true);
+      expect(siblingStream.hasSentOpenRequest()).toBe(true);
+      const subscribeMessages = muxMessagesSent(muxSocket).filter(
+        ({ type }) => type === MuxFrameType.SUBSCRIBE,
+      );
+      const retiredSubscribe = subscribeMessages.find(
+        (message) =>
+          worktreePathFromSubscribe(message) ===
+          "/tmp/window-mux/local-seal-retired",
+      );
+      const siblingSubscribe = subscribeMessages.find(
+        (message) =>
+          worktreePathFromSubscribe(message) ===
+          "/tmp/window-mux/local-seal-sibling",
+      );
+      if (retiredSubscribe === undefined || siblingSubscribe === undefined)
+        throw new Error("the mux did not send both admitted deletes");
+
+      const retiredFrames: unknown[] = [];
+      const initialHostFrame = Promise.withResolvers<void>();
+      retiredStream.onServerFrame((frame) => {
+        retiredFrames.push(frame);
+        initialHostFrame.resolve();
+      });
+      const siblingResults: unknown[] = [];
+      const siblingResult = Promise.withResolvers<void>();
+      siblingStream.onServerFrame((frame) => {
+        siblingResults.push(frame);
+        siblingResult.resolve();
+      });
+      const creditSent = Promise.withResolvers<void>();
+      const verdictSent = Promise.withResolvers<void>();
+      muxSocket.onBinarySend = (bytes) => {
+        const frame = decodeMuxFrame(bytes);
+        if (
+          frame.streamId === SESSION_CONTROL_STREAM_ID &&
+          frame.type === MuxFrameType.CREDIT
+        ) {
+          creditSent.resolve();
+        }
+        if (
+          frame.streamId === SESSION_CONTROL_STREAM_ID &&
+          frame.type === MuxFrameType.CLOUD_VERDICT_UPDATE
+        ) {
+          verdictSent.resolve();
+        }
+      };
+
+      muxSocket.fireMessage(
+        encodeHostMuxMessage(
+          MuxFrameType.STREAM_FRAME,
+          retiredSubscribe.streamId,
+          0,
+          { kind: "started", hasTeardown: false, hasBinaryPayload: false },
+        ),
+      );
+      await initialHostFrame.promise;
+
+      retiredStream.sendClientFrame(
+        { kind: "ping", hasBinaryPayload: false },
+        null,
+      );
+      retiredStream.close();
+      unsentStream = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/local-seal-unsent",
+        scripts: null,
+        stopOwners: false,
+      });
+      expect(unsentStream.hasSentOpenRequest()).toBe(false);
+      unsentStream.close();
+      const movedUrl = new URL(endpointA);
+      movedUrl.port = movedUrl.port === "4765" ? "4766" : "4765";
+      websocketUrl = movedUrl.toString();
+      cloudAuthorized = false;
+      client.notifyCloudVerdictChanged();
+      await verdictSent.promise;
+
+      const retiredWrites = muxSocket.sentBinary
+        .map(decodeMuxFrame)
+        .filter(({ streamId }) => streamId === retiredSubscribe.streamId);
+      expect(retiredWrites.map(({ type, seq }) => ({ type, seq }))).toEqual([
+        { type: MuxFrameType.SUBSCRIBE, seq: 0 },
+        { type: MuxFrameType.CLOSE, seq: 1 },
+      ]);
+
+      for (let index = 0; index < FINE_INBOUND_CREDIT_GRANT_BATCH; index += 1) {
+        muxSocket.fireMessage(
+          encodeMuxFrame({
+            type: MuxFrameType.STREAM_FRAME,
+            streamId: retiredSubscribe.streamId,
+            seq: index + 1,
+            qos: QosClass.BULK,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody(
+              {
+                kind: "output",
+                channel: "stdout",
+                chunk: `discarded-${index}`,
+                hasBinaryPayload: false,
+              },
+              null,
+            ),
+          }),
+        );
+      }
+      await creditSent.promise;
+      muxSocket.fireMessage(
+        encodeHostMuxMessage(
+          MuxFrameType.STREAM_FRAME,
+          siblingSubscribe.streamId,
+          0,
+          { kind: "complete", deleted: true, hasBinaryPayload: false },
+        ),
+      );
+      await siblingResult.promise;
+
+      const clientMessages = muxMessagesSent(muxSocket);
+      expect(
+        clientMessages.filter(({ type }) => type === MuxFrameType.CLOSE),
+      ).toHaveLength(1);
+      expect(
+        clientMessages
+          .filter(({ type }) => type === MuxFrameType.SUBSCRIBE)
+          .map(worktreePathFromSubscribe),
+      ).toEqual([
+        "/tmp/window-mux/local-seal-retired",
+        "/tmp/window-mux/local-seal-sibling",
+      ]);
+      expect(
+        clientMessages.filter(
+          ({ streamId, type, json }) =>
+            streamId === SESSION_CONTROL_STREAM_ID &&
+            type === MuxFrameType.CREDIT &&
+            json?.credits === FINE_INBOUND_CREDIT_GRANT_BATCH,
+        ),
+      ).toHaveLength(1);
+      expect(retiredFrames).toEqual([
+        { kind: "started", hasTeardown: false, hasBinaryPayload: false },
+      ]);
+      expect(siblingResults).toEqual([
+        { kind: "complete", deleted: true, hasBinaryPayload: false },
+      ]);
+      expect(muxSocket.closed).toBeNull();
+    } finally {
+      discovery?.close();
+      retiredStream?.close();
+      siblingStream?.close();
+      unsentStream?.close();
+      client.close("test-finished");
     }
   });
 

@@ -1484,7 +1484,6 @@ export class RemoteSession<
         {
           readonly done: (sent: boolean) => void;
           readonly mayWrite: () => boolean;
-          last: boolean;
         }
       >;
     }
@@ -1644,7 +1643,7 @@ export class RemoteSession<
    * through {@link retireOutboundSeq} and hand the CLOSE the retired
    * closure. A bare `delete` before the enqueue sends the CLOSE at seq 0.
    */
-  private readonly outboundSeq = new Map<number, number>();
+  private readonly outboundSeq = new Map<number, { next: number }>();
   private readonly restoredStreamIds = new Set<number>();
   /**
    * Terminal-stream tombstones, insertion-ordered (mirror of the host's R-2 /
@@ -2922,11 +2921,10 @@ export class RemoteSession<
     }
     const state = writes;
     return new Promise<boolean>((resolve) => {
-      let lastSeq: number | null = null;
+      let seq: number | null = null;
       const done = (sent: boolean): void => {
         state.pending.delete(done);
-        for (const [seq, write] of state.bySeq)
-          if (write.done === done) state.bySeq.delete(seq);
+        if (seq !== null) state.bySeq.delete(seq);
         resolve(sent);
       };
       const source = new OutboundChunkSource(
@@ -2938,18 +2936,19 @@ export class RemoteSession<
           binary: null,
         },
         () => {
-          lastSeq = this.nextSeq(SESSION_CONTROL_STREAM_ID);
-          state.bySeq.set(lastSeq, { done, mayWrite, last: false });
-          return lastSeq;
+          seq = this.nextSeq(SESSION_CONTROL_STREAM_ID);
+          state.bySeq.set(seq, { done, mayWrite });
+          return seq;
         },
         false,
       );
+      // An interrupted credential cannot be finished after retirement.
+      // A partial body on stream zero would also block pings and credits.
+      if (source.chunked) {
+        resolve(false);
+        return;
+      }
       state.pending.add(done);
-      source.onDrained = () => {
-        const last = lastSeq === null ? undefined : state.bySeq.get(lastSeq);
-        if (last === undefined) done(false);
-        else last.last = true;
-      };
       connection.scheduler.enqueue(source);
     });
   }
@@ -4258,6 +4257,28 @@ export class RemoteSession<
           connection.ledger.receive(muxBytes);
         }
         const frame = decodeMuxFrame(muxBytes);
+        // The host spends credit for each delivered bulk frame, even for
+        // a stream that moved or closed while that frame was in flight.
+        if (
+          !discarded &&
+          frame.type !== MuxFrameType.RESUME &&
+          frame.qos === QosClass.BULK
+        ) {
+          this.inboundTransfers.noteBulk(socketAtMs);
+          const grant = connection.inboundCredits.onBulkFrameConsumed();
+          if (grant > 0) {
+            // Attributed to the stream that earned it. The CREDIT frame itself
+            // stays on the control stream, queued exactly where it was.
+            this.inboundTransfers.noteCreditQueued(frame.streamId, Date.now());
+            this.enqueueMessage(connection, {
+              type: MuxFrameType.CREDIT,
+              streamId: SESSION_CONTROL_STREAM_ID,
+              qos: QosClass.INTERACTIVE,
+              json: { credits: grant },
+              binary: null,
+            });
+          }
+        }
         if (draining) {
           // No new exchange or credential state on a retiring socket. A
           // session FATAL still terminates the admitted connection.
@@ -4292,26 +4313,6 @@ export class RemoteSession<
         if (discarded) {
           this.onDiscardedFrame(generation, connection, frame);
           return;
-        }
-        // Bulk credit accounting is PER FRAME at receipt, symmetric with the
-        // host's spend-per-frame-sent — counting per completed message would
-        // deadlock any transfer longer than the initial credit window at
-        // exactly `INITIAL_BULK_SEND_CREDITS` frames (critique C1).
-        if (frame.qos === QosClass.BULK) {
-          this.inboundTransfers.noteBulk(socketAtMs);
-          const grant = connection.inboundCredits.onBulkFrameConsumed();
-          if (grant > 0) {
-            // Attributed to the stream that earned it. The CREDIT frame itself
-            // stays on the control stream, queued exactly where it was.
-            this.inboundTransfers.noteCreditQueued(frame.streamId, Date.now());
-            this.enqueueMessage(connection, {
-              type: MuxFrameType.CREDIT,
-              streamId: SESSION_CONTROL_STREAM_ID,
-              qos: QosClass.INTERACTIVE,
-              json: { credits: grant },
-              binary: null,
-            });
-          }
         }
         if (this.terminalStreamIds.has(frame.streamId)) {
           // Client mirror of the host's R-2 tombstone check: every terminal
@@ -8400,13 +8401,11 @@ export class RemoteSession<
    * exactly as the delete did, and keeps the CLOSE contiguous.
    */
   private retireOutboundSeq(streamId: number): () => number {
-    let next = this.outboundSeq.get(streamId) ?? 0;
+    // A pulled local write can still be withheld while the caller closes.
+    // The queued CLOSE must see that write return its unused sequence.
+    const counter = this.outboundSeq.get(streamId) ?? { next: 0 };
     this.outboundSeq.delete(streamId);
-    return () => {
-      const seq = next;
-      next += 1;
-      return seq;
-    };
+    return () => counter.next++;
   }
 
   /** Writes `frame`, reporting the bytes it hands the socket. */
@@ -8477,7 +8476,9 @@ export class RemoteSession<
       plaintext,
       sealedBearer,
       reportSent,
-      null,
+      this.dial.kind === "local"
+        ? this.outboundSeq.get(frame.streamId)
+        : undefined,
       null,
     );
   }
@@ -8508,8 +8509,8 @@ export class RemoteSession<
         muxFrame,
         null,
         reportSent,
-        null,
-        exchange,
+        undefined,
+        { exchange, replacesIndex: null },
       );
       return;
     }
@@ -8532,8 +8533,8 @@ export class RemoteSession<
       rewritten ? encodeMuxFrame(write.frame) : muxFrame,
       write.bearer,
       reportSent,
-      rewritten ? index : null,
-      exchange,
+      undefined,
+      { exchange, replacesIndex: rewritten ? index : null },
     );
   }
 
@@ -8613,7 +8614,7 @@ export class RemoteSession<
   ): void {
     // The local scheduler pulls one frame at a time and has no resume ledger.
     // Reuse an unwritten control seq for the next credit, verdict or ping.
-    this.outboundSeq.set(SESSION_CONTROL_STREAM_ID, frame.seq);
+    this.outboundSeq.set(SESSION_CONTROL_STREAM_ID, { next: frame.seq });
     if (frame.type === MuxFrameType.HOST_CREDENTIAL_PROVISION)
       this.localProvisionWrites
         .get(connection)
@@ -8625,6 +8626,7 @@ export class RemoteSession<
   private localDrainFrame(
     connection: ActiveConnection,
     bytes: Uint8Array,
+    counter: { next: number } | undefined,
   ): Uint8Array | null {
     const frame = decodeMuxFrame(bytes);
     if (
@@ -8650,14 +8652,14 @@ export class RemoteSession<
     }
 
     const { streamId, seq } = frame;
+    // A concurrent close already purged the queue and captured this same
+    // counter. Preserve its CLOSE for a peer that saw any earlier chunk.
+    if (counter !== undefined) counter.next = seq;
     const stream = this.subscriptions.get(streamId);
     if (stream === undefined) {
-      // A concurrent move or close can have queued a CLOSE counting this
-      // unsent frame. The old id must not emit a gap on the draining socket.
-      connection.scheduler.dropStreamOutbound(streamId);
+      if (seq === 0) connection.scheduler.dropStreamOutbound(streamId);
       return null;
     }
-    this.outboundSeq.set(streamId, seq);
     if (frame.type === MuxFrameType.SUBSCRIBE) {
       // An unstarted subscription has no peer to CLOSE. A partial, chunked
       // subscribe needs an abort at the first unwritten sequence instead.
@@ -8694,9 +8696,11 @@ export class RemoteSession<
     muxFrame: Uint8Array,
     sealedBearer: string | null,
     reportSent: (bytes: number) => void,
-    replacesIndex: number | null,
-    exchange: ResumeExchange | null,
+    localSequence: { next: number } | undefined,
+    resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
   ): Promise<void> {
+    const exchange = resume?.exchange ?? null;
+    const replacesIndex = resume?.replacesIndex ?? null;
     const leg = connection.socket;
     // A frame whose leg went, or whose resume round was cancelled, while it
     // sealed is in the ledger, sealed or not: the next exchange resends it, so
@@ -8748,7 +8752,11 @@ export class RemoteSession<
           this.dropUnwritableCredential(generation);
           return;
         }
-        const allowed = this.localDrainFrame(connection, muxFrame);
+        const allowed = this.localDrainFrame(
+          connection,
+          muxFrame,
+          localSequence,
+        );
         if (allowed === null) return;
         sealed = allowed;
       } else if (
@@ -8814,17 +8822,16 @@ export class RemoteSession<
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
-    if (provision !== undefined) {
-      const sent = decodeMuxFrame(muxFrame);
-      this.localProvisionWrites.get(connection)?.bySeq.delete(sent.seq);
-      if (provision.last) provision.done(true);
-    }
+    provision?.done(true);
   }
 
   private nextSeq(streamId: number): number {
-    const current = this.outboundSeq.get(streamId) ?? 0;
-    this.outboundSeq.set(streamId, current + 1);
-    return current;
+    let counter = this.outboundSeq.get(streamId);
+    if (counter === undefined) {
+      counter = { next: 0 };
+      this.outboundSeq.set(streamId, counter);
+    }
+    return counter.next++;
   }
 
   private allocateStreamId(): number {
