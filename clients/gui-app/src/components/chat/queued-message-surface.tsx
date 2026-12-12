@@ -971,7 +971,8 @@ function QueuedMessageRowContent(props: {
    * replies at three lines each are mostly prose nobody acts on from here.
    */
   readonly agentFold: QueuedMessageRowContentAgentFold | null;
-  readonly editActionCopy: { readonly label: string; readonly title: string };
+  /** `null` when the row offers no Edit. */
+  readonly editActionCopy: QueuedMessageEditActionCopy | null;
   readonly handleEdit: () => void;
   readonly handleCancel: () => void;
   readonly handleAbortSteer: () => void;
@@ -1015,8 +1016,7 @@ function QueuedMessageRowContent(props: {
             <QueuedMessageRowActions
               actionsDisabled={props.actionState.actionsDisabled}
               steerNowDisabled={props.actionState.steerNowDisabled}
-              editLabel={props.editActionCopy.label}
-              editTitle={props.editActionCopy.title}
+              editCopy={props.editActionCopy}
               onEdit={props.handleEdit}
               onCancel={props.handleCancel}
               onSteerNow={props.handleSteerNow}
@@ -1953,19 +1953,25 @@ function ReceivedAgentBadge(props: {
   );
 }
 
+/**
+ * `null` when the host refuses to edit the row: a message from an external
+ * conversation (`QUEUE_ITEM_EXTERNAL_OWNED`). Moving a same-turn row to the
+ * composer is a cancel, not an edit, and stays.
+ */
 function queuedMessageEditActionCopy(
   item: OpenChatQueuedItem,
-): QueuedMessageEditActionCopy {
-  if (item.kind !== "prompt" || item.delivery !== "same_turn") {
+): QueuedMessageEditActionCopy | null {
+  if (item.kind === "prompt" && item.delivery === "same_turn") {
     return {
-      label: "Edit queued message",
-      title: "Edit queued message",
+      label: "Move queued message to composer",
+      title:
+        "Removes this follow-up from the queue and loads it into the composer",
     };
   }
+  if (item.kind === "prompt" && item.message.kind === "external") return null;
   return {
-    label: "Move queued message to composer",
-    title:
-      "Removes this follow-up from the queue and loads it into the composer",
+    label: "Edit queued message",
+    title: "Edit queued message",
   };
 }
 
@@ -2096,8 +2102,7 @@ function QueuedMessageAbortSteerButton(props: {
 function QueuedMessageRowActions(props: {
   readonly actionsDisabled: boolean;
   readonly steerNowDisabled: boolean;
-  readonly editLabel: string;
-  readonly editTitle: string;
+  readonly editCopy: QueuedMessageEditActionCopy | null;
   readonly onEdit: () => void;
   readonly onCancel: () => void;
   readonly onSteerNow: () => void;
@@ -2107,9 +2112,9 @@ function QueuedMessageRowActions(props: {
   return (
     <div className="ml-auto flex shrink-0 items-center justify-end gap-0.5">
       <span className="flex shrink-0 items-center gap-0.5">
-        {messageInput ? (
+        {messageInput && props.editCopy !== null ? (
           <TooltipWrapper
-            label={props.editTitle}
+            label={props.editCopy.title}
             side="top"
             sideOffset={6}
             align={undefined}
@@ -2120,7 +2125,7 @@ function QueuedMessageRowActions(props: {
               variant="muted"
               className="shrink-0"
               disabled={props.actionsDisabled}
-              aria-label={props.editLabel}
+              aria-label={props.editCopy.label}
               onClick={props.onEdit}
             >
               <Pencil className="size-3.5" />
