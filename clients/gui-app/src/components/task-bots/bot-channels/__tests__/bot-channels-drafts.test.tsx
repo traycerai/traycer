@@ -935,3 +935,187 @@ describe("what a lost write leaves held", () => {
     expect(opsOf(server, "audience.update")).toHaveLength(1);
   });
 });
+
+describe("an answer from a session that has moved on", () => {
+  it("never shows a read the old session asked for once the same person signed in again", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    server.state.bindingsGate = gate.promise;
+    const readsBefore = opsOf(server, "bindings.list").length;
+    act(() => {
+      void view.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "bindings"],
+      });
+    });
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.list")).toHaveLength(readsBefore + 1);
+    });
+    act(() => {
+      signOut();
+    });
+    server.state.bindings = [BUSY];
+    signIn("user-1");
+    await screen.findByText("list pending");
+    gate.resolve();
+
+    await screen.findByText("C9");
+    await waitFor(() => {
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(screen.queryByText("general")).toBeNull();
+    expect(pendingFields()).toBe("");
+  });
+
+  it("does not let a Connect answered after the session moved replace the new session's channel", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      channelUpdateGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await user.click(buttonNamed("Connect"));
+    await waitFor(() => {
+      expect(opsOf(server, "channels.update")).toHaveLength(1);
+    });
+    act(() => {
+      signOut();
+    });
+    server.state.channels = [NOT_CONNECTED_SLACK];
+    signIn("user-1");
+    await screen.findByText("Not connected");
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(view.queryClient.isMutating()).toBe(0);
+    });
+    expect(server.state.channels).toMatchObject([
+      { state: "connected", enabled: true },
+    ]);
+    expect(screen.getByText("Not connected")).not.toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+});
+
+/** Every control of the section is off, or the section is not drawn at all. */
+function expectNoControlOn(): void {
+  for (const name of ["Connect", "Disconnect", "Add channel", "Remove"]) {
+    for (const button of screen.queryAllByRole("button", { name })) {
+      expect(button.hasAttribute("disabled")).toBe(true);
+    }
+  }
+  for (const box of screen.queryAllByRole("checkbox")) {
+    expect(box.hasAttribute("disabled")).toBe(true);
+  }
+  for (const field of screen.queryAllByRole("textbox")) {
+    expect(field.hasAttribute("disabled")).toBe(true);
+  }
+}
+
+describe("a client ahead of the signed-in account", () => {
+  it("offers nothing to edit, forgets the draft and writes nothing", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    const sentBefore = server.requests.length;
+    server.moveClientIdentity("user-2");
+    view.rerender(EDITABLE, server);
+
+    expectNoControlOn();
+    expect(pendingFields()).toBe("");
+    await user.click(buttonNamed("Save"));
+    expect(server.requests.slice(sentBefore)).toEqual([]);
+  });
+
+  it("keeps Connect off", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const view = mount(server, EDITABLE);
+
+    await sectionLoaded();
+    expect(buttonNamed("Connect").disabled).toBe(false);
+    const sentBefore = server.requests.length;
+    server.moveClientIdentity("user-2");
+    view.rerender(EDITABLE, server);
+
+    expectNoControlOn();
+    expect(server.requests.slice(sentBefore)).toEqual([]);
+  });
+});
+
+describe("the channel options read", () => {
+  const twoPages = {
+    channels: [ENABLED_SLACK],
+    bindings: [MENTION_ONLY],
+    moreOptions: [{ key: "channel:C3", label: "third" }],
+  };
+
+  function secondPagesAsked(server: Server): number {
+    return server.requests.filter(
+      (request) =>
+        request.op === "options.list" && request.query.cursor !== undefined,
+    ).length;
+  }
+
+  it("does not ask for its next page once the client's account moved ahead of the page it was reading", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ ...twoPages, optionsGate: gate.promise });
+    const view = mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await waitFor(() => {
+      expect(opsOf(server, "options.list")).toHaveLength(1);
+    });
+    server.moveClientIdentity("user-2");
+    view.rerender(EDITABLE, server);
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(opsOf(server, "options.list")).toHaveLength(1);
+    expect(secondPagesAsked(server)).toBe(0);
+  });
+
+  it("leaves the next page to the new session's own read when the same person signed in again", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({ ...twoPages, optionsGate: gate.promise });
+    const view = mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await waitFor(() => {
+      expect(opsOf(server, "options.list")).toHaveLength(1);
+    });
+    act(() => {
+      signOut();
+    });
+    signIn("user-1");
+    await waitFor(() => {
+      expect(opsOf(server, "options.list")).toHaveLength(2);
+    });
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    expect(opsOf(server, "options.list")).toHaveLength(3);
+    expect(secondPagesAsked(server)).toBe(1);
+  });
+});

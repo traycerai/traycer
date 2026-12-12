@@ -13,13 +13,11 @@ import {
   sendBotConnectorCall,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import {
-  writeSignIn,
-  type BotConnectorSettingsClient,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  type BotConnectorReadScope,
 } from "@/lib/query-keys";
 
 /** Enabling or renaming names the handle; disabling retires it with null. */
@@ -29,11 +27,8 @@ export interface BotChannelUpdate {
   readonly handle: string | null;
 }
 
-/** The viewer and client a write was sent under; its answer updates only their read. */
-interface ChannelUpdateContext {
-  readonly client: BotConnectorSettingsClient;
-  readonly viewerUserId: string | null;
-}
+/** The client and session a write was pressed under; its answer updates only their read. */
+type ChannelUpdateContext = BotConnectorReadScope;
 
 /**
  * `PUT /api/connector-bindings/channels`: answers only once Slack holds the
@@ -51,10 +46,10 @@ export function useBotChannelUpdateMutation(
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: botConnectorMutationKeys.updateChannel(),
-    onMutate: () => ({ client: viewer.client, viewerUserId: viewer.userId }),
+    onMutate: () => ({ client: viewer.client, signIn: viewer.signIn }),
     // Sent only under the sign-in the section was drawn for.
     mutationFn: async (update) => {
-      const origin = writeSignIn(viewer.client, viewer.signIn);
+      const origin = liveSignIn(viewer.client, viewer.signIn);
       if (origin === null) {
         throw new BotConnectorSettingsError({ kind: "unauthorized" });
       }
@@ -77,11 +72,7 @@ export function useBotChannelUpdateMutation(
     },
     onSuccess: (channel, _update, context) => {
       queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
-        botConnectorQueryKeys.channels(
-          context.client,
-          context.viewerUserId,
-          bot,
-        ),
+        botConnectorQueryKeys.channels(context, bot),
         [channel],
       );
     },
@@ -96,11 +87,7 @@ export function useBotChannelUpdateMutation(
         return;
       }
       void queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.channels(
-          context.client,
-          context.viewerUserId,
-          bot,
-        ),
+        queryKey: botConnectorQueryKeys.channels(context, bot),
       });
     },
   });

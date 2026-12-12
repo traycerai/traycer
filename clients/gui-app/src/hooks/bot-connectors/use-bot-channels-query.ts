@@ -9,7 +9,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   retryBotConnectorRead,
-  sendBotConnectorCall,
+  sendBotConnectorRead,
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -20,12 +20,12 @@ function botChannelsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
 ) {
-  const { client, userId } = viewer;
+  const { userId } = viewer;
   return queryOptions<ReadonlyArray<SlackBotChannel>>({
-    queryKey: botConnectorQueryKeys.channels(client, userId, bot),
+    queryKey: botConnectorQueryKeys.channels(viewer, bot),
     meta: signInReadMeta(userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "channels.list", bot }, null))
+      (await sendBotConnectorRead(viewer, { op: "channels.list", bot }))
         .channels,
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
