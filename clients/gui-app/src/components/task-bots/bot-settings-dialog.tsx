@@ -1,9 +1,5 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Laptop } from "lucide-react";
-import { useStore } from "zustand";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -16,12 +12,8 @@ import {
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { chatMaxModeContextForToolbar } from "@/components/home/data/model-max-mode";
-import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
-import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -34,26 +26,17 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
-import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
-import {
-  useHostClientForHostId,
-  useHostDirectoryEntryForHostId,
-} from "@/hooks/host/use-host-client-for-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
-import { persistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
-import { authoritativeOrFallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import type { HostRpcRegistry } from "@/lib/host";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -190,21 +173,14 @@ function BotSettingsForm(props: {
     hostId,
     "epic.setChatAppearance",
   );
-  const runSettingsSupported = useHostSupportsMethod(
-    hostId,
-    "epic.updateChatRunSettings",
-  );
 
   const [name, setName] = useState(chat.title);
   const [mascot, setMascot] = useState(() =>
     savedChatAppearance(chat.id, appearance),
   );
-  const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
-  const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
   const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
-  const updateRunSettings = useEpicUpdateChatRunSettings();
   // Answers the fields whose write did not land; the form stays open on them.
   const saveFields = useMutation<
     ReadonlyArray<string>,
@@ -262,17 +238,6 @@ function BotSettingsForm(props: {
             .then((answer) => answer.updated),
       });
     }
-    if (canWriteOwn && runSettingsSupported && runSettings !== null) {
-      writes.push({
-        field: "Runs on",
-        write: () =>
-          persistChatRunSettings(updateRunSettings.mutateAsync, {
-            epicId,
-            chatId: chat.id,
-            settings: runSettings,
-          }).then((answer) => answer.updated),
-      });
-    }
     saveFields.mutate(writes);
   };
 
@@ -299,14 +264,6 @@ function BotSettingsForm(props: {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
-        <RunsOnField
-          epicId={epicId}
-          chat={chat}
-          hostId={hostId}
-          disabled={ownLocked || !runSettingsSupported}
-          onChange={setRunSettings}
-          onPickPendingChange={setRunsOnPickPending}
-        />
         <SlackField chatId={chat.id} botName={shownName} disabled={ownLocked} />
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
@@ -318,7 +275,7 @@ function BotSettingsForm(props: {
             epicId={epicId}
             chat={chat}
             hostId={hostId}
-            saveDisabled={nameTaken || runsOnPickPending}
+            saveDisabled={nameTaken}
             saving={saving}
             onSave={save}
           />
@@ -533,131 +490,6 @@ function MascotField(props: {
         />
       </div>
     </div>
-  );
-}
-
-/**
- * What the chat runs on: its model, picked in the composer's own picker and
- * saved on Save for the chat's next turn, and the computer it is bound to
- * for life, which is shown and not offered. The picker waits for the chat's
- * saved tuple, so what it shows is what a pick starts from.
- */
-function RunsOnField(props: {
-  readonly epicId: string;
-  readonly chat: ChatProjection;
-  readonly hostId: string;
-  readonly disabled: boolean;
-  readonly onChange: (settings: ChatRunSettings) => void;
-  readonly onPickPendingChange: (pending: boolean) => void;
-}): ReactNode {
-  const { epicId, chat, hostId } = props;
-  const client = useHostClientForHostId(hostId);
-  const saved = useChatRunSettings({
-    client,
-    epicId,
-    chatId: chat.id,
-    enabled: true,
-  });
-  const computer = useHostDirectoryEntryForHostId(hostId)?.label ?? "";
-  const labelId = useId();
-  let picker: ReactNode = null;
-  if (saved.isSuccess || saved.isError) {
-    picker = (
-      <RunsOnPicker
-        client={client}
-        hostId={hostId}
-        seed={saved.data?.settings ?? chat.settings}
-        disabled={props.disabled}
-        onChange={props.onChange}
-        onPickPendingChange={props.onPickPendingChange}
-      />
-    );
-  } else if (saved.fetchStatus !== "idle") {
-    picker = (
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
-      />
-    );
-  }
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-ui-sm font-medium text-foreground">
-        Runs on
-      </span>
-      <div
-        role="group"
-        aria-labelledby={labelId}
-        className="flex flex-wrap items-center gap-2"
-      >
-        {picker}
-        <Badge variant="outline">
-          <Laptop data-icon="inline-start" />
-          {computer.length > 0 ? computer : "Its computer"}
-        </Badge>
-      </div>
-    </div>
-  );
-}
-
-/**
- * The model picker over one toolbar store, seeded once from the chat's
- * saved tuple: a later read does not reseed it under the person's pick.
- */
-function RunsOnPicker(props: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string;
-  readonly seed: ChatRunSettings | null;
-  readonly disabled: boolean;
-  readonly onChange: (settings: ChatRunSettings) => void;
-  readonly onPickPendingChange: (pending: boolean) => void;
-}): ReactNode {
-  const { client, hostId, onPickPendingChange } = props;
-  const [seed] = useState(props.seed);
-  const toolbarStore = useComposerToolbarStore(
-    null,
-    authoritativeOrFallbackSeedSource(seed, null, client),
-    props.onChange,
-    {
-      hostClient: client,
-      hostId,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      stagedSurfaceKey: null,
-      sendsToRestingSandbox: false,
-    },
-  );
-  const reasoning = useStore(toolbarStore, (state) => state.reasoning);
-  const serviceTier = useStore(toolbarStore, (state) => state.serviceTier);
-  const maxModeContext = useMemo(
-    () => chatMaxModeContextForToolbar(reasoning, serviceTier),
-    [reasoning, serviceTier],
-  );
-  // A pick waiting on its model list has not reached `onChange` yet.
-  const pickPending = useStore(
-    toolbarStore,
-    (state) => state.pendingSettingsEmit,
-  );
-  useEffect(() => {
-    onPickPendingChange(pickPending);
-  }, [onPickPendingChange, pickPending]);
-  return (
-    <HarnessModelPicker
-      withUltracode={false}
-      labelDisplay="responsive"
-      store={toolbarStore}
-      maxModeContext={maxModeContext}
-      withServiceTier
-      withReasoning
-      disabled={props.disabled}
-      registerActivation={false}
-      createProfileHostId={hostId}
-      runTargetHostId={hostId}
-      terminalLoginSurface={null}
-      profileAdmission={null}
-      embedding={null}
-    />
   );
 }
 
