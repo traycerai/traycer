@@ -1,10 +1,25 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { openInSidePane } from "@/lib/bots-in-tasks";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  classifiableChat,
+  openInSidePane,
+  settledTaskChatRole,
+} from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   isMobileViewport,
   useIsMobileViewport,
@@ -33,7 +48,7 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
-import type { TaskChatRow } from "./task-bots-model";
+import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -189,5 +204,67 @@ export function openAgentChat(
       ownerUserId: chat.userId,
       sessionHostId,
     }),
+  );
+}
+
+/**
+ * Opens a chat of the open task by what it is: a bot as its tab
+ * ({@link openBotTab}); a thread, an agent or an artifact's chat as its own tab
+ * beside its bot, in the task's side pane. On a phone where two tiles fit,
+ * a press inside a tile of this task, on screen (`mobileTarget`, the other
+ * tile), opens it in that other tile, so the tile pressed in keeps its place.
+ * It never changes how another chat is shown. Opens nothing while the task is
+ * not open, for a chat it does not hold, or for one whose kind is not settled
+ * yet.
+ */
+export function openTaskChat(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const state = handle.store.getState();
+  const chat = chatRow(state.chats.byId, chatId);
+  if (chat === null) return;
+  const role = settledTaskChatRole(
+    classifiableChat(chat),
+    taskChatCensus(state),
+  );
+  if (role === null) return;
+  if (role === "bot") {
+    openBotTab(taskId, taskChatRowOf(chat), handle.hostId);
+    return;
+  }
+  const node = taskChatTileRef({
+    taskId,
+    chatId,
+    name: displayTitle(chat.title, role === "thread" ? "thread" : "agent"),
+    ownerHostId: chat.hostId,
+    ownerUserId: chat.userId,
+    sessionHostId: handle.hostId,
+  });
+  const tabs = useEpicCanvasStore.getState();
+  if (
+    mobileTarget === null ||
+    tabs.activeTabId !== mobileTarget.tabId ||
+    tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
+    !readMobileTwoTilesFit()
+  ) {
+    openInSidePane(taskId, node);
+    return;
+  }
+  openTileWithNavigation(
+    {
+      node,
+      target: { tabId: mobileTarget.tabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement: null,
+      dedupe: true,
+      source: "direct_ui",
+    },
+    readNestedFocusNavigation() ?? commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
   );
 }
