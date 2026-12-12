@@ -233,6 +233,9 @@ import {
 
 beforeEach(() => {
   runnerHostRef.host.hostTokens = inertHostTokenSource();
+  // Preserve this suite's local legacy wake and lifecycle controls. Mux
+  // carrier behavior is asserted at the transport consumer seam.
+  localStorage.setItem("traycer:disable-local-stream-mux", "");
 });
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {

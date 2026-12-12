@@ -191,12 +191,27 @@ interface DirectLegOptions {
   readonly handlers: RelaySocketHandlers;
 }
 
-export type RelaySocketOptions = RelayLegOptions | DirectLegOptions;
+interface LocalLegOptions {
+  readonly localUrl: string;
+  readonly webSocketFactory: IStreamWebSocketFactory;
+  readonly handlers: RelaySocketHandlers;
+  readonly onText: (text: string) => void;
+  readonly sendPing: () => boolean | null;
+}
+
+export type RelaySocketOptions =
+  | RelayLegOptions
+  | DirectLegOptions
+  | LocalLegOptions;
 
 export class RelaySocket {
   private readonly handlers: RelaySocketHandlers;
   /** A direct leg: the socket's open is the attach, and control frames are dropped. */
   private readonly direct: boolean;
+  private readonly local: {
+    readonly onText: (text: string) => void;
+    readonly sendPing: () => boolean | null;
+  } | null;
   private socket: StreamWebSocketLike | null;
   private opened = false;
   private closed = false;
@@ -253,7 +268,11 @@ export class RelaySocket {
 
   constructor(options: RelaySocketOptions) {
     this.handlers = options.handlers;
-    this.direct = "directUrl" in options;
+    this.direct = "directUrl" in options || "localUrl" in options;
+    this.local =
+      "localUrl" in options
+        ? { onText: options.onText, sendPing: options.sendPing }
+        : null;
     this.lastInboundAt = Date.now();
     // Before the URL is built, let alone dialed: the grant goes into the query
     // string below. `beginConnectGuarded` catches a synchronous throw out of
@@ -261,7 +280,10 @@ export class RelaySocket {
     // grant, but its mux frames - the bearer in `open` included - are not
     // sealed by anything but TLS, so it passes the same gate.
     let dialUrl: string;
-    if ("directUrl" in options) {
+    if ("localUrl" in options) {
+      assertRelayAttachUrlSecure(options.localUrl);
+      dialUrl = options.localUrl;
+    } else if ("directUrl" in options) {
       assertRelayAttachUrlSecure(options.directUrl);
       dialUrl = options.directUrl;
     } else {
@@ -318,6 +340,18 @@ export class RelaySocket {
     }
     try {
       socket.send(ciphertext);
+      this.noteOutbound();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendLocalText(text: string): boolean {
+    const socket = this.socket;
+    if (this.local === null || socket === null || !this.opened) return false;
+    try {
+      socket.send(text);
       this.noteOutbound();
       return true;
     } catch {
@@ -555,6 +589,10 @@ export class RelaySocket {
   }
 
   private handleTextFrame(raw: string): void {
+    if (this.local !== null) {
+      this.local.onText(raw);
+      return;
+    }
     if (raw === SOCKET_KEEPALIVE_PONG) {
       // `noteInbound` already stamped it (and disarmed any wake probe); a pong
       // carries no extra liveness meaning now that every inbound frame counts
@@ -699,7 +737,12 @@ export class RelaySocket {
       }
       this.lastPingSentAt = now;
       try {
-        socket.send(SOCKET_KEEPALIVE_PING);
+        if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+        else {
+          const sent = this.local.sendPing();
+          if (sent === null) return;
+          if (!sent) throw new Error("local ping not sent");
+        }
         this.path.notePingSent(now);
       } catch {
         this.fail(4005, RELAY_PING_SEND_FAILED_CLOSE_REASON);
@@ -736,7 +779,11 @@ export class RelaySocket {
     this.path.retireRun();
     this.lastPingSentAt = Date.now();
     try {
-      socket.send(SOCKET_KEEPALIVE_PING);
+      if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+      else {
+        const sent = this.local.sendPing();
+        if (sent === false) throw new Error("local ping not sent");
+      }
     } catch {
       this.fail(4005, RELAY_PING_SEND_FAILED_CLOSE_REASON);
     }

@@ -430,6 +430,13 @@ function reportStreamDialTimeout(
   evidence.reportDialTimeout(hostId, attemptId, "local-ws");
 }
 
+/** The lifetime of the socket used for one capability discovery. */
+export interface StreamDiscoveryObserver {
+  readonly socketStarted: (hasDialStarted: () => boolean) => void;
+  readonly acknowledged: (capabilities: readonly string[]) => void;
+  readonly socketEnded: () => void;
+}
+
 export class WsStreamClient<
   Registry extends VersionedStreamRpcRegistry,
 > implements IStreamClient<Registry> {
@@ -670,7 +677,12 @@ export class WsStreamClient<
     method: Method,
     params: ParamsOf<Registry, Method>,
   ): IStreamSession {
-    return this.subscribeWithParamsProviderInternal(method, () => params, null);
+    return this.subscribeWithParamsProviderInternal(
+      method,
+      () => params,
+      null,
+      null,
+    );
   }
 
   subscribeAtVersion<Method extends keyof Registry & string>(
@@ -682,6 +694,7 @@ export class WsStreamClient<
       method,
       () => params,
       schemaVersion,
+      null,
     );
   }
 
@@ -699,6 +712,7 @@ export class WsStreamClient<
       method,
       paramsProvider,
       null,
+      null,
     );
   }
 
@@ -712,6 +726,22 @@ export class WsStreamClient<
       method,
       paramsProvider,
       schemaVersion,
+      null,
+    );
+  }
+
+  /** Opens the ordinary legacy session while observing its first handshake. */
+  subscribeForCapabilityDiscovery<Method extends keyof Registry & string>(
+    method: Method,
+    paramsProvider: StreamParamsProvider<Registry, Method>,
+    requiredSchemaVersion: SchemaVersion | null,
+    observer: StreamDiscoveryObserver,
+  ): IStreamSession {
+    return this.subscribeWithParamsProviderInternal(
+      method,
+      paramsProvider,
+      requiredSchemaVersion,
+      observer,
     );
   }
 
@@ -721,6 +751,7 @@ export class WsStreamClient<
     method: Method,
     paramsProvider: StreamParamsProvider<Registry, Method>,
     requiredSchemaVersion: SchemaVersion | null,
+    discoveryObserver: StreamDiscoveryObserver | null,
   ): IStreamSession {
     if (this.closed) {
       // Defense-in-depth (tech-plan D4): a subscribe on an already-closed
@@ -752,6 +783,7 @@ export class WsStreamClient<
       method,
       paramsProvider,
       requiredSchemaVersion,
+      discoveryObserver,
       registry: this.options.registry,
       endpoint: this.options.endpoint,
       boundHostId: this.options.hostId,
@@ -1858,6 +1890,7 @@ type ExtractOpenRequest<MethodRegistry> =
 
 interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
   readonly method: keyof Registry & string;
+  readonly discoveryObserver: StreamDiscoveryObserver | null;
   /**
    * Read once per wire subscribe, and handed the version the params are about
    * to be declared at. This transport always knows it by then -
@@ -2946,6 +2979,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.handleSocketClose(event);
     };
 
+    this.notifyDiscovery((observer) =>
+      observer.socketStarted(() => socket.hasDialStarted?.() ?? true),
+    );
+
     // Time queued for a dial slot says nothing about the host.
     whenDialStarted(socket, () => {
       if (socket !== this.activeSocket) {
@@ -3231,6 +3268,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.onTransportDrop();
       return;
     }
+    this.notifyDiscovery((observer) =>
+      observer.acknowledged(ackParse.data.capabilities),
+    );
     this.openAcknowledged = true;
     this.acknowledgedHostInstanceId = ackParse.data.hostInstanceId;
     this.answerInvitedSignIn();
@@ -4824,6 +4864,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.retractSession();
     this.releaseAdmission();
     this.answerInvitedSignIn();
+    if (this.activeSocket !== null)
+      this.notifyDiscovery((observer) => observer.socketEnded());
     this.activeSocket = null;
     this.openFrameToken = null;
     this.presentedToken = null;
@@ -4890,6 +4932,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private teardownSocket(code: number, reason: string): void {
     const socket = this.activeSocket;
+    if (socket !== null)
+      this.notifyDiscovery((observer) => observer.socketEnded());
     // Same ordering rule as the drop path: retract while the announced host is
     // still known. `teardownSocket` is the caller-`close()` and fatal-error
     // leg, so between the two of them no announced session outlives its socket.
@@ -4914,6 +4958,18 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       socket.close(code, reason);
     } catch (cause) {
       void cause;
+    }
+  }
+
+  private notifyDiscovery(
+    notify: (observer: StreamDiscoveryObserver) => void,
+  ): void {
+    const observer = this.config.discoveryObserver;
+    if (observer === null) return;
+    try {
+      notify(observer);
+    } catch {
+      // An observer cannot interrupt the legacy session's handshake or close.
     }
   }
 

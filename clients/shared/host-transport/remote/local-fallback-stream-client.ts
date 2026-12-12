@@ -1,0 +1,855 @@
+import type {
+  IncompatibilityUpgradeGuidance,
+  SchemaVersion,
+  VersionedRpcRegistry,
+} from "@traycer/protocol/framework/index";
+import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type {
+  IHostStreamClient,
+  ReconnectAllOptions,
+} from "../host-stream-client";
+import type { StreamParamsProvider } from "../i-stream-client";
+import {
+  signalsBackoff,
+  type IStreamSession,
+  type ServerFrameHandler,
+  type StatusChangeHandler,
+  type StreamCloseReason,
+  type StreamFrameEnvelope,
+} from "../i-stream-session";
+import {
+  WsStreamClient,
+  type ParamsOf,
+  type StreamDiscoveryObserver,
+  type StreamMethodSupport,
+} from "../ws-stream-client";
+import type { HostInstance } from "../released-sign-on";
+import { STREAM_CAPABILITY_MUX_V1 } from "@traycer/protocol/framework/stream-ws-protocol";
+import type { AvailabilityRecoveryKind } from "../availability-recovery-kind";
+import { streamReportsOutboundDebt } from "@traycer/protocol/host-transport/remote/logical-stream";
+import {
+  acquireRemoteSession,
+  remoteSessionCacheKey,
+  type RemoteSessionAcquirePolicy,
+  type RemoteSessionIdentity,
+} from "./active-remote-sessions";
+import { RemoteStreamClient } from "./remote-stream-client";
+import type { IRemoteSession } from "./remote-session";
+
+/** A subscription whose owner survives an early carrier fallback. */
+class FallbackStreamSession implements IStreamSession {
+  private current: IStreamSession | null;
+  private readonly reopen: () => IStreamSession;
+  private readonly onEnd: (session: FallbackStreamSession) => void;
+  private frameHandler: ServerFrameHandler | null = null;
+  private statusHandler: StatusChangeHandler | null = null;
+  private closeReason: StreamCloseReason | null = null;
+  private closed = false;
+  private sent = false;
+  private readonly backoffListeners = new Set<() => void>();
+  private detachBackoff: (() => void) | null = null;
+
+  constructor(
+    initial: IStreamSession | null,
+    reopen: () => IStreamSession,
+    onEnd: (session: FallbackStreamSession) => void,
+  ) {
+    this.current = initial;
+    this.reopen = reopen;
+    this.onEnd = onEnd;
+    if (initial !== null) this.attach(initial);
+  }
+
+  start(session: IStreamSession): void {
+    if (this.closed) {
+      session.close();
+      return;
+    }
+    this.current = session;
+    this.attach(session);
+  }
+
+  private attach(session: IStreamSession): void {
+    session.onServerFrame((envelope, binary) => {
+      if (this.current === session && !this.closed)
+        this.frameHandler?.(envelope, binary);
+    });
+    session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (this.current !== session || this.closed) return;
+      if (status === "closed") {
+        this.closed = true;
+        this.closeReason = reason;
+        this.detachBackoff?.();
+        this.detachBackoff = null;
+        this.onEnd(this);
+      }
+      this.statusHandler?.(status, reason, retryCause, continuity);
+    });
+    if (!this.closed && signalsBackoff(session))
+      this.detachBackoff = session.onBackoffEntered(() => {
+        for (const listener of this.backoffListeners) listener();
+      });
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  switchToLegacy(): void {
+    if (this.closed) return;
+    const previous = this.current;
+    if (previous === null) return;
+    this.sent ||= previous.hasSentOpenRequest();
+    this.detachBackoff?.();
+    this.detachBackoff = null;
+    // Let a side-effecting consumer stop itself before any new open can go out.
+    this.statusHandler?.("reconnecting", null, null, null);
+    if (this.closed) return;
+    previous.onStatusChange(() => undefined);
+    previous.onServerFrame(() => undefined);
+    previous.close();
+    this.current = this.reopen();
+    this.attach(this.current);
+  }
+
+  sendClientFrame(
+    envelope: StreamFrameEnvelope,
+    binaryPayload: Uint8Array | null,
+  ): void {
+    if (!this.closed) this.current?.sendClientFrame(envelope, binaryPayload);
+  }
+
+  onServerFrame(handler: ServerFrameHandler): void {
+    this.frameHandler = handler;
+  }
+
+  onStatusChange(handler: StatusChangeHandler): void {
+    this.statusHandler = handler;
+    if (this.closed) handler("closed", this.closeReason, null, null);
+  }
+
+  onBackoffEntered(listener: () => void): () => void {
+    this.backoffListeners.add(listener);
+    return () => this.backoffListeners.delete(listener);
+  }
+
+  requestReconnect(): void {
+    if (!this.closed) this.current?.requestReconnect();
+  }
+
+  hasSentOpenRequest(): boolean {
+    return this.sent || (this.current?.hasSentOpenRequest() ?? false);
+  }
+
+  getNegotiatedSchemaVersion(): SchemaVersion | null {
+    return this.current?.getNegotiatedSchemaVersion() ?? null;
+  }
+
+  getPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
+    return this.current?.getPoolStreamHandshake?.() ?? null;
+  }
+
+  // The legacy stream has no debt seam. Do not claim it does: tunnel callers
+  // must be able to reject a transport that cannot bound its outbound queue.
+  get outboundDebtBytes(): (() => number) | undefined {
+    const current = this.current;
+    if (current === null || !streamReportsOutboundDebt(current))
+      return undefined;
+    return () => current.outboundDebtBytes();
+  }
+
+  get onOutboundProgress(): ((handler: () => void) => void) | undefined {
+    const current = this.current;
+    if (current === null || !streamReportsOutboundDebt(current))
+      return undefined;
+    return (handler) => current.onOutboundProgress(handler);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.current?.close();
+    if (this.closed) return;
+    this.closed = true;
+    this.closeReason = { kind: "caller" };
+    this.detachBackoff?.();
+    this.detachBackoff = null;
+    this.onEnd(this);
+    this.statusHandler?.("closed", this.closeReason, null, null);
+  }
+}
+
+/**
+ * Holds the public client and subscription identities while an unverified
+ * local mux switch is replaced with the legacy per-subscription transport.
+ */
+export class LocalFallbackStreamClient<
+  Registry extends VersionedStreamRpcRegistry,
+> implements IHostStreamClient<Registry> {
+  readonly instanceId: string;
+  private readonly primary: IHostStreamClient<Registry>;
+  private readonly legacy: IHostStreamClient<Registry>;
+  private active: IHostStreamClient<Registry>;
+  private readonly sessions = new Set<FallbackStreamSession>();
+  private readonly closedListeners = new Set<() => void>();
+  private readonly supportListeners = new Set<() => void>();
+  private readonly recoveryListeners = new Set<
+    (kind: AvailabilityRecoveryKind) => void
+  >();
+  private detachActive: Array<() => void> = [];
+  private closed = false;
+  private closedReason: string | null = null;
+
+  constructor(
+    primary: IHostStreamClient<Registry>,
+    legacy: IHostStreamClient<Registry>,
+  ) {
+    this.primary = primary;
+    this.legacy = legacy;
+    this.active = primary;
+    this.instanceId = primary.instanceId;
+    this.attachClient(primary);
+    if (primary.isClosed())
+      this.close(primary.getClosedReason() ?? "local-carrier-ended");
+  }
+
+  private attachClient(client: IHostStreamClient<Registry>): void {
+    this.detachActive = [
+      client.onClosed(() => {
+        if (this.active !== client || this.closed) return;
+        this.closed = true;
+        this.closedReason = client.getClosedReason();
+        for (const detach of this.detachActive) detach();
+        for (const session of [...this.sessions]) session.close();
+        this.sessions.clear();
+        if (client === this.primary) this.legacy.close("local-carrier-ended");
+        else this.primary.close("local-carrier-ended");
+        for (const listener of this.closedListeners) listener();
+        this.closedListeners.clear();
+      }),
+      client.subscribeMethodSupport(() => {
+        for (const listener of this.supportListeners) listener();
+      }),
+      client.subscribeAvailabilityRecovered((kind) => {
+        for (const listener of this.recoveryListeners) listener(kind);
+      }),
+    ];
+  }
+
+  switchToLegacy(): void {
+    if (this.closed || this.active === this.legacy) return;
+    for (const detach of this.detachActive) detach();
+    this.active = this.legacy;
+    this.attachClient(this.legacy);
+    for (const session of [...this.sessions]) session.switchToLegacy();
+    this.primary.close("local-mux-fallback");
+    for (const listener of this.supportListeners) listener();
+  }
+
+  private subscribeUsing(
+    open: (client: IHostStreamClient<Registry>) => IStreamSession,
+  ): IStreamSession {
+    const session = new FallbackStreamSession(
+      open(this.active),
+      () => open(this.legacy),
+      (ended) => this.sessions.delete(ended),
+    );
+    if (!this.closed && !session.isClosed()) this.sessions.add(session);
+    return session;
+  }
+
+  subscribe<Method extends keyof Registry & string>(
+    method: Method,
+    params: ParamsOf<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing((client) => client.subscribe(method, params));
+  }
+
+  subscribeAtVersion<Method extends keyof Registry & string>(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    params: ParamsOf<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing((client) => {
+      if (client.subscribeAtVersion === undefined)
+        throw new Error("stream client cannot pin a schema version");
+      return client.subscribeAtVersion(method, schemaVersion, params);
+    });
+  }
+
+  subscribeWithParamsProvider<Method extends keyof Registry & string>(
+    method: Method,
+    provider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing((client) =>
+      client.subscribeWithParamsProvider(method, provider),
+    );
+  }
+
+  subscribeWithParamsProviderAtVersion<Method extends keyof Registry & string>(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    provider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing((client) => {
+      if (client.subscribeWithParamsProviderAtVersion === undefined)
+        throw new Error("stream client cannot pin a schema version");
+      return client.subscribeWithParamsProviderAtVersion(
+        method,
+        schemaVersion,
+        provider,
+      );
+    });
+  }
+
+  close(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closedReason = reason;
+    for (const detach of this.detachActive) detach();
+    // A cache view releases its carrier reference but does not own the
+    // logical streams it opened. Close this client's streams before release.
+    for (const session of [...this.sessions]) session.close();
+    this.sessions.clear();
+    this.primary.close(reason);
+    this.legacy.close(reason);
+    for (const listener of this.closedListeners) listener();
+    this.closedListeners.clear();
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  getClosedReason(): string | null {
+    return this.closedReason;
+  }
+
+  onClosed(listener: () => void): () => void {
+    this.closedListeners.add(listener);
+    return () => this.closedListeners.delete(listener);
+  }
+
+  notifyBearerRotated(): void {
+    this.active.notifyBearerRotated();
+  }
+
+  notifyCloudVerdictChanged(): void {
+    this.active.notifyCloudVerdictChanged();
+  }
+
+  reconnectAll(reason: string, options: ReconnectAllOptions): void {
+    this.active.reconnectAll(reason, options);
+  }
+
+  noteHostMayHaveRestarted(reason: string): void {
+    this.active.noteHostMayHaveRestarted?.(reason);
+  }
+
+  isReady(): boolean {
+    return this.active.isReady();
+  }
+
+  isSilentFor(ms: number): boolean {
+    return this.active.isSilentFor?.(ms) ?? false;
+  }
+
+  getMethodSupport<Method extends keyof Registry & string>(
+    method: Method,
+  ): StreamMethodSupport {
+    return this.active.getMethodSupport(method);
+  }
+
+  subscribeMethodSupport(listener: () => void): () => void {
+    this.supportListeners.add(listener);
+    return () => this.supportListeners.delete(listener);
+  }
+
+  getMethodUpgradeGuidance<Method extends keyof Registry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    return this.active.getMethodUpgradeGuidance?.(method) ?? null;
+  }
+
+  getMethodSchemaVersion<Method extends keyof Registry & string>(
+    method: Method,
+  ): SchemaVersion | null {
+    return this.active.getMethodSchemaVersion(method);
+  }
+
+  subscribeAvailabilityRecovered(
+    listener: (kind: AvailabilityRecoveryKind) => void,
+  ): () => void {
+    this.recoveryListeners.add(listener);
+    return () => this.recoveryListeners.delete(listener);
+  }
+}
+
+interface LocalFallbackGroup {
+  legacyRequired: boolean;
+  references: number;
+  readonly listeners: Set<() => void>;
+}
+
+const localFallbackGroups = new Map<string, LocalFallbackGroup>();
+
+/** One client's hold on the fallback decision for a shared carrier identity. */
+export interface LocalFallbackLease {
+  readonly legacyRequired: () => boolean;
+  readonly onLegacyRequired: () => void;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly release: () => void;
+}
+
+/**
+ * Every consumer of one cached carrier must see the same switch verdict.
+ * The key comes from the session cache and includes its auth-recovery policy.
+ */
+export function retainLocalFallback(key: string): LocalFallbackLease {
+  let group = localFallbackGroups.get(key);
+  if (group === undefined) {
+    group = { legacyRequired: false, references: 0, listeners: new Set() };
+    localFallbackGroups.set(key, group);
+  }
+  const held = group;
+  held.references += 1;
+  let released = false;
+  const ownListeners = new Set<() => void>();
+  return {
+    legacyRequired: () => held.legacyRequired,
+    onLegacyRequired: () => {
+      if (held.legacyRequired) return;
+      held.legacyRequired = true;
+      for (const listener of [...held.listeners]) {
+        try {
+          listener();
+        } catch {
+          // One consumer cannot prevent its siblings from leaving this carrier.
+        }
+      }
+    },
+    subscribe: (listener) => {
+      if (released) return () => undefined;
+      ownListeners.add(listener);
+      held.listeners.add(listener);
+      if (held.legacyRequired) listener();
+      return () => {
+        ownListeners.delete(listener);
+        held.listeners.delete(listener);
+      };
+    },
+    release: () => {
+      if (released) return;
+      released = true;
+      for (const listener of ownListeners) held.listeners.delete(listener);
+      ownListeners.clear();
+      held.references -= 1;
+      if (held.references === 0 && localFallbackGroups.get(key) === held)
+        localFallbackGroups.delete(key);
+    },
+  };
+}
+
+/** Acquires a local stream carrier and preserves the legacy fallback per owner. */
+export function acquireLocalStreamClient<
+  RpcRegistry extends VersionedRpcRegistry,
+  StreamRegistry extends VersionedStreamRpcRegistry,
+>(
+  identity: RemoteSessionIdentity,
+  policy: RemoteSessionAcquirePolicy,
+  legacy: IHostStreamClient<StreamRegistry>,
+  start: boolean,
+  create: (
+    onLegacyRequired: () => void,
+    hasObserver: () => boolean,
+    identityCurrent: () => boolean,
+  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
+): IHostStreamClient<StreamRegistry> {
+  if (identity.openAuth !== "local-host")
+    throw new Error("local stream carrier needs a local identity");
+  const latch = retainLocalFallback(remoteSessionCacheKey(identity));
+  if (latch.legacyRequired()) {
+    legacy.onClosed(latch.release);
+    if (legacy.isClosed()) latch.release();
+    return legacy;
+  }
+  let session: IRemoteSession<RpcRegistry, StreamRegistry>;
+  try {
+    session = acquireRemoteSession(identity, policy, (hasObserver, current) =>
+      create(latch.onLegacyRequired, hasObserver, current),
+    );
+  } catch (error) {
+    latch.release();
+    throw error;
+  }
+  if (latch.legacyRequired()) {
+    session.close();
+    legacy.onClosed(latch.release);
+    if (legacy.isClosed()) latch.release();
+    return legacy;
+  }
+  const primary = new RemoteStreamClient(session);
+  const client = new LocalFallbackStreamClient(primary, legacy);
+  const detach = latch.subscribe(() => client.switchToLegacy());
+  client.onClosed(() => {
+    detach();
+    latch.release();
+  });
+  if (client.isClosed()) {
+    detach();
+    latch.release();
+  } else if (start) {
+    session.start();
+  }
+  return client;
+}
+
+type DiscoveryVerdict = "unknown" | "legacy" | "mux";
+
+interface DiscoverySlot {
+  readonly version: string | null;
+  verdict: DiscoveryVerdict;
+  discoverer: object | null;
+  socketStarted: boolean;
+  readonly waiters: Set<(verdict: "legacy" | "mux") => void>;
+}
+
+// The local host observer replaces this object on a process change. A WeakMap
+// retains its answer across owners without retaining a departed host process.
+const localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+
+function releaseDiscoveryWaiters(
+  slot: DiscoverySlot,
+  verdict: "legacy" | "mux",
+): void {
+  const waiters = [...slot.waiters];
+  slot.waiters.clear();
+  for (const waiter of waiters) {
+    try {
+      waiter(verdict);
+    } catch {
+      // One owner's failed open must not strand the other waiting streams.
+    }
+  }
+}
+
+function localDiscoverySlot(
+  instance: HostInstance,
+  version: string | null,
+): DiscoverySlot {
+  const previous = localDiscoveryByInstance.get(instance);
+  if (previous !== undefined && previous.version === version) return previous;
+  if (previous !== undefined) {
+    previous.discoverer = null;
+    releaseDiscoveryWaiters(previous, "legacy");
+  }
+  const slot: DiscoverySlot = {
+    version,
+    verdict: "unknown",
+    discoverer: null,
+    socketStarted: false,
+    waiters: new Set(),
+  };
+  localDiscoveryByInstance.set(instance, slot);
+  return slot;
+}
+
+/** Keeps the first local stream legacy while its ACK discovers mux support. */
+export class LocalDiscoveryStreamClient<
+  Registry extends VersionedStreamRpcRegistry,
+> implements IHostStreamClient<Registry> {
+  readonly instanceId: string;
+  private readonly legacy: WsStreamClient<Registry>;
+  private readonly createMux: () => IHostStreamClient<Registry>;
+  private readonly currentInstance: () => HostInstance;
+  private readonly isCurrentInstance: (instance: HostInstance) => boolean;
+  private readonly currentVersion: () => string | null;
+  private readonly sessions = new Set<FallbackStreamSession>();
+  private readonly closedListeners = new Set<() => void>();
+  private readonly supportListeners = new Set<() => void>();
+  private readonly recoveryListeners = new Set<
+    (kind: AvailabilityRecoveryKind) => void
+  >();
+  private readonly detach: Array<() => void> = [];
+  private mux: IHostStreamClient<Registry> | null = null;
+  private closed = false;
+  private closedReason: string | null = null;
+
+  constructor(options: {
+    readonly legacy: WsStreamClient<Registry>;
+    readonly createMux: () => IHostStreamClient<Registry>;
+    readonly currentInstance: () => HostInstance;
+    readonly isCurrentInstance: (instance: HostInstance) => boolean;
+    readonly currentVersion: () => string | null;
+  }) {
+    this.legacy = options.legacy;
+    this.createMux = options.createMux;
+    this.currentInstance = options.currentInstance;
+    this.isCurrentInstance = options.isCurrentInstance;
+    this.currentVersion = options.currentVersion;
+    this.instanceId = this.legacy.instanceId;
+    this.watchClient(this.legacy);
+  }
+
+  private watchClient(client: IHostStreamClient<Registry>): void {
+    this.detach.push(
+      client.subscribeMethodSupport(() => {
+        for (const listener of this.supportListeners) listener();
+      }),
+      client.subscribeAvailabilityRecovered((kind) => {
+        for (const listener of this.recoveryListeners) listener(kind);
+      }),
+    );
+  }
+
+  private muxClient(): IHostStreamClient<Registry> {
+    if (this.mux === null || this.mux.isClosed()) {
+      this.mux = this.createMux();
+      this.watchClient(this.mux);
+    }
+    return this.mux;
+  }
+
+  private subscribeUsing<Method extends keyof Registry & string>(
+    method: Method,
+    provider: StreamParamsProvider<Registry, Method>,
+    requiredVersion: SchemaVersion | null,
+    open: (client: IHostStreamClient<Registry>) => IStreamSession,
+  ): IStreamSession {
+    let cancelWait = (): void => undefined;
+    const wrapped = new FallbackStreamSession(
+      null,
+      () => open(this.legacy),
+      (ended) => {
+        cancelWait();
+        this.sessions.delete(ended);
+      },
+    );
+    if (this.closed) {
+      wrapped.close();
+      return wrapped;
+    }
+    this.sessions.add(wrapped);
+    const instance = this.currentInstance();
+    const slot = localDiscoverySlot(instance, this.currentVersion());
+    const start = (verdict: "legacy" | "mux"): void => {
+      if (wrapped.isClosed()) return;
+      wrapped.start(open(verdict === "mux" ? this.muxClient() : this.legacy));
+    };
+    if (slot.verdict !== "unknown") {
+      start(slot.verdict);
+      return wrapped;
+    }
+    if (slot.discoverer !== null) {
+      if (!slot.socketStarted) {
+        start("legacy");
+        return wrapped;
+      }
+      const waiting = (verdict: "legacy" | "mux"): void => {
+        try {
+          start(verdict);
+        } catch {
+          wrapped.close();
+        }
+      };
+      slot.waiters.add(waiting);
+      cancelWait = () => slot.waiters.delete(waiting);
+      return wrapped;
+    }
+
+    const ticket = {};
+    slot.discoverer = ticket;
+    const current = (): boolean =>
+      slot.discoverer === ticket &&
+      localDiscoveryByInstance.get(instance) === slot &&
+      this.isCurrentInstance(instance) &&
+      this.currentVersion() === slot.version;
+    const end = (): void => {
+      if (slot.discoverer !== ticket) return;
+      slot.discoverer = null;
+      slot.socketStarted = false;
+      releaseDiscoveryWaiters(slot, "legacy");
+    };
+    const observer: StreamDiscoveryObserver = {
+      socketStarted: (hasDialStarted) => {
+        if (!current()) return;
+        slot.socketStarted = true;
+        // The gate runs its admission pump before this microtask. If it could
+        // not grant this dial, do not park sibling streams in its unbounded
+        // queue; their own legacy dials can enter the gate independently.
+        queueMicrotask(() => {
+          if (current() && !hasDialStarted()) end();
+        });
+      },
+      acknowledged: (capabilities) => {
+        if (!current()) {
+          end();
+          return;
+        }
+        const verdict = capabilities.includes(STREAM_CAPABILITY_MUX_V1)
+          ? "mux"
+          : "legacy";
+        slot.verdict = verdict;
+        slot.discoverer = null;
+        slot.socketStarted = false;
+        // Let the legacy ACK handler send this stream's own SUBSCRIBE first.
+        queueMicrotask(() =>
+          releaseDiscoveryWaiters(
+            slot,
+            localDiscoveryByInstance.get(instance) === slot &&
+              this.isCurrentInstance(instance) &&
+              this.currentVersion() === slot.version
+              ? verdict
+              : "legacy",
+          ),
+        );
+      },
+      socketEnded: end,
+    };
+    try {
+      wrapped.start(
+        this.legacy.subscribeForCapabilityDiscovery(
+          method,
+          provider,
+          requiredVersion,
+          observer,
+        ),
+      );
+    } catch (error) {
+      end();
+      wrapped.close();
+      throw error;
+    }
+    // Token preparation can park before a socket exists. It must not park
+    // unrelated streams behind a discovery that has not begun dialing.
+    if (slot.discoverer === ticket && !slot.socketStarted) end();
+    return wrapped;
+  }
+
+  subscribe<Method extends keyof Registry & string>(
+    method: Method,
+    params: ParamsOf<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing(
+      method,
+      () => params,
+      null,
+      (client) => client.subscribe(method, params),
+    );
+  }
+
+  subscribeAtVersion<Method extends keyof Registry & string>(
+    method: Method,
+    version: SchemaVersion,
+    params: ParamsOf<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing(
+      method,
+      () => params,
+      version,
+      (client) => {
+        if (client.subscribeAtVersion === undefined)
+          throw new Error("stream client cannot pin a schema version");
+        return client.subscribeAtVersion(method, version, params);
+      },
+    );
+  }
+
+  subscribeWithParamsProvider<Method extends keyof Registry & string>(
+    method: Method,
+    provider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing(method, provider, null, (client) =>
+      client.subscribeWithParamsProvider(method, provider),
+    );
+  }
+
+  subscribeWithParamsProviderAtVersion<Method extends keyof Registry & string>(
+    method: Method,
+    version: SchemaVersion,
+    provider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeUsing(method, provider, version, (client) => {
+      if (client.subscribeWithParamsProviderAtVersion === undefined)
+        throw new Error("stream client cannot pin a schema version");
+      return client.subscribeWithParamsProviderAtVersion(
+        method,
+        version,
+        provider,
+      );
+    });
+  }
+
+  close(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closedReason = reason;
+    for (const session of [...this.sessions]) session.close();
+    this.sessions.clear();
+    for (const detach of this.detach) detach();
+    this.legacy.close(reason);
+    this.mux?.close(reason);
+    for (const listener of this.closedListeners) listener();
+    this.closedListeners.clear();
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+  getClosedReason(): string | null {
+    return this.closedReason;
+  }
+  onClosed(listener: () => void): () => void {
+    this.closedListeners.add(listener);
+    return () => this.closedListeners.delete(listener);
+  }
+  notifyBearerRotated(): void {
+    this.legacy.notifyBearerRotated();
+    this.mux?.notifyBearerRotated();
+  }
+  notifyCloudVerdictChanged(): void {
+    this.legacy.notifyCloudVerdictChanged();
+    this.mux?.notifyCloudVerdictChanged();
+  }
+  reconnectAll(reason: string, options: ReconnectAllOptions): void {
+    this.legacy.reconnectAll(reason, options);
+    this.mux?.reconnectAll(reason, options);
+  }
+  noteHostMayHaveRestarted(reason: string): void {
+    this.legacy.noteHostMayHaveRestarted?.(reason);
+    this.mux?.noteHostMayHaveRestarted?.(reason);
+  }
+  isReady(): boolean {
+    return this.legacy.isReady() || (this.mux?.isReady() ?? false);
+  }
+  // `legacy` is concretely `WsStreamClient`, which deliberately never answers
+  // silence or upgrade guidance (see `IHostStreamClient.isSilentFor`); only
+  // `mux` can.
+  isSilentFor(ms: number): boolean {
+    return this.mux?.isSilentFor?.(ms) ?? false;
+  }
+  getMethodSupport<Method extends keyof Registry & string>(
+    method: Method,
+  ): StreamMethodSupport {
+    return (this.mux ?? this.legacy).getMethodSupport(method);
+  }
+  getMethodUpgradeGuidance<Method extends keyof Registry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    return this.mux?.getMethodUpgradeGuidance?.(method) ?? null;
+  }
+  getMethodSchemaVersion<Method extends keyof Registry & string>(
+    method: Method,
+  ): SchemaVersion | null {
+    return (this.mux ?? this.legacy).getMethodSchemaVersion(method);
+  }
+  subscribeMethodSupport(listener: () => void): () => void {
+    this.supportListeners.add(listener);
+    return () => this.supportListeners.delete(listener);
+  }
+  subscribeAvailabilityRecovered(
+    listener: (kind: AvailabilityRecoveryKind) => void,
+  ): () => void {
+    this.recoveryListeners.add(listener);
+    return () => this.recoveryListeners.delete(listener);
+  }
+}

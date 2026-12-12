@@ -12,6 +12,10 @@ import {
   schemaVersionSchema,
 } from "../framework/ws-protocol";
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
+import {
+  clientStreamHostCredentialProvisionFrameSchema,
+  hostCredentialStateSchema,
+} from "../framework/stream-ws-protocol";
 import type { WorktreeBusyHolder } from "../framework/worktree-busy-holders";
 import type { EnvironmentStaleWrite } from "../framework/environment-stale-write";
 import {
@@ -122,6 +126,13 @@ export const MuxFrameType = {
   CREDENTIAL_UPDATE: 12,
   /** In-place cloud-verdict change: `{cloudAuthorized}` on streamId 0. */
   CLOUD_VERDICT_UPDATE: 13,
+  /** Local host credential state: `{state}` on streamId 0. */
+  HOST_CREDENTIAL_STATE: 14,
+  /** Local host credential handoff on streamId 0. */
+  HOST_CREDENTIAL_PROVISION: 15,
+  /** Local-carrier liveness probe and its response, on streamId 0. */
+  LOCAL_PING: 16,
+  LOCAL_PONG: 17,
 } as const;
 
 export type MuxFrameTypeValue =
@@ -562,6 +573,15 @@ export const credentialUpdatePayloadSchema: z.ZodType<CredentialUpdatePayload> =
 
 export const cloudVerdictUpdatePayloadSchema: z.ZodType<CloudVerdictUpdatePayload> =
   lazySchema(() => z.object({ cloudAuthorized: z.boolean() }));
+
+/** Local mux credential controls are used only after `stream.mux.v1` negotiation. */
+export const hostCredentialStatePayloadSchema = lazySchema(() =>
+  z.object({ state: hostCredentialStateSchema }),
+);
+
+export const hostCredentialProvisionPayloadSchema = lazySchema(() =>
+  clientStreamHostCredentialProvisionFrameSchema.omit({ kind: true }),
+);
 
 /**
  * Capability tag advertised in `openAck.capabilities` for in-place renewal of

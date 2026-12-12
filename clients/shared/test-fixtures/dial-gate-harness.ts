@@ -41,6 +41,9 @@ export class FakeNativeWebSocket {
 
   binaryType = "blob";
   readonly sent: string[] = [];
+  readonly sentBinary: Uint8Array[] = [];
+  onTextSend: ((data: string) => void) | null = null;
+  onBinarySend: ((data: Uint8Array) => void) | null = null;
   closed: { readonly code: number; readonly reason: string } | null = null;
   private readonly listeners = new Map<
     string,
@@ -60,8 +63,17 @@ export class FakeNativeWebSocket {
     }
   }
 
-  send(data: string): void {
-    this.sent.push(data);
+  send(data: string | ArrayBuffer | ArrayBufferView<ArrayBufferLike>): void {
+    if (typeof data === "string") {
+      this.sent.push(data);
+      this.onTextSend?.(data);
+      return;
+    }
+    const bytes = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+      : new Uint8Array(data).slice();
+    this.sentBinary.push(bytes);
+    this.onBinarySend?.(bytes);
   }
 
   close(code: number, reason: string): void {
@@ -72,8 +84,19 @@ export class FakeNativeWebSocket {
     this.dispatch("open", { data: "", code: 0, reason: "", wasClean: true });
   }
 
-  fireMessage(data: string | ArrayBuffer): void {
-    this.dispatch("message", { data, code: 0, reason: "", wasClean: true });
+  fireMessage(
+    data: string | ArrayBuffer | ArrayBufferView<ArrayBufferLike>,
+  ): void {
+    const messageData = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice()
+          .buffer
+      : data;
+    this.dispatch("message", {
+      data: messageData,
+      code: 0,
+      reason: "",
+      wasClean: true,
+    });
   }
 
   fireClose(code: number, reason: string): void {

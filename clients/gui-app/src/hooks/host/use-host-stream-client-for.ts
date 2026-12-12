@@ -6,7 +6,18 @@ import {
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
-import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import {
+  toStreamDialUrl,
+  WsStreamClient,
+} from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
+import {
+  acquireLocalStreamClient,
+  LocalDiscoveryStreamClient,
+} from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
+import { LocalStreamAdmission } from "@traycer-clients/shared/host-transport/remote/local-stream-admission";
+import { LocalCredentialProvisioner } from "@traycer-clients/shared/host-transport/remote/local-credential-provisioner";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import {
@@ -34,7 +45,10 @@ import {
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
-import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
+import type {
+  BearerSourceProvider,
+  OpenFrameBearerSource,
+} from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostTokenBearer,
   hostTokenStreamAuth,
@@ -102,6 +116,27 @@ import {
 const TRANSPORT_KEY_SEPARATOR = "\u0000";
 
 const browserStreamWebSocketFactory = createWhatwgStreamWebSocketFactory();
+
+/** A retired auth lease must not supersede a live cache identity. */
+function localStreamMuxSourceUsable(source: OpenFrameBearerSource): boolean {
+  try {
+    return source.getBearerToken().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** A renderer-wide escape hatch; absent means the negotiated path is enabled. */
+function localStreamMuxDisabled(): boolean {
+  try {
+    return (
+      globalThis.localStorage.getItem("traycer:disable-local-stream-mux") !==
+      null
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Inert placeholder satisfying `RemoteHostDirectoryEntry.remoteStatus`'s shape
@@ -449,94 +484,205 @@ export function buildHostStreamClient(
     localDoorHostTokens(params.hostTokens),
     processReleasedHosts,
   );
+  const hostBearer = hostTokenBearer(
+    localTokens,
+    params.bearer,
+    hostId,
+    noteHostTokenRefusal,
+  );
+  const released = releasedSignOnForLocalRow(
+    liveLocalRow(params.target),
+    hostId,
+    params.userId,
+    params.bearer,
+    params.auth,
+    localTokens,
+    processReleasedHosts,
+  );
+  const streamAuth = hostTokenStreamAuth(
+    {
+      tokens: localTokens,
+      hosts: processReleasedHosts,
+      currentUserId: () => params.bearer()?.identity.userId ?? null,
+      hostId,
+      signInRecovery: params.auth,
+      onState: noteHostTokenRefusal,
+      now: Date.now,
+    },
+    appStreamDoorObserver,
+  );
   // A mint reports only while a session that asked for it is open (the client
   // passes each session as the caller): a longer-lived surface's own next dial
   // asks again.
-  const client = new WsStreamClient<HostStreamRpcRegistry>({
-    registry: hostStreamRpcRegistry,
-    // THE SAME READ THE REMOTE BRANCH ABOVE IS GIVEN, now honoured on the local
-    // leg too. It was previously consulted only for the remote attach-grant
-    // mint, which made "local, and therefore indifferent to cloud
-    // authorization" true of the transport and false of the host behind it: the
-    // host registers this connection's context as live, and its background
-    // workers spend on that context for work no client asked for. So the local
-    // socket asserts the verdict on its open frame and pushes changes through
-    // `cloudVerdictUpdate`, exactly as the remote session does.
-    cloudAuthorized: params.cloudAuthorized,
-    // Named, so this client can seed its stream-method support from what an
-    // earlier handshake with the SAME host already computed instead of probing
-    // for it again. The Epic's client is minted per session, so before this the
-    // answer was re-derived - and paid for with a serial lane probe - on every
-    // Epic open. See `stream-method-support-registry.ts`.
-    hostId,
-    endpoint: params.endpoint,
-    bearer: hostTokenBearer(
-      localTokens,
-      params.bearer,
+  const makeLegacy = (): WsStreamClient<HostStreamRpcRegistry> =>
+    new WsStreamClient<HostStreamRpcRegistry>({
+      registry: hostStreamRpcRegistry,
+      // THE SAME READ THE REMOTE BRANCH ABOVE IS GIVEN, now honoured on the local
+      // leg too. It was previously consulted only for the remote attach-grant
+      // mint, which made "local, and therefore indifferent to cloud
+      // authorization" true of the transport and false of the host behind it: the
+      // host registers this connection's context as live, and its background
+      // workers spend on that context for work no client asked for. So the local
+      // socket asserts the verdict on its open frame and pushes changes through
+      // `cloudVerdictUpdate`, exactly as the remote session does.
+      cloudAuthorized: params.cloudAuthorized,
+      // Named, so this client can seed its stream-method support from what an
+      // earlier handshake with the SAME host already computed instead of probing
+      // for it again. The Epic's client is minted per session, so before this the
+      // answer was re-derived - and paid for with a serial lane probe - on every
+      // Epic open. See `stream-method-support-registry.ts`.
       hostId,
-      noteHostTokenRefusal,
-    ),
-    releasedSignOn: releasedSignOnForLocalRow(
-      liveLocalRow(params.target),
-      hostId,
-      params.userId,
-      params.bearer,
-      params.auth,
-      localTokens,
-      processReleasedHosts,
-    ),
-    // The user every owner builds this client for: the tile cache key, the
-    // app-wide stream's effect dependency, the transport key at open.
-    userId: params.userId,
-    // A refused open ran nothing, so a one-shot recovers too; `params.auth === null`
-    // keeps it from starting the sign-in's recovery.
-    ...hostTokenStreamAuth(
-      {
-        tokens: localTokens,
-        hosts: processReleasedHosts,
-        currentUserId: () => params.bearer()?.identity.userId ?? null,
-        hostId,
-        signInRecovery: params.auth,
-        onState: noteHostTokenRefusal,
-        now: Date.now,
+      endpoint: params.endpoint,
+      bearer: hostBearer,
+      releasedSignOn: released,
+      // The user every owner builds this client for: the tile cache key, the
+      // app-wide stream's effect dependency, the transport key at open.
+      userId: params.userId,
+      // A refused open ran nothing, so a one-shot recovers too; `params.auth === null`
+      // keeps it from starting the sign-in's recovery.
+      ...streamAuth,
+      // App-wide for the same reason the mint flow below is: the wall clock is a
+      // property of the machine, so every stream in the renderer parks and
+      // resumes on ONE verdict. Without it, a bearer that reads "expired" only
+      // because the clock is hours off walks this session to `goTerminal` with a
+      // diagnosis that blames the credential.
+      clock: appServerClock,
+      // Always the app-wide flow, never a per-caller one: the renderer holds
+      // several clients against one host, and the shared module is what keeps
+      // that from becoming several concurrent mints revoking each other. It
+      // resolves `unavailable` until the provisioning provider is mounted, so
+      // dev shells and tests are unaffected.
+      hostCredentialMint: appHostCredentialMintFlow,
+      // Status informs Overview only. A report has no credential provenance,
+      // so the app-wide adoption claim still expires only on its TTL.
+      onHostCredentialState: (hostId, state) => {
+        noteHostCredentialState(hostId, state);
+        useHostCredentialStatusStore.getState().report(hostId, state);
       },
-      appStreamDoorObserver,
-    ),
-    // App-wide for the same reason the mint flow below is: the wall clock is a
-    // property of the machine, so every stream in the renderer parks and
-    // resumes on ONE verdict. Without it, a bearer that reads "expired" only
-    // because the clock is hours off walks this session to `goTerminal` with a
-    // diagnosis that blames the credential.
-    clock: appServerClock,
-    // Always the app-wide flow, never a per-caller one: the renderer holds
-    // several clients against one host, and the shared module is what keeps
-    // that from becoming several concurrent mints revoking each other. It
-    // resolves `unavailable` until the provisioning provider is mounted, so
-    // dev shells and tests are unaffected.
-    hostCredentialMint: appHostCredentialMintFlow,
-    // Status informs Overview only. A report has no credential provenance,
-    // so the app-wide adoption claim still expires only on its TTL.
-    onHostCredentialState: (hostId, state) => {
-      noteHostCredentialState(hostId, state);
-      useHostCredentialStatusStore.getState().report(hostId, state);
-    },
-    // The LOCAL host's long-lived connection, so this is the leg that hears a
-    // restart tombstone from a local host restarted by somebody other than
-    // this app - a `traycer host restart` on the box, an update install. The
-    // remote branch above reports through the same relay via its mux session.
-    evidence: transportEvidenceRelay,
-    webSocketFactory: browserStreamWebSocketFactory,
-    dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
-    openAckTimeoutMs: DEFAULT_OPEN_ACK_TIMEOUT_MS,
-    pingIntervalMs: DEFAULT_PING_INTERVAL_MS,
-    pongTimeoutMs: DEFAULT_PONG_TIMEOUT_MS,
-    initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
-    maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
-    clientIdentity: getGuiClientIdentity(),
-    showsLocalRecordStalled: true,
-    // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
-    takesOwnDeleteVerdict: true,
-  });
+      // The LOCAL host's long-lived connection, so this is the leg that hears a
+      // restart tombstone from a local host restarted by somebody other than
+      // this app - a `traycer host restart` on the box, an update install. The
+      // remote branch above reports through the same relay via its mux session.
+      evidence: transportEvidenceRelay,
+      webSocketFactory: browserStreamWebSocketFactory,
+      dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
+      openAckTimeoutMs: DEFAULT_OPEN_ACK_TIMEOUT_MS,
+      pingIntervalMs: DEFAULT_PING_INTERVAL_MS,
+      pongTimeoutMs: DEFAULT_PONG_TIMEOUT_MS,
+      initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
+      maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
+      clientIdentity: getGuiClientIdentity(),
+      showsLocalRecordStalled: true,
+      // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
+      takesOwnDeleteVerdict: true,
+    });
+  const legacy = makeLegacy();
+  const source = params.bearer();
+  let client: IHostStreamClient<HostStreamRpcRegistry> = legacy;
+  if (
+    params.target.kind === "local" &&
+    source !== null &&
+    source.identity.userId === params.userId &&
+    localStreamMuxSourceUsable(source) &&
+    !localStreamMuxDisabled()
+  ) {
+    const identity = {
+      hostId,
+      userId: params.userId,
+      hostPublicKey: "",
+      hostPqPublicKey: null,
+      relayAttachUrl: "local-stream",
+      authRecovery: params.auth === null ? "terminal" : "revalidate",
+      authEpoch: authEpochFor(source),
+      openAuth: "local-host",
+    } as const;
+    client = new LocalDiscoveryStreamClient({
+      legacy,
+      currentInstance: () => processReleasedHosts.currentInstance(hostId),
+      isCurrentInstance: (instance) => processReleasedHosts.isCurrent(instance),
+      currentVersion: () => liveLocalRow(params.target)()?.version ?? null,
+      createMux: () =>
+        acquireLocalStreamClient<HostRpcRegistry, HostStreamRpcRegistry>(
+          identity,
+          { proactiveWakeEligible: params.proactiveWakeEligible },
+          makeLegacy(),
+          false,
+          (onLegacyRequired, _hasObserver, identityCurrent) => {
+            let closed = false;
+            let session: RemoteSession<
+              HostRpcRegistry,
+              HostStreamRpcRegistry
+            > | null = null;
+            const live = (): boolean =>
+              !closed &&
+              identityCurrent() &&
+              params.bearer() === source &&
+              source.identity.userId === params.userId;
+            const admission = new LocalStreamAdmission({
+              hostId,
+              userId: params.userId,
+              endpoint: params.endpoint,
+              bearer: hostBearer,
+              currentUserId: () => params.bearer()?.identity.userId ?? null,
+              released,
+              auth: streamAuth.auth(live),
+              allowAdmittedRecovery: params.auth !== null,
+              door: streamAuth.door,
+              isCurrent: live,
+            });
+            const provisioner = new LocalCredentialProvisioner({
+              hostId,
+              liveMint: () => (live() ? appHostCredentialMintFlow : null),
+              isCurrent: live,
+              schedule: (callback, delayMs) => {
+                const timer = setTimeout(callback, delayMs);
+                return () => clearTimeout(timer);
+              },
+              send: (credential, mayWrite) =>
+                session?.pushHostCredentialProvision(credential, mayWrite) ??
+                Promise.resolve(false),
+            });
+            session = new RemoteSession({
+              hostId,
+              localUrl: () => {
+                const endpoint = params.endpoint();
+                return endpoint?.hostId === hostId &&
+                  endpoint.websocketUrl !== null
+                  ? toStreamDialUrl(endpoint.websocketUrl)
+                  : null;
+              },
+              auth: admission.auth,
+              prepareOpen: admission.prepareOpen.bind(admission),
+              onLegacyRequired,
+              onHostCredentialState: (state, canProvision) => {
+                admission.noteCredentialState(state);
+                noteHostCredentialState(hostId, state);
+                useHostCredentialStatusStore.getState().report(hostId, state);
+                provisioner.observe(state, canProvision);
+              },
+              cloudAuthorized: () => live() && params.cloudAuthorized(),
+              showsNobodySignedIn: false,
+              showsLocalRecordStalled: true,
+              takesOwnDeleteVerdict: true,
+              clock: appServerClock,
+              rpcRegistry: hostRpcRegistry,
+              streamRegistry: hostStreamRpcRegistry,
+              webSocketFactory: browserStreamWebSocketFactory,
+              requestId: uuidv4,
+              evidence: transportEvidenceRelay,
+              clientIdentity: getGuiClientIdentity(),
+              livenessProbe: null,
+              ...dialTraceFor(hostId, "host-stream"),
+            });
+            session.onClosed(() => {
+              closed = true;
+              provisioner.close();
+            });
+            return session;
+          },
+        ),
+    });
+  }
   if (params.watchHostTokens) {
     const stopWatching = params.hostTokens.subscribe((change) => {
       if (change.userId === params.userId && change.hostId === hostId)

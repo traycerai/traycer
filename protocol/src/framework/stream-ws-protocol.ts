@@ -14,6 +14,9 @@ import {
 } from "@traycer/protocol/framework/client-identity";
 import { isoMillisecondTimestampSchema } from "@traycer/protocol/common/schemas";
 
+/** Both peers opt in before switching the local stream socket to mux framing. */
+export const STREAM_CAPABILITY_MUX_V1 = "stream.mux.v1";
+
 /**
  * Control frames exchanged on the `/stream` WS before (and alongside) the
  * per-method stream traffic declared by the active streaming contract. These

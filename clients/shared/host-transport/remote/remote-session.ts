@@ -9,6 +9,7 @@ import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-sel
 import {
   RemoteSession as ProtocolRemoteSession,
   type IRemoteSession,
+  type LocalSessionOptions as ProtocolLocalSessionOptions,
   type PoolSessionOptions as ProtocolPoolSessionOptions,
   type RemoteSessionEvidence,
   type RemoteSessionOptions as ProtocolRemoteSessionOptions,
@@ -265,6 +266,20 @@ export interface PoolSessionOptions<
   readonly door: HostDoorObserver | null;
 }
 
+/** A local mux uses the client's shared stream-version recording. */
+export interface LocalSessionOptions<
+  RpcRegistry extends
+    import("@traycer/protocol/framework/index").VersionedRpcRegistry,
+  StreamRegistry extends
+    import("@traycer/protocol/framework/versioned-stream-rpc").VersionedStreamRpcRegistry,
+> extends Omit<
+  ProtocolLocalSessionOptions<RpcRegistry, StreamRegistry>,
+  | "onNegotiatedMethods"
+  | "onNegotiatedStreamMethodVersions"
+  | "servedStreamMajors"
+  | "unaryResponseMs"
+> {}
+
 /**
  * Client compatibility adapter over the runtime-neutral protocol session.
  * It preserves the original constructor while keeping bearer/auth-service
@@ -279,7 +294,8 @@ export class RemoteSession<
   constructor(
     options:
       | RemoteSessionOptions<RpcRegistry, StreamRegistry>
-      | PoolSessionOptions<RpcRegistry, StreamRegistry>,
+      | PoolSessionOptions<RpcRegistry, StreamRegistry>
+      | LocalSessionOptions<RpcRegistry, StreamRegistry>,
   ) {
     let closed = false;
     const closeHooks: Array<() => void> = [];
@@ -973,17 +989,22 @@ function toProtocolSessionOptions<
 >(
   options:
     | RemoteSessionOptions<RpcRegistry, StreamRegistry>
-    | PoolSessionOptions<RpcRegistry, StreamRegistry>,
+    | PoolSessionOptions<RpcRegistry, StreamRegistry>
+    | LocalSessionOptions<RpcRegistry, StreamRegistry>,
   lifetime: SessionLifetime,
 ):
   | ProtocolRemoteSessionOptions<RpcRegistry, StreamRegistry>
-  | ProtocolPoolSessionOptions<RpcRegistry, StreamRegistry> {
+  | ProtocolPoolSessionOptions<RpcRegistry, StreamRegistry>
+  | ProtocolLocalSessionOptions<RpcRegistry, StreamRegistry> {
   const clientWiring = {
     onNegotiatedMethods: recordNegotiatedHostManifest,
     onNegotiatedStreamMethodVersions: recordNegotiatedStreamMethodVersions,
     servedStreamMajors: CLIENT_SERVED_STREAM_MAJORS,
     unaryResponseMs: UNARY_RESPONSE_TIMEOUT_MS,
   };
+  if ("localUrl" in options) {
+    return { ...options, ...clientWiring };
+  }
   if ("poolUrl" in options) {
     const { bearer, auth, door, ...coreOptions } = options;
     return {

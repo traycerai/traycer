@@ -63,6 +63,9 @@ export const NOISE_HANDSHAKE_TIMEOUT_MS = 15_000;
 /** Budget for the in-channel session `openAck` after `open{bearer}` is sent. */
 export const SESSION_OPEN_ACK_TIMEOUT_MS = 15_000;
 
+/** The existing local /stream open and switch budget. */
+export const LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS = 10_000;
+
 /** Budget for a single unary `response` after its `request` frame is sent. */
 export const UNARY_RESPONSE_TIMEOUT_MS = 30_000;
 

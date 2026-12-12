@@ -131,7 +131,7 @@ export interface RemoteSessionIdentity {
    * the user bearer on a direct leg with no grant behind it. It never shares a
    * connection with a host's session, whatever else matches.
    */
-  readonly openAuth: "session-grant-or-sign-in" | "pool-bearer";
+  readonly openAuth: "session-grant-or-sign-in" | "pool-bearer" | "local-host";
 }
 
 interface CacheEntry {
@@ -321,11 +321,13 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
     identity.userId,
     identity.openAuth === "pool-bearer"
       ? "pool"
-      : admittedHostKeyIdentity(
-          identity.hostId,
-          identity.hostPublicKey,
-          identity.hostPqPublicKey,
-        ),
+      : identity.openAuth === "local-host"
+        ? "local"
+        : admittedHostKeyIdentity(
+            identity.hostId,
+            identity.hostPublicKey,
+            identity.hostPqPublicKey,
+          ),
     identity.relayAttachUrl,
     identity.authRecovery,
     identity.authEpoch,
@@ -361,7 +363,7 @@ export interface RemoteSessionAcquirePolicy {
 }
 
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
-  if (entry.identity.openAuth === "pool-bearer") return true;
+  if (entry.identity.openAuth !== "session-grant-or-sign-in") return true;
   const suite = entry.session.noiseSuite();
   return (
     suite !== null &&
@@ -388,7 +390,7 @@ export function acquireRemoteSession<
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
-    identity.openAuth !== "pool-bearer" &&
+    identity.openAuth === "session-grant-or-sign-in" &&
     !acceptHostPqKeyForPendingDial(
       identity.hostId,
       identity.hostPublicKey,
@@ -401,7 +403,7 @@ export function acquireRemoteSession<
   let entry = entriesByKey.get(key);
   const wrongSuite =
     entry !== undefined &&
-    entry.identity.openAuth !== "pool-bearer" &&
+    entry.identity.openAuth === "session-grant-or-sign-in" &&
     (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
     (firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null ||
       !suiteMatchesIdentity(entry));
@@ -580,7 +582,13 @@ export function acquireRemoteSession<
       notifyReadinessChanged();
       return;
     }
-    if (entry.superseded || entry.session.isClosed()) {
+    if (
+      entry.identity.openAuth === "local-host" ||
+      entry.superseded ||
+      entry.session.isClosed()
+    ) {
+      // Local per-subscription sockets used to close with their last owner.
+      // Retain that lifetime for the shared local carrier as well.
       // Superseded: marked while this consumer still held it - the host
       // re-keyed or moved underneath a live reference, so
       // `closeSupersededIdentities` could not take it then and nothing sweeps
@@ -725,6 +733,11 @@ export function acquireRemoteSession<
     notifyBearerRotated: () => {
       if (!entry.keyRetired) session.notifyBearerRotated();
     },
+    pushHostCredentialProvision: (credential, mayWrite) =>
+      entry.keyRetired
+        ? Promise.resolve(false)
+        : (session.pushHostCredentialProvision?.(credential, mayWrite) ??
+          Promise.resolve(false)),
     notifyCloudVerdictChanged: () => {
       if (!entry.keyRetired) session.notifyCloudVerdictChanged();
     },
@@ -822,7 +835,7 @@ function closeSupersededIdentities(
   // has been compared with the store, so none of them retires or supersedes
   // another: the K that settles retires the losers (the key-signal observer).
   const keysAwaitRead =
-    identity.openAuth !== "pool-bearer" &&
+    identity.openAuth === "session-grant-or-sign-in" &&
     firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
   const keyChanges = snapshot.filter(([key, entry]) => {
     const suite = entry.session.noiseSuite();
@@ -830,8 +843,8 @@ function closeSupersededIdentities(
       !keysAwaitRead &&
       key !== currentKey &&
       identity.hostPqPublicKey !== null &&
-      identity.openAuth !== "pool-bearer" &&
-      entry.identity.openAuth !== "pool-bearer" &&
+      identity.openAuth === "session-grant-or-sign-in" &&
+      entry.identity.openAuth === "session-grant-or-sign-in" &&
       entry.identity.hostId === identity.hostId &&
       sameHostStaticKey(
         identity.hostId,
@@ -875,7 +888,7 @@ function closeSupersededIdentities(
     // While the first stored-K read is pending, it may also differ in K
     // alone; see `keysAwaitRead`.
     entry.identity.userId === identity.userId &&
-    (identity.openAuth === "pool-bearer" ||
+    (identity.openAuth !== "session-grant-or-sign-in" ||
       admittedHostKeyIdentity(
         identity.hostId,
         entry.identity.hostPublicKey,
@@ -887,7 +900,7 @@ function closeSupersededIdentities(
           identity.hostPqPublicKey,
         ) ||
       (keysAwaitRead &&
-        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.openAuth === "session-grant-or-sign-in" &&
         sameHostStaticKey(
           identity.hostId,
           entry.identity.hostPublicKey,
@@ -1003,7 +1016,7 @@ observeHostPqKeySignals((signal) => {
   retireEntries(
     retirableEntries().filter(
       ([, entry]) =>
-        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.openAuth === "session-grant-or-sign-in" &&
         entry.identity.hostId === signal.hostId &&
         sameHostStaticKey(
           signal.hostId,
@@ -1124,6 +1137,7 @@ export function wakeHeldRemoteSessions(
 ): void {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth === "local-host" ||
       entry.refCount <= 0 ||
       entry.superseded ||
       entry.session.isClosed() ||
@@ -1155,6 +1169,7 @@ export function wakeHeldRemoteSessions(
 export function redialRemoteSessionsFor(hostId: string, reason: string): void {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth === "local-host" ||
       entry.identity.hostId !== hostId ||
       entry.superseded ||
       entry.session.isClosed() ||
@@ -1194,7 +1209,11 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
 export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
-    if (entry.identity.userId === userId && !entry.superseded)
+    if (
+      entry.identity.openAuth !== "local-host" &&
+      entry.identity.userId === userId &&
+      !entry.superseded
+    )
       hostIds.add(entry.identity.hostId);
   }
   return Array.from(hostIds);
@@ -1203,6 +1222,7 @@ export function liveRemoteSessionHostIds(userId: string): readonly string[] {
 export function hasReadyRemoteSession(hostId: string): boolean {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       !entry.superseded &&
       suiteMatchesIdentity(entry) &&
@@ -1228,6 +1248,7 @@ export function readyRemoteSessionServes(
 ): boolean {
   for (const entry of entriesByKey.values()) {
     if (
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       entry.identity.userId === userId &&
       !entry.superseded &&
@@ -1463,6 +1484,8 @@ export function hasBorrowableRemoteSession(hostId: string): boolean {
 function findBorrowableEntry(hostId: string): CacheEntry | null {
   for (const entry of entriesByKey.values()) {
     if (
+      // A local mux carries streams only; a status borrow issues unary RPC.
+      entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       // Only durable, auth-revalidating sessions may serve borrowed reads. A
       // ready `"terminal"` one-shot shares the hostId and can precede the

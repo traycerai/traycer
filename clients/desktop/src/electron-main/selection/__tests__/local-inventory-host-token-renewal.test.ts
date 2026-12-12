@@ -117,6 +117,7 @@ async function mainWithOpenInventory(
   const send = socket.send.bind(socket);
   socket.send = (data) => {
     send(data);
+    if (typeof data !== "string") return;
     if (sentFrameKind(data) === "ping")
       queueMicrotask(() => {
         socket.fireMessage(
