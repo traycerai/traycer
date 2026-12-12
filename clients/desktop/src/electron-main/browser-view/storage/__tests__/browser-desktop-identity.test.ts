@@ -10,6 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import {
   createPublicKey,
   generateKeyPairSync,
@@ -170,6 +171,22 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
+
+/**
+ * Creating a symlink needs a privilege a non-elevated Windows account may
+ * lack, so the dangling-symlink fixture is gated on a real attempt.
+ */
+const symlinkSupported = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "symlink-probe-"));
+  try {
+    symlinkSync("missing-target", join(dir, "link"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 const HOST_ID = "host-1";
 const NONCE = Buffer.alloc(32, 7).toString("base64");
@@ -489,26 +506,28 @@ describe("this installation's browser identity", () => {
     expect(linkGate.attempts).toBe(2);
   });
 
-  it.each(["dangling symlink", "directory"] as const)(
-    "does not mistake a %s at the classical identity path for absence",
-    async (entryKind) => {
-      const path = browserDesktopIdentityFilePath();
-      if (entryKind === "dangling symlink") {
-        await symlink(join(userData.path, "missing-target"), path);
-      } else {
-        await mkdir(path);
-      }
+  for (const entryKind of ["dangling symlink", "directory"] as const) {
+    it.skipIf(entryKind === "dangling symlink" && !symlinkSupported)(
+      `does not mistake a ${entryKind} at the classical identity path for absence`,
+      async () => {
+        const path = browserDesktopIdentityFilePath();
+        if (entryKind === "dangling symlink") {
+          await symlink(join(userData.path, "missing-target"), path);
+        } else {
+          await mkdir(path);
+        }
 
-      expect(
-        await attestDesktopIdentity({ hostId: HOST_ID, nonce: NONCE }),
-      ).toBeNull();
-      expect((await lstat(path)).isSymbolicLink()).toBe(
-        entryKind === "dangling symlink",
-      );
-      if (entryKind === "directory")
-        expect((await lstat(path)).isDirectory()).toBe(true);
-    },
-  );
+        expect(
+          await attestDesktopIdentity({ hostId: HOST_ID, nonce: NONCE }),
+        ).toBeNull();
+        expect((await lstat(path)).isSymbolicLink()).toBe(
+          entryKind === "dangling symlink",
+        );
+        if (entryKind === "directory")
+          expect((await lstat(path)).isDirectory()).toBe(true);
+      },
+    );
+  }
 
   it.skipIf(process.platform === "win32")(
     "refuses a FIFO at the classical identity path without blocking or replacing it",
@@ -1226,7 +1245,7 @@ describe("this installation's browser identity", () => {
       readFile(hybridIdentityFilePath(legacy.publicKey), "utf8"),
     ).rejects.toMatchObject({ code: "ENOENT" });
 
-    resetDesktopIdentityForTests();
+    // No memo reset: the failed wrap must not leave a refusal behind.
     const retry = await attestHybridDesktopIdentity({
       hostId: HOST_ID,
       nonce: Buffer.alloc(32, 9).toString("base64"),

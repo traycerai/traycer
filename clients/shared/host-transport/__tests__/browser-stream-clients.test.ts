@@ -1131,8 +1131,8 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7])(
-    "withholds a hybrid identity challenge from a negotiated v2.%i stream",
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8])(
+    "handles a hybrid identity challenge on a negotiated v2.%i stream",
     (minor) => {
       const { factory, sockets } = makeFactory();
       const client = makeClient(factory);
@@ -1146,15 +1146,22 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
         },
       });
       completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      // The subscribe the client actually sent names this exact minor, so a
+      // negative row cannot be satisfied by a mis-negotiated stream.
+      expect(parseSent(sockets[0].textSent[1]).schemaVersion).toMatchObject({
+        major: 2,
+        minor,
+      });
 
-      sockets[0].fireText({
+      const challenge: BrowserSessionsServerFrame = {
         kind: "desktopIdentityHybridChallenge",
         hasBinaryPayload: false,
         requestId: `hybrid-v${minor}`,
         nonce: "bm9uY2U=",
-      });
+      };
+      sockets[0].fireText(challenge);
 
-      expect(received).toEqual([]);
+      expect(received).toEqual(minor === 8 ? [challenge] : []);
       stream.close();
     },
   );
