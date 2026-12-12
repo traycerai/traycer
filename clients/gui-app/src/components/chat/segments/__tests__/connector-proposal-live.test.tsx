@@ -576,7 +576,9 @@ describe("ConnectorProposalLive", () => {
     expect(connect).not.toHaveBeenCalled();
     fireEvent.click(button);
 
-    expect(connect).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
     expect(connect).toHaveBeenCalledWith({
       environmentId: ENVIRONMENT_ID,
       catalogueId: CATALOGUE_ID,
@@ -680,8 +682,10 @@ describe("ConnectorProposalLive", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(newer).toHaveBeenCalledTimes(1);
+    });
     expect(older).not.toHaveBeenCalled();
-    expect(newer).toHaveBeenCalledTimes(1);
     expect(newer).toHaveBeenCalledWith({
       environmentId: ENVIRONMENT_ID,
       catalogueId: CATALOGUE_ID,
@@ -1040,9 +1044,67 @@ describe("ConnectorProposalLive", () => {
     const button = await screen.findByRole("button", { name: "Connect" });
     expect(seen).toEqual([PERSONAL_ID]);
     fireEvent.click(button);
-    expect(connect).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
     expect(connect).toHaveBeenCalledWith({
       environmentId: PERSONAL_ID,
+      catalogueId: CATALOGUE_ID,
+    });
+    expectNoUrlOrReason();
+  });
+
+  it("connects the named team computer, not the session host", async () => {
+    const seen: string[] = [];
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveDirectory(teamDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        const environmentId = url.pathname.split("/")[4];
+        return jsonResponse(200, {
+          hosts: environmentId === TEAM_B_ID ? [windowHost] : [],
+        });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "editor" } });
+      }
+      return undefined;
+    });
+    useAuthStore.setState({
+      shareableTeams: [
+        { teamId: "team-1", slug: "team-a", avatarUrl: null },
+        { teamId: "team-2", slug: "team-b", avatarUrl: null },
+      ],
+    });
+    const named = placementBinding(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({
+            principal: { kind: "team", teamName: "Team B" },
+          }),
+      },
+      ["environment.status"],
+    );
+    renderLive({
+      environmentResolver: undefined,
+      servicesReader: (_cloud, environmentId) => {
+        seen.push(environmentId);
+        return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
+      },
+      connect,
+      dismiss: vi.fn(),
+      onOriginSignIn: true,
+      transcriptHostId: WINDOW_HOST,
+      binding: { ...named, hostId: HOST_ID },
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(seen).toEqual([TEAM_B_ID]);
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+    expect(connect).toHaveBeenCalledWith({
+      environmentId: TEAM_B_ID,
       catalogueId: CATALOGUE_ID,
     });
     expectNoUrlOrReason();
