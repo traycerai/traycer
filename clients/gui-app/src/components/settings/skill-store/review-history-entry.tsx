@@ -4,13 +4,10 @@ import {
   useRouterState,
   type HistoryState,
 } from "@tanstack/react-router";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 
 /** Marks the history entry an open review added; not part of the router's own state. */
 const REVIEW_ENTRY_KEY = "__traycerSkillReviewEntry";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function isReviewEntry(state: unknown): boolean {
   return isRecord(state) && state[REVIEW_ENTRY_KEY] === true;

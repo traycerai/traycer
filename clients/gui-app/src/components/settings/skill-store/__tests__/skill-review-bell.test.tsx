@@ -118,6 +118,8 @@ function proposal(
 }
 
 function settled(skill: ListedSkill): ListAnswer {
+  // A new skill that only waited has no row once its change is settled.
+  if (skill.inUse === null) return { kind: "skills", skills: [] };
   return { kind: "skills", skills: [{ ...skill, waiting: [] }] };
 }
 
@@ -269,7 +271,7 @@ function mountBell(
 ): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {});
   harness.auth.listEnvironments = (): Promise<EnvironmentDirectoryResult> =>
-    Promise.resolve({ kind: "ok", list: { environments } });
+    Promise.resolve({ kind: "ok", list: { environments: [...environments] } });
   installSkills(harness);
   render(
     <harness.Wrapper>
@@ -719,27 +721,12 @@ describe("the bell's skill requests", () => {
     expect(listCalls.every((call) => call.userId === USER_A)).toBe(true);
   });
 
-  it("reads a list it left unsent when the window lost focus, as soon as the person comes back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    holdLists = true;
-    signIn(USER_A);
-    mountBell(manyTeams(5), LIST_ONLY);
-    await waitFor(() => expect(listCalls).toHaveLength(4));
+  it("reads a list it skipped while the person was away when they come back after the round ended", async () => {
+    await expectSkippedListReadOnReturn(4);
+  });
 
-    setAttended(false);
-    await act(async () => {
-      for (const call of heldCalls.splice(0)) call.release();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(listCalls.map((call) => call.environmentId)).not.toContain("env-4");
-
-    holdLists = false;
-    await vi.advanceTimersByTimeAsync(10_000);
-    setAttended(true);
-    await waitFor(() =>
-      expect(listCalls.map((call) => call.environmentId)).toContain("env-4"),
-    );
+  it("reads a list it skipped while the person was away when they come back before the round ends", async () => {
+    await expectSkippedListReadOnReturn(1);
   });
 
   it("does not try a failed list again while the window is open but not focused", async () => {
@@ -796,4 +783,34 @@ async function expectQueuedConfigurationsStayPut(
   });
 
   expect(listCalls.map((call) => call.environmentId)).toEqual(dispatched);
+}
+
+/**
+ * Five configurations, four read at once. The person leaves while all four
+ * are out and `answeredWhileAway` of them answer, so the fifth is skipped;
+ * they come back, then the rest answer. The fifth is read without waiting
+ * for the three-minute timer, whether the round ended before they came back
+ * or their return joined it.
+ */
+async function expectSkippedListReadOnReturn(
+  answeredWhileAway: number,
+): Promise<void> {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  holdLists = true;
+  signIn(USER_A);
+  mountBell(manyTeams(5), LIST_ONLY);
+  await waitFor(() => expect(listCalls).toHaveLength(4));
+
+  setAttended(false);
+  for (const call of heldCalls.splice(0, answeredWhileAway)) call.release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(listCalls.map((call) => call.environmentId)).not.toContain("env-4");
+
+  holdLists = false;
+  setAttended(true);
+  for (const call of heldCalls.splice(0)) call.release();
+
+  await waitFor(() =>
+    expect(listCalls.map((call) => call.environmentId)).toContain("env-4"),
+  );
 }

@@ -7,9 +7,11 @@ import {
   screen,
 } from "@testing-library/react";
 import {
+  Link,
   RouterProvider,
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +46,15 @@ const configurationRead = vi.hoisted(() => {
   };
 });
 
+// Phone width selects the routed surface's drill-down: a list of sections at
+// `/settings`, one section's page below it.
+const viewport = vi.hoisted(() => ({ phone: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+}));
+
 vi.mock(
   "@/components/settings/panels/providers-settings-panel",
   async (importOriginal) => ({
@@ -58,19 +69,9 @@ vi.mock("@/components/settings/panels/general-settings-panel", () => ({
   GeneralSettingsPanel: () => <p>General page</p>,
 }));
 
-// The rail's rows, pressed through the modal's own section action.
 vi.mock("@/components/settings/settings-sidebar", () => ({
-  SettingsSidebar: (props: {
-    readonly mode: { readonly onSelect: (section: SettingsSectionId) => void };
-  }) => (
-    <nav>
-      <button type="button" onClick={() => props.mode.onSelect("general")}>
-        General
-      </button>
-      <button type="button" onClick={() => props.mode.onSelect("skills")}>
-        Skills
-      </button>
-    </nav>
+  SettingsSidebar: (props: { readonly mode: SidebarMode }) => (
+    <SectionRows mode={props.mode} />
   ),
 }));
 
@@ -88,6 +89,39 @@ vi.mock("@/components/settings/personal/personal-page-frame", () => ({
 }));
 
 import { SettingsModalContent } from "@/components/settings/settings-modal-content";
+import { SettingsSurface } from "@/components/settings/settings-surface";
+
+type SidebarMode =
+  | {
+      readonly kind: "modal";
+      readonly onSelect: (section: SettingsSectionId) => void;
+    }
+  | { readonly kind: "route" };
+
+/**
+ * The sidebar's rows: pressed through the modal's own section action, or
+ * links to each section's route, as the phone's list of sections has them.
+ */
+function SectionRows(props: { readonly mode: SidebarMode }): ReactNode {
+  const { mode } = props;
+  if (mode.kind === "route")
+    return (
+      <nav>
+        <Link to="/settings/general">General</Link>
+        <Link to="/settings/skills">Skills</Link>
+      </nav>
+    );
+  return (
+    <nav>
+      <button type="button" onClick={() => mode.onSelect("general")}>
+        General
+      </button>
+      <button type="button" onClick={() => mode.onSelect("skills")}>
+        Skills
+      </button>
+    </nav>
+  );
+}
 
 function SkillsPageAfterConfiguration(): ReactNode {
   const read = useSyncExternalStore(
@@ -116,6 +150,30 @@ function mountModal(): void {
   render(<RouterProvider router={router} />);
 }
 
+/** The routed Settings surface at phone width, opened at `path`. */
+function mountPhoneSettings(path: "/settings" | "/settings/skills") {
+  viewport.phone = true;
+  const rootRoute = createRootRoute({
+    component: () => <SettingsSurface lastPath={null} />,
+  });
+  const sectionRoute = (sectionPath: string) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: sectionPath,
+      component: () => null,
+    });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([
+      sectionRoute("/settings"),
+      sectionRoute("/settings/general"),
+      sectionRoute("/settings/skills"),
+    ]),
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
 function askReview(): void {
   armSkillReviewOpenIntent({
     environmentId: TEAM,
@@ -130,6 +188,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  viewport.phone = false;
   resetSettingsOpenIntentForTests();
   useSettingsSectionStore.setState({ section: null });
 });
@@ -158,6 +217,35 @@ describe("a Review from the bell and the Settings visit", () => {
     act(() => {
       useSettingsSectionStore.getState().setSection("skills");
       askReview();
+    });
+    await screen.findByText("Reading configuration");
+    act(() => configurationRead.answer(true));
+
+    expect(await screen.findByText("Review asked")).toBeTruthy();
+  });
+
+  it("ends when the phone goes back to its list of sections before the configuration is read", async () => {
+    askReview();
+    const router = mountPhoneSettings("/settings/skills");
+    await screen.findByText("Reading configuration");
+
+    // Where the header's Settings crumb goes (`mobile-app-header.tsx`).
+    await act(() => router.navigate({ to: "/settings" }));
+    act(() => configurationRead.answer(true));
+    fireEvent.click(screen.getByRole("link", { name: "Skills" }));
+
+    expect(await screen.findByText("No review")).toBeTruthy();
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+  });
+
+  it("reaches the Skills page when the phone goes there for it from its list of sections", async () => {
+    const router = mountPhoneSettings("/settings");
+    await screen.findByRole("link", { name: "Skills" });
+
+    await act(async () => {
+      const opening = router.navigate({ to: "/settings/skills" });
+      askReview();
+      await opening;
     });
     await screen.findByText("Reading configuration");
     act(() => configurationRead.answer(true));

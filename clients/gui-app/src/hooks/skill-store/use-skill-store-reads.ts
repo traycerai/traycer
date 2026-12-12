@@ -187,19 +187,40 @@ export function skillListQueryOptions(
 }
 
 /**
- * A list read of its own, started now and kept out of the list's shared
- * entry: no read already on its way can answer for it, and no write's
- * refresh can drop it. Resolves with its answer, or `undefined` when it
+ * The list read for one Review press (`reviewId`), started by it under a key
+ * of its own rather than the list's shared entry: no read already on its way
+ * can answer for it, no write's refresh can drop it, and the same press asked
+ * twice joins its own read. Resolves with its answer, or `undefined` when it
  * fails.
  */
 export function useFreshSkillListRead(
   environmentId: string,
-): () => Promise<SkillListAnswer | undefined> {
+): (reviewId: number) => Promise<SkillListAnswer | undefined> {
   const { auth, userId } = useSkillStoreViewer();
-  return async () => {
+  const queryClient = useQueryClient();
+  return async (reviewId) => {
     if (auth === null || userId === null) return undefined;
-    // A failed confirmation opens nothing, whatever the failure.
-    return readSkillList(auth, userId, environmentId).catch(() => undefined);
+    return (
+      queryClient
+        .fetchQuery(
+          // `auth` only sends as the person the key already names.
+          // eslint-disable-next-line @tanstack/query/exhaustive-deps
+          queryOptions({
+            queryKey: skillStoreQueryKeys.reviewConfirmation(
+              userId,
+              environmentId,
+              reviewId,
+            ),
+            queryFn: () => readSkillList(auth, userId, environmentId),
+            // One answer for one press: a failure is not asked again, and
+            // nothing keeps the answer once the press has it.
+            retry: false,
+            gcTime: 0,
+          }),
+        )
+        // A failed confirmation opens nothing, whatever the failure.
+        .catch(() => undefined)
+    );
   };
 }
 

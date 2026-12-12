@@ -19,6 +19,22 @@ export const skillStoreQueryKeys = {
       "history",
       skillId,
     ] as const,
+  /**
+   * The list read that confirms one Review press (`reviewId`, the intent's
+   * id). Outside `changing`, so no write's refresh drops it.
+   */
+  reviewConfirmation: (
+    userId: string | null,
+    environmentId: string,
+    reviewId: number,
+  ) =>
+    [
+      "skillStore",
+      userId,
+      environmentId,
+      "reviewConfirmation",
+      reviewId,
+    ] as const,
   /** A version never changes once made. */
   version: (
     userId: string | null,

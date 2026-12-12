@@ -76,6 +76,7 @@ export function SettingsModalContent(
   const section: SettingsSectionId = isSettingsSectionVisible(shown)
     ? shown
     : "general";
+  useSkillReviewEndsWithSkills(section);
   const held = useOpenSettingsHost();
   const content = (
     <SettingsDensityContext.Provider value="compact">
@@ -155,9 +156,6 @@ export function SettingsPanelForSection(props: {
   // Resolved before anything reads it: a tab can remember a retired section's
   // path without its route's redirect ever running.
   const section = shownSettingsSection(props.section);
-  // Here for the same reason as the reveal watcher below: both surfaces
-  // render their panel through this function.
-  useSkillReviewEndsWithSkills(section);
   // The one mount point for the settings-search reveal watcher, and the reason
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both

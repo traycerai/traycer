@@ -149,11 +149,15 @@ export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
 
 /**
  * A Review belongs to the Settings visit that went to Skills for it. Moving
- * that visit to another section ends it, before a configuration still being
- * read could hand its Skills page the Review: a later return to Skills opens
- * nothing. Arriving at Skills, the Review's own move, keeps it.
+ * that visit to another section, or on a phone back to the list of sections
+ * (`null`), ends it, before a configuration still being read could hand its
+ * Skills page the Review: a later return to Skills opens nothing. Arriving at
+ * Skills, the Review's own move, keeps it. Called by each Settings surface,
+ * which stays mounted while its section changes.
  */
-export function useSkillReviewEndsWithSkills(section: SettingsSectionId): void {
+export function useSkillReviewEndsWithSkills(
+  section: SettingsSectionId | null,
+): void {
   const previous = useRef(section);
   useEffect(() => {
     if (previous.current === "skills" && section !== "skills") {

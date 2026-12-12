@@ -295,7 +295,7 @@ function useAskedReview(
   useEffect(() => {
     if (review === null) return undefined;
     let current = true;
-    void readFresh().then((read) => {
+    void readFresh(review.id).then((read) => {
       if (current) answer(review, read);
     });
     return () => {

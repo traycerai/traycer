@@ -10,6 +10,7 @@ import {
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { settingsOwnsPath } from "@/stores/tabs/kinds/settings";
+import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import "./settings-touch-targets.css";
@@ -25,6 +26,9 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   // `null` at `/settings` itself - the index, which is depth 0 of the phone
   // drill-down and NOT a section.
   const section = settingsSectionFromPath(sectionPath);
+  // Here and not on the panel: the phone's list of sections unmounts the
+  // panel, so only the surface sees Skills left for it.
+  useSkillReviewEndsWithSkills(section);
   // Phone rules, unchanged in intent from when they lived on the route shell:
   // the rail is a pointer-width affordance, so below md the surface stacks and
   // drills down instead - the index lists the sections, a section shows its

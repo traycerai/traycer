@@ -102,32 +102,38 @@ export function useSkillReviewReader(): void {
         environmentIds,
       ),
       queryFn: async ({ signal }): Promise<RoundReach> => {
-        // Each list keeps its own answer or failure in its own entry, so a
-        // round never fails: it only asks again.
-        const sent = await mapWithConcurrency(
-          environmentIds,
-          LISTS_READ_AT_ONCE,
-          async (environmentId) => {
-            // Asked as each list is sent, not once for the round: one still
-            // queued when the person leaves the window or signs out, or when
-            // a newer round replaces this one, is not sent.
-            if (
-              signal.aborted ||
-              !isWindowAttended() ||
-              signedInUserId(useAuthStore.getState()) !== userId
-            )
-              return false;
-            await queryClient.prefetchQuery({
-              ...skillListQueryOptions(auth, userId, environmentId),
-              staleTime: 0,
-              // A bell read that fails waits for the next round rather than
-              // trying again later, when the person may have left the window.
-              retry: false,
-            });
-            return true;
-          },
-        );
-        return sent.every(Boolean) ? "every" : "some";
+        // Asked as each list is sent, not once for the round: one still
+        // queued when the person leaves the window or signs out, or when a
+        // newer round replaces this one, is not sent.
+        const mayRead = (): boolean =>
+          !signal.aborted &&
+          isWindowAttended() &&
+          signedInUserId(useAuthStore.getState()) === userId;
+        let unsent: readonly string[] = environmentIds;
+        // Coming back while the round still runs joins it rather than
+        // starting another, so what it skipped meanwhile is sent before it
+        // ends. Each pass sends at least one list, or ends the round.
+        while (unsent.length > 0 && mayRead()) {
+          // Each list keeps its own answer or failure in its own entry, so a
+          // round never fails: it only asks again.
+          const sent = await mapWithConcurrency(
+            unsent,
+            LISTS_READ_AT_ONCE,
+            async (environmentId) => {
+              if (!mayRead()) return false;
+              await queryClient.prefetchQuery({
+                ...skillListQueryOptions(auth, userId, environmentId),
+                staleTime: 0,
+                // A bell read that fails waits for the next round rather
+                // than trying again later, when the person may have left.
+                retry: false,
+              });
+              return true;
+            },
+          );
+          unsent = unsent.filter((_, index) => !sent[index]);
+        }
+        return unsent.length === 0 ? "every" : "some";
       },
       enabled:
         attended &&
