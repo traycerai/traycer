@@ -7654,6 +7654,35 @@ describe("chat tree on a mounting surface", () => {
   });
 });
 
+describe("tree rows whose drag is off", () => {
+  afterEach(cleanup);
+
+  it("are not announced as disabled: a chat row in selection mode", () => {
+    seedChatTree();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const row = screen.getByTestId("epic-sidebar-item-chat-root");
+    fireEvent.click(row, { metaKey: true });
+    expect(
+      screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+    ).toBe(true);
+
+    expect(row.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("are not announced as disabled: an artifact row in selection mode", () => {
+    seedArtifactTree();
+    testState.activePanelId = "artifacts";
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const row = screen.getByTestId("epic-sidebar-item-spec-root");
+    fireEvent.click(row, { metaKey: true });
+    expect(
+      screen.getByTestId("epic-sidebar-select-spec-root").matches(":checked"),
+    ).toBe(true);
+
+    expect(row.hasAttribute("aria-disabled")).toBe(false);
+  });
+});
+
 /**
  * The artifact tree on the phone's task drawer, through the real tree and the
  * real tile-open seam: the harness above is what standing it up costs.
@@ -7748,6 +7777,37 @@ describe("artifact tree on a mounting surface", () => {
     expect(
       screen.getByTestId("epic-sidebar-item-spec-root").className,
     ).not.toContain("h-11");
+  });
+
+  it("opens a finger's long-press menu from the row's trailing edge, not from the finger", () => {
+    vi.useFakeTimers();
+    const rowRight = 321;
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(8, 100, rowRight - 8, 44));
+    const menuPoints: number[] = [];
+    const onContextMenu = (event: MouseEvent): void => {
+      menuPoints.push(event.clientX);
+    };
+    document.addEventListener("contextmenu", onContextMenu, true);
+    try {
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+      fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
+        pointerType: "touch",
+        clientX: 60,
+        clientY: 120,
+      });
+      act(() => {
+        vi.advanceTimersByTime(700);
+      });
+
+      expect(menuPoints).toEqual([rowRight]);
+    } finally {
+      document.removeEventListener("contextmenu", onContextMenu, true);
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("folds a branch from the finger chevron without opening the row", () => {

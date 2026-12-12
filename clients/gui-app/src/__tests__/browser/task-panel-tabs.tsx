@@ -29,17 +29,15 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type {
-  ArtifactProjection,
-  TreeNode,
-  TreeSlice,
-} from "@/stores/epics/open-epic/types";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
+  fixtureTreeSlice,
   mountFixturePage,
+  type FixtureTreeEntry,
   openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
@@ -239,9 +237,9 @@ function artifact(
   id: string,
   title: string,
   age: number,
-  kind: ArtifactProjection["kind"] = "spec",
-  parentId: string | null = null,
-  layout: "folder" | "file" = "folder",
+  kind: ArtifactProjection["kind"],
+  parentId: string | null,
+  layout: "folder" | "file",
 ): ArtifactProjection {
   return {
     id,
@@ -259,12 +257,33 @@ function artifact(
 }
 
 const ARTIFACTS = [
-  artifact("task-panel-tabs-plan", "Release plan", 3_600_000, "spec", null),
-  artifact("task-panel-tabs-notes", "Rollout notes", 7_200_000),
+  artifact(
+    "task-panel-tabs-plan",
+    "Release plan",
+    3_600_000,
+    "spec",
+    null,
+    "folder",
+  ),
+  artifact(
+    "task-panel-tabs-notes",
+    "Rollout notes",
+    7_200_000,
+    "spec",
+    null,
+    "folder",
+  ),
   // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
   // Artifacts leaves out.
   {
-    ...artifact("task-panel-tabs-skill", "SKILL.md", 10_800_000),
+    ...artifact(
+      "task-panel-tabs-skill",
+      "SKILL.md",
+      10_800_000,
+      "spec",
+      null,
+      "folder",
+    ),
     relativePath: "skills/greeter/SKILL.md",
   },
 ];
@@ -281,6 +300,7 @@ const TREE_ARTIFACTS = [
     3_000_000,
     "ticket",
     "task-panel-tabs-plan",
+    "folder",
   ),
   artifact(
     "task-panel-tabs-sub",
@@ -288,11 +308,15 @@ const TREE_ARTIFACTS = [
     2_900_000,
     "ticket",
     "task-panel-tabs-ticket",
+    "folder",
   ),
   artifact(
     "task-panel-tabs-long",
     "A very long artifact title that has to be cut well before the row's controls begin",
     9_000_000,
+    "spec",
+    null,
+    "folder",
   ),
 ];
 const TREE_CHATS = {
@@ -365,48 +389,26 @@ const SEEDED_CHATS = {
   ...(WITH_THREAD ? THREAD_CHATS : {}),
 };
 
-/** The tree the Agents and Artifacts panels draw: artifacts and chats by parent. */
-function treeOf(): TreeSlice {
-  const nodes: TreeNode[] = [
-    ...SEEDED_ARTIFACTS.filter(
-      (entry) => entry.relativePath?.startsWith("skills/") !== true,
-    ).map((entry) => ({
-      id: entry.id,
-      parentId: entry.parentId,
-      title: entry.title,
-      type: entry.kind,
-      status: null,
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    })),
-    ...Object.values(SEEDED_CHATS).map((entry) => ({
-      id: entry.id,
-      parentId: entry.parentId,
-      title: entry.title,
-      type: "chat" as const,
-      status: null,
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    })),
-  ];
-  const childrenByParent: Record<string, string[]> = {};
-  const rootIds: string[] = [];
-  for (const entry of nodes) {
-    if (entry.parentId === null) {
-      rootIds.push(entry.id);
-      continue;
-    }
-    childrenByParent[entry.parentId] = [
-      ...(childrenByParent[entry.parentId] ?? []),
-      entry.id,
-    ];
-  }
-  return {
-    rootIds,
-    childrenByParent,
-    nodeById: Object.fromEntries(nodes.map((entry) => [entry.id, entry])),
-  };
-}
+const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
+  ...SEEDED_ARTIFACTS.filter(
+    (entry) => entry.relativePath?.startsWith("skills/") !== true,
+  ).map((entry): FixtureTreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: entry.kind,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
+  ...Object.values(SEEDED_CHATS).map((entry): FixtureTreeEntry => ({
+    id: entry.id,
+    parentId: entry.parentId,
+    title: entry.title,
+    type: "chat",
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+  })),
+];
 
 SESSION.store.setState({
   artifacts: {
@@ -419,7 +421,7 @@ SESSION.store.setState({
     allIds: Object.keys(SEEDED_CHATS),
     byId: SEEDED_CHATS,
   },
-  tree: treeOf(),
+  tree: fixtureTreeSlice(TREE_ENTRIES),
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");

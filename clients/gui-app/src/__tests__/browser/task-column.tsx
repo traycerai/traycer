@@ -31,7 +31,9 @@ import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
+  fixtureTreeSlice,
   mountFixturePage,
+  type FixtureTreeEntry,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
@@ -201,21 +203,12 @@ const CHATS = [
   }),
 ];
 
-interface TreeEntry {
-  readonly id: string;
-  readonly parentId: string | null;
-  readonly title: string;
-  readonly type: "chat" | "spec";
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
 // The Artifacts and Agents panels' trees read the tree index, which the
 // projector derives from the task's documents: the plain artifacts and the
 // chats, each under its parent.
-const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
+const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
   ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
-    (entry): TreeEntry => ({
+    (entry): FixtureTreeEntry => ({
       id: entry.id,
       parentId: entry.parentId,
       title: entry.title,
@@ -224,7 +217,7 @@ const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
       updatedAt: entry.updatedAt,
     }),
   ),
-  ...CHATS.map((chat): TreeEntry => ({
+  ...CHATS.map((chat): FixtureTreeEntry => ({
     id: chat.id,
     parentId: chat.parentId,
     title: chat.title,
@@ -234,24 +227,8 @@ const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
   })),
 ];
 
-function childIdsOf(parentId: string | null): ReadonlyArray<string> {
-  return TREE_ENTRIES.filter((entry) => entry.parentId === parentId).map(
-    (entry) => entry.id,
-  );
-}
-
 SESSION.store.setState({
-  tree: {
-    rootIds: childIdsOf(null),
-    childrenByParent: Object.fromEntries(
-      TREE_ENTRIES.filter((entry) => childIdsOf(entry.id).length > 0).map(
-        (entry) => [entry.id, childIdsOf(entry.id)],
-      ),
-    ),
-    nodeById: Object.fromEntries(
-      TREE_ENTRIES.map((entry) => [entry.id, { ...entry, status: null }]),
-    ),
-  },
+  tree: fixtureTreeSlice(TREE_ENTRIES),
   artifacts: {
     allIds: ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),

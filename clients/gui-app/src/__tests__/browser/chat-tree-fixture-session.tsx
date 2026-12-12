@@ -26,6 +26,10 @@ import {
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import type {
+  EpicTreeNodeType,
+  TreeSlice,
+} from "@/stores/epics/open-epic/types";
 import {
   openStoreForTestAtHost,
   type OpenedStoreForTest,
@@ -175,4 +179,38 @@ export function mountFixturePage(page: () => ReactNode): void {
   const container = document.getElementById("root");
   if (container === null) throw new Error("no #root");
   createRoot(container).render(<RouterProvider router={router} />);
+}
+
+/** One node of a fixture task's tree: an artifact or a chat under its parent. */
+export interface FixtureTreeEntry {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly title: string;
+  readonly type: EpicTreeNodeType;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+/**
+ * The tree index the Agents and Artifacts panels read, which the projector
+ * derives from the task's documents: every entry under its parent.
+ */
+export function fixtureTreeSlice(
+  entries: ReadonlyArray<FixtureTreeEntry>,
+): TreeSlice {
+  const childIdsOf = (parentId: string | null): ReadonlyArray<string> =>
+    entries
+      .filter((entry) => entry.parentId === parentId)
+      .map((entry) => entry.id);
+  return {
+    rootIds: childIdsOf(null),
+    childrenByParent: Object.fromEntries(
+      entries
+        .filter((entry) => childIdsOf(entry.id).length > 0)
+        .map((entry) => [entry.id, childIdsOf(entry.id)]),
+    ),
+    nodeById: Object.fromEntries(
+      entries.map((entry) => [entry.id, { ...entry, status: null }]),
+    ),
+  };
 }

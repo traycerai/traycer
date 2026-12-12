@@ -55,16 +55,12 @@ async function settled(page: Page): Promise<void> {
 }
 
 /**
- * A finger's press. On a phone the tree's drag sources are inert and dnd-kit
- * marks every row `aria-disabled`, which Playwright reads as "not enabled" for
- * the row and for the chevron inside it, so the press skips that check; the
- * touch itself is still dispatched at the element's centre.
+ * A finger's press, once the tree's rows have stopped moving: a row slides
+ * into place as its branch folds or unfolds.
  */
 async function press(target: Locator): Promise<void> {
-  // `force` also skips the wait for the row to stop moving, and a tree row
-  // slides into place as its branch folds or unfolds.
   await settled(target.page());
-  await target.tap({ force: true });
+  await target.tap();
 }
 
 async function openTree(
@@ -157,6 +153,16 @@ function openedTiles(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => window.__taskPanelProbe?.openedTiles() ?? []);
 }
 
+/** The open menu's box lies fully inside the window's width. */
+async function expectOnScreen(page: Page, width: number): Promise<void> {
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await settled(page);
+  const box = await boxOf(menu);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+}
+
 /** A touch press held past the menu's long-press delay, then released. */
 async function longPress(target: Locator): Promise<void> {
   const box = await boxOf(target);
@@ -169,7 +175,8 @@ async function longPress(target: Locator): Promise<void> {
     clientY: point.y,
   };
   await target.dispatchEvent("pointerdown", init);
-  await target.page().waitForTimeout(900);
+  // The press is held until the menu it opens is up.
+  await expect(target.page().getByRole("menu")).toBeVisible();
   await target.dispatchEvent("pointerup", init);
 }
 
@@ -193,6 +200,7 @@ for (const width of [360, 390] as const) {
       const sub = await titleLeft(page, SUB);
       expect(Math.abs(ticket - plan - INDENT)).toBeLessThanOrEqual(1);
       expect(Math.abs(sub - ticket - INDENT)).toBeLessThanOrEqual(1);
+      await settled(page);
     });
 
     test("Agents nests a worker one indent step under its bot", async ({
@@ -210,6 +218,7 @@ for (const width of [360, 390] as const) {
         const child = await titleLeft(page, worker);
         expect(Math.abs(child - parent - INDENT)).toBeLessThanOrEqual(1);
       }
+      await settled(page);
     });
 
     test("an artifact's chevron folds and unfolds its children, leaving the drawer and the tiles alone", async ({
@@ -315,6 +324,26 @@ for (const width of [360, 390] as const) {
       ).toBeVisible();
       expect(await closeCount(page)).toBe(0);
       expect(await openedTiles(page)).toEqual([]);
+    });
+
+    test("an artifact's long-press menu lies inside the screen", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await longPress(row(page, TICKET));
+
+      await expectOnScreen(page, width);
+    });
+
+    test("an agent's long-press menu lies inside the screen", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+
+      await longPress(row(page, WORKER));
+
+      await expectOnScreen(page, width);
     });
 
     test("artifact rows and their controls are finger-sized, and a long title ends before the first control", async ({
