@@ -7,8 +7,13 @@ import type {
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  toHostRpcError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
   beginPendingChatCreation,
@@ -20,7 +25,10 @@ import {
   markdownToPlainText,
 } from "@/lib/markdown/markdown-to-plain-text";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import {
+  CREATE_CHAT_THREAD_REQUIREMENT,
+  readNegotiatedMethodVersion,
+} from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
@@ -39,7 +47,10 @@ import {
 } from "@/stores/task-bots/chat-greeting-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   censusOf,
@@ -59,6 +70,7 @@ import {
 import { readChatUse, whenChatUseKnown } from "./unused-chat";
 import {
   OlderComputerError,
+  olderComputerCreateRefusal,
   refuseChatOnOlderComputer,
 } from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
@@ -86,32 +98,59 @@ const TITLE_MAX_CHARS = 48;
 const THREADS_NOT_YET_HELD_MESSAGE = "This task can't hold threads yet.";
 
 /**
+ * What a person reads when the bot's computer turns out, as the thread is
+ * sent, to run a Traycer that cannot make threads: nothing was sent.
+ */
+const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
+  "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
+
+/**
  * Whether a host's `epic.createChat` reads `thread`. A host below `@1.6`
  * strips the key and makes a plain chat, so nothing may offer a thread there.
  */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
+  const required = CREATE_CHAT_THREAD_REQUIREMENT.version;
   return (
     version !== null &&
     version !== false &&
-    version.major === 1 &&
-    version.minor >= 6
+    version.major === required.major &&
+    version.minor >= required.minor
   );
 }
 
-/** A message's first line without markdown marks, cut to a tab's width. */
-export function threadTitleFromText(text: string): string {
-  const line =
+/**
+ * A message's first line with text in it, without the mark that starts a
+ * heading, quote or list item. The marks inside the line stay, for
+ * `mentionNamesInText` to take out around the mentions and `@` words they
+ * must not touch.
+ */
+export function threadPreviewLine(text: string): string {
+  return (
     text
       .split(/\r\n?|\n/)
       .map((candidate) =>
         candidate
           .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-          .replace(/[*_`~]/g, "")
           .trim(),
       )
-      .find((candidate) => candidate.length > 0) ?? "";
-  if (line.length <= TITLE_MAX_CHARS) return line;
-  return `${line.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
+      .find((candidate) => withoutMarkdownMarks(candidate).trim().length > 0) ??
+    ""
+  );
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** A preview line cut to a tab's width. */
+export function threadPreviewTitle(line: string): string {
+  const trimmed = line.trim();
+  if (trimmed.length <= TITLE_MAX_CHARS) return trimmed;
+  // Cut between graphemes, so an emoji or an accented letter is never split.
+  let cut = 0;
+  for (const { index, segment } of GRAPHEMES.segment(trimmed)) {
+    if (index + segment.length > TITLE_MAX_CHARS - 1) break;
+    cut = index + segment.length;
+  }
+  return `${trimmed.slice(0, cut).trimEnd()}…`;
 }
 
 /**
@@ -264,6 +303,136 @@ export function createBotThread(
 }
 
 /**
+ * Where a `/btw` asked in `chatId` goes: a new thread of its bot, a refusal
+ * the person reads, or a forked copy as for any other chat.
+ */
+export type SideConversation =
+  | { readonly kind: "thread"; readonly botChatId: string }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "fork" };
+
+const FORK: SideConversation = { kind: "fork" };
+
+/**
+ * Where a `/btw` asked in the chat `chatId` of `taskId`, shown on `hostId`,
+ * goes. A bot of the viewer's starts a new thread of its own, and a thread a
+ * sibling one, since a thread holds no threads. Everything else is forked as
+ * before: an agent, a chat whose kind is not settled, a teammate's bot (the
+ * host makes threads only on the person's own bots), a chat on a host that
+ * cannot make threads, and any chat of a task with no live session. A bot the
+ * person may not write to right now is refused with the bot's own notice.
+ */
+export function sideConversationOf(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+): SideConversation {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return FORK;
+  const state = handle.store.getState();
+  const bot = viewersLiveBotAskedIn(state, chatId);
+  if (bot === null) return FORK;
+  const botChatId = bot.id;
+  // A thread lives on its bot's host, the host this chat's tab is bound to.
+  if ((bot.hostId ?? handle.hostId) !== hostId) return FORK;
+  if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
+    return FORK;
+  const powers = readChatPowers(handle, botChatId, hostId);
+  const onOlderTaskComputer =
+    powers === "older" && hostId === getEpicSessionHandleHostId(handle);
+  if (powers !== "full" && !onOlderTaskComputer) {
+    return {
+      kind: "refused",
+      message: chatPowersNotice(powers, chatTitleKindIn(state, botChatId)),
+    };
+  }
+  const older = olderComputerCreateRefusal(taskId, hostId);
+  if (older !== null) return { kind: "refused", message: older };
+  return { kind: "thread", botChatId };
+}
+
+/**
+ * The bot a `/btw` asked in `chatId` starts a thread of - the chat itself for
+ * a bot, its bot for a thread - when that bot is a settled, live bot of the
+ * viewer's; `null` otherwise.
+ */
+function viewersLiveBotAskedIn(
+  state: OpenEpicState,
+  chatId: string,
+): ChatProjection | null {
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const kind = chatTitleKindIn(state, chatId);
+  let botChatId: string | null = null;
+  if (kind === "bot") botChatId = chatId;
+  if (kind === "thread") botChatId = chats[chatId].threadOf ?? null;
+  if (botChatId === null || !Object.hasOwn(chats, botChatId)) return null;
+  const bot = chats[botChatId];
+  if (!bot.ownedByViewer || bot.archivedAt !== null) return null;
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  return isSettledBot(classifiableChat(bot), census) ? bot : null;
+}
+
+/**
+ * Open the thread `chatId` this client is creating for `/btw` in the task's
+ * side pane, as soon as it is asked. It is marked as being created, so the
+ * tab stays open until the thread is among the task's rows; the question's
+ * handoff then owns that mark.
+ */
+export function openAskedThread(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string;
+}): void {
+  const handle = getOpenEpicRegistry().peek(input.taskId);
+  if (handle === null) return;
+  useEpicCanvasStore.getState().markArtifactPendingCreate(input.chatId);
+  openInSidePane(
+    input.taskId,
+    taskChatTileRef({
+      taskId: input.taskId,
+      chatId: input.chatId,
+      name: NEW_THREAD_TITLE,
+      ownerHostId: input.hostId,
+      ownerUserId: input.ownerUserId,
+      sessionHostId: handle.hostId,
+    }),
+  );
+}
+
+/**
+ * Say why a thread was not made, for the refusals only a thread meets: its
+ * computer turned out to run a Traycer that cannot make threads, its store
+ * cannot hold one yet, or its task is being updated. Returns whether it was
+ * one of them; any other error is the caller's to report.
+ */
+export function reportThreadCreateRefusal(
+  taskId: string,
+  hostId: string,
+  error: HostRpcError,
+): boolean {
+  if (error instanceof HostMethodVersionUnsatisfiedError) {
+    toast.error(THREAD_NEEDS_NEWER_COMPUTER_MESSAGE);
+    return true;
+  }
+  if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+    toast.error(THREADS_NOT_YET_HELD_MESSAGE);
+    return true;
+  }
+  if (error.code === "TASK_UPDATING") {
+    const handle = getOpenEpicRegistry().peek(taskId);
+    if (handle === null) toast.error(TASK_UPDATING_MESSAGE);
+    else showTaskUpdatingToast(handle, hostId);
+    return true;
+  }
+  return false;
+}
+
+/**
  * New bots this window added, by chat id: their greeting is drawn while their
  * conversation loads. Never read to decide whether a bot is unused.
  */
@@ -284,13 +453,14 @@ export function isFreshBot(chatId: string): boolean {
  * its bots pane for the task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
- * live session.
+ * live session. Returns whether it focused such an open bot; `false` when it
+ * sent a create, whose bot opens only once the host makes it, or did nothing.
  */
-export function createTaskBot(taskId: string): void {
+export function createTaskBot(taskId: string): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
+  if (handle === null) return false;
   const key = creationKey(taskId, null, null);
-  if (creating.has(key)) return;
+  if (creating.has(key)) return false;
   const reused = reuseNewChat({
     taskId,
     key,
@@ -302,7 +472,7 @@ export function createTaskBot(taskId: string): void {
       createTaskBot(taskId);
     },
   });
-  if (reused) return;
+  if (reused) return true;
   const hostId = handle.hostId;
   const chatId = uuidv4();
   // Recorded before the create leaves, so the bot is known as this device's
@@ -344,6 +514,7 @@ export function createTaskBot(taskId: string): void {
       );
     },
   });
+  return false;
 }
 
 /**
@@ -442,10 +613,17 @@ function sendTaskChatCreate(input: {
   workspaceMode
     .then((mode) => {
       refuseChatOnOlderComputer(taskId, hostId);
-      return client.request(
-        "epic.createChat",
-        mode === null ? request : { ...request, workspaceMode: mode },
-      );
+      const payload =
+        mode === null ? request : { ...request, workspaceMode: mode };
+      // A thread goes only to a host that reads it, checked on the handshake
+      // the request itself rides: an older one would make a plain chat.
+      return client.requestWithOptions("epic.createChat", payload, {
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion:
+          thread === undefined ? null : CREATE_CHAT_THREAD_REQUIREMENT,
+        signal: undefined,
+      });
     })
     .then((response) => {
       if (response.refusal !== undefined) {
@@ -475,14 +653,17 @@ function sendTaskChatCreate(input: {
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
-      // Only a thread meets it: the host refuses a thread origin its store
-      // has no column for, and writes nothing. Expected, so nothing to report.
-      if (hostError.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
-        toast.error(THREADS_NOT_YET_HELD_MESSAGE);
+      // The refusals only a thread meets: an older computer, a store with no
+      // column for a thread's origin, a task still being updated. Expected,
+      // and nothing was written, so nothing to report.
+      if (
+        thread !== undefined &&
+        reportThreadCreateRefusal(taskId, hostId, hostError)
+      ) {
         return;
       }
       // The task's chat file is still in its old format: the host makes no
-      // thread or nested chat in it until it is updated, and writes nothing.
+      // nested chat in it until it is updated, and writes nothing.
       if (hostError.code === "TASK_UPDATING") {
         showTaskUpdatingToast(handle, hostId);
         return;

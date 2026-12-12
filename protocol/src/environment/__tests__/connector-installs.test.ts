@@ -206,6 +206,40 @@ describe("credential-free combined environment connector response", () => {
     );
   });
 
+  it("allows hidden Slack tools to retain their canonical snapshot", () => {
+    const hiddenSlackTools = { ...slackConnector, tools: null };
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.parse({ connectors: [hiddenSlackTools] })).toEqual({
+        connectors: [hiddenSlackTools],
+      });
+    }
+  });
+
+  it("requires offered tools with no server to have no tools snapshot", () => {
+    const disconnected = {
+      ...slackConnector,
+      tools: { status: "disconnected", serverId: null },
+    } as const;
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.safeParse({ connectors: [disconnected] }).success).toBe(
+        false,
+      );
+      const withoutToolsSnapshot = {
+        ...disconnected,
+        actionSnapshot: { ...disconnected.actionSnapshot, tools: null },
+      };
+      expect(schema.parse({ connectors: [withoutToolsSnapshot] })).toEqual({
+        connectors: [withoutToolsSnapshot],
+      });
+    }
+  });
+
   it("requires a UUID server id for connected tools", () => {
     const connector = {
       catalogueId: "github",

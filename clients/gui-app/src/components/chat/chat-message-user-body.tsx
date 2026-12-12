@@ -559,7 +559,7 @@ function AgentMessageDisplayView({
       <span className="sr-only">Received message</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
-        <A2APeerPicture glyphClassName="text-primary" />
+        <A2APeerPicture peer={sender} glyphClassName="text-primary" />
         <AgentHeaderLink
           name={senderName}
           // A bot's session belongs to no task, so it has nothing to open.

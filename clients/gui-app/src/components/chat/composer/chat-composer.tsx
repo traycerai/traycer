@@ -281,7 +281,9 @@ export interface ChatComposerProps {
    * `null` where no chat exists to fork - the command is then not offered, and
    * a typed one is sent like any other text.
    */
-  readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
+  readonly onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
   readonly onSettingsChange:
     | ((
         settings: ChatRunSettings,

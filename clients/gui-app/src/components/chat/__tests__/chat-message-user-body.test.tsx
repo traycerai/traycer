@@ -35,6 +35,14 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -137,6 +145,8 @@ const openEpicHandleMocks = vi.hoisted(() => {
   return {
     hasAttachmentBytes,
     readAttachmentBytes,
+    /** A real open task's session, which wins over `handle` while set. */
+    warm: null as OpenEpicStoreHandle | null,
     handle: null as {
       store: {
         getState: () => {
@@ -171,12 +181,14 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => openEpicHandleMocks.handle,
+  useMaybeOpenEpicHandle: () =>
+    openEpicHandleMocks.warm ?? openEpicHandleMocks.handle,
   useOpenEpicHandle: () => {
-    if (openEpicHandleMocks.handle === null) {
+    const handle = openEpicHandleMocks.warm ?? openEpicHandleMocks.handle;
+    if (handle === null) {
       throw new Error("useOpenEpicHandle requires a handle in this test");
     }
-    return openEpicHandleMocks.handle;
+    return handle;
   },
 }));
 
@@ -1576,17 +1588,37 @@ describe("<UserMessageBody /> agent messages", () => {
     });
 
     describe("the sender's picture in the card's header", () => {
+      const WARM_EPIC_ID = "epic-warm-marks";
+      /** The host the resolved sender lives on; a row the task holds for it is on this host too. */
+      const PEER_HOST_ID = "host-2";
+
+      afterEach(() => {
+        openEpicHandleMocks.warm = null;
+        coolAllEpics();
+      });
+
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
         if (header === null) throw new Error("the card has no header");
         return header;
       }
 
-      function resolveSender() {
+      function pictureOf(): HTMLElement {
+        return within(senderHeader()).getByTestId("a2a-peer-picture");
+      }
+
+      /** The sender resolves to a chat of `epicId`; the open task holds `chats`. */
+      function resolveSender(
+        epicId: string,
+        chats: ReadonlyArray<ChatProjection>,
+      ) {
+        warmEpic(WARM_EPIC_ID, chats);
+        openEpicHandleMocks.warm =
+          __getOpenEpicRegistryForTests().peek(WARM_EPIC_ID);
         peerMocks.byId[CROSS_ID] = {
-          epicId: "epic-2",
+          epicId,
           agentId: CROSS_ID,
-          hostId: "host-2",
+          hostId: PEER_HOST_ID,
           title: "Cross Task Sender",
           surface: "gui",
           bot: null,
@@ -1594,15 +1626,63 @@ describe("<UserMessageBody /> agent messages", () => {
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
-      it("is the robot glyph for an agent sender", () => {
-        resolveSender();
+      it("is the robot glyph for a sender the open task does not hold", () => {
+        resolveSender("epic-2", [
+          chatProjection("another-chat", { chatKind: "bot" }),
+        ]);
 
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(within(pictureOf()).queryByTestId("worker-mark")).toBeNull();
+      });
+
+      it("is the sender bot's own mascot, not the robot glyph", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(
+          within(pictureOf()).getByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Cross Task Sender" }),
+        ).toBeTruthy();
+      });
+
+      it("is the robot glyph for a sender whose chat id is held on another host", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-other" }),
+        ]);
+
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(
+          within(pictureOf()).queryByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeNull();
+      });
+
+      it("is the worker mark for a worker sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "agent", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("worker-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+      });
+
+      it("is the thread mark for a thread sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, {
+            chatKind: "thread",
+            hostId: PEER_HOST_ID,
+          }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("thread-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender();
+        resolveSender("epic-2", []);
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });

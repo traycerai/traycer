@@ -28,7 +28,9 @@ export const submitCapture: {
   onSubmitMessage:
     | ((input: ChatComposerSubmitInput) => boolean | Promise<boolean>)
     | null;
-  onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
+  onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
   mentionRoots: ReadonlyArray<string> | null;
   runWorkingDirectory: string | null;
 } = {

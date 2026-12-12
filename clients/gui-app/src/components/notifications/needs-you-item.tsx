@@ -1,4 +1,9 @@
 import type { ReactNode } from "react";
+import {
+  NotificationChatMark,
+  NotificationMarkBadge,
+} from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   APPROVAL_TONE,
@@ -44,12 +49,30 @@ export function NeedsYouItem(props: {
       onClick={() => props.onActivate(item.row)}
       className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
     >
-      <StatusGlyph
-        status={REASON_TONE[item.reason]}
-        className="mt-0.5 size-4"
-        testId={undefined}
-        label={null}
-      />
+      <span className="mt-0.5 flex shrink-0">
+        <NotificationChatMark
+          chat={notificationChatOf(item.row.payload)}
+          className="size-4"
+          badge={
+            <NotificationMarkBadge>
+              <StatusGlyph
+                status={REASON_TONE[item.reason]}
+                className="size-2.5"
+                testId={undefined}
+                label={null}
+              />
+            </NotificationMarkBadge>
+          }
+          fallback={
+            <StatusGlyph
+              status={REASON_TONE[item.reason]}
+              className="size-4"
+              testId={undefined}
+              label={null}
+            />
+          }
+        />
+      </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-ui-sm font-medium text-foreground">
           {item.ask}

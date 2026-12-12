@@ -1,10 +1,34 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import type { NeedsYouItem as NeedsYouItemData } from "@/stores/notifications/needs-you-items";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
-const ROW = { feedId: "host:approval-1" } as MergedNotificationRow;
+const ROW: MergedNotificationRow = {
+  feedId: "host:approval-1",
+  source: "host",
+  sourceId: "approval-1",
+  createdAt: 1_000,
+  readAt: null,
+  title: "Approval requested",
+  body: "Waiting for approval",
+  payload: null,
+  secrets: null,
+  hostKind: "approval.requested",
+  appLocalKind: null,
+  globalEntry: null,
+  severity: "needs_action",
+  outcome: null,
+  resolvedAt: null,
+  sourceRef: "approval-1",
+  originHostId: null,
+  category: "task",
+};
 
 function buildItem(overrides: Partial<NeedsYouItemData>): NeedsYouItemData {
   return {
@@ -19,7 +43,10 @@ function buildItem(overrides: Partial<NeedsYouItemData>): NeedsYouItemData {
 }
 
 describe("<NeedsYouItem />", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+  });
 
   it("renders as one button carrying the reason, and activates on click", () => {
     const onActivate = vi.fn();
@@ -73,5 +100,44 @@ describe("<NeedsYouItem />", () => {
     const button = screen.getByTestId("needs-you-item");
     expect(button.textContent).toContain("Deploy checkout fix");
     expect(button.textContent).not.toContain("·");
+  });
+
+  it("leads a bot's item with its mascot and the reason's glyph as the badge", () => {
+    warmEpic("epic-1", [chatProjection("bot", { chatKind: "bot" })]);
+    const row: MergedNotificationRow = {
+      ...ROW,
+      payload: { kind: "chat", epicId: "epic-1", chatId: "bot" },
+    };
+    render(
+      <NeedsYouItem
+        item={buildItem({ row, reason: "approval" })}
+        onActivate={() => undefined}
+      />,
+    );
+
+    const mark = screen.getByTestId("notification-chat-mark");
+    expect(mark.querySelector('[data-testid="bot-mascot-bot"]')).not.toBeNull();
+    expect(
+      screen
+        .getByTestId("notification-mark-badge")
+        .querySelector('[data-status-glyph="approval"]'),
+    ).not.toBeNull();
+  });
+
+  it("keeps the plain reason glyph for a chat whose task is not open", () => {
+    const row: MergedNotificationRow = {
+      ...ROW,
+      payload: { kind: "chat", epicId: "epic-1", chatId: "bot" },
+    };
+    render(
+      <NeedsYouItem item={buildItem({ row })} onActivate={() => undefined} />,
+    );
+
+    expect(screen.queryByTestId("notification-chat-mark")).toBeNull();
+    expect(
+      screen
+        .getByTestId("needs-you-item")
+        .querySelector('[data-status-glyph="approval"]'),
+    ).not.toBeNull();
   });
 });

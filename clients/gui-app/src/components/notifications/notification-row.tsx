@@ -22,6 +22,11 @@ import {
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
+import {
+  NotificationChatMark,
+  NotificationMarkBadge,
+} from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -265,7 +270,16 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
         aria-hidden
         className="flex size-6 shrink-0 items-center justify-center"
       >
-        <Icon className={cn("size-4", glyph.colorClassName)} />
+        <NotificationChatMark
+          chat={notificationChatOf(row.payload)}
+          className="size-4"
+          badge={
+            <NotificationMarkBadge>
+              <Icon className={cn("size-2.5", glyph.colorClassName)} />
+            </NotificationMarkBadge>
+          }
+          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+        />
       </span>
       <NotificationRowWithInlineControls
         row={row}

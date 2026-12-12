@@ -199,6 +199,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 import { toast } from "sonner";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   coolAllEpics,
   warmEpic,
@@ -564,6 +565,84 @@ describe("useEpicCreateChatForHostClient", () => {
       parentChatId: null,
       title: "",
       ownerUserId: "user-at-submit",
+    });
+  });
+
+  it("retains a created thread with its bot", () => {
+    renderHook(() => useEpicCreateChatForHostClient(null), {
+      wrapper: makeWrapper(),
+    });
+    const opts = getCapturedMutation("epic.createChat").options as {
+      onSuccess: (
+        data: CreateChatResponse,
+        params: CreateChatMutationInput,
+        ctx: { hostId: string | null; ownerUserId: string | null },
+      ) => void;
+    };
+    const thread = {
+      botChatId: "bot-1",
+      anchorMessageId: null,
+      anchorAt: null,
+    };
+
+    opts.onSuccess(
+      { chatId: "thread-chat" },
+      {
+        hostId: "host-test",
+        epicId: "e2",
+        chatId: "thread-chat",
+        parentId: "bot-1",
+        title: "",
+        thread,
+      },
+      { hostId: "host-test", ownerUserId: "user-at-submit" },
+    );
+
+    expect(beginPendingChatCreation).toHaveBeenCalledWith(
+      "e2",
+      expect.objectContaining({ chatId: "thread-chat", thread }),
+    );
+  });
+
+  describe("a thread create that fails", () => {
+    const THREAD_REQUEST: CreateChatMutationInput = {
+      hostId: "host-test",
+      epicId: "e2",
+      chatId: "thread-chat",
+      parentId: "bot-1",
+      title: "",
+      thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+    };
+
+    function failThreadCreate(code: RpcErrorCode): string[] {
+      renderHook(() => useEpicCreateChatForHostClient(null), {
+        wrapper: makeWrapper(),
+      });
+      const opts = getCapturedMutation("epic.createChat").options as {
+        onError: (e: HostRpcError, variables: CreateChatMutationInput) => void;
+      };
+      opts.onError(makeError(code), THREAD_REQUEST);
+      return vi
+        .mocked(toast.error)
+        .mock.calls.map(([text]) => (typeof text === "string" ? text : ""));
+    }
+
+    it("says the task can't hold threads yet, not that an agent failed", () => {
+      expect(failThreadCreate("CHAT_STORE_FEATURE_UNAVAILABLE")).toEqual([
+        "This task can't hold threads yet.",
+      ]);
+    });
+
+    it("says the task's chats are being updated, and nothing else", () => {
+      expect(failThreadCreate("TASK_UPDATING")).toEqual([
+        TASK_UPDATING_MESSAGE,
+      ]);
+    });
+
+    it("says a thread, not an agent, couldn't be created for any other failure", () => {
+      const toasts = failThreadCreate("RPC_ERROR");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0].startsWith("Couldn't create the thread.")).toBe(true);
     });
   });
 
