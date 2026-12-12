@@ -234,6 +234,40 @@ test("the Bots section has one heading: its count and add button sit on the titl
   await expect(add).toBeFocused();
 });
 
+test("the Bots search bar leaves the first bot's top edge, and its focus ring, uncovered", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const bar = bots.getByTestId("task-panel-bots-search-bar");
+  const row = bots.getByTestId("task-panel-bot-row").first();
+  const [barBox, rowBox] = await Promise.all([
+    bar.boundingBox(),
+    row.boundingBox(),
+  ]);
+  if (barBox === null || rowBox === null) throw new Error("no layout");
+  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height);
+
+  // Reach the row's name by keyboard, so its focus ring is the one showing.
+  await bots.getByRole("textbox").focus();
+  for (let step = 0; step < 6; step += 1) {
+    if (await row.locator(":focus-visible").count()) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(row.locator(":focus-visible")).toHaveCount(1);
+  const topEdgeHitsRow = await row.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + 1,
+    );
+    return hit !== null && node.contains(hit);
+  });
+  expect(topEdgeHitsRow).toBe(true);
+});
+
 test("the Threads panel says hover, and the Skills panel's footer says click", async ({
   page,
 }) => {

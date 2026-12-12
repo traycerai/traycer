@@ -8,6 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
@@ -30,10 +31,15 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
+import { stackRailPanels } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -144,7 +150,7 @@ function skill(name: string): ArtifactProjection {
   };
 }
 
-function putBots(bots: ReadonlyArray<ReturnType<typeof bot>>): void {
+function putBots(bots: ReadonlyArray<ChatProjection>): void {
   act(() => {
     handle.store.setState({
       chats: {
@@ -183,8 +189,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** The desktop column's open panel, with the others of its stack off. */
-function renderColumnPanel(panelId: "bots" | "skills"): HTMLElement {
+function mountColumn(panelId: "bots" | "skills"): void {
   useLayoutStore.getState().setRegionValues("railArtifacts", {
     shown: "hidden",
   });
@@ -200,7 +205,23 @@ function renderColumnPanel(panelId: "bots" | "skills"): HTMLElement {
     </SidebarProvider>,
     { wrapper: Providers },
   );
+}
+
+/** The desktop column's open panel, with the others of its stack off. */
+function renderColumnPanel(panelId: "bots" | "skills"): HTMLElement {
+  mountColumn(panelId);
   return screen.getByTestId(`epic-left-panel-section-${panelId}`);
+}
+
+/** Bots and Skills as one stack, so each section can fold. */
+function renderBotsSkillsStack(): void {
+  act(() => {
+    applyRail(
+      stackRailPanels(currentLayoutArrangement(), "skills", "bots", "stack")
+        .rail,
+    );
+  });
+  mountColumn("bots");
 }
 
 /** The section's title with whatever the header draws right after it. */
@@ -291,6 +312,33 @@ describe("the task column's Bots panel", () => {
     ).toBeTruthy();
   });
 
+  it("draws no count while search results stand in for the list, and the count returns when the search is cleared", async () => {
+    const user = userEvent.setup();
+    putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
+    const section = renderColumnPanel("bots");
+    const field = screen.getByPlaceholderText("Search bots and messages…");
+
+    await user.type(field, "Release");
+    expect(await within(section).findByText("Results")).toBeTruthy();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+
+    await user.clear(field);
+    await user.type(field, "zzz-no-such-bot");
+    expect(
+      await within(section).findByTestId("task-panel-bots-search-empty"),
+    ).toBeTruthy();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+
+    await user.clear(field);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+
   it("follows the task's bots", () => {
     const section = renderColumnPanel("bots");
 
@@ -349,6 +397,38 @@ describe("the task column's Skills panel", () => {
     expect(
       screen.queryByRole("button", { name: "Ask a bot to add a skill" }),
     ).toBeNull();
+  });
+});
+
+describe("a folded section in the task column", () => {
+  it("keeps its count and drops its add button from the tab order until it is expanded", () => {
+    putSkills(["greeter"]);
+    renderBotsSkillsStack();
+    const bots = screen.getByTestId("epic-left-panel-section-bots");
+    const skills = screen.getByTestId("epic-left-panel-section-skills");
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
+    expect(headerTitleRow(bots, "Bots")).toBe("Bots1");
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
+    ).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Skills" }));
+    expect(headerTitleRow(skills, "Skills")).toBe("Skills1");
+    expect(
+      screen.queryByRole("button", { name: "Ask a bot to add a skill" }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Skills" }));
+    expect(
+      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
+    ).toHaveLength(1);
   });
 });
 
