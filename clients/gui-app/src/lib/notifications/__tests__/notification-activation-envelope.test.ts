@@ -43,6 +43,7 @@ describe("notification activation envelope", () => {
         epicId: "epic-3",
         sessionId: "session-1",
         tabId: "tab-1",
+        requestingChatId: undefined,
       },
       feed: { source: "host", id: "n-2" },
       chimeEventType: "needs_action",

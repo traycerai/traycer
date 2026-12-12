@@ -3,7 +3,10 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import {
+  rowFromHostEntry,
+  type MergedNotificationRow,
+} from "@/stores/notifications/merged-notifications";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import {
   groupNeedsYouByEpic,
@@ -298,13 +301,13 @@ describe("withLiveTitles", () => {
     [
       "the chat's own title, when this window holds the chat",
       null,
-      { title: "Using Ask Question Tool" },
+      { title: "Using Ask Question Tool", hostId: null },
       "Using Ask Question Tool",
     ],
     [
       "no name, when the chat it holds is untitled",
       null,
-      { title: null },
+      { title: null, hostId: null },
       null,
     ],
     [
@@ -316,13 +319,13 @@ describe("withLiveTitles", () => {
     [
       "no name, when the chat's title only repeats the filed task's",
       null,
-      { title: "Deploy checkout fix" },
+      { title: "Deploy checkout fix", hostId: null },
       null,
     ],
     [
       "no name, when the chat's title only repeats the task's own title",
       "Checkout",
-      { title: "Checkout" },
+      { title: "Checkout", hostId: null },
       null,
     ],
   ] as const)("names the agent by %s", (_name, task, agent, expected) => {
@@ -350,25 +353,84 @@ describe("withLiveTitles", () => {
       [
         "a bot by its live name over the filed one",
         { chatKind: "bot", bot: docsBot },
-        { title: "Docs bot" },
-        "Docs bot",
+        { title: "Docs bot (renamed)", hostId: null },
+        "Docs bot (renamed)",
       ],
       [
         "an unnamed worker as Worker",
         { chatKind: "agent", bot: null },
-        { title: null },
+        { title: null, hostId: null },
         "Worker",
       ],
       [
         "a thread by its name and its bot",
         { chatKind: "thread", bot: docsBot },
-        { title: "Release notes" },
+        { title: "Release notes", hostId: null },
         "Release notes · Docs bot",
       ],
     ] as const)("names %s", (_name, sender, agent, expected) => {
       expect(withLiveTitles(withSender(sender), null, agent).agentTitle).toBe(
         expected,
       );
+    });
+
+    describe("for an approval whose sender names another host than a same-id live chat", () => {
+      const threadOnHostB = {
+        chatKind: "thread",
+        hostId: "host-b",
+        bot: docsBot,
+      } as const;
+      // Filed as "Release notes" by the row itself.
+      const filedOnB = () =>
+        selectNeedsYouItems(
+          [buildRow({ chatSender: threadOnHostB })],
+          () => "Release notes",
+        )[0];
+
+      it("names the chat by its filed name, not the other host's title", () => {
+        expect(
+          withLiveTitles(filedOnB(), null, {
+            title: "Host A bot",
+            hostId: "host-a",
+          }).agentTitle,
+        ).toBe("Release notes · Docs bot");
+      });
+
+      it("names the chat by the live title when it is on the sender's host", () => {
+        expect(
+          withLiveTitles(filedOnB(), null, {
+            title: "Renamed notes",
+            hostId: "host-b",
+          }).agentTitle,
+        ).toBe("Renamed notes · Docs bot");
+      });
+    });
+
+    it("names no sender line for a malformed approval, which carries no sender", () => {
+      const row = rowFromHostEntry({
+        id: "approval-malformed",
+        updatedAt: 1_000,
+        readAt: null,
+        kind: "approval.requested",
+        sourceRef: "approval-malformed",
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "approval",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Deploy fix",
+          taskTitle: "Checkout",
+          sender: { chatKind: "thread", hostId: "host-b", bot: docsBot },
+        },
+      });
+      const [item] = selectNeedsYouItems([row], () => "Deploy fix");
+
+      expect(item).toBeDefined();
+      expect(withLiveTitles(item, null, null).agentTitle).toBe("Deploy fix");
     });
   });
 });

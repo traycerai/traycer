@@ -174,6 +174,109 @@ describe("merged notifications feed", () => {
       expect(row.chatSender).toEqual(sender);
     });
 
+    const withoutApprovalId = (): HostNotificationFeedEntry => {
+      const entry = approvalWithSender();
+      return {
+        ...entry,
+        payload: {
+          kind: "approval",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Deploy checkout fix",
+          taskTitle: "Checkout notifications",
+          sender,
+        },
+      };
+    };
+
+    it("is none on a malformed approval, which also has no route", () => {
+      const row = rowFromHostEntry(withoutApprovalId());
+
+      expect(row.payload).toBeNull();
+      expect(row.chatSender ?? null).toBeNull();
+    });
+
+    it("is none on a malformed cloud approval", () => {
+      const row = rowFromCloudFeedRow({
+        entryId: "entry-malformed",
+        originHostId: "host-a",
+        coalesceKey: "approval.requested:chat-1",
+        entry: withoutApprovalId(),
+        presentation: { epicTitle: null, chatTitle: null },
+      });
+
+      expect(row.chatSender ?? null).toBeNull();
+    });
+
+    const browserEntry = (): HostNotificationFeedEntry => ({
+      id: "browser-1",
+      updatedAt: 10,
+      readAt: null,
+      kind: "browser.human.needed",
+      sourceRef: "session-1",
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "browser_human_needed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        reason: "sign in",
+        sender,
+      },
+    });
+
+    it("names the chat that asked on a browser request, and keeps its sender, from a host entry", () => {
+      const row = rowFromHostEntry(browserEntry());
+
+      expect(row.payload).toMatchObject({
+        kind: "browserSession",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestingChatId: "chat-1",
+      });
+      expect(row.chatSender).toEqual(sender);
+    });
+
+    it("names the chat that asked on a browser request, and keeps its sender, from a cloud row", () => {
+      const row = rowFromCloudFeedRow({
+        entryId: "entry-browser",
+        originHostId: "host-a",
+        coalesceKey: "browser.human.needed:session-1",
+        entry: browserEntry(),
+        presentation: { epicTitle: null, chatTitle: null },
+      });
+
+      expect(row.payload).toMatchObject({ requestingChatId: "chat-1" });
+      expect(row.chatSender).toEqual(sender);
+    });
+
+    it("files a prompt under its payload's chat name from a host entry", () => {
+      expect(rowFromHostEntry(approvalWithSender()).filedChatTitle).toBe(
+        "Deploy checkout fix",
+      );
+    });
+
+    it("files a cloud prompt under its presentation's chat name before its payload's", () => {
+      const cloudRow = (chatTitle: string | null) =>
+        rowFromCloudFeedRow({
+          entryId: "entry-filed",
+          originHostId: "host-a",
+          coalesceKey: "approval.requested:chat-1",
+          entry: approvalWithSender(),
+          presentation: { epicTitle: null, chatTitle },
+        });
+
+      expect(cloudRow("Renamed in the cloud").filedChatTitle).toBe(
+        "Renamed in the cloud",
+      );
+      expect(cloudRow(null).filedChatTitle).toBe("Deploy checkout fix");
+    });
+
     it("is none on a terminal agent's row, even when its payload carries one", () => {
       const row = rowFromHostEntry({
         id: "agent.stopped:tui-1",

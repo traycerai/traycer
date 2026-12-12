@@ -89,6 +89,28 @@ function forwarded(
   };
 }
 
+/** A relayed display of a browser request raised by chat "bot". */
+function forwardedBrowserRequest(
+  sender: HostNotificationChatSender | null,
+): NotificationForegroundDisplay {
+  return {
+    ...forwarded("bot", null),
+    payload: buildNotificationActivationEnvelope({
+      route: {
+        kind: "browserSession",
+        epicId: EPIC_ID,
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestingChatId: "bot",
+      },
+      feed: { source: "cloud", id: "entry-browser" },
+      chimeEventType: "needs_action",
+      originHostId: "origin-host-1",
+      sender,
+    }),
+  };
+}
+
 function openTask(): void {
   warmEpic(EPIC_ID, [
     chatProjection("bot", { chatKind: "bot" }),
@@ -223,6 +245,95 @@ describe("toast chat mark", () => {
       expect(
         icon.querySelector('[data-testid="bot-mascot-bot"]'),
       ).not.toBeNull();
+    });
+
+    it("shows the sender's mascot for a browser request, from the chat that asked", async () => {
+      act(() => {
+        displayForwardedForegroundNotification(
+          forwardedBrowserRequest(BOT_SENDER),
+          relayTarget,
+        );
+      });
+
+      const icon = await requiredToastIcon("Relayed bot");
+      expect(
+        icon.querySelector('[data-testid="bot-mascot-docs-bot"]'),
+      ).not.toBeNull();
+    });
+
+    it("has no icon for a browser request that carries no sender", async () => {
+      act(() => {
+        displayForwardedForegroundNotification(
+          forwardedBrowserRequest(null),
+          relayTarget,
+        );
+      });
+
+      expect(await toastIcon("Relayed bot")).toBeNull();
+    });
+
+    it("draws the sender's own look from an occurrence the display path emitted", async () => {
+      const shown: NotificationForegroundDisplay[] = [];
+      const recording: NotificationDisplayTarget = {
+        ...target,
+        showNotification: (request) => {
+          shown.push({
+            title: request.title,
+            body: request.body,
+            payload: request.payload,
+            replaceKey: request.replaceKey,
+            deliveryKey: request.deliveryKey,
+            feedSource: request.feedSource,
+            foregroundAppLocal: request.foregroundAppLocal,
+          });
+          return Promise.resolve<NotificationShowOutcome>("presented");
+        },
+      };
+      act(() => {
+        displayNotificationRows(
+          [
+            {
+              ...buildRow("n-7", "bot", "Emitted bot done"),
+              chatSender: {
+                ...BOT_SENDER,
+                bot: {
+                  chatId: "docs-bot",
+                  title: "Docs bot",
+                  appearance: { mark: null, color: "#2563eb" },
+                },
+              },
+            },
+          ],
+          recording,
+          null,
+        );
+      });
+      await screen.findByText("Emitted bot done");
+      toast.dismiss();
+      expect(shown).toHaveLength(1);
+
+      act(() => {
+        displayForwardedForegroundNotification(
+          { ...shown[0], title: "Relayed from emission" },
+          relayTarget,
+        );
+      });
+
+      const icon = await requiredToastIcon("Relayed from emission");
+      const custom = icon.querySelector('[data-testid="bot-mascot-docs-bot"]');
+      expect(custom).not.toBeNull();
+
+      toast.dismiss();
+      act(() => {
+        displayForwardedForegroundNotification(
+          { ...forwarded("bot", BOT_SENDER), title: "Relayed default look" },
+          relayTarget,
+        );
+      });
+      const plain = (
+        await requiredToastIcon("Relayed default look")
+      ).querySelector('[data-testid="bot-mascot-docs-bot"]');
+      expect(custom?.outerHTML).not.toBe(plain?.outerHTML);
     });
 
     it("has no icon for a relay that names no occurrences and carries the batch key", async () => {

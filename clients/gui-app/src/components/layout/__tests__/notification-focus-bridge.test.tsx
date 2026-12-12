@@ -751,6 +751,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
     const view = renderBridge();
 
@@ -829,6 +830,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -865,6 +867,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -913,6 +916,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -951,6 +955,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -1004,6 +1009,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
     renderBridge();
 

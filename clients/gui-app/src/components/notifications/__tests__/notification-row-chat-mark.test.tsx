@@ -407,6 +407,82 @@ describe("<NotificationRow /> chat mark", () => {
     });
   });
 
+  describe("when the route and the sender name different hosts", () => {
+    const senderOnHostB = {
+      chatKind: "bot",
+      hostId: "host-b",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+
+    it("keeps the plain glyph for a chat bound to host A when its task is not open", () => {
+      const entry = renderRow(
+        buildRow({
+          payload: {
+            kind: "chat",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            hostId: "host-a",
+          },
+          chatSender: senderOnHostB,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
+  describe("for a browser request", () => {
+    const sender = {
+      chatKind: "bot",
+      hostId: "host-a",
+      bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+    } as const;
+    const requestFrom = (requestingChatId: string) =>
+      ({
+        kind: "browserSession",
+        epicId: EPIC_ID,
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestingChatId,
+      }) as const;
+
+    it("wears the sender's mark when the task is not open", () => {
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("bot"),
+          chatSender: sender,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-docs-bot")).not.toBeNull();
+    });
+
+    it("wears the sender's mark when the task is open and holds no such chat", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("gone"),
+          chatSender: sender,
+        }),
+      );
+
+      expect(within(entry).queryByTestId("bot-mascot-docs-bot")).not.toBeNull();
+    });
+
+    it("keeps the plain glyph when the row carries no sender", () => {
+      const entry = renderRow(
+        buildRow({
+          hostKind: "browser.human.needed",
+          payload: requestFrom("bot"),
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+  });
+
   describe("when the task's session is replaced", () => {
     const handles: OpenedStoreForTest[] = [];
 
