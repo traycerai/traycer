@@ -685,6 +685,24 @@ async function scrollToBottom(
   }, lastCloudAgentId);
 }
 
+async function waitForVirtualCoverage(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.locator('[data-extent-pane="virtual"]').evaluate((element) => {
+        const port = element.getBoundingClientRect();
+        const top = port.top + element.clientTop;
+        const bottom = top + element.clientHeight;
+        const visible = Array.from(
+          element.querySelectorAll<HTMLElement>("[data-index]"),
+        )
+          .map((row) => row.getBoundingClientRect())
+          .filter((row) => row.top < bottom && row.bottom > top);
+        return visible.some((row) => row.bottom >= bottom - 1);
+      }),
+    )
+    .toBe(true);
+}
+
 async function startFontChangeDiagnostics(page: Page): Promise<void> {
   await page.evaluate(() => {
     const diagnostics = window.__taskPanelExtentDiagnostics;
@@ -1693,30 +1711,6 @@ test("virtual Agents extent equals the full list and retains width through label
   const scrolledWidths = (await extentSnapshot(page, null)).widths;
   expect(scrolledWidths[0]).toBe(scrolledWidths[1]);
 
-  // A wide-metric selectable face makes the real row chrome overflow at the
-  // supported 200px panel minimum without fabricating row dimensions.
-  await page.addStyleTag({
-    content: `
-    @font-face { font-family: "Extent Wide Sans"; src: local("Arial"), local("Liberation Sans"), local("DejaVu Sans"); size-adjust: 300%; }
-    @font-face { font-family: "Extent Wide Mono"; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 300%; }
-  `,
-  });
-  const loadedFonts = await page.evaluate(async () => {
-    const sans = await document.fonts.load('20px "Extent Wide Sans"');
-    const mono = await document.fonts.load('20px "Extent Wide Mono"');
-    return [sans.length, mono.length];
-  });
-  expect(loadedFonts.every((count) => count > 0)).toBe(true);
-  await page.evaluate(() =>
-    window.__taskPanelAgentsExtent?.fontChange("Extent Wide Sans", 20),
-  );
-  await expect
-    .poll(() =>
-      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
-    )
-    .toBe("20px");
-  await waitForMatchingWidths(page);
-
   await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
@@ -1728,14 +1722,6 @@ test("virtual Agents extent equals the full list and retains width through label
   await expect(virtualScrollport).toHaveCSS("width", "200px");
   const narrowWidths = (await extentSnapshot(page, null)).widths;
   expect(narrowWidths[0]).toBe(narrowWidths[1]);
-  const narrowScrollLeft = await virtualScrollport.evaluate((element) => {
-    element.scrollLeft = 40;
-    return element.scrollLeft;
-  });
-  expect(narrowScrollLeft).toBeGreaterThan(0);
-  expect(narrowWidths[0]).toBeGreaterThan(
-    await virtualScrollport.evaluate((element) => element.clientWidth),
-  );
 
   const fontDiagnosticStartedAt = Date.now();
   if (diagnosticOnly) await startFontChangeDiagnostics(page);
@@ -1743,20 +1729,20 @@ test("virtual Agents extent equals the full list and retains width through label
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
       throw new Error("Agents extent probe is missing");
-    return current.fontChange("Extent Wide Mono", 20);
+    return current.fontChange("Avenir Next", 16);
   });
   await expect
     .poll(() =>
       page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
     )
-    .toBe("20px");
+    .toBe("16px");
   await expect
     .poll(() =>
       page.evaluate(
         () => window.__taskPanelAgentsExtent?.currentUiFont() ?? "",
       ),
     )
-    .toContain("Extent Wide Mono");
+    .toContain("Avenir Next");
   await nextFrames(page, 2);
   await waitForMatchingWidths(page);
   await assertNoWidthLoss(page, witnessRevision);
@@ -1791,19 +1777,18 @@ test("virtual Agents extent equals the full list and retains width through label
       contentType: "application/json",
     });
   }
-  expect(afterFontScrollLeft).toBe(narrowScrollLeft);
 
   const changedFontRevision = await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
       throw new Error("Agents extent probe is missing");
-    return current.fontChange("Extent Wide Sans", 20);
+    return current.fontChange("Arial", 15);
   });
   await expect
     .poll(() =>
       page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
     )
-    .toBe("20px");
+    .toBe("15px");
   await nextFrames(page, 2);
   await waitForMatchingWidths(page);
   await assertNoWidthLoss(page, changedFontRevision);
@@ -1825,13 +1810,13 @@ test("virtual Agents extent equals the full list and retains width through label
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
       throw new Error("Agents extent probe is missing");
-    current.fontChange("Extent Wide Mono", 20);
+    current.fontChange("Avenir Next", 16);
   });
   await expect
     .poll(() =>
       page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
     )
-    .toBe("20px");
+    .toBe("16px");
   await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
@@ -1857,19 +1842,6 @@ test("virtual Agents extent equals the full list and retains width through label
   await nextFrames(page, 3);
   await waitForMatchingWidths(page);
   await expect(virtualScrollport).toHaveCSS("width", "220px");
-  expect(
-    await virtualScrollport.evaluate((element) => element.scrollLeft),
-  ).toBe(narrowScrollLeft);
-
-  await page.evaluate(() =>
-    window.__taskPanelAgentsExtent?.fontChange("Avenir Next", 16),
-  );
-  await expect
-    .poll(() =>
-      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
-    )
-    .toBe("16px");
-  await waitForMatchingWidths(page);
   await page.evaluate(() => {
     const current = window.__taskPanelAgentsExtent;
     if (current === undefined)
@@ -2234,6 +2206,139 @@ test("virtual Agents extent equals the full list and retains width through label
       reference: twoThousandLabelResult.referencePasses,
     }),
   );
+});
+
+test("horizontal scroll survives font and width changes with real overflow", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("task-panel-agents-extent")}?cloudCount=32`);
+  await page.waitForFunction(
+    () => window.__taskPanelAgentsExtent?.ready === true,
+  );
+  const virtual = page.locator('[data-extent-pane="virtual"]');
+  const referenceRows = page.locator(
+    '[data-extent-pane="reference"] [data-testid="task-panel-cloud-agent-row"]',
+  );
+  await expect(referenceRows).toHaveCount(32);
+  await page.addStyleTag({
+    content:
+      '@font-face { font-family: "Extent Wide Mono"; src: local("Courier New"), local("Liberation Mono"), local("DejaVu Sans Mono"); size-adjust: 200%; }',
+  });
+  const faces = await page.evaluate(
+    async () => (await document.fonts.load('20px "Extent Wide Mono"')).length,
+  );
+  expect(faces).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    window.__taskPanelAgentsExtent?.setPanelWidth(200);
+    window.__taskPanelAgentsExtent?.fontChange("Extent Wide Mono", 20);
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__taskPanelAgentsExtent?.currentUiFont()),
+    )
+    .toContain("Extent Wide Mono");
+  await expect(referenceRows).toHaveCount(32);
+  await waitForMatchingWidths(page);
+  const start = await virtual.evaluate((element) => {
+    element.scrollLeft = 10;
+    return {
+      left: element.scrollLeft,
+      width: element.scrollWidth,
+      client: element.clientWidth,
+    };
+  });
+  expect(start.width).toBeGreaterThan(start.client);
+  expect(start.left).toBeGreaterThan(0);
+  const revision = await page.evaluate(() =>
+    window.__taskPanelAgentsExtent?.fontChange("Extent Wide Mono", 19),
+  );
+  if (revision === undefined) throw new Error("Agents extent probe is missing");
+  await expect
+    .poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
+    )
+    .toBe("19px");
+  await expect(referenceRows).toHaveCount(32);
+  await waitForMatchingWidths(page);
+  await assertNoWidthLoss(page, revision);
+  expect(await virtual.evaluate((element) => element.scrollLeft)).toBe(
+    start.left,
+  );
+  await page.evaluate(() => window.__taskPanelAgentsExtent?.setPanelWidth(220));
+  await expect(virtual).toHaveCSS("width", "220px");
+  await expect(referenceRows).toHaveCount(32);
+  await waitForMatchingWidths(page);
+  expect(await virtual.evaluate((element) => element.scrollLeft)).toBe(
+    start.left,
+  );
+});
+
+test("a tall virtual Agents window survives a 300% font at both ends", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      message.text().includes("Maximum update depth")
+    )
+      errors.push(message.text());
+  });
+  await page.setViewportSize({ width: 800, height: 2_260 });
+  await page.goto(`${fixture("task-panel-agents-extent")}?mode=virtual-only`);
+  await page.waitForFunction(
+    () => window.__taskPanelAgentsExtent?.ready === true,
+  );
+  await expect(page.locator('[data-extent-pane="reference"]')).toHaveCount(0);
+  const virtual = page.locator('[data-extent-pane="virtual"]');
+  await expect(
+    virtual.getByTestId("task-panel-cloud-agent-row").first(),
+  ).toBeVisible();
+  await virtual.evaluate((element) => {
+    element.style.height = "2160px";
+  });
+  await waitForVirtualCoverage(page);
+  await page.addStyleTag({
+    content:
+      '@font-face { font-family: "Extent Wide Sans"; src: local("Arial"), local("Liberation Sans"), local("DejaVu Sans"); size-adjust: 300%; }',
+  });
+  const faces = await page.evaluate(
+    async () => (await document.fonts.load('20px "Extent Wide Sans"')).length,
+  );
+  expect(faces).toBeGreaterThan(0);
+  await page.evaluate(() =>
+    window.__taskPanelAgentsExtent?.fontChange("Extent Wide Sans", 20),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__taskPanelAgentsExtent?.currentUiFont()),
+    )
+    .toContain("Extent Wide Sans");
+  await waitForVirtualCoverage(page);
+  expect(errors).toEqual([]);
+  await scrollToBottom(page, "task-panel-extent-agent-3593");
+  await page.evaluate(() =>
+    window.__taskPanelAgentsExtent?.fontChange("Arial", 15),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
+    )
+    .toBe("15px");
+  await scrollToBottom(page, "task-panel-extent-agent-3593");
+  await waitForVirtualCoverage(page);
+  await page.evaluate(() =>
+    window.__taskPanelAgentsExtent?.fontChange("Extent Wide Sans", 20),
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).fontSize),
+    )
+    .toBe("20px");
+  await waitForVirtualCoverage(page);
+  expect(errors).toEqual([]);
+  await expect(virtual).toBeVisible();
 });
 
 test("the virtual Agents list has no ResizeObserver warnings at the desktop minimum", async ({

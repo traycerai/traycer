@@ -45,7 +45,10 @@ const HOST_ID = mockLocalHostEntry.hostId;
 const USER_ID = "task-panel-extent-viewer";
 const OWNER_ID = "task-panel-extent-owner";
 const CLOUD_BOT_ID = "task-panel-extent-cloud-bot";
-const CLOUD_AGENT_COUNT = 3_594;
+const CLOUD_AGENT_COUNT =
+  new URLSearchParams(window.location.search).get("cloudCount") === "32"
+    ? 32
+    : 3_594;
 const INITIAL_LABEL_COUNT = 150;
 const NOW = Date.now();
 const DAY_MS = 24 * 60 * 60 * 1000;
