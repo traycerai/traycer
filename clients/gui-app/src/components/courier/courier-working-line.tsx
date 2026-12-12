@@ -163,7 +163,7 @@ export function CourierWorkingLine(props: {
           ref={listRef}
           id={listId}
           role="group"
-          aria-label="Agents working"
+          aria-label="Workers working"
           // Capped, so a long list leaves the conversation and the message
           // box in view and scrolls on its own.
           className="pointer-events-auto order-last flex max-h-[40vh] basis-full flex-col overflow-y-auto rounded-2xl border border-input bg-card p-1.25"
@@ -194,19 +194,26 @@ interface HeldLine {
  * otherwise, landing on whatever is latest by then. "Working…", the line
  * between steps, has to last that long itself before it shows, so the gap
  * between two steps, or between the bot's last step and its wait on its
- * workers, never flashes it.
+ * workers, never flashes it. Two exceptions, both about the wait: its count
+ * follows the workers chip beside it at once, since the line is the same
+ * line with a new number, and leaving it for the bot's own turn waits only
+ * the rest, so the muted line does not outlast the wait.
  */
 function useHeldLine(state: CourierWorkingLineState): HeldLine {
   const text = courierWorkingLineText(state);
   const waiting = state.kind === "waiting";
   const between = state.kind === "bot" && state.doing === "working";
   const [shown, setShown] = useState<HeldLine>(() => ({ text, waiting }));
+  const sameWait = waiting && shown.waiting;
+  // When the shown wording began: a new count on the wait is not a new one.
+  const shownKey = shown.waiting ? WAITING_KEY : shown.text;
   const shownAtRef = useRef<number | null>(null);
   useEffect(() => {
     shownAtRef.current = Date.now();
-  }, [shown.text]);
+  }, [shownKey]);
+  const leavingWait = shown.waiting;
   useEffect(() => {
-    if (text === shown.text) return undefined;
+    if (text === shown.text || sameWait) return undefined;
     const shownAt = shownAtRef.current ?? Date.now();
     const rest = Math.max(
       0,
@@ -216,14 +223,17 @@ function useHeldLine(state: CourierWorkingLineState): HeldLine {
       () => {
         setShown({ text, waiting });
       },
-      between ? COURIER_WORKING_LINE_HOLD_MS : rest,
+      between && !leavingWait ? COURIER_WORKING_LINE_HOLD_MS : rest,
     );
     return () => {
       clearTimeout(timer);
     };
-  }, [text, waiting, between, shown.text]);
-  return shown;
+  }, [text, waiting, between, shown.text, sameWait, leavingWait]);
+  return sameWait ? { text, waiting } : shown;
 }
+
+/** {@link useHeldLine}'s key for the wait, whatever its count. */
+const WAITING_KEY = "waiting";
 
 function CourierAgentRow(props: {
   readonly epicId: string;
