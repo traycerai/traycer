@@ -15,6 +15,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LazyMotion, domMax } from "motion/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -104,7 +105,14 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
+declare global {
+  interface Window {
+    __primarySwitcherOpen?: () => boolean;
+  }
+}
 const TAB_ID = "split-fixture-tab";
+window.__primarySwitcherOpen = () =>
+  useMobileSwitcherStore.getState().openTabId === TAB_ID;
 const first: EpicCanvasTileRef = {
   ...TILE,
   id: "first",

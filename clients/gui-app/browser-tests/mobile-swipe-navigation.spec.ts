@@ -5,6 +5,7 @@ import { fixture } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __mobileHistoryPath?: () => string;
+    __primarySwitcherOpen?: () => boolean;
   }
 }
 
@@ -51,7 +52,7 @@ test("panel default and history alternative respect the canvas", async ({
 
 test("the selector swipe preserves the pane engaged before edge contact", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 900, height: 400 });
   await page.goto(fixture("mobile-swipe-split"));
   const primary = page.getByTestId("mobile-epic-tile-view");
@@ -60,6 +61,18 @@ test("the selector swipe preserves the pane engaged before edge contact", async 
   await expect(secondary).toBeVisible();
   await primary.click({ position: { x: 80, y: 15 } });
   await swipeHorizontally(page, 892, 790, 15);
-  // The swipe opens the task's drawer, for the task the engaged pane belongs to.
-  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
+  await expect(page.getByTestId("mobile-tab-switcher-sheet")).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.__primarySwitcherOpen?.()))
+    .toBe(true);
+  const panel = page.getByTestId("mobile-tab-switcher-sheet");
+  const panelBox = await panel.boundingBox();
+  if (panelBox === null) throw new Error("selector has no box");
+  const maxWidth = await page.evaluate(
+    () =>
+      24 *
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+  );
+  expect(panelBox.width).toBeLessThanOrEqual(maxWidth);
+  await page.screenshot({ path: testInfo.outputPath("split-selector.png") });
 });
