@@ -15,6 +15,7 @@ import {
   type Point,
 } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
+import type { ChipSummary } from "./support/task-drag-probe.ts";
 
 // A chat restored at startup whose saved conversation has not arrived keeps
 // its message box mounted in the stable surface host's dock. Switching to
@@ -38,26 +39,6 @@ const OTHER_BOT_NAME = "Build runner";
 const RELEASE_TILE_ID = "task-drag-tile-release";
 const RUNNER_TILE_ID = "task-drag-tile-runner";
 const SHOTS_DIR = process.env.TASK_DRAG_SHOTS_DIR;
-
-interface ChipSummary {
-  readonly contextType: string;
-  readonly key: string;
-  readonly label: string;
-}
-
-interface TaskDragProbe {
-  readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
-  readonly editorText: (tileInstanceId: string) => string;
-  readonly select: (chatId: string) => void;
-  readonly dragging: () => boolean;
-  readonly reset: () => void;
-}
-
-declare global {
-  interface Window {
-    __taskDragProbe?: TaskDragProbe;
-  }
-}
 
 test.use(layoutEditorUse());
 

@@ -543,7 +543,7 @@ function editorText(tileInstanceId: string): string {
   );
   if (record === null) return "";
   return Array.from(record.querySelectorAll('[role="textbox"]'))
-    .map((editor) => editor.textContent ?? "")
+    .map((editor) => editor.textContent)
     .join("")
     .trim();
 }

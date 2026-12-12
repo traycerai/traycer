@@ -10,6 +10,7 @@ import {
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
+import type { ChipSummary } from "./support/task-drag-probe.ts";
 
 // What the task column and the canvas hand to a bot's message box. A bot's row
 // in the Bots panel, a chat tab of the canvas, a worker row of the Agents
@@ -37,29 +38,6 @@ const WORKER_ID = "task-drag-worker";
 const WORKER_NAME = "Release reviewer";
 const TICKET_ID = "task-drag-ticket";
 const SHOTS_DIR = process.env.TASK_DRAG_SHOTS_DIR;
-
-interface ChipSummary {
-  readonly contextType: string;
-  readonly key: string;
-  readonly label: string;
-}
-
-interface TaskDragProbe {
-  readonly mentions: () => ReadonlyArray<string>;
-  readonly chips: () => ReadonlyArray<ChipSummary>;
-  readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
-  readonly select: (chatId: string) => void;
-  readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
-  readonly dragging: () => boolean;
-  readonly courierSkin: () => boolean;
-  readonly reset: () => void;
-}
-
-declare global {
-  interface Window {
-    __taskDragProbe?: TaskDragProbe;
-  }
-}
 
 test.use(layoutEditorUse());
 
