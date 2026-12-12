@@ -226,9 +226,10 @@ export function useListedTaskFactoryBadgeColor(
 }
 
 /**
- * Add a bot to `taskId`: a new tab in its bots pane, whose bot greets the
- * person until their first message. Works wherever the task is open, with or
- * without the task list; a task that is not open is opened through the list.
+ * Add a bot to `taskId`: a new tab in its bots pane, whose bot opens empty
+ * and runs nothing until the person's first message. Works wherever the task
+ * is open, with or without the task list; a task that is not open is opened
+ * through the list.
  * Returns whether an open, unused new bot was focused at once
  * ({@link createTaskBot}); `false` while a create or the task is on its way.
  */

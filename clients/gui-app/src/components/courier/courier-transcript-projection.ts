@@ -55,8 +55,8 @@ export interface CourierTranscriptInput {
  *   settled, drawn by the request card.
  *
  * A new bot's greeting turn that sent the person nothing keeps no error or
- * notice of its own: the fixed greeting is drawn in its place, and the error
- * stays in the Detailed view. A warning that a command ran unchecked is kept.
+ * notice of its own: the bot's empty start is drawn in its place, and the
+ * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
  * Dropped: everything else, including every plain text the agent wrote,
  * reasoning, subagent cards, every other tool call, a question or an approval

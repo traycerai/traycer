@@ -20,7 +20,7 @@ export function useEmptyBotChatId(): string | null {
 }
 
 /** What a chat's session holds of its conversation. */
-export interface NewBotTranscript {
+interface NewBotTranscript {
   readonly snapshotLoaded: boolean;
   /** No message and no windowed row yet. */
   readonly empty: boolean;
