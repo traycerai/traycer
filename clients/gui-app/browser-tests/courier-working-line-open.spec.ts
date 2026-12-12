@@ -104,3 +104,51 @@ test.describe("phone 390 wide", () => {
     await expect(page.getByTestId("bot-view")).toHaveText("Bots view");
   });
 });
+
+test.describe("phone on its side, 932 wide, where two tiles fit", () => {
+  test.use({
+    viewport: { width: 932, height: 430 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("a press on a new agent in the bot's tile puts it in the second slot, the bot keeping the first", async ({
+    page,
+  }) => {
+    await open(page, "?landscape=1");
+    await expect(page.getByTestId("slot-first")).toHaveText(
+      "First: Release helper",
+    );
+    await expect(page.getByTestId("slot-second")).toHaveText("Second: empty");
+
+    await pressAgent(page);
+
+    await expect(page.getByTestId("slot-second")).toHaveText(
+      "Second: Integration tests",
+    );
+    await expect(page.getByTestId("slot-first")).toHaveText(
+      "First: Release helper",
+    );
+    await expect(page.getByTestId("bot-view")).toHaveText("Bots view");
+  });
+
+  test("a press on an agent already shown beside the bot leaves both slots as they were", async ({
+    page,
+  }) => {
+    await open(page, "?landscape=1&shown=1");
+    await expect(page.getByTestId("slot-second")).toHaveText(
+      "Second: Integration tests",
+    );
+
+    await pressAgent(page);
+
+    await expect(page.getByTestId("list-state")).toHaveText("list closed");
+    await expect(page.getByTestId("slot-first")).toHaveText(
+      "First: Release helper",
+    );
+    await expect(page.getByTestId("slot-second")).toHaveText(
+      "Second: Integration tests",
+    );
+  });
+});

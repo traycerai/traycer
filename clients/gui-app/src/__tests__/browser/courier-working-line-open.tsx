@@ -1,31 +1,37 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
-import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
+import { useMobileTileReading } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
-import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setPhoneLayoutOnly,
+} from "@/lib/mobile-app";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useTabsStore } from "@/stores/tabs/store";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
 } from "@/stores/task-bots/working-agents-open-store";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { mountFixturePage } from "./chat-tree-fixture-session";
 import {
-  createFixtureMessengerFactory,
-  createFixtureRunnerHost,
-  mountFixturePage,
-  openFixtureSession,
-} from "./chat-tree-fixture-session";
+  AGENT_ID,
+  BOT_ID,
+  EPIC_ID,
+  HOST_ID,
+  messengerFactory,
+  queryClient,
+  runnerHost,
+  seedWorkingLine,
+  SESSION,
+} from "./courier-working-line-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -38,122 +44,70 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * opens the agent's chat as its tab in the side pane and leaves the bot's view
  * alone. Under the line the page draws what a person would see change: each
  * pane's role and tabs (the front one marked) and the bot's view. With
- * `?phone=1` it also draws the phone's front tab.
+ * `?phone=1` it also draws the phone's front tab. With `?landscape=1` the page
+ * is the installed phone app on its side, where two tiles fit: the line sits in
+ * the bot's tile body, as it does there, and the page draws both slots;
+ * `&shown=1` starts with the agent already in the second slot.
  */
-const EPIC_ID = "working-line-open-epic";
-const HOST_ID = "working-line-open-host";
-const OWNER_ID = "working-line-open-owner";
-
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
-const runnerHost = createFixtureRunnerHost();
-const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "courier-working-line-open",
-  extra: {},
-});
-
-function encodeBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
-}
-
-function makeMeta(): SnapshotMetaEpic {
-  return {
-    schemaVersion: "1.0",
-    epicLight: {
-      id: EPIC_ID,
-      title: "Task",
-      initialUserPrompt: "",
-      ticketCount: 0,
-      specCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-      status: "open",
-      createdAt: 0,
-      updatedAt: 0,
-      createdBy: "u",
-      version: "1",
-    },
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
-  };
-}
-
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
-handleHostIds.set(SESSION, HOST_ID);
-
-const BOT_ID = "working-line-bot";
-const AGENT_ID = "working-line-agent";
-const DOING = "Running the integration suite";
-
-SESSION.store.setState({
-  chats: {
-    allIds: [BOT_ID, AGENT_ID],
-    byId: {
-      [BOT_ID]: chatProjection(BOT_ID, {
-        title: "Release helper",
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        chatKind: "bot",
-        // Made after this device first ran this build: the conversation shows.
-        createdAt: Date.now() + 86_400_000,
-      }),
-      [AGENT_ID]: chatProjection(AGENT_ID, {
-        title: "Integration tests",
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        chatKind: "agent",
-        parentId: BOT_ID,
-      }),
-    },
-  },
-});
-useAgentActivityStore.setState({
-  byHost: new Map([
-    [
-      HOST_ID,
-      {
-        servedBy: "local",
-        connectionStatus: "open",
-        cloudSyncStatus: null,
-        byEpic: new Map([
-          [
-            EPIC_ID,
-            {
-              ...EMPTY_EPIC_AGENT_ACTIVITY,
-              working: new Set([AGENT_ID]),
-              doing: new Map([[AGENT_ID, DOING]]),
-            },
-          ],
-        ]),
-        stateFrameSeenThisEpoch: true,
-        settled: true,
-      },
-    ],
-  ]),
-});
+seedWorkingLine("Running the integration suite");
 setWorkingAgentsOpen(BOT_ID, true);
 
+const QUERY = new URLSearchParams(window.location.search);
+const PHONE = QUERY.get("phone") === "1";
+const LANDSCAPE = QUERY.get("landscape") === "1";
+const SHOWN = QUERY.get("shown") === "1";
+
+if (LANDSCAPE) {
+  setMobileApp(true);
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+  useSideTabStripStore.getState().setCollapsed(true);
+}
+
 const TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-useEpicCanvasStore.getState().openBotsPaneTileInTab(TAB_ID, {
+const BOT_TILE = {
   id: BOT_ID,
   instanceId: "working-line-bot-tile",
   type: "chat",
   name: "Release helper",
   hostId: HOST_ID,
-});
-
-const PHONE = new URLSearchParams(window.location.search).get("phone") === "1";
+} as const;
+useEpicCanvasStore.getState().openBotsPaneTileInTab(TAB_ID, BOT_TILE);
+if (LANDSCAPE) {
+  const tabRef = { kind: "epic" as const, id: TAB_ID };
+  useTabsStore.setState({
+    items: [{ kind: "tab", id: "working-line-item", ref: tabRef }],
+    activeItemId: "working-line-item",
+    stripOrder: [tabRef],
+  });
+}
+if (SHOWN) {
+  const agentTile = {
+    id: AGENT_ID,
+    instanceId: "working-line-agent-tile",
+    type: "chat",
+    name: "Integration tests",
+    hostId: HOST_ID,
+  } as const;
+  useEpicCanvasStore.getState().openSidePaneTileInTab(TAB_ID, agentTile);
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  const botsPane =
+    canvas?.root === null || canvas === undefined
+      ? undefined
+      : collectPanes(canvas.root).find((pane) => pane.role === "bots");
+  if (canvas !== undefined && botsPane !== undefined) {
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [TAB_ID]: { ...canvas, activePaneId: botsPane.id },
+      },
+    }));
+  }
+  useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
+    instanceId: agentTile.instanceId,
+    transient: false,
+  });
+}
 
 interface PaneReading {
   readonly role: string;
@@ -232,6 +186,19 @@ function BotView(): ReactNode {
   );
 }
 
+/** The two slots of the phone on its side, each by the chat it shows. */
+function Slots(): ReactNode {
+  const { primary, secondary } = useMobileTileReading(TAB_ID);
+  const name = (tile: typeof primary): string =>
+    tile !== null && tile.ref.type === "chat" ? tile.ref.name : "empty";
+  return (
+    <div data-testid="slots" className="mt-2 text-sm">
+      <div data-testid="slot-first">First: {name(primary)}</div>
+      <div data-testid="slot-second">Second: {name(secondary)}</div>
+    </div>
+  );
+}
+
 function PhoneFront(): ReactNode {
   const { tiles, currentInstanceId } = useMobileEpicTiles(TAB_ID);
   const front = tiles.find((tile) => tile.instanceId === currentInstanceId);
@@ -254,21 +221,27 @@ export function WorkingLineOpenFixture(): ReactNode {
       <EpicSessionContext value={SESSION}>
         <TabHostContext value={HOST_ID}>
           <div className="flex h-safe-dvh w-full flex-col justify-end bg-background p-4 text-foreground">
-            <CourierWorkingLine
-              epicId={EPIC_ID}
-              chatId={BOT_ID}
-              agents={[
-                {
-                  id: AGENT_ID,
-                  title: "Integration tests",
-                  activity: "turn",
-                  hostId: HOST_ID,
-                },
-              ]}
-            />
+            {/* A tile's body names the OTHER slot, as the bot's tile does. */}
+            <MobileTileOpenTargetContext
+              value={LANDSCAPE ? { tabId: TAB_ID, slot: "secondary" } : null}
+            >
+              <CourierWorkingLine
+                epicId={EPIC_ID}
+                chatId={BOT_ID}
+                agents={[
+                  {
+                    id: AGENT_ID,
+                    title: "Integration tests",
+                    activity: "turn",
+                    hostId: HOST_ID,
+                  },
+                ]}
+              />
+            </MobileTileOpenTargetContext>
             <CanvasReadout />
             <BotView />
             {PHONE ? <PhoneFront /> : null}
+            {LANDSCAPE ? <Slots /> : null}
           </div>
         </TabHostContext>
       </EpicSessionContext>
