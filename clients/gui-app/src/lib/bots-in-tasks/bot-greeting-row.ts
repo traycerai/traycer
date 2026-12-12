@@ -65,19 +65,6 @@ function isPersonRow(
   );
 }
 
-/**
- * Whether the stored rows of a new bot's chat, as its session holds them,
- * show its greeting still waiting on the person: Traycer's opening first, and
- * no row of theirs after it (their message, or their answer to a question).
- */
-export function storedGreetingAwaitsPerson(
-  messages: ReadonlyArray<OpenMessage>,
-): boolean {
-  const first = messages.at(0);
-  if (first === undefined || !isStoredBotGreeting(first)) return false;
-  return !messages.slice(1).some(isStoredPersonRow);
-}
-
 /** A stored row is a new bot's greeting: the reserved id, sent by Traycer. */
 export function isStoredBotGreeting(message: OpenMessage): boolean {
   return (
@@ -87,13 +74,5 @@ export function isStoredBotGreeting(message: OpenMessage): boolean {
       senderAgentId:
         message.sender.type === "agent" ? message.sender.agentId : null,
     })
-  );
-}
-
-function isStoredPersonRow(message: OpenMessage): boolean {
-  return (
-    message.role === "user" &&
-    (message.sender.type === "user" ||
-      requestIdOfAnswerMessage(message.messageId) !== null)
   );
 }
