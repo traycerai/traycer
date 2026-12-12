@@ -581,7 +581,9 @@ describe("the bots view over the session store", () => {
     // The person reacts to the bot's send; a silent turn follows. Only the
     // silent turn is served, so the reaction at ordinal 2 is not loaded.
     const reaction: Message = {
-      ...person("m-react", 4),
+      role: "user",
+      messageId: "m-react",
+      sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
         content: personReactionContent({
@@ -591,6 +593,8 @@ describe("the bots view over the session store", () => {
         }),
         browserAnnotations: [],
       },
+      timestamp: 4,
+      sessionAnchor: null,
     };
     act(() => {
       callbacks.onWindowedSnapshot(
