@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { MarkdownPreview } from "@/components/markdown-edit-preview";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
@@ -7,25 +8,22 @@ import {
 } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  useSkillFileTextQuery,
-  useSkillVersionQuery,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import type { SkillVersionFile } from "@/lib/skill-store/skill-store-answers";
+import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import type {
+  SkillVersion,
+  SkillVersionFile,
+} from "@/lib/skill-store/skill-store-answers";
 import { NO_PREVIEW, READ_SKILL_FAILED } from "./skill-dialog-words";
 import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
 import { compareSkillPaths } from "./skill-files";
 
-/** The Skill tab: the files of the copy in use here, and the chosen file's text. */
+/** The Skill tab: the files of the copy in use here, as the skill's dialog read it, and the chosen file's text. */
 export function SkillFilesTab(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  readonly version: UseQueryResult<SkillVersion>;
 }): ReactNode {
-  const version = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.skill.inUse.version,
-  );
+  const { version } = props;
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   if (version.isError) {
     return (
