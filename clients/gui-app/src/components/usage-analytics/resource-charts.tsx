@@ -386,7 +386,9 @@ function ChartFrame(
             ref={overlayRef}
             className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-xs text-muted-foreground"
           >
-            <span className="bg-background px-1">No resource data yet</span>
+            <span className="bg-[var(--rc-surface,var(--background))] px-1">
+              No resource data yet
+            </span>
           </div>
         ) : null}
       </div>
@@ -400,7 +402,7 @@ function ChartFrame(
     data === null ||
     isEmpty(metric, data);
   return (
-    <div className="min-w-0 space-y-1.5 rounded-lg border bg-background p-3">
+    <div className="min-w-0 space-y-1.5 rounded-lg border bg-[var(--rc-surface,var(--background))] p-3">
       <div className="flex justify-between text-ui-xs">
         <span className="font-medium">{frame.title}</span>
         <span className="text-muted-foreground">{frame.unit}</span>

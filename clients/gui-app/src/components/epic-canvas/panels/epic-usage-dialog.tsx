@@ -347,7 +347,7 @@ function EpicUsageContentBody(
 ): ReactNode {
   const id = props.selectedSandboxId;
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 [--rc-surface:var(--popover)]">
       {props.onOverview === null ? null : (
         <OverviewNavigation
           epicId={props.epicId}

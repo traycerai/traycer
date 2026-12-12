@@ -234,7 +234,7 @@ vi.mock("echarts/core", () => ({
     };
   },
 }));
-vi.mock("echarts/charts", () => ({ LineChart: {} }));
+vi.mock("echarts/charts", () => ({ LineChart: {}, CustomChart: {} }));
 vi.mock("echarts/components", () => ({
   GridComponent: {},
   MarkAreaComponent: {},
