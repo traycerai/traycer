@@ -104,61 +104,33 @@ test("once its host records the cut, the old conversation folds into one block a
   expect(await distanceFromEnd(page)).toBeLessThanOrEqual(2);
 });
 
-/** Records the fold's height every frame from before it arrives. */
-async function sampleFoldHeights(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const heights: number[] = [];
-    Reflect.set(window, "__foldHeights", heights);
-    const tick = (): void => {
-      const node = document.querySelector('[data-testid="old-history-fold"]');
-      if (node !== null) heights.push(node.getBoundingClientRect().height);
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-}
-
-async function foldHeights(page: Page): Promise<readonly number[]> {
-  return page.evaluate(() => {
-    const heights: unknown = Reflect.get(window, "__foldHeights");
-    return Array.isArray(heights)
-      ? heights.filter((height): height is number => typeof height === "number")
-      : [];
-  });
-}
-
-test("the fold fades in, and stands at its full height from its first frame", async ({
+test("the fold stands at its full height and opacity from its first frame, with no CSS transition", async ({
   page,
 }) => {
-  await sampleFoldHeights(page);
+  await watchTheDivider(page);
   await openFixture(page, 0);
 
   await setOldHistory(page, "folded");
 
   await expect(fold(page)).toHaveCount(1);
-  const transition = await fold(page).evaluate((node) => {
-    const style = getComputedStyle(node);
-    return {
-      properties: style.transitionProperty,
-      duration: style.transitionDuration,
-    };
-  });
-  expect(transition.properties).toContain("opacity");
-  expect(transition.properties).not.toContain("grid-template-rows");
-  expect(transition.duration).not.toBe("0s");
-  await foldHasSettled(page);
-  await nextFrames(page, 3);
-  const heights = await foldHeights(page);
-  const first = heights.at(0);
-  const rest = heights.at(-1);
-  if (first === undefined || rest === undefined) {
+  const transition = await fold(page).evaluate(
+    (node) => getComputedStyle(node).transitionDuration,
+  );
+  expect(transition).toBe("0s");
+  await nextFrames(page, 30);
+  const { frames } = await motionRecord(page);
+  const shown = frames.filter((frame) => frame.divider !== null);
+  const rest = shown.at(-1);
+  if (rest === undefined || rest.dividerHeight === null) {
     throw new Error("the fold was never sampled");
   }
-  expect(rest).toBeGreaterThan(20);
-  expect(Math.abs(first - rest)).toBeLessThanOrEqual(0.5);
-  for (const height of heights) {
-    expect(Math.abs(height - rest)).toBeLessThanOrEqual(0.5);
+  expect(rest.dividerHeight).toBeGreaterThan(20);
+  for (const frame of shown) {
+    expect(
+      Math.abs((frame.dividerHeight ?? 0) - rest.dividerHeight),
+    ).toBeLessThanOrEqual(0.5);
   }
+  expectStandsAtOnce(frames);
 });
 
 test("with reduced motion the fold is simply there, with no transition", async ({
@@ -730,6 +702,12 @@ interface ArrivalFrame {
   readonly divider: number | null;
   readonly her: number | null;
   readonly reply: number | null;
+  readonly dividerHeight: number | null;
+  /** The divider's and its label's computed opacity. */
+  readonly dividerOpacity: number | null;
+  readonly labelOpacity: number | null;
+  /** Animations and transitions running on the divider or anything in it. */
+  readonly dividerAnimations: number;
 }
 
 declare global {
@@ -839,6 +817,10 @@ async function watchTheDivider(page: Page): Promise<void> {
       }
       const top = (selector: string): number | null =>
         document.querySelector(selector)?.getBoundingClientRect().top ?? null;
+      const opacityOf = (selector: string): number | null => {
+        const node = document.querySelector(selector);
+        return node === null ? null : Number(getComputedStyle(node).opacity);
+      };
       const tick = (): void => {
         const node = document.querySelector(scroller);
         frames.push({
@@ -848,6 +830,17 @@ async function watchTheDivider(page: Page): Promise<void> {
           divider: top(divider),
           her: top('[data-message-id="message-80"]'),
           reply: top('[data-message-id="assistant:turn-81"]'),
+          dividerHeight:
+            document.querySelector(divider)?.getBoundingClientRect().height ??
+            null,
+          dividerOpacity: opacityOf(divider),
+          labelOpacity: opacityOf(`${divider} button`),
+          dividerAnimations: document.getAnimations().filter((animation) => {
+            const effect = animation.effect;
+            if (!(effect instanceof KeyframeEffect)) return false;
+            const target = effect.target;
+            return target !== null && target.closest(divider) !== null;
+          }).length,
         });
         requestAnimationFrame(tick);
       };
@@ -893,6 +886,21 @@ async function forgetAnimations(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.__motion?.animations.splice(0);
   });
+}
+
+/**
+ * From the first frame the divider is drawn in: it is visible, fully opaque,
+ * its label too, and nothing is running on it.
+ */
+function expectStandsAtOnce(frames: readonly ArrivalFrame[]): void {
+  const shown = frames.filter((frame) => frame.divider !== null);
+  expect(shown.length).toBeGreaterThan(10);
+  for (const frame of shown) {
+    expect(frame.dividerOpacity).toBe(1);
+    expect(frame.labelOpacity).toBe(1);
+    expect(frame.dividerAnimations).toBe(0);
+    expect(frame.dividerHeight ?? 0).toBeGreaterThan(20);
+  }
 }
 
 const MOTION_FRAMES = 40;
@@ -1049,7 +1057,9 @@ test.describe("a divider that is simply there", () => {
     await expect(fold(page)).toBeInViewport();
     await nextFrames(page, 30);
 
-    expect((await motionRecord(page)).animations).toEqual([]);
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
   });
 
   test("opened and closed again, after it has settled, draws nothing", async ({
@@ -1086,7 +1096,9 @@ test.describe("a divider that is simply there", () => {
     await expect(fold(page)).toHaveCount(1);
     await nextFrames(page, 30);
 
-    expect((await motionRecord(page)).animations).toEqual([]);
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
   });
 });
 
@@ -1103,7 +1115,9 @@ test.describe("an arrival that plays nothing", () => {
       await expect(fold(page)).toHaveCount(1);
       await nextFrames(page, 30);
 
-      expect((await motionRecord(page)).animations).toEqual([]);
+      const record = await motionRecord(page);
+      expect(record.animations).toEqual([]);
+      expectStandsAtOnce(record.frames);
     } finally {
       await context.close();
     }
@@ -1128,6 +1142,56 @@ test.describe("an arrival that plays nothing", () => {
     await expect(fold(page)).toHaveCount(1);
     await nextFrames(page, 30);
 
-    expect((await motionRecord(page)).animations).toEqual([]);
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+});
+
+test.describe("the divider has no fade of its own to be caught in", () => {
+  test.use({ viewport: { width: 390, height: 780 } });
+
+  test("scrolled to at once after the fold, it is drawn fully opaque", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 14);
+    await waitForListAtRest(page);
+
+    await setOldHistory(page, "folded");
+    await nextFrames(page, 4);
+    const point = await centreOf(page.locator(SCROLLER));
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel(0, -3500);
+    await expect(fold(page)).toBeInViewport();
+    await nextFrames(page, 40);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+
+  test("shown a few frames after the fold in a pane that was hidden, it is drawn fully opaque", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(false);
+    });
+    await nextFrames(page, 2);
+
+    await setOldHistory(page, "folded");
+    await nextFrames(page, 3);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(true);
+    });
+    await expect(fold(page)).toHaveCount(1);
+    await nextFrames(page, 40);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
   });
 });
