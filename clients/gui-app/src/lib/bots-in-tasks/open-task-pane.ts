@@ -4,7 +4,10 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
-import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import {
+  chatOpensPublishedCopy,
+  makeChatOpenTileRef,
+} from "@/lib/chats/chat-open-tile-ref";
 import { displayTitle } from "@/lib/display-title";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
@@ -130,7 +133,31 @@ export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
   );
 }
 
-function openTabOfChat(input: TaskChatOpen): EpicCanvasTileRef | null {
+/**
+ * Whether {@link taskChatTileRef} opens the chat as its read-only published
+ * copy, decided the same way and without minting a tile: the tab already
+ * open for it, or the owner known to refuse the task's store.
+ */
+export function taskChatOpensPublishedCopy(
+  input: Omit<TaskChatOpen, "name">,
+): boolean {
+  const open = openTabOfChat(input);
+  if (open !== null) return isPublishedChatTileRef(open);
+  return chatOpensPublishedCopy({
+    isChat: true,
+    ownerHostId: input.ownerHostId,
+    ownerUserId: input.ownerUserId,
+    ownerIsUnreachable: false,
+    ownerRefusesStore: readHostRefusesEpicStore(
+      input.ownerHostId,
+      input.taskId,
+    ),
+  });
+}
+
+function openTabOfChat(
+  input: Omit<TaskChatOpen, "name">,
+): EpicCanvasTileRef | null {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(input.taskId);
   if (tabId === null) return null;

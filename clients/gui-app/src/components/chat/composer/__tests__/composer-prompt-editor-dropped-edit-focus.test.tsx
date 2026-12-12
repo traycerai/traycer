@@ -107,7 +107,7 @@ describe("an edit dropped into a box that was not focused", () => {
 
     let focusedDuringCall = false;
     act(() => {
-      handle.insertMentionAttachment(MENTION);
+      handle.insertMentionAttachment(MENTION, "caret");
       focusedDuringCall = focusIsInEditor();
     });
 

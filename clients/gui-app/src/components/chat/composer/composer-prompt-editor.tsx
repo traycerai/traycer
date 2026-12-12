@@ -59,6 +59,7 @@ import type {
   PastedComposerImageOutcome,
 } from "./editor/extensions/chat-paste-handler";
 import {
+  appendMentionAttachmentCommand,
   insertMentionAttachmentCommand,
   mentionSuggestionPluginKey,
 } from "./editor/extensions/mention-extension";
@@ -282,8 +283,15 @@ export interface ComposerPromptEditorHandle {
     attrs: ReadonlyArray<ImageAttachmentAttrs>,
     at: ImageAttachmentPlace,
   ) => void;
-  /** Insert an existing @-mention attachment at the preserved caret. */
-  readonly insertMentionAttachment: (mention: MentionAttachment) => boolean;
+  /**
+   * Insert an existing @-mention attachment at the preserved caret, focusing
+   * the editor, or at the end of the document (`end`, see
+   * `appendMentionAttachmentCommand`) without moving the focus.
+   */
+  readonly insertMentionAttachment: (
+    mention: MentionAttachment,
+    where: "caret" | "end",
+  ) => boolean;
   /**
    * Starts a path-insertion job anchored to the current caret. The returned
    * one-shot `commit` maps that position through intervening editor changes
@@ -1145,8 +1153,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const insertMentionAttachment = useCallback(
-    (mention: MentionAttachment): boolean => {
+    (mention: MentionAttachment, where: "caret" | "end"): boolean => {
       if (editor === null || editor.isDestroyed) return false;
+      // At the end: a chip another chat left, added without moving the focus,
+      // which its taker decides.
+      if (where === "end")
+        return appendMentionAttachmentCommand(editor, mention);
       focusBeforeDroppedEdit(editor);
       return authorComposerCommand(editor, () =>
         insertMentionAttachmentCommand(editor, mention),

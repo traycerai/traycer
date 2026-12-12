@@ -18,19 +18,30 @@ export interface ComposerDraftEditorHarnessProps {
   readonly isActive: boolean;
   /** Called each time the editor reports it is ready; null when unobserved. */
   readonly onReady: (() => void) | null;
+  /** Whether the box takes a chip another chat left for it; absent: it takes none. */
+  readonly takesMention?: boolean;
 }
 
 export function ComposerDraftEditorHarness(
   props: ComposerDraftEditorHarnessProps,
 ) {
-  const { chatId, epicId, hostId, editorRef, selectionRef, isActive, onReady } =
-    props;
+  const {
+    chatId,
+    epicId,
+    hostId,
+    editorRef,
+    selectionRef,
+    isActive,
+    onReady,
+    takesMention,
+  } = props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const draft = useChatComposerDraft({
     address: { epicId, chatId },
     hostId,
     editorRef,
     editorReadyTick,
+    takesMention,
     chatTitle: null,
     epicTitle: null,
   });

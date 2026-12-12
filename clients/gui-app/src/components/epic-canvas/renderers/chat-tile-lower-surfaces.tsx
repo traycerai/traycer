@@ -37,6 +37,7 @@ import {
 } from "./older-computer-clone-action";
 import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -1684,6 +1685,13 @@ function AgentChatNotice(props: {
               chat={props.chat}
               hostId={olderNoticeHostId(migrationReason, olderElsewhereHostId)}
             />
+            {/* An agent's chat: its bot is where the person writes. */}
+            {migrationReason === null && olderElsewhereHostId === null ? (
+              <MessageBotButton
+                epicId={props.chat.epicId}
+                chatId={props.chat.chatId}
+              />
+            ) : null}
           </>
         }
       />
