@@ -12,6 +12,7 @@ import {
   type ComposerAttachmentDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { ComposerDropOverlay } from "@/components/home/composer/composer-shell";
 
 export function ComposerAttachmentDropZone(props: {
@@ -22,8 +23,12 @@ export function ComposerAttachmentDropZone(props: {
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly children: ReactNode;
 }) {
+  // A box kept mounted behind the front tab keeps its size on screen, so it
+  // would sit under the pointer beside the box the person sees. It takes no
+  // drop while hidden.
+  const bodyVisible = useTileBodyVisible();
   const target = useMemo<ComposerAttachmentDropTargetData | null>(() => {
-    if (props.viewTabId === null) return null;
+    if (props.viewTabId === null || !bodyVisible) return null;
     const viewTabId = props.viewTabId;
     const box = { hostId: props.hostId, chatId: props.chatId };
     return {
@@ -42,7 +47,13 @@ export function ComposerAttachmentDropZone(props: {
         props.editorRef.current?.insertMentionAttachment(mention);
       },
     };
-  }, [props.chatId, props.editorRef, props.hostId, props.viewTabId]);
+  }, [
+    bodyVisible,
+    props.chatId,
+    props.editorRef,
+    props.hostId,
+    props.viewTabId,
+  ]);
   const occurrenceId = useId();
   const { setNodeRef, isOver, active } = useDroppable({
     id: `composer-attachment:${occurrenceId}`,

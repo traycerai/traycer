@@ -12,6 +12,7 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
@@ -129,10 +130,7 @@ export function taskChatMentionEntry(input: {
   if (chatId === currentChatId) return null;
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return null;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+  const census = taskChatCensus(state);
   const kind = chatTitleKind(chat, census);
   if (kind === "bot") {
     if (
