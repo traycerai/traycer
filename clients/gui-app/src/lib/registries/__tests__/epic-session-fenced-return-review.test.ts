@@ -279,7 +279,7 @@ it.each(["ready", "denied before records", "denied during chat read"] as const)(
       let chatReadSent = false;
       let releaseRead: (() => void) | null = null;
       if (result === "denied during chat read") {
-        releaseRead = poolWorker.holdNextMainFrame((data) => {
+        releaseRead = poolWorker.holdMainFramesFrom((data) => {
           if (
             !isMainToWorkerFrame(data) ||
             data.frame !== "call" ||

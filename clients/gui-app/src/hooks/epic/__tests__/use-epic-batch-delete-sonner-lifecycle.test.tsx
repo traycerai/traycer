@@ -25,10 +25,6 @@ import type {
  * the closed toast stays closed is a fact about sonner, not about our call.
  */
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn<(destination: unknown) => Promise<void>>(),
   openStreamTransport: vi.fn<(hostId: string) => unknown>(),
@@ -51,7 +47,8 @@ const host = vi.hoisted(() => {
   const client = {
     getActiveHostId: (): string | null => "host-1",
     getRequestContextUserId: (): string | null => "user-1",
-    request: (): Promise<BatchDeleteResponse> =>
+    // A Task delete always carries a retry key: the keyed entry point.
+    requestWithOptions: (): Promise<BatchDeleteResponse> =>
       new Promise<BatchDeleteResponse>((resolve) => {
         requests.push({ resolve });
       }),

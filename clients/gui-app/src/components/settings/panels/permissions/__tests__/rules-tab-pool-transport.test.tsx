@@ -4,7 +4,16 @@
 import "../../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -73,6 +82,10 @@ const OWN_LINE = "Couldn't read your rules. Reopen Settings to try again.";
 // The tier plan is frozen per process from the build; this file's build has a pool.
 beforeAll(() => {
   settleProcessHostRpcTierPlan(poolEntry);
+});
+
+beforeEach(() => {
+  serveComputer(mockLocalHostEntry.hostId);
 });
 
 afterEach(() => {

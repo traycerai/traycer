@@ -29,7 +29,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined }),
+  useHostQuery: () => ({ data: undefined, error: null }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({

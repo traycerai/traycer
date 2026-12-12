@@ -3,7 +3,7 @@
  * any moment of the move. It is then in more than one capture of the outgoing
  * body, and still belongs on the computer once, in its own line.
  */
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -23,6 +23,7 @@ import {
   type ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   isMainToWorkerFrame,
   isWorkerToMainFrame,
@@ -307,6 +308,8 @@ it("a word typed right after the adoption lands once when the computer drops bef
 }, 20_000);
 
 it("late C stays dirty until the returned computer covers position 73", async () => {
+  const timeouts = captureTimeouts([5_000], "store.ts");
+  onTestFinished(timeouts.restore);
   const rig = await openReleaseRig({
     name: "late-key-second-answer",
     paragraphs: ["published words"],
@@ -329,6 +332,8 @@ it("late C stays dirty until the returned computer covers position 73", async ()
     makeBody: makeBodyFromUpdate(lagging),
   });
   await rig.computerEdits(edits.applyUpdate(savedB), 72, "now");
+  await rig.drive();
+  expect(timeouts.fire(5_000)).toBe(1);
   await rig.drive();
   const pending = rig.snapshot();
   expect(pending.computerWrites).toBe(1);

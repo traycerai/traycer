@@ -156,9 +156,14 @@ const hostDirectory = vi.hoisted(() => ({
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
+  // No shared session to bring up: both sessions are driven at the worker
+  // seam. One function, so the bridge's environment keeps its identity.
+  const settleSharedSession = (): Promise<"settled"> =>
+    Promise.resolve("settled");
   return {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
+    useSharedSessionAttempt: () => settleSharedSession,
   };
 });
 
@@ -214,6 +219,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 // `activeHostClient.getActiveHostId()` answers, so both scopes agree.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "default-host",
+  useDerivedEffectiveHostId: () => "default-host",
 }));
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({

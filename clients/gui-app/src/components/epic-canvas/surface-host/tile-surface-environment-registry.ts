@@ -151,6 +151,13 @@ export interface TileSurfaceServices {
    * the phone shell's two tiles.
    */
   readonly mobileOpenTarget: MobileTileOpenTarget | null;
+  /**
+   * The chat the phone's header names from the publishing slot's location
+   * (`MobileHeaderChatContext`): a hosted chat renders outside the tile that
+   * decides it. `null` everywhere but the phone shell's tile in the header
+   * form.
+   */
+  readonly mobileHeaderChatId: string | null;
 }
 
 export interface ReadyTileSurfaceEnvironment {
@@ -162,11 +169,25 @@ export interface ReadyTileSurfaceEnvironment {
   readonly services: TileSurfaceServices;
 }
 
-export type TileSurfaceEnvironment = ReadyTileSurfaceEnvironment | null;
+/** A claimed restored tile can publish geometry before its task opens. */
+export interface LocalTileSurfaceEnvironment extends Omit<
+  ReadyTileSurfaceEnvironment,
+  "services"
+> {
+  readonly services: Omit<TileSurfaceServices, "openEpicHandle"> & {
+    readonly openEpicHandle: null;
+  };
+}
+
+type PublishedTileSurfaceEnvironment =
+  | ReadyTileSurfaceEnvironment
+  | LocalTileSurfaceEnvironment;
+
+export type TileSurfaceEnvironment = PublishedTileSurfaceEnvironment | null;
 
 export type TileSurfaceEnvironmentListener = () => void;
 
-const environments = new Map<string, ReadyTileSurfaceEnvironment>();
+const environments = new Map<string, PublishedTileSurfaceEnvironment>();
 const listenersByInstance = new Map<
   string,
   Set<TileSurfaceEnvironmentListener>
@@ -189,12 +210,18 @@ function notify(instanceId: string): void {
  * membership has already removed.
  */
 export function publishTileSurfaceEnvironment(
-  environment: ReadyTileSurfaceEnvironment,
+  environment: PublishedTileSurfaceEnvironment,
 ): void {
   const { instanceId } = environment.identity;
   if (!getTileSurfaceMembership().has(instanceId)) return;
   environments.set(instanceId, environment);
   notify(instanceId);
+}
+
+export function hasLiveTileEnvironment(
+  environment: TileSurfaceEnvironment,
+): environment is ReadyTileSurfaceEnvironment {
+  return environment !== null && environment.services.openEpicHandle !== null;
 }
 
 /**

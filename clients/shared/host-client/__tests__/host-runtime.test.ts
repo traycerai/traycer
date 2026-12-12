@@ -1,3 +1,4 @@
+import { staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import { describe, expect, it, vi } from "vitest";
 import { NO_SERVING_PEER_DECISION } from "../host-rpc-routing";
 import { z } from "zod";
@@ -814,6 +815,7 @@ describe("HostRuntime host-token era lifecycle", () => {
       getMethodSupport: () => "supported",
       getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
       subscribeMethodSupport: () => () => undefined,
+      noiseSuite: () => null,
       terminalFatal: () => null,
       close: vi.fn(),
     };
@@ -825,7 +827,8 @@ describe("HostRuntime host-token era lifecycle", () => {
       {
         hostId,
         userId,
-        hostPublicKey: `key-${hostId}`,
+        hostPublicKey: staticKeyHex(hostId),
+        hostPqPublicKey: null,
         relayAttachUrl: `wss://relay.test/${hostId}`,
         authRecovery: "revalidate",
         authEpoch: "lease-1",
@@ -1241,6 +1244,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       relayAttachUrl: "wss://relay.test/attach",
       authnBaseUrl: AUTHN,
       hostPublicKey: relayPeer.hostPublicKey,
+      hostPqPublicKey: relayPeer.hostPqPublicKeyWire,
       bearer: () => provider.current()?.credentials ?? null,
       hostTokens: tokens,
       door: null,

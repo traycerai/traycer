@@ -282,7 +282,6 @@ export function createFakeRunnerHost(
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
     hasLocalHost: true,
-    sandboxControlUnavailableReason: null,
     canCopyImages: true,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),

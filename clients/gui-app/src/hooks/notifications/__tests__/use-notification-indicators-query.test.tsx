@@ -146,6 +146,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // missing method.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local

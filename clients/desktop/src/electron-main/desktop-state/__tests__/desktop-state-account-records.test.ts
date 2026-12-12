@@ -1,9 +1,9 @@
-import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   DesktopStateEmailImport,
   DesktopStateImportReport,
@@ -11,13 +11,19 @@ import type {
   DesktopStateRoute,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import {
+  DesktopStateAdmissions,
+  type DesktopStateAdmissionSession,
+} from "../desktop-state-admissions";
 import {
   DesktopStateService,
   type DesktopStateAccountLoad,
   type DesktopStateAccountRecords,
 } from "../desktop-state-service";
+import { landingStagingShown } from "../../windows/landing-staging-shown";
+import { PerWindowState } from "../../windows/per-window-state";
 import {
   createTrackedFs,
   FakeClock,
@@ -27,6 +33,8 @@ import {
   RecordingLogger,
   type TrackedFs,
 } from "./desktop-state-test-support";
+
+vi.mock("../../app/logger", () => ({ log: { warn: () => undefined } }));
 
 const START_MS = 1_735_689_600_000;
 const OPEN_IMPORT_WAIT_MS = 2_000;
@@ -130,7 +138,7 @@ it("carries import and account evidence through an index rewrite and restart", a
   expect(saved).toMatchObject({ clearGeneration: 5, ...evidence });
 });
 
-it("serves and keeps an account's picks when import.json carries the judged-through marks of an unreleased build", async () => {
+it("ignores legacy account evidence fields from an unreleased build", async () => {
   const dir = requireDirectory();
   await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, record("x-pick"));
   const importFile = join(dir, "import.json");
@@ -143,16 +151,13 @@ it("serves and keeps an account's picks when import.json carries the judged-thro
       clearCutoff: 0,
       recordCutoffs: {},
       clearFiles: [],
-      receiptsJudgedThrough: 9,
-      accountsProven: { through: 9, accounts: [accountHash(ACCOUNT_B)] },
+      receiptsJudgedThrough: { obsolete: "not-a-number" },
+      accountsProven: { through: "invalid", accounts: "invalid" },
+      accountRetirements: "malformed-obsolete-value",
     }),
   );
-  // The same unreleased build's journal also named a watermark.
-  const unreleasedHistory = { receipts: [], evictedThrough: 9 };
-
   const { service } = start(dir, new FsControl());
   await service.load();
-  await service.observeAccountRetirements(unreleasedHistory);
   await service.flush();
 
   expect(
@@ -160,7 +165,6 @@ it("serves and keeps an account's picks when import.json carries the judged-thro
   ).toEqual(record("x-pick"));
   const { service: reopened } = start(dir, new FsControl());
   await reopened.load();
-  await reopened.observeAccountRetirements(unreleasedHistory);
   expect(
     valueOf(await load(reopened, "x-again", ACCOUNT_A, scan({})), RUN_KEY),
   ).toEqual(record("x-pick"));
@@ -293,23 +297,6 @@ async function retiredList(directory: string): Promise<readonly string[]> {
     keys.push(entry);
   }
   return keys;
-}
-
-/** The service's private record of the keys its last certain ledger write holds. */
-function retiredOnDisk(service: DesktopStateService): readonly string[] {
-  const ledger: unknown = Reflect.get(service, "ledger");
-  if (typeof ledger !== "object" || ledger === null) {
-    throw new Error("service has no ledger");
-  }
-  const keys: unknown = Reflect.get(ledger, "retiredOnDisk");
-  if (!(keys instanceof Set)) throw new Error("ledger has no retiredOnDisk");
-  const list: string[] = [];
-  for (const key of keys) {
-    if (typeof key !== "string")
-      throw new Error("retiredOnDisk holds a non-key");
-    list.push(key);
-  }
-  return list.toSorted();
 }
 
 async function directoryHasText(
@@ -512,36 +499,97 @@ describe("account records", () => {
     expect(valueOf(loaded, PINS_KEY)).toBeNull();
   });
 
-  it("holds no superseded sign-out receipt in memory across repeated sign-out and sign-in", async () => {
+  it("keeps each overlapping sign-out email fenced until its cleanup succeeds", async () => {
     const dir = requireDirectory();
-    const { clock, fs, service } = start(dir, new FsControl());
+    const { service } = start(dir, new FsControl());
     await service.load();
-    for (let round = 1; round <= 6; round += 1) {
-      await service.setItem({
-        requestId: `signed-in-${round}`,
-        id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        value: record(`signed-in-${round}`),
-      });
-      await clockAdvance(clock, fs);
-      await service.retireAccount({
-        requestId: `sign-out-${round}`,
-        accountId: ACCOUNT_A,
-        retirementId: `receipt-${round}`,
-        accepted: () => undefined,
-      });
-      await clockAdvance(clock, fs);
-      service.acknowledgeRendererRetirements([
-        { accountHash: accountHash(ACCOUNT_A), id: `receipt-${round}` },
-      ]);
-      await clockAdvance(clock, fs);
-    }
-    const onDisk = await retiredList(dir);
-    expect(onDisk.filter((key) => key.startsWith("renderer-receipt."))).toEqual(
-      [`renderer-receipt.${accountHash(ACCOUNT_A)}.receipt-6`],
+    let cleanupCalls = 0;
+    let secondCleanupAllowed = false;
+    service.onAccountRetirementCleanup(async () => {
+      cleanupCalls += 1;
+      if (cleanupCalls === 1 || (cleanupCalls >= 3 && !secondCleanupAllowed)) {
+        throw transientIoError();
+      }
+    });
+
+    await service.retireAccount({
+      requestId: "remove-a-old-email",
+      accountId: ACCOUNT_A,
+      legacyEmail: EMAIL_E,
+      accepted: () => undefined,
+    });
+    await service.retireAccount({
+      requestId: "remove-a-current-email",
+      accountId: ACCOUNT_A,
+      legacyEmail: EMAIL_Y,
+      accepted: () => undefined,
+    });
+
+    expect(cleanupCalls).toBe(3);
+    expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).toBeNull();
+    expect(service.stagingCutoffs()?.pendingAccounts).toContain(
+      accountHash(ACCOUNT_A),
     );
-    // What main believes is on disk is what import.json proves, not every
-    // receipt it ever wrote.
-    expect(retiredOnDisk(service)).toEqual(onDisk);
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_Y),
+    );
+
+    const currentEmail = await loadWithEmail(
+      service,
+      "current-email-stays-fenced",
+      ACCOUNT_B,
+      scan({}),
+      { email: EMAIL_Y, values: { [RUN_KEY]: JSON.stringify(record("y")) } },
+    );
+    expect(valueOf(currentEmail, RUN_KEY)).toBeNull();
+    expect(currentEmail.retiredEmailKeys).not.toContain(RUN_KEY);
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_Y),
+    );
+
+    secondCleanupAllowed = true;
+    await service.flush();
+    expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_Y));
+    expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).not.toBeNull();
+    expect(service.stagingCutoffs()?.pendingAccounts).toBeUndefined();
+  });
+
+  it("lets a proven Clear cover a pending account cleanup and release its email fence", async () => {
+    const dir = requireDirectory();
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    let cleanupCalls = 0;
+    let cleanupAvailable = false;
+    service.onAccountRetirementCleanup(async () => {
+      cleanupCalls += 1;
+      if (!cleanupAvailable) throw transientIoError();
+    });
+
+    await service.retireAccount({
+      requestId: "remove-a-before-clear",
+      accountId: ACCOUNT_A,
+      legacyEmail: EMAIL_E,
+      accepted: () => undefined,
+    });
+    expect(service.stagingCutoffs()?.pendingAccounts).toContain(
+      accountHash(ACCOUNT_A),
+    );
+    expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).toBeNull();
+
+    cleanupAvailable = true;
+    await service.clear({ requestId: "clear-covers-account-cleanup" });
+
+    expect(cleanupCalls).toBe(2);
+    expect(service.stagingCutoffs()?.pendingAccounts).toBeUndefined();
+    expect(service.stagingCutoffs()?.global).toBeGreaterThan(0);
+    expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).not.toBeNull();
+    // Cover retires `@*` only. A scoped-delete fallback also writes this key.
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_E),
+    );
+
+    await service.flush();
   });
 
   it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {
@@ -2142,324 +2190,6 @@ describe("account records", () => {
     );
     expect(valueOf(again, RUN_KEY)).toEqual(own);
   });
-
-  it("keeps every account's records and the ledger when import.json reads again after a launch it could not, with sign-out receipts in the WAL", async () => {
-    const dir = requireDirectory();
-    const receipts: CredentialAccountRetirement[] = [];
-    const startWithReceipts = (fs: TrackedFs): Harness =>
-      startReadingReceipts(dir, fs, receipts);
-    const pins = (
-      selections: Record<string, string>,
-    ): DesktopStateRecordValue => ({
-      version: 1,
-      state: { selections },
-    });
-
-    // Launch 1: A and B each signed out once, then signed in again and saved.
-    const first = startWithReceipts(createTrackedFs(new FsControl()));
-    await first.service.load();
-    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
-      receipts.push({
-        accountHash: accountHash(accountId),
-        id: `signed-out-${accountId}`,
-        epoch: receipts.length + 1,
-      });
-      await first.service.observeAccountRetirements({
-        receipts: [...receipts],
-      });
-      await first.service.flush();
-      await first.service.setItem({
-        requestId: `saved-run-${accountId}`,
-        id: { key: RUN_KEY, accountId },
-        value: record(`saved-${accountId}`),
-      });
-      await first.service.setItem({
-        requestId: `saved-pins-${accountId}`,
-        id: { key: PINS_KEY, accountId },
-        value: pins({ saved: `host-${accountId}` }),
-      });
-    }
-    await first.service.flush();
-    const ledgerBefore = await ledgerFields(dir);
-    expect(ledgerBefore.accountRetirements).toEqual({
-      [accountHash(ACCOUNT_A)]: `signed-out-${ACCOUNT_A}`,
-      [accountHash(ACCOUNT_B)]: `signed-out-${ACCOUNT_B}`,
-    });
-
-    // Launch 2: import.json cannot be read; each of A's two windows picks.
-    const ledger = unreadableLedger();
-    const second = startWithReceipts(ledger.fs);
-    const fences: string[] = [];
-    second.service.onAccountFence((fence) => fences.push(fence.kind));
-    await second.service.load();
-    await load(second.service, "window-1-a", ACCOUNT_A, scan({}));
-    await load(second.service, "window-2-a", ACCOUNT_A, scan({}));
-    for (const windowId of ["window-1", "window-2"]) {
-      const answer = await second.service.setPins({
-        requestId: `fault-pick-${windowId}`,
-        id: { key: PINS_KEY, accountId: ACCOUNT_A },
-        version: 1,
-        changes: [{ surfaceKey: windowId, hostId: `fault-${windowId}` }],
-        clearRevision: 0,
-      });
-      expect(answer.outcome).toBe("held");
-    }
-
-    ledger.recover();
-    await second.service.flush();
-    // Windows are told of no sign-out: none happened.
-    expect(fences).not.toContain("retirement");
-
-    const expected = {
-      [ACCOUNT_A]: {
-        run: record(`saved-${ACCOUNT_A}`),
-        pins: pins({
-          saved: `host-${ACCOUNT_A}`,
-          "window-1": "fault-window-1",
-          "window-2": "fault-window-2",
-        }),
-      },
-      [ACCOUNT_B]: {
-        run: record(`saved-${ACCOUNT_B}`),
-        pins: pins({ saved: `host-${ACCOUNT_B}` }),
-      },
-    };
-    const expectKept = async (service: DesktopStateService): Promise<void> => {
-      expect(await ledgerFields(dir)).toEqual(ledgerBefore);
-      for (const [accountId, kept] of Object.entries(expected)) {
-        const loaded = await load(
-          service,
-          `reopen-${accountId}`,
-          accountId,
-          scan({}),
-        );
-        expect(valueOf(loaded, RUN_KEY)).toEqual(kept.run);
-        expect(valueOf(loaded, PINS_KEY)).toEqual(kept.pins);
-      }
-    };
-    await expectKept(second.service);
-    await expectKept(
-      startWithReceipts(createTrackedFs(new FsControl())).service,
-    );
-  });
-
-  it("keeps an account a sign-out notice names with a receipt the unread ledger already holds", async () => {
-    const dir = requireDirectory();
-    const receipt: CredentialAccountRetirement = {
-      accountHash: accountHash(ACCOUNT_A),
-      id: "signed-out-once",
-      epoch: 1,
-    };
-    const first = start(dir, new FsControl());
-    await first.service.load();
-    await first.service.observeAccountRetirements({ receipts: [receipt] });
-    await first.service.flush();
-    await first.service.setItem({
-      requestId: "saved-after-sign-in",
-      id: { key: RUN_KEY, accountId: ACCOUNT_A },
-      value: record("saved-after-sign-in"),
-    });
-    await first.service.flush();
-    const ledgerBefore = await ledgerFields(dir);
-
-    const ledger = unreadableLedger();
-    const second = startWithFs(dir, ledger.fs, routes);
-    await second.service.load();
-    await load(second.service, "window-a", ACCOUNT_A, scan({}));
-    expect(
-      await second.service.setPins({
-        requestId: "pick-before-notice",
-        id: { key: PINS_KEY, accountId: ACCOUNT_A },
-        version: 1,
-        changes: [{ surfaceKey: "window-1", hostId: "picked" }],
-        clearRevision: 0,
-      }),
-    ).toMatchObject({ outcome: "held" });
-    const fences: string[] = [];
-    second.service.onAccountFence((fence) => fences.push(fence.kind));
-    const firstNotices: boolean[] = [];
-    await second.service.retireAccount({
-      requestId: receipt.id,
-      accountId: ACCOUNT_A,
-      retirementId: receipt.id,
-      accepted: (firstNotice) => firstNotices.push(firstNotice),
-    });
-    // The credential ends at once; its windows hear of no sign-out.
-    expect(firstNotices).toEqual([false]);
-    ledger.recover();
-    await second.service.flush();
-
-    expect(fences).not.toContain("retirement");
-    expect(await ledgerFields(dir)).toEqual(ledgerBefore);
-    const fresh = start(dir, new FsControl());
-    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
-    expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
-    expect(valueOf(loaded, PINS_KEY)).toEqual({
-      version: 1,
-      state: { selections: { "window-1": "picked" } },
-    });
-  });
-
-  it("removes an account a sign-out notice names with a new receipt while import.json cannot be read, once it reads", async () => {
-    const dir = requireDirectory();
-    const first = start(dir, new FsControl());
-    await first.service.load();
-    await first.service.setItem({
-      requestId: "saved-run",
-      id: { key: RUN_KEY, accountId: ACCOUNT_A },
-      value: record("saved-before-sign-out"),
-    });
-    await first.service.flush();
-
-    const ledger = unreadableLedger();
-    const second = startWithFs(dir, ledger.fs, routes);
-    await second.service.load();
-    const fences: string[] = [];
-    second.service.onAccountFence((fence) => fences.push(fence.kind));
-    await second.service.retireAccount({
-      requestId: "new-sign-out",
-      accountId: ACCOUNT_A,
-      retirementId: "new-sign-out",
-      accepted: () => undefined,
-    });
-    ledger.recover();
-    await second.service.flush();
-
-    expect(fences).toContain("retirement");
-    expect((await ledgerFields(dir)).accountRetirements).toEqual({
-      [accountHash(ACCOUNT_A)]: "new-sign-out",
-    });
-    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(false);
-  });
-
-  it("removes an account signed out while import.json could not be read, with the pick its window made meanwhile", async () => {
-    const dir = requireDirectory();
-    const receipts: CredentialAccountRetirement[] = [];
-    const first = startReadingReceipts(
-      dir,
-      createTrackedFs(new FsControl()),
-      receipts,
-    );
-    await first.service.load();
-    await first.service.setItem({
-      requestId: "saved-run",
-      id: { key: RUN_KEY, accountId: ACCOUNT_A },
-      value: record("saved-before-sign-out"),
-    });
-    await first.service.flush();
-
-    // Signed out by the CLI while import.json cannot be read.
-    receipts.push({
-      accountHash: accountHash(ACCOUNT_A),
-      id: "cli-sign-out",
-      epoch: 1,
-    });
-    const ledger = unreadableLedger();
-    const second = startReadingReceipts(dir, ledger.fs, receipts);
-    await second.service.load();
-    await load(second.service, "window-a", ACCOUNT_A, scan({}));
-    const held = await second.service.setPins({
-      requestId: "pick-before-recovery",
-      id: { key: PINS_KEY, accountId: ACCOUNT_A },
-      version: 1,
-      changes: [{ surfaceKey: "window-1", hostId: "picked" }],
-      clearRevision: 0,
-    });
-    expect(held.outcome).toBe("held");
-
-    ledger.recover();
-    await second.service.flush();
-
-    await expect(
-      second.service.awaitDurable({ requestId: "pick-before-recovery" }),
-    ).resolves.toMatchObject({ outcome: "refused" });
-    expect((await ledgerFields(dir)).accountRetirements).toEqual({
-      [accountHash(ACCOUNT_A)]: "cli-sign-out",
-    });
-    for (const file of [RUN_FILE, PINS_FILE]) {
-      expect(await fileExists(accountPath(dir, file, ACCOUNT_A))).toBe(false);
-    }
-    const fresh = startReadingReceipts(
-      dir,
-      createTrackedFs(new FsControl()),
-      receipts,
-    );
-    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
-    expect(valueOf(loaded, RUN_KEY)).toBeNull();
-    expect(valueOf(loaded, PINS_KEY)).toBeNull();
-  });
-
-  it("judges a sign-out that arrives while recovery commits another, before the held picks replay", async () => {
-    const dir = requireDirectory();
-    const receipts: CredentialAccountRetirement[] = [];
-    const first = startReadingReceipts(
-      dir,
-      createTrackedFs(new FsControl()),
-      receipts,
-    );
-    await first.service.load();
-    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
-      await first.service.setItem({
-        requestId: `saved-${accountId}`,
-        id: { key: RUN_KEY, accountId },
-        value: record("saved"),
-      });
-    }
-    await first.service.flush();
-
-    const ledger = unreadableLedger();
-    const second = startReadingReceipts(dir, ledger.fs, receipts);
-    await second.service.load();
-    await load(second.service, "window-b", ACCOUNT_B, scan({}));
-    expect(
-      await second.service.setPins({
-        requestId: "pick-of-b",
-        id: { key: PINS_KEY, accountId: ACCOUNT_B },
-        version: 1,
-        changes: [{ surfaceKey: "window-b", hostId: "picked" }],
-        clearRevision: 0,
-      }),
-    ).toMatchObject({ outcome: "held" });
-    receipts.push({
-      accountHash: accountHash(ACCOUNT_A),
-      id: "sign-out-a",
-      epoch: 1,
-    });
-    await second.service.observeAccountRetirements({ receipts: [...receipts] });
-    // B is signed out while A's cutoff is being written.
-    const writeFile = ledger.fs.writeFile;
-    let observedB = false;
-    ledger.fs.writeFile = async (path, text) => {
-      if (!observedB && basename(path).startsWith("import.")) {
-        observedB = true;
-        receipts.push({
-          accountHash: accountHash(ACCOUNT_B),
-          id: "sign-out-b",
-          epoch: 2,
-        });
-        await second.service.observeAccountRetirements({
-          receipts: [...receipts],
-        });
-      }
-      await writeFile(path, text);
-    };
-    ledger.recover();
-    await second.service.flush();
-
-    expect(observedB).toBe(true);
-    expect((await ledgerFields(dir)).accountRetirements).toEqual({
-      [accountHash(ACCOUNT_A)]: "sign-out-a",
-      [accountHash(ACCOUNT_B)]: "sign-out-b",
-    });
-    await expect(
-      second.service.awaitDurable({ requestId: "pick-of-b" }),
-    ).resolves.toMatchObject({ outcome: "refused" });
-    for (const accountId of [ACCOUNT_A, ACCOUNT_B]) {
-      for (const file of [RUN_FILE, PINS_FILE]) {
-        expect(await fileExists(accountPath(dir, file, accountId))).toBe(false);
-      }
-    }
-  });
 });
 
 const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
@@ -2529,274 +2259,170 @@ async function importStaging(
 }
 
 describe("worktree staging records", () => {
-  it("retries staging reconciliation after discovery becomes available", async () => {
-    const dir = requireDirectory();
-    await importStaging(
-      startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES),
-      ACCOUNT_A,
-      "pending-retirement",
-    );
-    const fs = createTrackedFs(new FsControl());
-    const list = fs.readdir;
-    let canList = false;
-    fs.readdir = (path) =>
-      canList ? list(path) : Promise.reject(transientIoError());
-    const { service, clock } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
-    await service.load();
-    const retirement = service.trackLandingStaging(
-      {
-        retiredState: (id) => (id === "draft-1" ? "retired" : "live"),
-        retirementReady: () => true,
-        onRetirementChange: () => () => undefined,
-      },
-      () => "shown",
-    );
-    try {
-      await service.flush();
-      expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBe(
-        "pending-retirement",
-      );
-
-      canList = true;
-      clock.advance(1_000);
-      await service.flush();
-      expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBeNull();
-    } finally {
-      retirement.dispose();
-    }
-  });
-
-  it.each(["newer format", "unreadable"])(
-    "reconciles a healthy staging bucket while another is %s",
-    async (problem) => {
-      const directory = requireDirectory();
-      const initial = startWithRoutes(
-        directory,
-        new FsControl(),
-        DESKTOP_STATE_ROUTES,
-      );
-      await importStaging(initial, ACCOUNT_A, "first-account-pick");
-      await importStaging(initial, ACCOUNT_B, "second-account-pick");
-
-      const blocked = accountPath(directory, STAGING_FILE, ACCOUNT_A);
-      const healthy = accountPath(directory, STAGING_FILE, ACCOUNT_B);
-      const newer = JSON.stringify({ formatVersion: 99, generation: 0 });
-      const control = new FsControl();
-      if (problem === "newer format") {
-        await writeFile(blocked, newer);
-      } else {
-        control.readFileError = (path) =>
-          path === blocked ? transientIoError() : null;
-      }
-      const fs = createTrackedFs(control);
-      const list = fs.readdir;
-      fs.readdir = async (path) => {
-        const names = await list(path);
-        return [...names].sort(
-          (left, right) =>
-            Number(right === basename(blocked)) -
-            Number(left === basename(blocked)),
-        );
-      };
-      const { service, clock } = startWithFs(
-        directory,
-        fs,
-        DESKTOP_STATE_ROUTES,
-      );
-      await service.load();
-      let retired = false;
-      const worker = service.trackLandingStaging(
-        {
-          retiredState: () => (retired ? "retired" : "live"),
-          retirementReady: () => true,
-          onRetirementChange: () => () => undefined,
-        },
-        () => "shown",
-      );
-      try {
-        await fs.settled();
-        expect(await readFile(healthy, "utf8")).toContain(
-          "second-account-pick",
-        );
-        retired = true;
-        worker.reconcile();
-        await fs.settled();
-        expect(await readFile(healthy, "utf8")).not.toContain(
-          "second-account-pick",
-        );
-
-        if (problem === "newer format") {
-          expect(await readFile(blocked, "utf8")).toBe(newer);
-        } else {
-          expect(await readFile(blocked, "utf8")).toContain(
-            "first-account-pick",
-          );
-          control.readFileError = () => null;
-          clock.advance(1_000);
-          await fs.settled();
-          expect(await readFile(blocked, "utf8")).not.toContain(
-            "first-account-pick",
-          );
-        }
-      } finally {
-        worker.dispose();
-      }
-    },
-  );
-
-  it("publishes a live pick to an account that joined during a later retirement hold", async () => {
+  it("keeps B's saved worktree choice when its open draft stays through a switch to A", async () => {
     const dir = requireDirectory();
     const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
-    const { service } = harness;
-    await importStaging(harness, ACCOUNT_A, "live-pick");
-    let ready = true;
-    const changes = new EventEmitter();
-    const retirement = service.trackLandingStaging(
-      {
-        retiredState: () => (ready ? "live" : "unknown"),
-        retirementReady: () => ready,
-        onRetirementChange: (listener) => {
-          changes.on("state", listener);
-          return () => {
-            changes.off("state", listener);
-          };
-        },
+    const { fs, service } = harness;
+    await service.load();
+
+    const sessionListeners = new Set<
+      (snapshot: DesktopAuthSessionSnapshot) => void
+    >();
+    let sessionSnapshot: DesktopAuthSessionSnapshot = {
+      status: "signed-in",
+      token: "token-b",
+      profile: { userId: ACCOUNT_B, userName: ACCOUNT_B, email: EMAIL_E },
+      credentialVersion: 0,
+    };
+    const session: DesktopStateAdmissionSession = {
+      get: () => sessionSnapshot,
+      on: (_event, listener) => {
+        sessionListeners.add(listener);
       },
-      () => "shown",
+      off: (_event, listener) => {
+        sessionListeners.delete(listener);
+      },
+    };
+    const admissions = new DesktopStateAdmissions(session);
+
+    const windowId = "window-b";
+    const draftId = "draft-1";
+    const windows = new PerWindowState(null);
+    await windows.update(windowId, {
+      activeLandingDraftId: draftId,
+      landingDrafts: [
+        {
+          id: draftId,
+          content: { type: "doc" },
+          selection: null,
+          lastTouchedAt: 0,
+          settings: null,
+          workspace: null,
+          closed: false,
+        },
+      ],
+    });
+
+    const openWindows = new Set([windowId]);
+    const selection = (
+      effectiveHostId: string,
+      revision: number,
+    ): SelectionAuthoritySnapshot => ({
+      contractVersion: 1,
+      revision,
+      effectiveHostId,
+      preferredHostId: effectiveHostId,
+      targetHostId: effectiveHostId,
+      servingPeer: null,
+      noPeerPresentation: null,
+      leases: [],
+    });
+    let authority = selection("host-1", 1);
+    service.setLandingStagingPlacement(
+      landingStagingShown(
+        windows,
+        (candidate) => openWindows.has(candidate),
+        () => authority,
+      ),
     );
-    await service.flush();
-    const seen: Array<DesktopStateRecordValue | null> = [];
-    const stop = service.onChange((change) => {
-      if (change.kind === "record" && change.id.key === STAGING_KEY)
-        seen.push(change.record.value);
+    const stopMirroredDraftRetirements = service.trackMirroredDraftRetirements({
+      retiredState: () => "live",
+      retirementReady: () => true,
+      onRetirementChange: () => () => undefined,
     });
     try {
-      ready = false;
-      changes.emit("state");
-      const during = await load(
-        service,
-        "join-while-held",
-        ACCOUNT_A,
-        scan({}),
-      );
-      expect(valueOf(during, STAGING_KEY)).toBeNull();
-      expect(seen).toEqual([]);
-
-      ready = true;
-      changes.emit("state");
-      await service.flush();
-      expect(seen.map(stagedBranch)).toContain("live-pick");
-    } finally {
-      stop();
-      retirement.dispose();
-    }
-  });
-
-  it.each(["retired draft", "unshown placement"])(
-    "rechecks a held staging edit for a %s",
-    async (reason) => {
-      const dir = requireDirectory();
-      const { service } = startWithRoutes(
-        dir,
-        new FsControl(),
-        DESKTOP_STATE_ROUTES,
-      );
-      await service.load();
-      let ready = false;
-      const recovered = new EventEmitter();
-      const reconciliation = service.trackLandingStaging(
-        {
-          retiredState: (draftId) =>
-            !ready
-              ? "unknown"
-              : draftId === "draft-1" && reason === "retired draft"
-                ? "retired"
-                : "live",
-          retirementReady: () => ready,
-          onRetirementChange: (listener) => {
-            recovered.on("read", listener);
-            return () => {
-              recovered.off("read", listener);
-            };
-          },
-        },
-        (slot) =>
-          slot === "landing:host-1:draft-1" && reason === "unshown placement"
-            ? "unshown"
-            : "pending",
-      );
-      try {
-        const pick = (draftId: string) =>
-          service.setItem({
-            requestId: draftId,
-            id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-            edit: {
-              version: 2,
-              fields: [],
-              operation: {
-                kind: "staging-merge",
-                slot: `landing:host-1:${draftId}`,
-                onlyMissing: false,
-                entries: [
-                  {
-                    kind: "local",
-                    workspacePath: `/${draftId}`,
-                    repoIdentifier: null,
-                    isPrimary: true,
-                  },
-                ],
-              },
-            },
-          });
-        await expect(pick("draft-1")).resolves.toMatchObject({
-          outcome: "held",
+      const loadBoundAccount = async (
+        requestId: string,
+        accountId: string,
+      ): Promise<void> => {
+        const admission = admissions.current();
+        const loaded = await service.loadAccount({
+          requestId,
+          accountId,
+          importReport: scan({}),
+          emailImport: null,
+          admit: () => admissions.isCurrent(admission.admissionId, accountId),
+          stillAdmitted: () =>
+            admissions.isCurrent(admission.admissionId, accountId),
         });
-        await expect(pick("fresh-draft")).resolves.toMatchObject({
-          outcome: "held",
-        });
+        if (loaded === null) throw new Error("account load lost its admission");
+        expect(
+          admissions.bind(
+            windowId,
+            admission.admissionId,
+            accountId,
+            admission.clearRevision ?? 0,
+          ),
+        ).toBe(true);
+      };
 
-        ready = true;
-        recovered.emit("read");
-        await service.flush();
-        await expect(
-          service.awaitDurable({ requestId: "draft-1" }),
-        ).resolves.toMatchObject({ outcome: "refused" });
-        await expect(
-          service.awaitDurable({ requestId: "fresh-draft" }),
-        ).resolves.toMatchObject({ outcome: "durable" });
-        const saved = JSON.stringify(await reopenStaging(dir, ACCOUNT_A));
-        expect(saved).toContain("/fresh-draft");
-        expect(saved).not.toContain("/draft-1");
-      } finally {
-        reconciliation.dispose();
-      }
-    },
-  );
-
-  it("filters a legacy staging scan against resolved placements", async () => {
-    const directory = requireDirectory();
-    const harness = startWithRoutes(
-      directory,
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-    );
-    await harness.service.load();
-    const worker = harness.service.trackLandingStaging(
-      {
-        retiredState: () => "live",
-        retirementReady: () => true,
-        onRetirementChange: () => () => undefined,
-      },
-      (slot) => (slot === "landing:host-1:draft-1" ? "unshown" : "pending"),
-    );
-    try {
-      const loaded = await importStaging(harness, ACCOUNT_A, "abandoned-host");
-      expect(stagedBranch(valueOf(loaded, STAGING_KEY))).toBeNull();
+      await loadBoundAccount("bind-b", ACCOUNT_B);
+      const bAdmission = admissions.current();
+      expect(bAdmission.accountId).toBe(ACCOUNT_B);
       expect(
-        stagedBranch(await reopenStaging(directory, ACCOUNT_A)),
-      ).toBeNull();
+        admissions.canWrite(windowId, ACCOUNT_B, bAdmission.admissionId),
+      ).toBe(true);
+      await expect(
+        service.setItem({
+          requestId: "save-b-worktree",
+          id: { key: STAGING_KEY, accountId: ACCOUNT_B },
+          value: {
+            version: 2,
+            state: {
+              intentByKey: {
+                "landing:host-1:draft-1": {
+                  entries: [
+                    {
+                      kind: "worktree",
+                      workspacePath: "/repo",
+                      isPrimary: true,
+                      repoIdentifier: null,
+                      branch: { type: "existing", name: "feat/b" },
+                    },
+                  ],
+                },
+              },
+              consumeIdBySlot: {},
+              stagingGeneration: 0,
+            },
+          },
+        }),
+      ).resolves.toMatchObject({ outcome: "applied" });
+      await service.flush();
+      await fs.settled();
+
+      const path = accountPath(dir, STAGING_FILE, ACCOUNT_B);
+      const savedBeforeSwitch = await readFile(path);
+      expect(savedBeforeSwitch.toString()).toContain("feat/b");
+
+      sessionSnapshot = {
+        status: "signed-in",
+        token: "token-a",
+        profile: { userId: ACCOUNT_A, userName: ACCOUNT_A, email: EMAIL_Y },
+        credentialVersion: 0,
+      };
+      for (const listener of sessionListeners) listener(sessionSnapshot);
+      expect(admissions.current().accountId).toBe(ACCOUNT_A);
+      expect(
+        admissions.canWrite(windowId, ACCOUNT_B, bAdmission.admissionId),
+      ).toBe(false);
+      await loadBoundAccount("bind-a", ACCOUNT_A);
+      const aAdmission = admissions.current();
+      expect(
+        admissions.canWrite(windowId, ACCOUNT_A, aAdmission.admissionId),
+      ).toBe(true);
+
+      authority = selection("host-a", 2);
+      expect(
+        windows.savedLandingSnapshots().get(windowId)?.landingDrafts,
+      ).toMatchObject([{ id: draftId, closed: false }]);
+      await service.flush();
+      await fs.settled();
+
+      expect(await readFile(path)).toEqual(savedBeforeSwitch);
     } finally {
-      worker.dispose();
+      stopMirroredDraftRetirements();
+      admissions.dispose();
     }
   });
 
@@ -2826,31 +2452,9 @@ describe("worktree staging records", () => {
     await harness.service.retireAccount({
       requestId: "sign-out-a",
       accountId: ACCOUNT_A,
-      retirementId: "receipt-a",
       accepted: () => undefined,
     });
     await clockAdvance(harness.clock, harness.fs);
-
-    expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
-      false,
-    );
-    expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
-  });
-
-  it("removes the staging file at startup after a CLI logout while quit", async () => {
-    const dir = requireDirectory();
-    const first = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
-    await first.service.load();
-    await importStaging(first, ACCOUNT_A, "feat/a");
-
-    const next = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
-    await next.service.load();
-    await next.service.observeAccountRetirements({
-      receipts: [
-        { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
-      ],
-    });
-    await clockAdvance(next.clock, next.fs);
 
     expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
       false,
@@ -2864,10 +2468,10 @@ describe("worktree staging records", () => {
     // Storage: only the account's staging cutoff records that retirement.
     const before = startWithRoutes(dir, new FsControl(), routesWithoutStaging);
     await before.service.load();
-    await before.service.observeAccountRetirements({
-      receipts: [
-        { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
-      ],
+    await before.service.retireAccount({
+      requestId: "sign-out-before-staging-route",
+      accountId: ACCOUNT_A,
+      accepted: () => undefined,
     });
     await clockAdvance(before.clock, before.fs);
 
@@ -2912,23 +2516,6 @@ describe("worktree staging records", () => {
   });
 });
 
-function startReadingReceipts(
-  directory: string,
-  fs: TrackedFs,
-  receipts: readonly CredentialAccountRetirement[],
-): Harness {
-  const clock = new FakeClock(START_MS);
-  const service = new DesktopStateService({
-    directory,
-    routes,
-    fs,
-    clock,
-    logger: new RecordingLogger(),
-    readAccountRetirements: async () => ({ receipts: [...receipts] }),
-  });
-  return { clock, fs, service };
-}
-
 /** A folder whose import.json cannot be read until `recover`. */
 function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
   const fs = createTrackedFs(new FsControl());
@@ -2948,7 +2535,7 @@ function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
   };
 }
 
-/** The ledger's cutoffs and receipts, without the list of retired keys. */
+/** The ledger's cutoffs without the list of retired keys. */
 async function ledgerFields(
   directory: string,
 ): Promise<Record<string, unknown>> {

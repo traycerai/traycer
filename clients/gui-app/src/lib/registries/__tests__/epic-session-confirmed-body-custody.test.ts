@@ -97,10 +97,15 @@ it("proves the archived update's item clocks and delete set after later divergen
   if (!(text instanceof Y.XmlText))
     throw new Error("expected destination paragraph text");
   text.insert(text.length, " later-divergence");
-  const proof = proveAcknowledgedArchive(ARTIFACT, [archive], {
-    update: Y.encodeStateAsUpdate(destination),
-    receipt: undefined,
-  });
+  const proof = proveAcknowledgedArchive(
+    ARTIFACT,
+    [archive],
+    {
+      update: Y.encodeStateAsUpdate(destination),
+      receipt: undefined,
+    },
+    false,
+  );
   assertTestFixture(proof, "expected an archive proof");
   const covered = Y.decodeSnapshot(Y.encodeSnapshot(Y.snapshot(destination)));
   expect(snapshotContainsBodyUpdate(covered, archive.source.rawUpdate)).toBe(
@@ -187,10 +192,15 @@ it.each(["exact", "duplicate", "missing"] as const)(
       content: selected,
     });
     onTestFinished(() => seed.destroy());
-    const archiveProof = proveAcknowledgedArchive(ARTIFACT, [archive], {
-      update: Y.encodeStateAsUpdate(seed),
-      receipt: undefined,
-    });
+    const archiveProof = proveAcknowledgedArchive(
+      ARTIFACT,
+      [archive],
+      {
+        update: Y.encodeStateAsUpdate(seed),
+        receipt: undefined,
+      },
+      false,
+    );
     expect(archiveProof).toBeNull();
   },
 );

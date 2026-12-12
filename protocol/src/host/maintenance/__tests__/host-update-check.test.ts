@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   upgradeRequestToVersion,
   upgradeResponseToVersion,
@@ -12,6 +12,7 @@ import {
   hostUpdateCheckV12,
 } from "@traycer/protocol/host/maintenance/contracts";
 import {
+  hostAvailableManifestSchema,
   hostUpdateCheckRequestSchema,
   hostUpdateCheckRequestSchemaV11,
   hostUpdateCheckResponseSchemaV11,
@@ -358,4 +359,65 @@ describe("host.update.check registry line", () => {
     // handshake must degrade rather than treat the name-set as incompatible.
     expect(REGISTRY.degrade).toEqual({ kind: "unsupported" });
   });
+});
+
+describe("an available platform asset's URLs on a WebView without URL.canParse", () => {
+  let restoreCanParse = (): void => undefined;
+
+  beforeEach(() => {
+    const original = Object.getOwnPropertyDescriptor(URL, "canParse");
+    if (original === undefined) throw new Error("URL.canParse is absent");
+    if (!Reflect.deleteProperty(URL, "canParse"))
+      throw new Error("URL.canParse cannot be removed");
+    restoreCanParse = () => {
+      Object.defineProperty(URL, "canParse", original);
+    };
+  });
+
+  afterEach(() => {
+    restoreCanParse();
+  });
+
+  function manifestWithAssetUrl(url: string) {
+    return {
+      ...MANIFEST,
+      versions: [
+        {
+          ...MANIFEST.versions[0],
+          platforms: {
+            "darwin-arm64": {
+              available: true,
+              unavailableReason: null,
+              url,
+              sizeBytes: 1,
+              sha256: "a".repeat(64),
+              signatureUrl: "https://example.test/asset.minisig",
+              signatureAlgorithm: "minisign",
+              publicKeyId: "key",
+            },
+          },
+        },
+      ],
+    };
+  }
+
+  it.each(["https://example.test/asset", "http://example.test/asset"])(
+    "accepts %s",
+    (url) => {
+      expect(
+        hostAvailableManifestSchema.safeParse(manifestWithAssetUrl(url))
+          .success,
+      ).toBe(true);
+    },
+  );
+
+  it.each(["not a url", "file:///etc/passwd"])(
+    "refuses %s as a validation failure",
+    (url) => {
+      expect(
+        hostAvailableManifestSchema.safeParse(manifestWithAssetUrl(url))
+          .success,
+      ).toBe(false);
+    },
+  );
 });

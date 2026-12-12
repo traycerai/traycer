@@ -94,13 +94,19 @@ const host = vi.hoisted(() => {
     userId: string | null;
     requests: HeldHostRequest[];
   } = { activeHostId: "host-1", userId: "user-1", requests: [] };
+  const hold = (
+    method: string,
+    params: unknown,
+  ): Promise<BatchDeleteResponse> =>
+    new Promise<BatchDeleteResponse>((resolve, reject) => {
+      state.requests.push({ method, params, resolve, reject });
+    });
+  // A delete is sent under a retry key, which goes through `requestWithOptions`.
   const client = {
     getActiveHostId: (): string | null => state.activeHostId,
     getRequestContextUserId: (): string | null => state.userId,
-    request: (method: string, params: unknown): Promise<BatchDeleteResponse> =>
-      new Promise<BatchDeleteResponse>((resolve, reject) => {
-        state.requests.push({ method, params, resolve, reject });
-      }),
+    request: hold,
+    requestWithOptions: hold,
   };
   return { state, client };
 });
@@ -1076,7 +1082,7 @@ describe("the delete's progress toast", () => {
         expect(mocks.toast).toHaveBeenCalledTimes(1);
       });
       expect(mocks.toast.mock.calls[0]?.[0]).toBe(
-        "No reply came back from the Traycer host, so this may or may not have gone through.",
+        "No reply came back, so this may or may not have gone through.",
       );
       const unknownId = mocks.toast.mock.calls[0]?.[1]?.id;
       expect(String(unknownId)).toMatch(/^owner-host-batch-result:/);

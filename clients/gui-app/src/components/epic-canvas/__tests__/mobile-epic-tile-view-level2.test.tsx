@@ -14,9 +14,12 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useSurfaceSyncStore } from "@/stores/sync/surface-sync-store";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type {
+  ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
+  DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
+import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -91,16 +94,27 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 // The open task's raw state, which the bar reads to name a chat's kind (the
 // sync indicator says Bot, Thread or Agent). No chat by default, so a chat the
-// task does not hold keeps "Agent"; a test seeds `chats` to place one.
+// task does not hold keeps "Agent"; a test seeds `chats` to place one. Every
+// slice the label and the bar read is here as the real store's empty state has
+// it: the tile's label asks whether a chat is a bot's or a thread, which reads
+// the artifacts, the deleted artifacts and the chat migration's result.
 const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
-    artifacts: { readonly allIds: readonly string[] };
-    deletedArtifacts: { readonly allIds: readonly string[] };
+    artifacts: ArtifactsSlice;
+    deletedArtifacts: DeletedArtifactsSlice;
+    chatMigration: ChatMigrationSlice;
   } => ({
     chats: { allIds: [], byId: {} },
-    artifacts: { allIds: [] },
-    deletedArtifacts: { allIds: [] },
+    artifacts: { allIds: [], byId: {} },
+    deletedArtifacts: { allIds: [], byId: {} },
+    chatMigration: {
+      generation: null,
+      seq: null,
+      result: null,
+      lastFinished: null,
+      running: null,
+    },
   }),
 );
 const epicHandle = vi.hoisted(() => ({
@@ -253,8 +267,8 @@ vi.mock(
 
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
-  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-artifacts",
+  "mobile-switcher-tab-chats",
   "mobile-switcher-tab-terminals",
   "mobile-switcher-tab-browsers",
   "mobile-switcher-tab-simulators",

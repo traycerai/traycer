@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -22,6 +23,18 @@ export function selectArtifactRowState(
     return { kind: "latest", manifest: artifact.head };
   }
   return { kind: "stamped", manifest: stamp.manifest };
+}
+
+/** The manifest last seen with these bytes, so an identical refresh keeps the frame's source. */
+export function useStableManifest(
+  manifest: ArtifactManifest | null,
+): ArtifactManifest | null {
+  const [stable, setStable] = useState(manifest);
+  if (!artifactManifestsEqual(stable, manifest)) {
+    setStable(manifest);
+    return manifest;
+  }
+  return stable;
 }
 
 /** Snapshot refreshes must not replace a running document with identical bytes. */

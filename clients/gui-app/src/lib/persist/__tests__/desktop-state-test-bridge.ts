@@ -2,7 +2,7 @@ import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
 import { drainQuitState } from "../../../../../desktop/src/electron-main/desktop-state/quit-state-drain";
-import { reconcileLandingPlacement } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
+import { landingStagingShown } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { z } from "zod";
 import type {
@@ -148,7 +148,6 @@ export class DesktopStateTestMain {
   private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
-  private reconcileLandingStaging: (() => void) | null = null;
   private stopLandingLineage: (() => void) | null = null;
   private landingWindows: PerWindowState | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
@@ -194,29 +193,27 @@ export class DesktopStateTestMain {
     for (const window of this.windows) window.landingWindows = windows;
     void this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
-    const staging = this.service.trackLandingStaging(
-      {
-        retiredState: () => "live",
-        retirementReady: () => true,
-        onRetirementChange: () => () => undefined,
-      },
-      reconcileLandingPlacement(
+    this.service.setLandingStagingPlacement(
+      landingStagingShown(
         windows,
         (id) => this.openWindowIds.has(id),
         () => this.bridge.selection,
       ),
     );
-    this.reconcileLandingStaging = staging.reconcile;
-    windows.on("change", staging.reconcile);
+    const stopMirroredDraftRetirements =
+      this.service.trackMirroredDraftRetirements({
+        retiredState: () => "live",
+        retirementReady: () => true,
+        onRetirementChange: () => () => undefined,
+      });
     const stopLineage = windows.onDurableLandingLineage(() => {
       this.service.pruneRetiredLandingPicks(() =>
         windows.retiredLandingPickKeys(),
       );
     });
     this.stopLandingLineage = () => {
-      windows.off("change", staging.reconcile);
+      stopMirroredDraftRetirements();
       stopLineage();
-      staging.dispose();
     };
     this.bridge.savedLandingWindows = windows;
     this.bridge.landingMigration = new LegacyLandingPickMigration(
@@ -303,13 +300,11 @@ export class DesktopStateTestMain {
 
   setLandingSelection(snapshot: SelectionAuthoritySnapshot): void {
     for (const window of this.windows) window.selection = snapshot;
-    this.reconcileLandingStaging?.();
   }
 
   /** The window leaves main's registry; its saved landing snapshot stays. */
   closeWindow(windowId: string): void {
     this.openWindowIds.delete(windowId);
-    this.reconcileLandingStaging?.();
   }
 
   setSignedIn(accountId: string, email: string): void {

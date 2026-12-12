@@ -1,15 +1,15 @@
-import {
-  QueryClient,
-  QueryClientProvider,
-  type Query,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReactNode } from "react";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
+import {
+  useGettingStartedChecklist,
+  useGettingStartedGuideIsComplete,
+} from "@/components/onboarding/getting-started-checklist";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -26,7 +26,6 @@ import {
   type OwnEnvironmentTransport,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
-import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recordNegotiatedHostMethods,
@@ -50,14 +49,21 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useOptionalHostClient: () => hostBoundary.client,
   };
 });
+const guideFacts = vi.hoisted(
+  (): {
+    tasks: ReadonlyArray<object>;
+    personalHosts: ReadonlyArray<{ readonly kind: "personal" }>;
+  } => ({ tasks: [], personalHosts: [] }),
+);
+
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
-  useCloudEpicTasksQuery: () => ({ tasks: [] }),
+  useCloudEpicTasksQuery: () => ({ tasks: guideFacts.tasks }),
 }));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   () => ({
     useHostsRunningPersonal: () => ({
-      hosts: [],
+      hosts: guideFacts.personalHosts,
       state: "ready",
       collisions: [],
       retry: () => undefined,
@@ -162,16 +168,6 @@ function mountChecklist(
   return queryClient;
 }
 
-function secretsListQueries(queryClient: QueryClient): Query[] {
-  return queryClient.getQueryCache().findAll({
-    predicate: (query) =>
-      hostQueryKeys.matchesMethodOnAnyHost(
-        query.queryKey,
-        "environment.secrets.list",
-      ),
-  });
-}
-
 function GuideSecretCard(): ReactNode {
   const checklist = useGettingStartedChecklist();
   const done = checklist.entries.find((entry) => entry.card.id === "secret")
@@ -179,6 +175,11 @@ function GuideSecretCard(): ReactNode {
   return (
     <output data-testid="guide-secret-card">{String(done === true)}</output>
   );
+}
+
+function GuideRail(): ReactNode {
+  const complete = useGettingStartedGuideIsComplete();
+  return <output data-testid="guide-in-rail">{String(!complete)}</output>;
 }
 
 function authnRequestsFor(path: string): string[] {
@@ -227,6 +228,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  guideFacts.tasks = [];
+  guideFacts.personalHosts = [];
   cleanup();
   transport.restore();
   runtime.dispose();
@@ -298,26 +301,36 @@ describe("the Guide's secret card through authn", () => {
     expect(hostSecrets).toEqual([]);
   });
 
-  it("leaves the secret card unchecked and sends no list request without a host", async () => {
-    const queryClient = mountChecklist({}, false);
+  it("checks Personal's secret on the cloud with no computer, from the account's environment list", async () => {
+    mountTestSelectionAuthority({ hosts: [] });
+    mountChecklist({}, false);
 
     await waitFor(() => {
-      expect(screen.getByTestId("guide-secret-card").textContent).toBe("false");
+      expect(screen.getByTestId("guide-secret-card").textContent).toBe("true");
     });
-    const queries = secretsListQueries(queryClient);
-    expect(queries).toHaveLength(1);
-    const [secretsQuery] = queries;
-    expect(secretsQuery.state).toMatchObject({
-      status: "pending",
-      fetchStatus: "idle",
-      fetchFailureCount: 0,
-      data: undefined,
+    expect(authnRequestsFor("/" + PERSONAL_ID + "/secrets")).toEqual([
+      "/api/v3/environments/" + PERSONAL_ID + "/secrets",
+    ]);
+  });
+
+  it("drops the Guide group from the rail on the cloud once the secret is the last step", async () => {
+    guideFacts.tasks = [{}];
+    guideFacts.personalHosts = [{ kind: "personal" }, { kind: "personal" }];
+    mountTestSelectionAuthority({ hosts: [] });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    expect(secretsQuery.isDisabled()).toBe(true);
-    expect(
-      transport.requests.some((request) =>
-        request.url.pathname.endsWith("/secrets"),
-      ),
-    ).toBe(false);
+    hostBoundary.client = null;
+    render(
+      <OwnEnvironmentAuthProvider binding={runtime.binding}>
+        <QueryClientProvider client={queryClient}>
+          <GuideRail />
+        </QueryClientProvider>
+      </OwnEnvironmentAuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
+    });
   });
 });

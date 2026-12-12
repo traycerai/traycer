@@ -138,6 +138,7 @@ export function CanvasTweaksPanel(props: {
   return (
     <CanvasTweaksSection
       properties={result.properties}
+      disabled={action.computerNeeded}
       pending={action.pending}
       message={action.message}
       onCommit={commit}
@@ -148,6 +149,8 @@ export function CanvasTweaksPanel(props: {
 /** The same focus-preserving fields are used while the host serialises saves. */
 export function CanvasTweaksSection(props: {
   readonly properties: readonly RootCustomProperty[];
+  /** A computer is needed to save a tweak (Traycer cloud holds the task). */
+  readonly disabled: boolean;
   readonly pending: boolean;
   readonly message: string | null;
   readonly onCommit: (name: string, value: string) => Promise<boolean>;
@@ -164,7 +167,7 @@ export function CanvasTweaksSection(props: {
           key={property.name}
           name={property.name}
           value={property.value}
-          disabled={false}
+          disabled={props.disabled}
           onCommit={(value) => props.onCommit(property.name, value)}
         />
       ))}

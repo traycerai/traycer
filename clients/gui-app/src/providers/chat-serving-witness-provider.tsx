@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
@@ -33,9 +33,11 @@ export function ChatServingWitnessProvider(props: {
     poolStreamClient,
     "chat.serving.subscribe",
   );
-  useEffect(() => {
-    witness.setStreamClient(poolStreamClient);
-  }, [witness, poolStreamClient]);
+  // Before paint: the commit that brings in another account must not paint a
+  // chat with the previous account's verdict.
+  useLayoutEffect(() => {
+    witness.setStreamClient(poolStreamClient, userId);
+  }, [witness, poolStreamClient, userId]);
   useEffect(() => () => witness.dispose(), [witness]);
   const provided = hasPool && support !== "unsupported" ? witness : null;
   return (

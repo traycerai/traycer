@@ -11,6 +11,9 @@ import { useRegionShown } from "@/lib/layout-overrides";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
+import { RequestPermissionCard } from "./segments/request-permission-card";
+import { RequestQuestionCard } from "./segments/request-question-card";
+import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
@@ -35,6 +38,7 @@ import type {
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
 import { use, useCallback, useMemo, useRef } from "react";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -91,15 +95,17 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   CourierBubbleActions,
-  type CourierBubbleMoreContent,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
+import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
-import { ResolvedApprovalSegment } from "./segments/approval-segment";
+import { DecidedApprovalLine } from "./segments/approval-segment";
+import { isUncheckedCommandNotice } from "./segments/unchecked-command-notice";
+import { UncheckedCommandLine } from "./segments/unchecked-command-line";
 import { ArtifactCardSegment } from "./segments/artifact-card-segment";
 import { CommandSegment } from "./segments/command-segment";
 import { CompactionSegment } from "./segments/compaction-segment";
@@ -125,9 +131,6 @@ import { distinctRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
-
-/** A bot's bubble: More copies the bubble's text. */
-const COPY_ANCHOR_TEXT: CourierBubbleMoreContent = { kind: "copy-anchor-text" };
 
 const handleCopyError = (): void => {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
@@ -329,11 +332,22 @@ function turnPartView(
   };
 }
 
-/** A bot's conversation stacks a turn's bubbles and cards 8px apart. */
+/**
+ * A bot's conversation stacks a turn's bubbles and cards 8px apart. Every item
+ * spans the column, as the message box does; a bubble keeps to its side
+ * inside its own row.
+ */
+/**
+ * A run of history rows (settled requests, activity groups) reads as one
+ * list: two such rows side by side sit 2px apart, not the turn's gap.
+ */
+const HISTORY_RUN =
+  "[&>:is([data-activity-group],:has(>[data-request-line]))+:is([data-activity-group],:has(>[data-request-line]))]:-mt-1.5";
+
 function assistantTurnClassName(courierSkin: boolean): string {
   return courierSkin
-    ? "flex w-full max-w-none flex-col items-start gap-2 @container"
-    : "flex w-full max-w-none flex-col gap-2 py-1 @container";
+    ? cn("flex w-full max-w-none flex-col gap-2 @container", HISTORY_RUN)
+    : cn("flex w-full max-w-none flex-col gap-2 py-1 @container", HISTORY_RUN);
 }
 
 export function AssistantMessageBody({
@@ -642,17 +656,19 @@ function CourierTextItem({
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
+  const copyText = useCopyTextEntry(segment.markdown);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
-        more={COPY_ANCHOR_TEXT}
+        more={[copyText]}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,
           text: segment.markdown,
         }}
+        quoted={{ kind: "block", blockId: segment.id }}
       />
     );
   return (
@@ -1248,7 +1264,9 @@ function UnscopedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
@@ -1274,7 +1292,9 @@ function ResolvedBoundaryReplyReadAloud({
   segments: ReadonlyArray<MessageSegment>;
 }) {
   const queryClient = use(QueryClientContext);
-  const hostClient = useOptionalHostClient();
+  // The peer the chips ask (Traycer cloud when it serves), so their answers
+  // are read under the key they were cached by.
+  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
@@ -1702,25 +1722,31 @@ export interface AssistantSegmentProps {
 }
 
 function ApprovalSegmentCard({
-  findUnitId,
   segment,
 }: {
-  findUnitId: string;
   segment: Extract<MessageSegment, { kind: "approval" }>;
 }) {
+  if (segment.request !== undefined) {
+    return (
+      <RequestPermissionCard
+        subject={{ kind: "tool", segment }}
+        stamp={segment.request}
+        forChild={null}
+      />
+    );
+  }
   // Pending approvals are routed to the composer-slot queue by the timeline
   // builder; this is reached only for resolved decisions.
   if (segment.decision === null) return null;
   return (
-    <ResolvedApprovalSegment
+    <DecidedApprovalLine
       toolName={segment.toolName}
       description={segment.description}
       inputSummary={segment.inputSummary}
       inputDetail={segment.inputDetail}
       decision={segment.decision}
-      variant="card"
-      headerFindUnitId={findUnitId}
       initiallyOpen={false}
+      findUnitId={chatFindSegmentUnitId(segment.id)}
     />
   );
 }
@@ -1824,6 +1850,21 @@ export function AssistantSegment({
             findUnitId={findUnitId}
           />
         );
+      if (segment.request !== undefined && segment.request.secret !== null)
+        return (
+          <RequestSecretCard
+            stamp={segment.request}
+            secret={segment.request.secret}
+            askedAt={segment.startedAt}
+          />
+        );
+      if (segment.request !== undefined)
+        return (
+          <RequestQuestionCard
+            stamp={segment.request}
+            askedAt={segment.startedAt}
+          />
+        );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
       return (
         <ToolSegment
@@ -1857,6 +1898,18 @@ export function AssistantSegment({
       );
     }
     case "file_change":
+      if (segment.request !== undefined)
+        return (
+          <RequestPermissionCard
+            subject={{
+              kind: "fileEdit",
+              paths: segment.request.paths,
+              operation: segment.operation,
+            }}
+            stamp={segment.request.stamp}
+            forChild={null}
+          />
+        );
       return (
         <FileChangeSegment
           segment={segment}
@@ -1918,7 +1971,7 @@ export function AssistantSegment({
         />
       );
     case "approval":
-      return <ApprovalSegmentCard segment={segment} findUnitId={findUnitId} />;
+      return <ApprovalSegmentCard segment={segment} />;
     case "artifact_operation":
       return (
         <ArtifactCardSegment
@@ -1965,6 +2018,9 @@ export function AssistantSegment({
         />
       );
     case "provider_notice":
+      if (isUncheckedCommandNotice(segment.id)) {
+        return <UncheckedCommandLine message={segment.message} />;
+      }
       // Every notice kind is the one hairline divider, `fallback_wait_resumed`
       // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the
       // limit reset" reads the way the applied notice does, with its details

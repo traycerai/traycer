@@ -15,7 +15,6 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  Background,
   ReactFlow,
   useStore,
   type NodeChange,
@@ -60,6 +59,9 @@ import {
 import { CanvasBoardNode, CanvasNoteNode } from "./canvas-nodes";
 import { CanvasPageMenu } from "./canvas-pages";
 import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
+import { CanvasDotGrid } from "./canvas-dot-grid";
+import { createCanvasSeenViewport } from "./canvas-seen-viewport";
+import { CanvasPageViews } from "./canvas-page-views";
 import {
   useCanvasSelectionStore,
   type CanvasSelection,
@@ -123,8 +125,6 @@ const NODE_TYPES = {
   pen: CanvasNoteNode,
   image: CanvasNoteNode,
 };
-const INITIAL_VIEW: Viewport = { x: 60, y: 100, zoom: 0.6 };
-const DEFAULT_VIEW = { page: null, viewport: INITIAL_VIEW };
 /** Shapes and placed text come back selected; the pen keeps drawing until Esc. */
 const SELECT_AFTER_CREATE: ReadonlySet<string> = new Set([
   "sticky",
@@ -611,9 +611,6 @@ function CanvasEditorSurface({
   viewOnly,
   onAddError,
 }: CanvasArtifactEditorProps) {
-  // One instance now serves inline and expanded alike, so there is no second
-  // editor to seed with the first one's page and viewport.
-  const startingView = DEFAULT_VIEW;
   const state = useCanvasLayoutState(store);
   const readOnly = viewOnly === true || state.readOnly;
   const activeStore = useRef<CanvasLayoutStorePort | null>(null);
@@ -624,10 +621,17 @@ function CanvasEditorSurface({
     };
   }, [store]);
   const snapshot = state.layout;
-  const [chosenPage, setChosenPage] = useState<string | null>(
-    startingView.page,
-  );
+  const [chosenPage, setChosenPage] = useState<string | null>(null);
   const page = resolveCanvasPage(snapshot, chosenPage);
+  // One instance serves the tile and the expanded view alike, so the canvas
+  // lands once, when it opens, whichever of them shows it.
+  const [pageViews] = useState(
+    () =>
+      new CanvasPageViews(
+        page,
+        canvasPageItems(snapshot, page, boardFiles).boards,
+      ),
+  );
   const [tool, setTool] = useState<CanvasTool>("select");
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
@@ -654,8 +658,8 @@ function CanvasEditorSurface({
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasFlowNode> | null>(
     null,
   );
-  const [viewport, setViewport] = useState(startingView.viewport);
-  const [settledViewport, setSettledViewport] = useState(startingView.viewport);
+  const [viewport, setViewport] = useState(pageViews.opening);
+  const [settledViewport, setSettledViewport] = useState(pageViews.opening);
   const [interactions, setInteractions] = useState<
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
@@ -674,6 +678,9 @@ function CanvasEditorSurface({
         overlayLayerRef.current,
       ].filter((layer) => layer !== null && layer !== undefined),
     [],
+  );
+  const [seenViewport] = useState(() =>
+    createCanvasSeenViewport(pageViews.opening),
   );
   const [size, setSize] = useState({ width: 0, height: 0 });
   const theme = useSyncExternalStore(
@@ -868,12 +875,33 @@ function CanvasEditorSurface({
     suspended: activeFullscreen !== null,
     onMove: setViewport,
     onSettle: setSettledViewport,
+    onSeen: seenViewport.show,
   });
+  // A canvas often opens before its boards do. A layout effect, so a page
+  // that lands on its first board is never drawn anywhere else first. React
+  // Flow is handed the view and reports it back, as it does any other move.
+  useLayoutEffect(() => {
+    pageViews.follow(page, chosenPage);
+    if (flow === null) return;
+    const landed = pageViews.boardArrived(page, items.boards, viewport);
+    if (landed === null) return;
+    cancelWheelSettlement();
+    void flow.setViewport(landed);
+  }, [
+    pageViews,
+    page,
+    chosenPage,
+    flow,
+    items.boards,
+    viewport,
+    cancelWheelSettlement,
+  ]);
   const centerBoard = useCallback(
     (path: string): void => {
       const board = snapshot.boards[path];
       if (!Object.hasOwn(snapshot.boards, path)) return;
       const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
+      pageViews.moveTo(boardPage, viewport);
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       // A move on the current page glides so the eye can follow it; a page
@@ -884,7 +912,7 @@ function CanvasEditorSurface({
         duration: boardPage === page ? 300 : 0,
       });
     },
-    [snapshot, flow, viewport.zoom, page, cancelWheelSettlement],
+    [snapshot, flow, viewport, page, pageViews, cancelWheelSettlement],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -904,6 +932,7 @@ function CanvasEditorSurface({
       // relocation to another page.
       if (flow === null || !snapshot.pages.some((item) => item.id === pageId))
         return false;
+      pageViews.moveTo(pageId, viewport);
       // A page switch stops play, here as everywhere.
       if (pageId !== page) stopPlay();
       // Point pins live outside every board, so a fullscreen board cannot
@@ -933,9 +962,10 @@ function CanvasEditorSurface({
       flow,
       snapshot.pages,
       page,
+      pageViews,
       stopPlay,
       cancelWheelSettlement,
-      viewport.zoom,
+      viewport,
       size,
       activeFullscreen,
       closeFullscreen,
@@ -951,6 +981,7 @@ function CanvasEditorSurface({
         return true;
       }
       const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
+      pageViews.moveTo(boardPage, viewport);
       // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
@@ -966,6 +997,8 @@ function CanvasEditorSurface({
       snapshot.boards,
       snapshot.pages,
       page,
+      pageViews,
+      viewport,
       stopPlay,
       cancelWheelSettlement,
       flow,
@@ -1025,6 +1058,7 @@ function CanvasEditorSurface({
       // Only fullscreen covers the canvas; an in-place playing board leaves
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
+      playedBoard: activeFullscreen ?? playingBoard,
       commenting,
       setCommenting,
       order: snapshot.order,
@@ -1038,6 +1072,7 @@ function CanvasEditorSurface({
     frameEvents,
     tool,
     activeFullscreen,
+    playingBoard,
     commenting,
     readOnly,
     snapshot.order,
@@ -1292,12 +1327,25 @@ function CanvasEditorSurface({
     stopPlay();
     setChosenPage(id);
     setInteractions({});
+    if (id === page) return;
+    const shown = pageViews.switchTo(
+      id,
+      canvasPageItems(snapshot, id, boardFiles).boards,
+      viewport,
+    );
+    cancelWheelSettlement();
+    setViewport(shown);
+    setSettledViewport(shown);
   };
-  const moveOrder = (path: string, before: string | null): void =>
-    store.moveBoardOrder(path, before);
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.
   const chooseTool = (next: CanvasTool): void => {
+    if (
+      commenting &&
+      next !== "comment" &&
+      frameEvents?.onLeaveCommentMode?.() === false
+    )
+      return;
     setCommenting(next === "comment");
     if (next !== "comment") setTool(next);
   };
@@ -1619,8 +1667,8 @@ function CanvasEditorSurface({
                     }}
                     aria-label="Canvas workspace"
                   >
-                    <Background
-                      color="var(--border)"
+                    <CanvasDotGrid
+                      seen={seenViewport}
                       className={presentation.backgroundClassName}
                     />
                     <CanvasShownViewport onShown={onShownViewport} />
@@ -1689,7 +1737,6 @@ function CanvasEditorSurface({
                                   }}
                                   onRemove={(id) => store.removePage(id)}
                                   onCenterBoard={centerBoard}
-                                  onMoveBoard={moveOrder}
                                 />
                               }
                             />
@@ -1701,7 +1748,7 @@ function CanvasEditorSurface({
                             commenting={commenting}
                             trailing={
                               <>
-                                {frameEvents?.renderToolbarControls?.()}
+                                {frameEvents?.renderToolbarControls?.(null)}
                                 <ArtifactExpandButton />
                               </>
                             }
@@ -1711,7 +1758,7 @@ function CanvasEditorSurface({
                             canRedo={state.canRedo}
                             zoom={{
                               ready: flow !== null,
-                              percent: Math.round(viewport.zoom * 100),
+                              seen: seenViewport,
                               canZoomIn: viewport.zoom < 4,
                               canZoomOut: viewport.zoom > 0.05,
                               onZoomIn: () => {

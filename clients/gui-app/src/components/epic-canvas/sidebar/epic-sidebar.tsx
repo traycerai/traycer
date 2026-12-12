@@ -1,8 +1,7 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
-import {
-  useSelectionAuthorityStore,
-  type SelectionAuthorityStoreState,
-} from "@/stores/host/selection-authority-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -77,6 +76,7 @@ import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   describeBlockedChatWrites,
+  readChatWriteRoute,
   resolveChatWriteRoute,
   useChatsByIdForWriteRoute,
 } from "@/hooks/epic/use-chat-write-route";
@@ -559,7 +559,21 @@ const emptyLoadingSlots = (
   Subtitle: null,
 });
 
+/**
+ * Bots, Threads and Skills have no sidebar body of their own: the task panel
+ * (`TaskPanel`) draws them, and no task mounts this host. Until one does, the
+ * host would show them loading rather than an empty state that claims the task
+ * has none.
+ */
+const TASK_PANEL_ONLY_SLOTS: LeftPanelModeSlots = {
+  live: emptyLoadingSlots(GenericLoadingPanelBody),
+  loading: emptyLoadingSlots(GenericLoadingPanelBody),
+};
+
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
+  bots: TASK_PANEL_ONLY_SLOTS,
+  threads: TASK_PANEL_ONLY_SLOTS,
+  skills: TASK_PANEL_ONLY_SLOTS,
   chats: {
     live: {
       Body: ChatsPanelBody,
@@ -1489,6 +1503,7 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
         resolvedHostId: pin.resolvedHostId,
         resolvedHostName: resolvedHostEntry?.label ?? null,
         onLatchHost: pin.latchOnFirstUse,
+        computerNeeded: pin.computerNeeded,
       })}
     </div>
   );
@@ -1514,8 +1529,14 @@ function fileTreePanelBody(input: {
   readonly resolvedHostId: string | null;
   readonly resolvedHostName: string | null;
   readonly onLatchHost: () => void;
+  readonly computerNeeded: boolean;
 }): ReactNode {
   const { selection } = input;
+  // Asked first: with no computer serving while Traycer cloud does, nothing
+  // was read, and "No folder linked." would be a claim about the agent.
+  if (input.computerNeeded) {
+    return <ComputerNeededState testId="epic-file-tree-computer-needed" />;
+  }
   if (selection.failure !== null) {
     return (
       <FileTreeWorkspacesUnavailable
@@ -1950,7 +1971,14 @@ function sidebarDeleteTargetForRecord(
 }
 
 interface SelectedChatArchiveAction {
+  /** The host each archive goes to answers the method; false hides the button. */
   readonly supported: boolean;
+  /**
+   * The row's own Archive rule refuses a selected row: its computer cannot
+   * take the archive, whoever serves, or it is unadopted while Traycer cloud
+   * serves. The button is drawn disabled, with no copy of its own.
+   */
+  readonly blocked: boolean;
   readonly pending: boolean;
   readonly selectedHasActiveAgent: boolean;
   readonly archiveSelected: () => void;
@@ -1976,6 +2004,8 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     [selection.selectedVisibleIds, tree],
   );
   const ownerHostIds = useEpicNodeHostIds(selectedRootIds);
+  const chatsById = useChatsByIdForWriteRoute();
+  const localHostId = useReactiveLocalHostId();
   // Each record is gated on the host its archive will be SENT to (a live
   // stand-in when its owner is down), as the row's own control is.
   const supported = useSyncExternalStore(subscribeRecordWriteRouting, () =>
@@ -1994,6 +2024,26 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
       },
     ),
   );
+  // Bulk Delete's rule, for the archive: an unadopted row blocks only while
+  // the cloud serves, as before on a computer.
+  const blocked = useSyncExternalStore(subscribeRecordWriteRouting, () => {
+    const servedByCloud =
+      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
+    return selectedRootIds.some((chatId) => {
+      const route = readChatWriteRoute({
+        chatsById,
+        isChatRow: true,
+        nodeId: chatId,
+        sessionHostId,
+        method: "epic.setChatArchived",
+        readLocalHostId: () => localHostId,
+      });
+      return (
+        route === "computer-needed" ||
+        (servedByCloud && route === "unavailable")
+      );
+    });
+  });
   const selectedHasActiveAgent =
     sidebarIdsWithinRoots({
       ids: [...activeAgentIds],
@@ -2004,6 +2054,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     if (
       selection.panelId !== "chats" ||
       !supported ||
+      blocked ||
       !canMutate ||
       archiveChats.isPending ||
       selectedRootIds.length === 0 ||
@@ -2071,6 +2122,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
     );
   }, [
     archiveChats,
+    blocked,
     canMutate,
     epicId,
     ownerHostIds,
@@ -2083,6 +2135,7 @@ function useSelectedChatArchive(canMutate: boolean): SelectedChatArchiveAction {
   ]);
   return {
     supported,
+    blocked,
     pending: archiveChats.isPending,
     selectedHasActiveAgent,
     archiveSelected,
@@ -2693,6 +2746,7 @@ function SidebarSelectedChatArchiveButton(props: {
           disabled={
             props.selectedCount === 0 ||
             !props.canMutate ||
+            props.action.blocked ||
             props.action.pending ||
             props.action.selectedHasActiveAgent
           }
@@ -2719,6 +2773,7 @@ function useBulkDeleteUnavailable(
   const sessionHostId = useEpicSessionHostId();
   const tree = useEpicTreeIndex();
   const chatsById = useChatsByIdForWriteRoute();
+  const localHostId = useReactiveLocalHostId();
   const deleteIds = useMemo(() => {
     if (ids === null || ids.length === 0) return [];
     return sidebarBulkDeleteIds({
@@ -2727,28 +2782,33 @@ function useBulkDeleteUnavailable(
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
   }, [ids, recordById, tree]);
-  const isUnavailable = useCallback(
-    ({ servingPeer }: SelectionAuthorityStoreState) =>
-      servingPeer?.kind === "pool" &&
-      deleteIds.some(
-        (id) =>
-          resolveChatWriteRoute({
-            chatsById,
-            isChatRow: isAgentRecord(recordById.get(id)),
-            nodeId: id,
-            sessionHostId,
-          }) === "unavailable",
-      ),
-    [chatsById, deleteIds, recordById, sessionHostId],
+  // Each row's own Delete rule: a row whose computer cannot take the delete
+  // disables the whole action, whoever serves, and so does an unadopted row
+  // on Traycer cloud. On a computer the confirmation names unadopted rows
+  // instead (`blockedDeleteReason`).
+  const readUnavailable = useCallback(() => {
+    const servedByCloud =
+      useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
+    return deleteIds.some((id) => {
+      const route = readChatWriteRoute({
+        chatsById,
+        isChatRow: isAgentRecord(recordById.get(id)),
+        nodeId: id,
+        sessionHostId,
+        method: "epic.deleteChat",
+        readLocalHostId: () => localHostId,
+      });
+      return (
+        route === "computer-needed" ||
+        (servedByCloud && route === "unavailable")
+      );
+    });
+  }, [chatsById, deleteIds, localHostId, recordById, sessionHostId]);
+  const unavailable = useSyncExternalStore(
+    subscribeRecordWriteRouting,
+    readUnavailable,
   );
-  const unavailable = useSelectionAuthorityStore(isUnavailable);
-  return {
-    unavailable,
-    readUnavailable: useCallback(
-      () => isUnavailable(useSelectionAuthorityStore.getState()),
-      [isUnavailable],
-    ),
-  };
+  return { unavailable, readUnavailable };
 }
 
 function SidebarBulkSelectionActions() {

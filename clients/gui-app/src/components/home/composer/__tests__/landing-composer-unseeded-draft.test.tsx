@@ -378,6 +378,7 @@ beforeEach(() => {
   useSelectionAuthorityStore.setState({
     attached: false,
     effectiveHostId: null,
+    servingPeer: null,
     leases: [],
   });
   useComposerRunSettingsStore

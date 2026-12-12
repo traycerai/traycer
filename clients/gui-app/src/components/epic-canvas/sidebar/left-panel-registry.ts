@@ -1,4 +1,7 @@
 import {
+  BookOpen,
+  Bot,
+  BotMessageSquare,
   Files,
   FolderTree,
   GitBranch,
@@ -80,10 +83,34 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       // copy moves to the Agent model.
       id: "chats",
       title: "Agents",
-      icon: MessagesSquare,
+      icon: BotMessageSquare,
       isAutoVisible: () => true,
       forcedOnHint: null,
       supportsHeaderSearch: true,
+    },
+    {
+      id: "bots",
+      title: "Bots",
+      icon: Bot,
+      isAutoVisible: () => true,
+      forcedOnHint: null,
+      supportsHeaderSearch: false,
+    },
+    {
+      id: "threads",
+      title: "Threads",
+      icon: MessagesSquare,
+      isAutoVisible: () => true,
+      forcedOnHint: null,
+      supportsHeaderSearch: false,
+    },
+    {
+      id: "skills",
+      title: "Skills",
+      icon: BookOpen,
+      isAutoVisible: () => true,
+      forcedOnHint: null,
+      supportsHeaderSearch: false,
     },
     {
       id: "terminals",

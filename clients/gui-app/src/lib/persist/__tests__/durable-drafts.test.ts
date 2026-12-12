@@ -382,6 +382,7 @@ describe("landing draft folders during an import index hold", () => {
       useSelectionAuthorityStore.setState({
         attached: true,
         effectiveHostId: hostId,
+        servingPeer: { kind: "computer", hostId: hostId },
       });
       const draft = useLandingDraftStore.getState();
       const id = draft.createDraft(null);

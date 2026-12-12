@@ -70,7 +70,7 @@ function FileActions(): ReactElement {
     currentVersionNumber: 15,
     selectionAvailable: true,
     selectVersion: noop,
-    supported: true,
+    availability: "available",
     history: useQuery(history),
     showOlder: noop,
     showNewest: noop,
@@ -138,6 +138,7 @@ export function Fixture(): ReactElement {
           <Tile name="Document tile" width={360}>
             <DocumentPreviewToolbar
               ariaLabel="PDF preview controls"
+              pageUnit="page"
               fileName="quarterly-planning-report-final.pdf"
               compact={false}
               toolbarActions={<FileActions />}

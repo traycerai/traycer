@@ -683,8 +683,14 @@ export class SandboxBridgeHost {
     let reload: { readonly url: string; readonly document: number } | null =
       null;
     if (this.canvasDocumentUrl !== null) {
-      if (!URL.canParse(this.canvasDocumentUrl)) return Promise.resolve(false);
-      const url = new URL(this.canvasDocumentUrl);
+      // `new URL` rather than `URL.canParse`, which is above the phone's
+      // WebView floor (`clients/mobile/platform-floor.json`).
+      let url: URL;
+      try {
+        url = new URL(this.canvasDocumentUrl);
+      } catch {
+        return Promise.resolve(false);
+      }
       if (url.search !== destination.search) {
         url.search = destination.search;
         url.hash = destination.hash;
@@ -703,6 +709,14 @@ export class SandboxBridgeHost {
     this.requestedMode = mode;
     if (mode !== "edit") this.dropPageActivity();
     return this.canvasRequest("set-mode", { mode }).then(
+      (result) => result !== null,
+    );
+  }
+
+  /** Whether a shield covers the playing board, so its page does not hear
+   *  Escape before the board does. */
+  setCovered(covered: boolean): Promise<boolean> {
+    return this.canvasRequest("set-covered", { covered }).then(
       (result) => result !== null,
     );
   }
@@ -1515,8 +1529,14 @@ export class SandboxBridgeHost {
     }
     this.options.events.onStatus("ready");
     // What changed while the page loaded (`updateHostContext` waits for
-    // ready): a fullscreen entered then must still reach its bootstrap.
-    const missed = changedContext(this.options.hostContext, this.hostContext);
+    // ready): a fullscreen entered then must still reach its bootstrap. The
+    // bootstrap is handed the theme at mount but always starts inline, so a
+    // frame that mounts fullscreen (a canvas stepping to a board not yet
+    // running) says so too.
+    const missed = changedContext(
+      { ...this.options.hostContext, displayMode: "inline" },
+      this.hostContext,
+    );
     if (Object.keys(missed).length > 0) {
       this.post({
         jsonrpc: "2.0",

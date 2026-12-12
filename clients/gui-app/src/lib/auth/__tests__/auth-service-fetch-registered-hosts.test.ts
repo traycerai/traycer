@@ -9,17 +9,23 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { AuthService } from "@/lib/auth/auth-service";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
 // `auth-validation.ts`); every fixture in this file answers this one.
 const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
-// Every OSS reader of the registry opts into `include=sandboxState,owner`
+// Every OSS reader of the registry opts into `include=sandboxState,owner,pqKey`
 // (`remote-fetcher.ts`; a comma is serialized `%2C`), so this is the URL a
 // `fetchRegisteredHosts` call hits.
 const HOSTS_URL =
-  "http://localhost:5005/api/v3/hosts?include=sandboxState%2Cowner";
+  "http://localhost:5005/api/v3/hosts?include=sandboxState%2Cowner%2CpqKey";
 
 type FetchHandler = (
   input: unknown,
@@ -385,10 +391,10 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
     // `host-of-a`.
     expect(resultB?.hosts.map((entry) => entry.hostId)).toEqual(["host-of-b"]);
 
-    // A's request settling afterwards must not retroactively pin anything.
+    // A's request settling afterwards is dropped whole at acceptance: it is
+    // refused as superseded, so it returns no rows for any caller to adopt.
     pendingA.resolve?.(hostsResponseFor("host-of-a"));
-    const resultA = await callA;
-    expect(resultA?.hosts.map((entry) => entry.hostId)).toEqual(["host-of-a"]);
+    await expect(callA).rejects.toBeInstanceOf(SupersededAuthEraError);
 
     // And the slot A's `finally` sees is B's, not its own — a third caller
     // still gets a real read rather than a cleared-then-stale memo.
@@ -398,5 +404,108 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
       "Bearer token-b",
       "Bearer token-b",
     ]);
+  });
+});
+
+describe("AuthService.fetchRegisteredHosts — host-key admission", () => {
+  const hostS = staticKeyHex("auth-admission-host");
+  let restoreFetch: () => void = () => undefined;
+
+  function hostsAnswer(pqPublicKey: string | null): Response {
+    return new Response(
+      JSON.stringify({
+        hosts: [
+          {
+            hostId: "admission-host",
+            displayName: "admission-host",
+            platform: "Ubuntu",
+            kind: "personal",
+            publicKey: hostS,
+            ...(pqPublicKey === null ? {} : { pqPublicKey }),
+            createdAt: "2026-08-01T00:00:00.000Z",
+            updatePolicy: "manual",
+            status: {
+              connectivity: "connectable",
+              viewerReachability: "unknown",
+              clientCloud: "ok",
+              updateState: "current",
+              appVersion: "1.0.0",
+              lastSeenAt: "2026-08-01T00:00:00.000Z",
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  async function serviceAnswering(
+    answers: Array<string | null>,
+  ): Promise<AuthService> {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = requestUrl(input);
+      if (url === HOSTS_URL) {
+        const next = answers.shift();
+        return Promise.resolve(hostsAnswer(next === undefined ? null : next));
+      }
+      if (url === VALIDATION_URL) return okWithProfile();
+      return Promise.resolve(new Response(null, { status: 500 }));
+    });
+    return service;
+  }
+
+  beforeEach(() => {
+    useAuthStore.getState().setSignedOut();
+    restoreFetch = installFetch(() => okWithProfile());
+  });
+
+  afterEach(() => {
+    while (trackedServices.length > 0) {
+      trackedServices.pop()?.dispose();
+    }
+    clearHostKeyPinStore();
+    useAuthStore.getState().setSignedOut();
+    restoreFetch();
+  });
+
+  it("refuses a keyless directory answer after holding K", async () => {
+    const key = pqKeyWire("auth-admission");
+    const service = await serviceAnswering([key, null, key]);
+
+    const first = await service.fetchRegisteredHosts(service.currentAuthEra());
+    const keyless = await service.fetchRegisteredHosts(
+      service.currentAuthEra(),
+    );
+    const offered = await service.fetchRegisteredHosts(
+      service.currentAuthEra(),
+    );
+
+    expect(first?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+    expect(keyless?.hosts).toEqual([]);
+    expect(offered?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+  });
+
+  it("returns the runner's own response object when every row already carries its offered K", async () => {
+    const key = pqKeyWire("auth-admission-identity");
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "User" },
+    );
+    await service.start();
+    const raw = (await hostsAnswer(key).json()) as HostListResponse;
+    host.listRegisteredHosts = () =>
+      Promise.resolve({ kind: "ok", response: raw });
+
+    expect(await service.fetchRegisteredHosts(service.currentAuthEra())).toBe(
+      raw,
+    );
   });
 });

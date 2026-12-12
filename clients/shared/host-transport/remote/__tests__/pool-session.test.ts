@@ -575,6 +575,7 @@ function buildPoolSession(
     webSocketFactory: peer.factory,
     requestId: () => `req-${(nextRequestId += 1)}`,
     evidence,
+    door: null,
     clientIdentity: TEST_CLIENT_IDENTITY,
     livenessProbe: null,
   });
@@ -587,6 +588,7 @@ function buildRelaySession(peer: WirePeer): HostSession {
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: peer.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok" as const,

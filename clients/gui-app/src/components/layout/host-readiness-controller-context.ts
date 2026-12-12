@@ -241,11 +241,14 @@ export interface HostReadinessController {
    * ready, which latches the gate for good. Read it through {@link gateLatch}.
    */
   readonly startPageAwaitingHost: boolean;
+  readonly restoredEditorAwaitingHost?: boolean;
 }
 
 type GateLatchController = Pick<
   HostReadinessController,
-  "hasBeenDefaultHostReady" | "startPageAwaitingHost"
+  | "hasBeenDefaultHostReady"
+  | "startPageAwaitingHost"
+  | "restoredEditorAwaitingHost"
 >;
 
 /**
@@ -259,7 +262,9 @@ export function gateLatch(controller: GateLatchController): {
 } {
   return {
     hasBeenReady: controller.hasBeenDefaultHostReady,
-    startPageAwaitingHost: controller.startPageAwaitingHost,
+    startPageAwaitingHost:
+      controller.startPageAwaitingHost ||
+      controller.restoredEditorAwaitingHost === true,
   };
 }
 

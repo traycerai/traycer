@@ -64,6 +64,7 @@ function assistantTurn(
         additions: 1,
         deletions: 1,
         reason: "snapshot",
+        request: null,
         status: "completed",
         timestamp: timestamp + 1,
       },

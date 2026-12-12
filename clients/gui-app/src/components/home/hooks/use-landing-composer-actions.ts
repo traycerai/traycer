@@ -1027,6 +1027,20 @@ export function useLandingComposerActions(
               const asSent =
                 settlement.kind === "current" &&
                 introDraftMarkedAs(attempt.draftId, introAtSend);
+              if (
+                (asSent || settlement.kind === "closed") &&
+                workspaceContext.lifetime.accountId !== null &&
+                accountPreferencesServedByMainProcess() &&
+                workspaceContext.stagedPick !== null
+              ) {
+                const { key, revision } = workspaceContext.stagedPick;
+                applyWorktreeStagingWrite(
+                  workspaceContext.lifetime,
+                  (staging) => {
+                    staging.releaseIntentForDispatch(key, revision);
+                  },
+                );
+              }
               landIntroDraft({
                 intro: introAtSend,
                 epicId,
@@ -2557,9 +2571,8 @@ function rememberLandingWorktreeIntent(
 function clearConsumedLandingWorktreeIntent(
   workspaceContext: LandingWorkspaceContext,
 ): void {
-  // Main releases a persistent draft's slots when its copies go.
+  // Main-backed drafts release their captured pick after landing is settled.
   if (
-    workspaceContext.draftId !== null &&
     workspaceContext.lifetime.accountId !== null &&
     accountPreferencesServedByMainProcess()
   )

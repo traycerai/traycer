@@ -97,6 +97,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => HOST_ID,
+  useDerivedEffectiveHostId: () => HOST_ID,
 }));
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({ resolvedTheme: "dark", themePreset: "neutral" }),
@@ -341,6 +342,7 @@ function deliverFirstSnapshot(input: {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [...input.pendingInterviews],
+      pendingRequests: [],
       worktreeBinding: {
         entries: [
           {

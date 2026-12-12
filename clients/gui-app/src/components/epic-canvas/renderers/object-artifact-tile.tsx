@@ -131,6 +131,7 @@ export function ObjectArtifactTile(props: {
       );
     return (
       <CanvasTileSurface
+        tileId={props.node.instanceId}
         epicId={props.epicId}
         artifact={artifact}
         viewOnly={mobile}
@@ -168,6 +169,7 @@ export function ObjectArtifactTile(props: {
     return (
       <HtmlArtifactLinks epicId={props.epicId} viewTabId={viewTabId}>
         <HtmlArtifactCommentSurface
+          draftOwner={props.node.instanceId}
           key={artifact.id}
           epicId={props.epicId}
           artifactId={artifact.id}
@@ -218,11 +220,13 @@ function ArtifactMetadata({
 }
 
 function CanvasTileSurface({
+  tileId,
   epicId,
   artifact,
   viewOnly,
 }: {
   readonly epicId: string;
+  readonly tileId: string;
   readonly artifact: ArtifactProjection;
   readonly viewOnly: boolean;
 }) {
@@ -239,6 +243,7 @@ function CanvasTileSurface({
   if (viewTabId === null) return surface;
   return (
     <CanvasSelectionProvider
+      draftOwner={tileId}
       epicId={epicId}
       artifactId={artifact.id}
       artifactTitle={artifact.title}

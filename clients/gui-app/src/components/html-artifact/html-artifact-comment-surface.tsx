@@ -138,6 +138,8 @@ interface CommentFrameSizing {
 
 export function HtmlArtifactCommentSurface(
   props: CommentFrameSizing & {
+    readonly draftOwner: string;
+    readonly commentCardId?: string;
     readonly epicId: string;
     readonly artifactId: string;
     readonly artifactTitle: string;
@@ -167,6 +169,8 @@ export function HtmlArtifactCommentSurface(
 ) {
   return (
     <CanvasSelectionProvider
+      draftOwner={props.draftOwner}
+      commentCardId={props.commentCardId}
       epicId={props.epicId}
       artifactId={props.artifactId}
       artifactTitle={props.artifactTitle}
@@ -278,7 +282,7 @@ function CommentControl(props: {
   if (!props.commentable)
     return <HtmlArtifactOlderVersionComments viewTabId={props.viewTabId} />;
   if (!props.commentsEnabled) return null;
-  return props.events.renderToolbarControls?.() ?? null;
+  return props.events.renderToolbarControls?.(null) ?? null;
 }
 
 /**
@@ -355,6 +359,7 @@ function HtmlArtifactCommentFrame(
     () => ({
       tool: commenting ? "comment" : "select",
       play: true,
+      playedBoard: page,
       commenting,
       setCommenting,
       order,

@@ -1,3 +1,8 @@
+import {
+  NOISE_SUITE_V1,
+  type NoiseSuite,
+} from "@traycer/protocol/crypto/noise";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type {
@@ -39,6 +44,7 @@ interface FakeSession extends IRemoteSession<
 > {
   readonly closeCalls: number;
   ready: boolean;
+  suite: NoiseSuite | null;
   /** Ready, with the host away inside the resume mask. */
   hostAway: boolean;
   closedUnderneath: boolean;
@@ -70,6 +76,7 @@ function fakeSession(): FakeSession {
       return closeCalls;
     },
     ready: false,
+    suite: NOISE_SUITE_V1,
     hostAway: false,
     closedUnderneath: false,
     start: vi.fn(),
@@ -128,6 +135,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
+    noiseSuite: () => session.suite,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;
@@ -157,7 +165,8 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",
@@ -242,11 +251,13 @@ describe("subscribeRemoteSessionReadiness — which transitions notify", () => {
     const base = freshIdentity();
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-a",
+      hostPublicKey: staticKeyHex("pubkey-a"),
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-b",
+      hostPublicKey: staticKeyHex("pubkey-b"),
+      hostPqPublicKey: null,
     };
     const staleSession = fakeSession();
     acquireRemoteSession(

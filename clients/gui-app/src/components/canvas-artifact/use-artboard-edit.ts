@@ -14,6 +14,7 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 
 export interface CanvasEditVariables {
   readonly selection: CanvasSelection;
@@ -50,11 +51,32 @@ function structureSelectionIsCurrent(
   );
 }
 
+/**
+ * Whether an element edit needs a computer this tile cannot reach: its
+ * requester is Traycer cloud, or names no host while the cloud serves.
+ * `epic.editArtboard` runs on a computer, so the edit surfaces draw disabled
+ * and send nothing.
+ */
+export function useCanvasEditComputerNeeded(): boolean {
+  return useComputerNeededFor(
+    useRequesterHostId(useTabHostClient()),
+    "epic.editArtboard",
+  );
+}
+
+/**
+ * The one mutation behind every element edit, the id insert included, with
+ * `computerNeeded` from {@link useCanvasEditComputerNeeded}.
+ */
 export function useArtboardEdit(artifactId: string) {
   const client = useTabHostClient();
   const epicId = useEpicStore((state) => state.epicId);
   const requesterHostId = useRequesterHostId(client);
-  return useHostMutation<
+  const computerNeeded = useComputerNeededFor(
+    requesterHostId,
+    "epic.editArtboard",
+  );
+  const mutation = useHostMutation<
     HostRpcRegistry,
     "epic.editArtboard",
     CanvasEditContext,
@@ -147,4 +169,5 @@ export function useArtboardEdit(artifactId: string) {
       // Errors and normal refusals are rendered inline by the properties panel.
     },
   });
+  return { ...mutation, computerNeeded };
 }

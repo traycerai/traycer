@@ -384,16 +384,7 @@ function startSandboxWakeWithNotice(input: {
   // Signed out there is no sandbox row to wake, and nothing a retry fixes.
   if (binding === null || onOriginSignIn?.() === false)
     return Promise.resolve(null);
-  const { auth, directory } = binding;
-  // A build that cannot reach the control plane (staging) sends no wake: it
-  // says why once, instead of a failed request's "try again".
-  const unavailable = auth.sandboxControlUnavailableReason();
-  if (unavailable !== null) {
-    report(() => {
-      toast.warning("Couldn't wake this sandbox", { description: unavailable });
-    });
-    return Promise.resolve(null);
-  }
+  const { directory } = binding;
   const entry = directory.findById(hostId);
   const remote =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry : null;

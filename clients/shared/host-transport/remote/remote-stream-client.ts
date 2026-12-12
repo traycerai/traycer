@@ -1,4 +1,7 @@
-import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type {
+  IncompatibilityUpgradeGuidance,
+  VersionedRpcRegistry,
+} from "@traycer/protocol/framework/index";
 import type {
   SchemaVersion,
   VersionedStreamRpcRegistry,
@@ -11,6 +14,7 @@ import type { IStreamSession } from "../i-stream-session";
 import type { StreamParamsProvider } from "../i-stream-client";
 import type { ParamsOf, StreamMethodSupport } from "../ws-stream-client";
 import type { IRemoteSession } from "./remote-session";
+import type { NoiseSuite } from "@traycer/protocol/crypto/noise";
 import type { AvailabilityRecoveryKind } from "../availability-recovery-kind";
 
 /** Monotonic source for `RemoteStreamClient.instanceId` (log correlation). */
@@ -35,6 +39,10 @@ export class RemoteStreamClient<
 
   constructor(session: IRemoteSession<RpcRegistry, StreamRegistry>) {
     this.session = session;
+  }
+
+  noiseSuite(): NoiseSuite | null {
+    return this.session.noiseSuite();
   }
 
   getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
@@ -232,6 +240,12 @@ export class RemoteStreamClient<
 
   subscribeMethodSupport(listener: () => void): () => void {
     return this.session.subscribeMethodSupport(listener);
+  }
+
+  getMethodUpgradeGuidance<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    return this.session.getMethodUpgradeGuidance?.(method) ?? null;
   }
 
   getMethodSchemaVersion<Method extends keyof StreamRegistry & string>(

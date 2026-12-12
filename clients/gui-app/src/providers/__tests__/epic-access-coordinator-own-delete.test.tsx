@@ -93,7 +93,8 @@ const host = vi.hoisted(() => {
   const client = {
     getActiveHostId: (): string | null => "host-1",
     getRequestContextUserId: (): string | null => "user-1",
-    request: (): Promise<BatchDeleteResponse> =>
+    // A Task delete always carries a retry key: the keyed entry point.
+    requestWithOptions: (): Promise<BatchDeleteResponse> =>
       new Promise<BatchDeleteResponse>((resolve, reject) => {
         state.requests.push({ resolve, reject });
       }),

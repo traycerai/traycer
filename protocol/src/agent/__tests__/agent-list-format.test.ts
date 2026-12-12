@@ -1621,7 +1621,7 @@ describe("profile and permission mode tokens", () => {
         serviceTier: null,
       },
       profile: "work",
-      permissionMode: "supervised",
+      permissionMode: "auto",
     });
 
     const output = formatAgentListResponse(
@@ -1629,7 +1629,7 @@ describe("profile and permission mode tokens", () => {
     );
 
     expect(lineWith(output, "done gui/")).toContain(
-      "model: gpt-5.6-sol effort: high fast profile: work mode: supervised",
+      "model: gpt-5.6-sol effort: high fast profile: work mode: auto",
     );
     expect(
       output.split("\n").filter((line) => line.startsWith(LEGEND_LINE)),
@@ -1650,7 +1650,7 @@ describe("profile and permission mode tokens", () => {
     expect(output).toContain("profile: ambient mode: full_access");
   });
 
-  it("prints profile and permission mode lines for the caller's own row", () => {
+  it("prints profile and permission mode lines for the caller's own row, a removed mode as auto", () => {
     const self = agent({
       id: "self",
       isSelf: true,
@@ -1661,7 +1661,7 @@ describe("profile and permission mode tokens", () => {
     const output = formatAgentSelf(self);
 
     expect(output).toContain("profile: work");
-    expect(output).toContain("permission mode: auto_accept_edits");
+    expect(output).toMatch(/^permission mode: auto$/m);
   });
 
   it("uses unobservable for absent and malformed values", () => {
@@ -1766,7 +1766,7 @@ describe("profile and permission mode tokens", () => {
       id: "done",
       parentId: "caller",
       profile: "work",
-      permissionMode: "supervised",
+      permissionMode: "auto",
     });
     const listing = response([caller, row], "caller");
 
@@ -1785,9 +1785,7 @@ describe("profile and permission mode tokens", () => {
       page: null,
       renderRowId: undefined,
     });
-    expect(agentLine(full, "done ")).toContain(
-      "profile: work mode: supervised",
-    );
+    expect(agentLine(full, "done ")).toContain("profile: work mode: auto");
     expect(full).toContain(LEGEND_LINE);
   });
 
@@ -1797,7 +1795,7 @@ describe("profile and permission mode tokens", () => {
       id: "done",
       parentId: "caller",
       profile: "work",
-      permissionMode: "supervised",
+      permissionMode: "auto",
     });
     const parsed = listAgentsResponseSchema.parse(
       response([caller, row], "caller"),
@@ -1808,11 +1806,9 @@ describe("profile and permission mode tokens", () => {
     // A wire field since `agent.list@10.1`, so the schema keeps both keys.
     expect(parsed.agents[1]).toMatchObject({
       profile: "work",
-      permissionMode: "supervised",
+      permissionMode: "auto",
     });
-    expect(lineWith(output, "done gui/")).toContain(
-      "profile: work mode: supervised",
-    );
+    expect(lineWith(output, "done gui/")).toContain("profile: work mode: auto");
     expect(output).toContain(LEGEND_LINE);
   });
 });

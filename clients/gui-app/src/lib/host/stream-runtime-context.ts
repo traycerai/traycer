@@ -4,6 +4,10 @@ import type {
   StreamMethodSupportSource as SharedStreamMethodSupportSource,
 } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import {
+  PoolStreamClient,
+  poolRefusesStream,
+} from "@traycer-clients/shared/host-transport/remote/pool-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -244,6 +248,26 @@ export function useStreamMethodSupport(
   method: keyof HostStreamRpcRegistry & string,
 ): StreamMethodSupport | null {
   return useStreamMethodValue(method, readMethodSupport);
+}
+
+/**
+ * Whether a stream of `method` through `client` needs a computer it cannot
+ * reach: the client is Traycer cloud's, which refuses a computer-only stream
+ * before sending it. A surface draws its computer-needed state from this,
+ * never the old-host copy its support read would give.
+ */
+export function useStreamComputerNeededFor(
+  client: IHostStreamClient<HostStreamRpcRegistry> | null,
+  method: keyof HostStreamRpcRegistry & string,
+): boolean {
+  return client instanceof PoolStreamClient && poolRefusesStream(method);
+}
+
+/** {@link useStreamComputerNeededFor} for this subtree's stream client. */
+export function useStreamComputerNeeded(
+  method: keyof HostStreamRpcRegistry & string,
+): boolean {
+  return useStreamComputerNeededFor(useWsStreamClient(), method);
 }
 
 export function useStreamMethodSchemaVersion(

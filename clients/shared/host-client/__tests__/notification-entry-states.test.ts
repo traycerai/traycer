@@ -102,6 +102,7 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
     const result = await fetchNotificationEntryStatesViaHttp(
       BASE,
       BEARER,
+      null,
       ENTRY_ID_FIXTURE,
     );
 
@@ -130,7 +131,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       jsonResponse(200, { entries: answersFor(postedIds(init)) }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, ids);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      ids,
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const first = postedIds(callInit(fetchMock, 0));
@@ -143,6 +149,36 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
     });
   });
 
+  it("sends the IAP proxy token on every chunk, and none without one", async () => {
+    const ids = Array.from({ length: 150 }, (_value, index) =>
+      entryId(index + 1),
+    );
+    const fetchMock = stubFetch(async (_url, init) =>
+      jsonResponse(200, { entries: answersFor(postedIds(init)) }),
+    );
+
+    await fetchNotificationEntryStatesViaHttp(BASE, BEARER, "iap-token", ids);
+    await fetchNotificationEntryStatesViaHttp(BASE, BEARER, null, ids);
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const index of [0, 1]) {
+      const headers = callInit(fetchMock, index).headers;
+      expect(headers).toMatchObject({
+        "Proxy-Authorization": "Bearer iap-token",
+        Authorization: `Bearer ${BEARER}`,
+      });
+      expect(Object.keys(headers ?? {}).slice(0, 2)).toEqual([
+        "Proxy-Authorization",
+        "Authorization",
+      ]);
+    }
+    for (const index of [2, 3]) {
+      expect(callInit(fetchMock, index).headers).not.toHaveProperty(
+        "Proxy-Authorization",
+      );
+    }
+  });
+
   it("maps a 404 to unavailable", async () => {
     const fetchMock = stubFetch(async () =>
       jsonResponse(404, {
@@ -150,9 +186,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, [
-      CANONICAL_IDS[0],
-    ]);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      [CANONICAL_IDS[0]],
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ kind: "unavailable" });
@@ -165,9 +204,12 @@ describe("fetchNotificationEntryStatesViaHttp", () => {
       }),
     );
 
-    const result = await fetchNotificationEntryStatesViaHttp(BASE, BEARER, [
-      CANONICAL_IDS[0],
-    ]);
+    const result = await fetchNotificationEntryStatesViaHttp(
+      BASE,
+      BEARER,
+      null,
+      [CANONICAL_IDS[0]],
+    );
 
     expect(result).toEqual({
       kind: "network-error",

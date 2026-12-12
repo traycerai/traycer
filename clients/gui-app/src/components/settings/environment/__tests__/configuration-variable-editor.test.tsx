@@ -78,6 +78,21 @@ function ControlledVariableEditor(): ReactNode {
   );
 }
 
+function ControlledShellSettingsPanel(): ReactNode {
+  const [source, setSource] = useState(() => poolSource("editor"));
+  return (
+    <ConfigurationSourceContext.Provider value={source}>
+      <button type="button" onClick={() => setSource(poolSource("viewer"))}>
+        Set Viewer role
+      </button>
+      <button type="button" onClick={() => setSource(poolSource("editor"))}>
+        Set Editor role
+      </button>
+      <ShellSettingsPanel />
+    </ConfigurationSourceContext.Provider>
+  );
+}
+
 function ControlledVariableEditorContents(props: {
   readonly os: EnvironmentOs;
   readonly onOsChange: (os: EnvironmentOs) => void;
@@ -293,6 +308,214 @@ describe("Variables and shells service variables", () => {
         },
       ]);
     });
+  });
+
+  it("keeps a held Linux Add visible and retryable from Windows", async () => {
+    const linux = configurationItem({
+      kind: "variable",
+      key: "NODE_ENV",
+      os: "linux",
+      value: { value: "before" },
+      revision: 8,
+    });
+    let items = [linux];
+    let failReadback = false;
+    let itemReads = 0;
+    const puts: unknown[] = [];
+    const writeGate = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
+    const source = poolSource("editor");
+    const harness = mountTeamPage(source, {
+      "environment.configuration.items": () => {
+        itemReads += 1;
+        if (failReadback) throw new Error("readback unavailable");
+        return { items };
+      },
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      async (request) => {
+        puts.push(request.body);
+        writeStarted.resolve();
+        await writeGate.promise;
+        items = [
+          configurationItem({
+            ...linux,
+            value: { value: "after" },
+            revision: 10,
+          }),
+        ];
+        return authnAnswer(200, { item: null, replayed: false, revision: 10 });
+      },
+    );
+    render(
+      <ConfigurationSourceContext.Provider value={source}>
+        <ShellSettingsPanel />
+      </ConfigurationSourceContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+
+    expect(screen.queryByText("Linux:")).toBeNull();
+    await screen.findByRole("textbox", { name: "Value for NODE_ENV" });
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(await screen.findByRole("option", { name: "Linux" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable name"),
+      "NODE_ENV",
+    );
+    await userEvent.type(screen.getByLabelText("New variable value"), "after");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await writeStarted.promise;
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "All operating systems" }),
+    );
+    await waitFor(() => {
+      expect(screen.getAllByRole("status")).toHaveLength(1);
+      expect(screen.getByRole("status").textContent).toContain(
+        "NODE_ENV · Adding",
+      );
+    });
+    expect(screen.queryByText("Linux:")).toBeNull();
+    const linuxRow = screen.getByText("Linux").closest("li");
+    expect(linuxRow).not.toBeNull();
+    if (linuxRow === null) throw new Error("Linux variable row is missing");
+    expect(within(linuxRow).getByRole("status").textContent).toContain(
+      "NODE_ENV · Adding",
+    );
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Windows" }),
+    );
+    const windowsAdd = await screen.findByRole("button", {
+      name: "Add a variable",
+    });
+    expect(windowsAdd).toHaveProperty("disabled", true);
+    const pendingLine = screen.getByText("Linux:").parentElement;
+    expect(pendingLine).not.toBeNull();
+    if (pendingLine === null) throw new Error("Linux save status is missing");
+    expect(pendingLine.textContent).toContain("NODE_ENV · Adding");
+    expect(within(pendingLine).getAllByRole("status")).toHaveLength(1);
+
+    const cachedReadCount = itemReads;
+    items = [];
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "All operating systems" }),
+    );
+    await waitFor(() => {
+      const linuxRow = screen.getByText("Linux").closest("li");
+      expect(linuxRow).not.toBeNull();
+      if (linuxRow === null) throw new Error("Cached Linux row is missing");
+      expect(within(linuxRow).getByRole("status").textContent).toContain(
+        "NODE_ENV · Adding",
+      );
+    });
+    expect(itemReads).toBe(cachedReadCount);
+    expect(screen.queryByText("Linux:")).toBeNull();
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Windows" }),
+    );
+    const windowsHeldLine = screen.getByText("Linux:").parentElement;
+    expect(windowsHeldLine).not.toBeNull();
+    if (windowsHeldLine === null)
+      throw new Error("Linux save status disappeared before acceptance");
+    expect(windowsHeldLine.textContent).toContain("NODE_ENV · Adding");
+
+    failReadback = true;
+    await act(async () => {
+      writeGate.resolve();
+      await waitFor(() => expect(itemReads).toBeGreaterThan(1));
+    });
+    await waitFor(() => {
+      expect(windowsHeldLine.textContent).toContain(
+        "Saved, but latest settings haven't refreshed.",
+      );
+      expect(
+        within(windowsHeldLine).getByRole("button", { name: "Retry" }),
+      ).toBeTruthy();
+    });
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "All operating systems" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
+        "value",
+        "after",
+      );
+      expect(screen.queryByText("Linux:")).toBeNull();
+      const refreshStatus = screen
+        .getAllByRole("status")
+        .find((status) =>
+          status.textContent.includes(
+            "Saved, but latest settings haven't refreshed.",
+          ),
+        );
+      expect(refreshStatus).not.toBeUndefined();
+      if (refreshStatus === undefined)
+        throw new Error("The held Linux write refresh status is missing");
+      expect(
+        within(refreshStatus).getAllByRole("button", { name: "Retry" }),
+      ).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+    });
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Windows" }),
+    );
+    const windowsPendingLine = screen.getByText("Linux:").parentElement;
+    expect(windowsPendingLine).not.toBeNull();
+    if (windowsPendingLine === null)
+      throw new Error("Linux retry status is missing on Windows");
+    expect(windowsPendingLine.textContent).toContain(
+      "Saved, but latest settings haven't refreshed.",
+    );
+    expect(
+      within(windowsPendingLine).getByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    const readsBeforeRetry = itemReads;
+    failReadback = false;
+    await userEvent.click(
+      within(windowsPendingLine).getByRole("button", { name: "Retry" }),
+    );
+    await waitFor(() => expect(itemReads).toBeGreaterThan(readsBeforeRetry));
+    await waitFor(() => expect(screen.queryByText("Linux:")).toBeNull());
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toMatchObject({
+      key: "NODE_ENV",
+      os: "linux",
+      value: { value: "after" },
+      revision: null,
+    });
+    expect(harness.paramsOf("environment.configuration.items")).toEqual(
+      expect.arrayContaining([{ environmentId: "env-a" }]),
+    );
   });
 
   it("saves an OS-specific value from a service variable's phone sheet", async () => {
@@ -601,6 +824,293 @@ describe("Variables and shells service variables", () => {
     expect(puts).toMatchObject([
       { key: "NODE_ENV", os: "any", revision: null },
       { key: "UNRELATED", os: "any", revision: null },
+    ]);
+  });
+
+  it("keeps two refused Adds through a blank cancel and pins the open draft as rows change", async () => {
+    const firstSaved = configurationItem({
+      kind: "variable",
+      key: "FIRST_NAME",
+      os: "any",
+      value: { value: "service-first" },
+      revision: 1,
+    });
+    let items: EnvironmentConfigurationItem[] = [];
+    const puts: unknown[] = [];
+    const source = poolSource("editor");
+    const harness = mountTeamPage(source, {
+      "environment.configuration.items": () => ({ items }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        if (puts.length === 1) {
+          items = [firstSaved];
+          return authnAnswer(409, {
+            code: "revision_conflict",
+            current: {
+              kind: "variable",
+              key: "FIRST_NAME",
+              os: "any",
+              value: { value: "service-first" },
+              revision: 1,
+              updatedAt: 2,
+              writtenBy: { source: "live", hostId: null, hostName: null },
+            },
+          });
+        }
+        return authnAnswer(409, { code: "revision_conflict", current: null });
+      },
+    );
+    render(
+      <ConfigurationSourceContext.Provider value={source}>
+        <VariableEditor />
+      </ConfigurationSourceContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable name"),
+      "FIRST_NAME",
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "held-first",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Value for FIRST_NAME")).toHaveProperty(
+        "value",
+        "held-first",
+      );
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable name"),
+      "SECOND_NAME",
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "held-second",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(puts).toHaveLength(2);
+      expect(screen.getByLabelText("New variable name")).toHaveProperty(
+        "value",
+        "SECOND_NAME",
+      );
+    });
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "value",
+      "held-second",
+    );
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(await screen.findByRole("option", { name: "Linux" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Discard variable" }),
+    );
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "All operating systems" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Value for FIRST_NAME")).toHaveProperty(
+        "value",
+        "held-first",
+      );
+      expect(screen.getByLabelText("New variable name")).toHaveProperty(
+        "value",
+        "SECOND_NAME",
+      );
+      expect(screen.getByLabelText("New variable value")).toHaveProperty(
+        "value",
+        "held-second",
+      );
+    });
+
+    items = [];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+    const selectedName = await screen.findByLabelText("New variable name");
+    expect(selectedName).toHaveProperty("value", "SECOND_NAME");
+    const selectedValue = screen.getByLabelText("New variable value");
+    await userEvent.type(selectedValue, "-edited");
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "SECOND_NAME",
+    );
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "value",
+      "held-second-edited",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Discard variable" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("New variable name")).toHaveProperty(
+        "value",
+        "FIRST_NAME",
+      );
+      expect(screen.getByLabelText("New variable value")).toHaveProperty(
+        "value",
+        "held-first",
+      );
+    });
+    expect(screen.queryByLabelText("Value for FIRST_NAME")).toBeNull();
+    expect(puts).toMatchObject([
+      { key: "FIRST_NAME", os: "any", revision: null },
+      { key: "SECOND_NAME", os: "any", revision: null },
+    ]);
+  });
+
+  it("does not replace or discard a fresh Add when its held address becomes available", async () => {
+    const saved = configurationItem({
+      kind: "variable",
+      key: "HELD_NAME",
+      os: "any",
+      value: { value: "service-value" },
+      revision: 1,
+    });
+    let items: EnvironmentConfigurationItem[] = [];
+    const puts: unknown[] = [];
+    const source = poolSource("editor");
+    const harness = mountTeamPage(source, {
+      "environment.configuration.items": () => ({ items }),
+    });
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/items/variable",
+      (request) => {
+        puts.push(request.body);
+        if (puts.length === 1) {
+          items = [saved];
+          return authnAnswer(409, {
+            code: "revision_conflict",
+            current: {
+              kind: "variable",
+              key: "HELD_NAME",
+              os: "any",
+              value: { value: "service-value" },
+              revision: 1,
+              updatedAt: 2,
+              writtenBy: { source: "live", hostId: null, hostName: null },
+            },
+          });
+        }
+        return authnAnswer(409, { code: "revision_conflict", current: null });
+      },
+    );
+    render(
+      <ConfigurationSourceContext.Provider value={source}>
+        <VariableEditor />
+      </ConfigurationSourceContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable name"),
+      "HELD_NAME",
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "held-value",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Value for HELD_NAME")).toHaveProperty(
+        "value",
+        "held-value",
+      );
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable name"),
+      "FRESH_NAME",
+    );
+    await userEvent.type(
+      screen.getByLabelText("New variable value"),
+      "fresh-value",
+    );
+    items = [];
+    await act(async () => {
+      await harness.queryClient.refetchQueries();
+    });
+    expect(screen.getByLabelText("New variable name")).toHaveProperty(
+      "value",
+      "FRESH_NAME",
+    );
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "value",
+      "fresh-value",
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(puts).toHaveLength(2);
+      expect(screen.getByLabelText("New variable name")).toHaveProperty(
+        "value",
+        "FRESH_NAME",
+      );
+      expect(screen.getByLabelText("New variable value")).toHaveProperty(
+        "value",
+        "fresh-value",
+      );
+    });
+
+    const discardRefusedFreshAdd = screen.getByRole("button", {
+      name: "Discard variable",
+    });
+    await waitFor(() =>
+      expect(discardRefusedFreshAdd).toHaveProperty("disabled", false),
+    );
+    await userEvent.click(discardRefusedFreshAdd);
+    await waitFor(() => {
+      expect(screen.getByLabelText("New variable name")).toHaveProperty(
+        "value",
+        "HELD_NAME",
+      );
+      expect(screen.getByLabelText("New variable value")).toHaveProperty(
+        "value",
+        "held-value",
+      );
+    });
+    expect(puts).toMatchObject([
+      { key: "HELD_NAME", os: "any", revision: null },
+      { key: "FRESH_NAME", os: "any", revision: null },
     ]);
   });
 
@@ -997,6 +1507,48 @@ describe("Variables and shells service variables", () => {
     });
     expect(harness.paramsOf("config.env.set")).toEqual([]);
     expect(harness.paramsOf("config.shell.set")).toEqual([]);
+  });
+
+  it("shows saved shell settings while read-only and restores the unsaved draft when editing returns", async () => {
+    const shell = configurationItem({
+      kind: "shell",
+      key: "shell",
+      os: "any",
+      value: { path: "/bin/zsh", args: ["-l"] },
+      revision: 2,
+    });
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [shell] }),
+    });
+    render(<ControlledShellSettingsPanel />, { wrapper: harness.Wrapper });
+
+    const shellPath = await screen.findByRole("textbox", {
+      name: "Shell path",
+    });
+    fireEvent.change(shellPath, { target: { value: "/bin/fish" } });
+    await userEvent.click(screen.getByRole("button", { name: "＋ flag" }));
+    const newFlag = screen.getByRole("textbox", { name: "New shell flag" });
+    await userEvent.type(newFlag, "--norc");
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByText("--norc")).toBeTruthy();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Set Viewer role" }),
+    );
+    expect(await screen.findByText("/bin/zsh -l")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Shell path" })).toBeNull();
+    expect(screen.queryByText("--norc")).toBeNull();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Set Editor role" }),
+    );
+    const restoredPath = await screen.findByRole("textbox", {
+      name: "Shell path",
+    });
+    expect(restoredPath).toHaveProperty("value", "/bin/fish");
+    expect(screen.getByText("--norc")).toBeTruthy();
+    expect(screen.getByText("-l")).toBeTruthy();
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
   });
 
   it("saves a shell from the empty service state at a create address", async () => {

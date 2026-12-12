@@ -509,7 +509,7 @@ export function ChatSearchMessageRow(props: {
           <span className="truncate">{chatTitle}</span>
         </Badge>
       </TooltipWrapper>
-      <CenteredSnippet hit={hit} />
+      <ChatSearchCenteredSnippet hit={hit} />
       {count > 1 ? (
         <span
           aria-label={`Repeated ${count} times`}
@@ -523,7 +523,10 @@ export function ChatSearchMessageRow(props: {
   );
 }
 
-function CenteredSnippet(props: { readonly hit: ChatSearchMessageHit }) {
+/** A hit's snippet cut to the width it has, centred on its first highlight. */
+export function ChatSearchCenteredSnippet(props: {
+  readonly hit: ChatSearchMessageHit;
+}) {
   const [element, setElement] = useState<HTMLSpanElement | null>(null);
   const [length, setLength] = useState(64);
   useEffect(() => {

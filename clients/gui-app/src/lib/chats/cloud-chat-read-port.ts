@@ -2,6 +2,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CloudChatReadPort } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The shared reader's transport port, bound to this device's host client.
@@ -37,21 +38,30 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
  * failing for a transport error.
  */
 export function createHostCloudChatReadPort(
-  client: Pick<HostRequester<HostRpcRegistry>, "request">,
+  client: Pick<HostRequester<HostRpcRegistry>, "request"> &
+    Partial<Pick<HostRequester<HostRpcRegistry>, "requestWithSignal">>,
   mayReadCloud: () => boolean,
+  signal: AbortSignal | undefined,
 ): CloudChatReadPort {
   const refuse = cloudChatReadRefusedWithoutVerdict;
+  const request: HostRequester<HostRpcRegistry>["request"] = (
+    method,
+    params,
+  ) =>
+    signal !== undefined && client.requestWithSignal !== undefined
+      ? client.requestWithSignal(method, params, signal)
+      : client.request(method, params);
   return {
     resolveHead: (identity) =>
       mayReadCloud()
-        ? client.request("epic.resolveCloudChatHead", identity)
+        ? request("epic.resolveCloudChatHead", identity)
         : Promise.reject(refuse("epic.resolveCloudChatHead")),
-    readPart: (request) =>
+    readPart: (part) =>
       mayReadCloud()
-        ? client.request("epic.readCloudChatPart", {
-            ...request.identity,
-            sha256: request.sha256,
-            declaredByteLength: request.declaredByteLength,
+        ? request("epic.readCloudChatPart", {
+            ...part.identity,
+            sha256: part.sha256,
+            declaredByteLength: part.declaredByteLength,
           })
         : Promise.reject(refuse("epic.readCloudChatPart")),
   };
@@ -78,14 +88,17 @@ export function cloudChatReadRefusedWithoutVerdict(
 }
 
 /**
- * Whether a host RPC failure means "this host predates the cloud-chat surface".
+ * Whether a host RPC failure means "this peer serves no cloud-chat read": a
+ * host that predates the surface (`E_HOST_UNSUPPORTED`), or Traycer cloud
+ * asked for a computer's own read (`E_COMPUTER_NEEDED`).
  *
  * The five read methods are optional capabilities, so an older host answers
  * `E_HOST_UNSUPPORTED` for them and nothing else. Consumers branch on this
- * rather than rendering a generic failure: a host that cannot reach cloud chats
- * is not an error a user can act on except by updating it, so the surface says
- * that - or hides itself - instead of showing a broken tab.
+ * rather than rendering a generic failure: a peer that cannot serve cloud
+ * chats is not an error a user can act on except by updating it or reaching
+ * a computer, so the surface says that - or hides itself - instead of showing
+ * a broken tab.
  */
 export function isCloudChatsUnsupported(error: HostRpcError | null): boolean {
-  return error !== null && error.code === "E_HOST_UNSUPPORTED";
+  return error !== null && isUnservedMethodCode(error.code);
 }

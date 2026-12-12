@@ -46,6 +46,7 @@ import {
   type ComposerFileAttachmentAttrs,
   type FileNodeSettlement,
 } from "./file-attachments";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** The `drafts.putBlob` minor that accepts `kind: "file"`. */
 const DRAFTS_PUT_BLOB_FILE_MINOR = 2;
@@ -398,7 +399,7 @@ async function putFile(input: {
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
-      (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED")
+      (error instanceof HostRpcError && isUnservedMethodCode(error.code))
     ) {
       return "host-outdated";
     }
@@ -448,6 +449,7 @@ export async function attachFileAttachment(input: {
   readonly settle: FileNodeSettle;
   readonly press: WritePress;
   readonly writeSignal?: AbortSignal;
+  readonly uploadAdmission?: Promise<boolean> | undefined;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
   // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
@@ -489,7 +491,7 @@ export async function attachFileAttachment(input: {
     anyAbortSignal([controller.signal, lifetime]),
     () => draftMirrorWriteIsCurrent(lifetime),
   );
-  void runSerially(async () => {
+  const upload = async (): Promise<void> => {
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
     const outcome = await putFile({
       put,
@@ -515,6 +517,16 @@ export async function attachFileAttachment(input: {
     settle(attrs.id, { kind: "remove" });
     if (outcome === "host-outdated") showHostOutdatedForFilesToast();
     else showUploadFailedToast(attrs.fileName);
-  });
+  };
+  // A provisional attachment leaves the serial queue free for other composers.
+  if (input.uploadAdmission === undefined) {
+    void runSerially(upload);
+  } else {
+    const cancel = (): void => cancelFileAttachmentUpload(attrs.id);
+    void untilAborted(input.uploadAdmission, signal).then((admitted) => {
+      if (admitted) void runSerially(upload);
+      else cancel();
+    }, cancel);
+  }
   return "inserted";
 }

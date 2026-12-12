@@ -55,6 +55,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // authority store would read a null effective host here.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-1",
+  useDerivedEffectiveHostId: () => "host-1",
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({

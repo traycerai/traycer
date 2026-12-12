@@ -135,6 +135,7 @@ function emitSnapshot(
       turnInProgress: lifecycle.turnInProgress,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

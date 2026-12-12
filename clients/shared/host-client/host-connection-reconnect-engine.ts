@@ -164,8 +164,11 @@ export const TEAM_MEMBER_REMOVED_FATAL_CODE = "TEAM_MEMBER_REMOVED";
  * Closes a reopen cannot fix: `caller` is the owner's own teardown,
  * `CLIENT_CLOSED` means the owning stream client itself is gone (the session
  * provider reopens on the replacement client), `INCOMPATIBLE` holds until the
- * host reports another version (`reopenRefused`), and `TEAM_MEMBER_REMOVED`
- * holds for good on that team host.
+ * host reports another version (`reopenRefused`), `TEAM_MEMBER_REMOVED`
+ * holds for good on that team host, and `E_COMPUTER_NEEDED` is Traycer
+ * cloud's refusal of a computer-only stream, which asking the same peer
+ * again gets again (`isUnservedMethodCode`); binding the stream to a computer
+ * opens it.
  * Retrying any of them would loop forever.
  */
 export function isReopenableHostStreamClose(
@@ -175,7 +178,8 @@ export function isReopenableHostStreamClose(
   return (
     reason.details.code !== "CLIENT_CLOSED" &&
     reason.details.code !== "INCOMPATIBLE" &&
-    reason.details.code !== TEAM_MEMBER_REMOVED_FATAL_CODE
+    reason.details.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
+    reason.details.code !== "E_COMPUTER_NEEDED"
   );
 }
 

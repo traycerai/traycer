@@ -37,6 +37,7 @@ import {
   useDeleteCommentThreadForClient,
   useEditCommentForClient,
   useReplyToCommentThreadForClient,
+  type ReplyCommentVariables,
   useSetCommentThreadResolvedForClient,
 } from "@/hooks/comments/use-comment-thread-mutations";
 import {
@@ -63,11 +64,14 @@ function sharedComposerDraft(
       const current =
         store.getState().threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
       if (current.pending) return;
-      if (commentId === null)
-        store
-          .getState()
-          .update(threadId, { ...current, reply: empty ? null : content });
-      else if (current.edit?.commentId === commentId)
+      if (commentId === null) {
+        const update = store.getState().update;
+        update(threadId, {
+          ...current,
+          reply: empty ? null : content,
+          replySubmission: undefined,
+        });
+      } else if (current.edit?.commentId === commentId)
         store.getState().update(threadId, {
           ...current,
           edit: { commentId, content, dirty: true },
@@ -185,6 +189,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   );
   const replyHandleRef = useRef<CommentComposerHandle | null>(null);
   const editHandleRef = useRef<CommentComposerHandle | null>(null);
+  const replySubmissionRef = useRef<ReplyCommentVariables | null>(null);
 
   const isAuthor =
     currentUserId !== null && currentUserId === thread.data.createdByUserId;
@@ -198,13 +203,24 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
         thread.threadId,
         "reply",
         async () => {
-          await replyMutation.mutateAsync({
-            epicId,
-            artifactType,
-            artifactId,
-            threadId: thread.threadId,
-            content,
-          });
+          const current = sharedStore?.getState().threads[thread.threadId];
+          const submission = current?.replySubmission ??
+            replySubmissionRef.current ?? {
+              epicId,
+              artifactType,
+              artifactId,
+              threadId: thread.threadId,
+              content,
+            };
+          if (sharedStore !== null && current !== undefined) {
+            const update = sharedStore.getState().update;
+            update(thread.threadId, {
+              ...current,
+              replySubmission: submission,
+            });
+          } else replySubmissionRef.current = submission;
+          await replyMutation.mutateAsync(submission);
+          replySubmissionRef.current = null;
         },
       );
       if (saved && replyHandleRef.current === submittedComposer) {
@@ -223,13 +239,18 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   );
 
   const handleToggleResolved = useCallback(() => {
+    const resolving = !thread.resolved;
     setResolvedMutation.mutate({
       epicId,
       artifactType,
       artifactId,
       threadId: thread.threadId,
-      resolved: !thread.resolved,
+      resolved: resolving,
     });
+    // A resolved thread keeps its pin only while it is the open one
+    // (`frame-comment-pins.tsx`), and outside comment mode nothing else on the
+    // page closes it, so resolving closes it.
+    if (resolving && isExpanded) onExpandedChange(false);
   }, [
     setResolvedMutation,
     epicId,
@@ -237,6 +258,8 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     artifactId,
     thread.threadId,
     thread.resolved,
+    isExpanded,
+    onExpandedChange,
   ]);
 
   const handleDeleteThread = useCallback(() => {
@@ -421,6 +444,9 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
             placeholder="Reply…"
             focusOnMount={false}
             submitLabel="Reply"
+            onContentChange={() => {
+              replySubmissionRef.current = null;
+            }}
             isPending={replyPending}
             onSubmit={handleReplySubmit}
             onCancel={null}

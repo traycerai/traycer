@@ -81,7 +81,6 @@ import {
   sandboxVerbPendingLine,
   WINDOWS_SANDBOX_LIMITATION,
 } from "@/lib/sandboxes/sandbox-strings";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useSandboxEgressEvents } from "@/hooks/sandboxes/use-sandbox-egress-events";
 import { useSandboxGrants } from "@/hooks/sandboxes/use-sandbox-grants-query";
@@ -365,20 +364,7 @@ function SandboxDetailsMissing(props: {
   readonly state: HostSandboxState | null;
 }): ReactNode {
   const list = useSandboxList();
-  const unavailable = useSandboxControlUnavailableReason();
   const listed = list.data !== undefined && list.data !== null;
-  // A build that cannot reach the control plane never reads the list: say
-  // why, rather than "Loading" forever.
-  if (unavailable !== null) {
-    return (
-      <p
-        className="text-ui-xs text-muted-foreground"
-        data-testid="sandbox-card-details-unavailable"
-      >
-        {unavailable}
-      </p>
-    );
-  }
   if (!listed && !list.isError) {
     return (
       <p className="text-ui-xs text-muted-foreground">

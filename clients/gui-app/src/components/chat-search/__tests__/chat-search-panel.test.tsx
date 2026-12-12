@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pinShortDateLocale } from "@/components/chat-search/__tests__/pin-short-date-locale";
@@ -18,6 +24,7 @@ import type {
 } from "@/hooks/chats/use-chat-search-query";
 import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({
@@ -29,11 +36,19 @@ const effectiveHostId = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => effectiveHostId.current,
+  useDerivedEffectiveHostId: () => effectiveHostId.current,
 }));
 
 const hostClientMock = vi.hoisted(() => ({}));
 vi.mock("@/lib/host", () => ({
   useHostClient: () => hostClientMock,
+  // The computer-needed state's Connect action reads the binding.
+  useHostBinding: () => null,
+}));
+
+// The computer-needed state's Connect action reaches Settings through this.
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 
 const methodSupport = vi.hoisted(() => ({ current: true as boolean | null }));
@@ -206,6 +221,36 @@ describe("ChatSearchPanel: host reachability", () => {
     const base = latestBase();
     expect(base).not.toBeNull();
     expect(base?.query).toBe("hello");
+  });
+});
+
+describe("ChatSearchPanel: Traycer cloud with no computer serving", () => {
+  it("draws one Connect a computer for a typed query, never the host wait", async () => {
+    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    mountTestSelectionAuthority({ hosts: [] });
+    effectiveHostId.current = null;
+    setReachable(false);
+    vi.useFakeTimers();
+    try {
+      render(<ChatSearchPanel onClose={vi.fn()} />);
+      fireEvent.change(
+        screen.getByRole("searchbox", { name: "Search agents" }),
+        { target: { value: "hello" } },
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+        await Promise.resolve();
+      });
+
+      expect(screen.getAllByTestId("chat-search-computer-needed")).toHaveLength(
+        1,
+      );
+      expect(screen.getByText("Connect a computer")).toBeDefined();
+      expect(screen.queryByText("Waiting for the host to connect…")).toBeNull();
+      expect(latestBase()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

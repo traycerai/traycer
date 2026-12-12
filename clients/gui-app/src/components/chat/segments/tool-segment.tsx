@@ -328,6 +328,7 @@ export function ToolSegment(props: ToolSegmentProps) {
   if (props.artifact !== null) {
     return (
       <ArtifactRow
+        toolCallId={props.id}
         artifact={props.artifact}
         fallback={<GenericToolSegment {...props} headerFindUnitId={null} />}
       />

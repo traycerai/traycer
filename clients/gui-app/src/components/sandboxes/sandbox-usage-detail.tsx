@@ -4,9 +4,18 @@ import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { type ResourcesProjectionPayload } from "@traycer-clients/shared/host-transport/resources-stream-client";
 import { acquireSharedGlobalResourceStream } from "@/stores/resources/shared-global-resource-stream";
+import {
+  areResourcesSuspended,
+  subscribeResourcesSuspension,
+} from "@/stores/resources/resources-window-suspension";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxRowStateWord } from "@traycer/protocol/host/host-status";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
@@ -89,7 +98,9 @@ function SandboxUsageDetailContent(
   return (
     <div className="space-y-4">
       <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-        <aside className="min-w-0 space-y-2">
+        {/* Stacked, the numbers for the chosen sandbox come first and the
+            list to switch from follows them. */}
+        <aside className="order-last min-w-0 space-y-2 @lg:order-none">
           <h3 className="text-ui-sm font-semibold">Sandboxes in this task</h3>
           {hosts.kind !== "hosts" &&
           !(hosts.kind === "none" && hosts.resolved === true) ? (
@@ -606,7 +617,14 @@ function SandboxProcessStream(props: {
   const [unavailable, setUnavailable] = useState(false);
   const [incompatible, setIncompatible] = useState(false);
   const [reprobe, setReprobe] = useState(0);
+  // Holds no stream while the window's resources streams are suspended; the
+  // last projection stays on screen until the resumed stream's snapshot.
+  const suspended = useSyncExternalStore(
+    subscribeResourcesSuspension,
+    areResourcesSuspended,
+  );
   useEffect(() => {
+    if (suspended) return;
     let closed = false;
     let unsupported = false;
     let terminal = false;
@@ -685,7 +703,7 @@ function SandboxProcessStream(props: {
       stopHostUpdates();
       stream.close();
     };
-  }, [binding, reprobe]);
+  }, [binding, reprobe, suspended]);
   if (incompatible)
     return (
       <p className="text-ui-sm text-muted-foreground">

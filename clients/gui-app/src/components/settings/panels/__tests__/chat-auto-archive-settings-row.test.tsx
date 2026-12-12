@@ -109,6 +109,7 @@ import {
   idleUnitFor,
   idleUnitsFor,
 } from "@/components/settings/panels/chat-auto-archive-copy";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 
 const FULL_BOUNDS: ChatAutoArchiveBounds = {
   minSeconds: 1,
@@ -327,6 +328,7 @@ function renderWithCustomFieldLeaveBlurSaved(): void {
 
 describe("<ChatAutoArchiveSettingsRow />", () => {
   beforeEach(() => {
+    dropLibraryStylesheets();
     harness.viewerUserId = "user-a";
     harness.getSupport = true;
     harness.setSupport = true;

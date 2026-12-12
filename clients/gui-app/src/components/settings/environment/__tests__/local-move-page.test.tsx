@@ -149,7 +149,7 @@ describe("LocalMovePageOr", () => {
   it.each([
     [
       "mcp-servers",
-      "MCP servers",
+      "Connectors",
       "Add an MCP server once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
       "Move Old laptop to Personal to add and use them here.",
     ],
@@ -297,6 +297,9 @@ describe("LocalMovePageOr", () => {
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,
+        running: { state: "loading", hosts: [] },
+        accountHosts: [],
+        leases: [],
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },

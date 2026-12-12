@@ -297,7 +297,11 @@ function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
           />
         </Suspense>
       );
-    default:
+    // The task panel's own views: the sheet lists none of them
+    // (`switcherCategories`), so it never draws one.
+    case "bots":
+    case "threads":
+    case "skills":
       return null;
   }
 }

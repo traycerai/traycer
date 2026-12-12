@@ -1,3 +1,10 @@
+import {
+  acceptHostPqKeyForDial,
+  admittedHostKeyIdentity,
+  applyHostKeyPinsGuarded,
+  observeHostPqKeySignals,
+  sameHostStaticKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { randomUUID } from "node:crypto";
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
@@ -191,6 +198,7 @@ export function createBrowserSessionsHostDirectory(
    */
   let generation = 0;
   const listeners = new Set<() => void>();
+  let stopKeyObservation: (() => void) | null = null;
 
   const refresh = async (): Promise<void> => {
     const startedIn = generation;
@@ -200,9 +208,24 @@ export function createBrowserSessionsHostDirectory(
       deps.authnBaseUrl(),
       bearerToken,
     );
-    if (startedIn !== generation || result.kind !== "ok") return;
+    if (
+      startedIn !== generation ||
+      deps.bearerToken() !== bearerToken ||
+      result.kind !== "ok"
+    )
+      return;
+    const isCurrent = (): boolean =>
+      startedIn === generation && deps.bearerToken() === bearerToken;
+    const admitted = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      isCurrent,
+    );
+    if (!isCurrent()) return;
+    admitted.notify();
+    if (!isCurrent()) return;
+    const hosts = admitted.hosts;
     const next = new Map<string, HostDirectoryEntry>();
-    for (const item of result.response.hosts) {
+    for (const item of hosts) {
       next.set(
         item.hostId,
         hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
@@ -269,12 +292,39 @@ export function createBrowserSessionsHostDirectory(
     };
   };
 
+  const currentRemote = (hostId: string): RemoteHostDirectoryEntry | null => {
+    const row = cachedRemote.get(hostId);
+    if (row === undefined || !isRemoteHostDirectoryEntry(row)) return null;
+    return row;
+  };
+
   return {
-    peek: (hostId) => localEntryFor(hostId) ?? cachedRemote.get(hostId) ?? null,
+    peek: (hostId) => localEntryFor(hostId) ?? currentRemote(hostId),
     subscribe: (listener) => {
       listeners.add(listener);
+      stopKeyObservation ??= observeHostPqKeySignals((signal) => {
+        const row = currentRemote(signal.hostId);
+        if (
+          row === null ||
+          !sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey)
+        )
+          return;
+        if (signal.kind === "conflict") cachedRemote.delete(signal.hostId);
+        else if (row.pqPublicKey === null) {
+          const upgraded: RemoteHostDirectoryEntry = {
+            ...row,
+            pqPublicKey: signal.pqPublicKey,
+          };
+          cachedRemote.set(signal.hostId, upgraded);
+        }
+        for (const notify of listeners) notify();
+      });
       return () => {
         listeners.delete(listener);
+        if (listeners.size === 0) {
+          stopKeyObservation?.();
+          stopKeyObservation = null;
+        }
       };
     },
     invalidate: (hostId) => {
@@ -312,7 +362,7 @@ export function createBrowserSessionsHostDirectory(
     // it has no local entry for that id. Main then observes no process for the
     // id, so its `HostInstance` stays as the local path last left it.
     endpoint: (hostId) => {
-      const entry = localEntryFor(hostId) ?? cachedRemote.get(hostId) ?? null;
+      const entry = localEntryFor(hostId) ?? currentRemote(hostId);
       if (
         entry === null ||
         hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
@@ -327,10 +377,28 @@ export function createBrowserSessionsHostDirectory(
         if (!cachedRemote.has(hostId)) void refreshOnce();
         return local;
       }
-      const cached = cachedRemote.get(hostId);
-      if (cached !== undefined) return cached;
+      const cached = currentRemote(hostId);
+      if (cached !== null) {
+        if (
+          acceptHostPqKeyForDial(
+            cached.hostId,
+            cached.publicKey,
+            cached.pqPublicKey,
+          )
+        )
+          return cached;
+        forced = true;
+      }
       await refreshOnce();
-      return cachedRemote.get(hostId) ?? null;
+      const refreshed = currentRemote(hostId);
+      return refreshed !== null &&
+        acceptHostPqKeyForDial(
+          refreshed.hostId,
+          refreshed.publicKey,
+          refreshed.pqPublicKey,
+        )
+        ? refreshed
+        : null;
     },
   };
 }
@@ -353,6 +421,12 @@ export function browserSessionsOwnerKey(
     entry.owner?.kind ?? null,
     entry.owner?.id ?? null,
   ]);
+}
+
+export function browserSessionsTransportKey(entry: HostDirectoryEntry): string {
+  return isRemoteHostDirectoryEntry(entry)
+    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
+    : "local";
 }
 
 export interface BrowserSessionsTransportDeps {
@@ -521,6 +595,7 @@ function acquirePersonalRemoteTransport(
     relayAttachUrl: target.websocketUrl,
     authnBaseUrl: deps.authnBaseUrl(),
     hostPublicKey: target.publicKey,
+    hostPqPublicKey: target.pqPublicKey,
     bearer: deps.bearer,
     hostTokens: deps.hostTokens,
     opensReleasedWay: () => {

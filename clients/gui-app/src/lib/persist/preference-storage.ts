@@ -356,7 +356,6 @@ export interface PreferenceAdmission {
   readonly accountId: string | null;
   readonly writeAdmissionId?: number;
   readonly clearRevision?: number;
-  readonly retirementReceipt?: string | null;
   readonly stagingCutoffs?: StagingCutoffs | null;
 }
 
@@ -800,16 +799,6 @@ export function currentDesktopClearRevision(): number | null {
 
 let observedDesktopAdmission: PreferenceAdmission | null = null;
 const desktopAccountClearListeners = new Set<() => void>();
-const receiptFenceListeners = new Set<(accountId: string) => void>();
-
-export function onDesktopReceiptFence(
-  listener: (accountId: string) => void,
-): () => void {
-  receiptFenceListeners.add(listener);
-  return () => {
-    receiptFenceListeners.delete(listener);
-  };
-}
 
 export function onDesktopAccountClear(listener: () => void): () => void {
   desktopAccountClearListeners.add(listener);
@@ -823,19 +812,6 @@ function observeDesktopAdmission(admission: PreferenceAdmission): void {
   if (previous !== null && previous.admissionId >= admission.admissionId)
     return;
   observedDesktopAdmission = admission;
-  // An admission made while the ledger was unread (`stagingCutoffs: null`)
-  // names no receipt, so the next one's receipt is the ledger's, not a new
-  // retirement.
-  if (
-    previous !== null &&
-    previous.stagingCutoffs !== null &&
-    admission.accountId !== null &&
-    previous.accountId === admission.accountId &&
-    typeof admission.retirementReceipt === "string" &&
-    previous.retirementReceipt !== admission.retirementReceipt
-  ) {
-    for (const listener of receiptFenceListeners) listener(admission.accountId);
-  }
   if (
     previous !== null &&
     (admission.clearRevision ?? 0) > (previous.clearRevision ?? 0)

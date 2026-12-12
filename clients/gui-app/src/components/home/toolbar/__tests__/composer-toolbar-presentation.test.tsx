@@ -99,6 +99,7 @@ function renderToolbar(input: {
           dictation={null}
           dictationPreparing={null}
           settingsLocked={false}
+          settingsPending={false}
           createProfileHostId={null}
           runTargetHostId={input.runTargetHostId}
           terminalLoginSurface={null}

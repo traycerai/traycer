@@ -22,6 +22,7 @@ import type { OrganizationDialog } from "@/components/organization/organization-
 import { OrganizationDialogHost } from "@/components/organization/organization-dialogs";
 import { OrganizationContext } from "@/hooks/organization/organization-context";
 import { useHostClient } from "@/lib/host";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
@@ -86,7 +87,6 @@ const state = vi.hoisted(() => {
     get view() {
       return currentView;
     },
-    poolWithoutComputer: false,
     liveViewHooks: false,
     publishView: () => {
       currentView = { ...currentView };
@@ -178,15 +178,26 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
 
-vi.mock("@/lib/host/serving-decision", () => ({
-  usePoolWithoutComputer: () => state.poolWithoutComputer,
-}));
-
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   useEpicCollaboratorsQuery: () => ({
     data: { flatRows: state.collaboratorRows },
   }),
 }));
+
+/** Traycer cloud serves while a registered computer is the saved pick but offline. */
+function serveFromCloudWithOfflineComputer(): void {
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "computer-offline",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay-refused",
+      },
+    ],
+    savedPick: "computer-offline",
+  });
+}
 
 function resetOrganization(): void {
   state.command.mockReset();
@@ -202,7 +213,6 @@ function resetOrganization(): void {
     { taskId: "task-1", version: "0", color: null, icon: null },
   ];
   state.view.taskLabels = {};
-  state.poolWithoutComputer = false;
   state.liveViewHooks = false;
   state.collaboratorRows.length = 0;
 }
@@ -332,7 +342,7 @@ afterEach(() => {
 
 describe("organization dialogs", () => {
   it("keeps pool fallback read-only until task label state arrives, then allows assignment edits", async () => {
-    state.poolWithoutComputer = true;
+    serveFromCloudWithOfflineComputer();
     state.liveViewHooks = true;
     const dialog: OrganizationDialog = {
       kind: "labels",
@@ -380,7 +390,6 @@ describe("organization dialogs", () => {
 
   it("keeps present task labels read-only when a computer is serving", () => {
     state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
-    state.poolWithoutComputer = false;
     renderDialog({
       kind: "labels",
       taskId: "task-1",
@@ -395,7 +404,7 @@ describe("organization dialogs", () => {
 
   it("keeps a non-tab labels dialog read-only while the pool serves", () => {
     state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
-    state.poolWithoutComputer = true;
+    serveFromCloudWithOfflineComputer();
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
     expect(
       screen.getByText("You can inspect labels and copy them to your catalog."),

@@ -172,7 +172,7 @@ function NarratingWindowHostModal(props: {
   const settled = hasSettledFailure(
     narration,
     presentation,
-    controller.startPageAwaitingHost,
+    gateLatch(controller).startPageAwaitingHost,
   );
   const retry = resolveRetry({
     variant: narration.variant,
@@ -227,11 +227,13 @@ function NarratingWindowHostModal(props: {
   const gateDrawn = gateCardReadiness(predicateInput);
   // WHICH PRESENTATION: the same predicate the gate itself renders from, so
   // the two can never disagree about whether an app exists behind this
-  // surface. The authority's no-peer wait also uses the startup card over a
-  // mounted app, without a pointer trap.
+  // surface. The authority's no-peer wait and its no-usable-host verdict also
+  // use the startup card over a mounted app, without a pointer trap: a modal
+  // there takes the caret from a document that is still editable, and the
+  // keys typed after it go nowhere.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    startPageAwaitingHost: controller.startPageAwaitingHost,
+    startPageAwaitingHost: predicateInput.startPageAwaitingHost,
     narration,
     settled,
   });
@@ -429,7 +431,8 @@ function usesStartupCard(
   return (
     gateBlocks ||
     narration.keepConnectingCard === true ||
-    narration.cause === "local-record-stalled"
+    narration.cause === "local-record-stalled" ||
+    narration.cause === "no-usable-host"
   );
 }
 

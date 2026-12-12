@@ -27,6 +27,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // touch and pinch, and this script takes its presses instead.
   const page = config.canvasLinks === "native";
   let mode: CanvasMode = page ? "play" : "edit";
+  // Whether the app has a shield over this board while it plays (comment
+  // mode): a covered board is not being tried out.
+  let covered = false;
   const reading = (): boolean => page && mode === "play";
   let textTarget: Element | null = null;
   let hasTextTarget = false;
@@ -620,6 +623,11 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (page) pageModeChanged();
       return {};
     },
+    "traycer/canvas/set-covered": (params) => {
+      if (typeof params.covered !== "boolean") return null;
+      covered = params.covered;
+      return {};
+    },
   };
   const answer = (
     method: unknown,
@@ -720,10 +728,11 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       passive: true,
     });
   // What is under a page's pointer, for the app's hover outline, reported at
-  // most once a frame and only when it changed. Touch has no hover. A scroll
-  // moves the page under a still pointer, so it asks again; and it, a resize
-  // or a zoom moves every box, so the app measures its outlines and pins
-  // again on `layout`.
+  // most once a frame and only when it changed. Touch has no hover. The
+  // pointer is kept in Play too, so entering Edit under a still pointer asks
+  // at once. A scroll moves the page under a still pointer, so it asks again;
+  // and it, a resize or a zoom moves every box, so the app measures its
+  // outlines and pins again on `layout`.
   let pointer: { x: number; y: number } | null = null;
   let hovered: { element: Element; box: CanvasBox } | null = null;
   let hoverFrame = 0;
@@ -762,9 +771,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (!page || mode !== "edit" || event.pointerType === "touch") return;
+      if (!page || event.pointerType === "touch") return;
       pointer = { x: event.clientX, y: event.clientY };
-      askHover();
+      if (mode === "edit") askHover();
     },
     { capture: true, passive: true },
   );
@@ -790,10 +799,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const pageModeChanged = (): void => {
     if (mode === "edit") {
       document.head.appendChild(crosshair);
+      askHover();
       return;
     }
     crosshair.remove();
-    pointer = null;
     hovered = null;
   };
   const bare = (event: KeyboardEvent): boolean =>
@@ -807,16 +816,130 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       alt: false,
       shift: false,
     });
-  // A bare Escape is a board's in both modes: it steps selection out while
-  // editing and leaves Play, so the page never keeps it. A page being read
-  // keeps its own; one being commented on gives it up to leave the mode.
+  // Whether this board is the fullscreen one: the app says so in the host
+  // context it sends every framed page, and only then does Escape take two
+  // steps.
+  let fullscreen = false;
+  window.addEventListener("message", (event: MessageEvent<unknown>) => {
+    const data = event.data;
+    if (
+      event.source !== host ||
+      !record(data) ||
+      data.method !== "ui/notifications/host-context-changed" ||
+      !record(data.params)
+    )
+      return;
+    const displayMode = data.params.displayMode;
+    if (displayMode === "inline" || displayMode === "fullscreen")
+      fullscreen = displayMode === "fullscreen";
+  });
+  // A control that reads arrows itself: it keeps the arrows, and in
+  // fullscreen Escape first lets go of it. Of the inputs, only the kinds an
+  // arrow moves inside count; a checkbox, a button or a file input that was
+  // clicked holds no key.
+  const ARROW_INPUT_TYPES = new Set([
+    "text",
+    "search",
+    "url",
+    "tel",
+    "email",
+    "password",
+    "number",
+    "date",
+    "time",
+    "datetime-local",
+    "month",
+    "week",
+    "range",
+    "radio",
+  ]);
+  const ARROW_OWNERS =
+    "textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
+  const ownsArrows = (
+    target: EventTarget | null,
+  ): target is HTMLElement | SVGElement =>
+    (target instanceof HTMLElement || target instanceof SVGElement) &&
+    ((target instanceof HTMLInputElement &&
+      ARROW_INPUT_TYPES.has(target.type)) ||
+      target.closest(ARROW_OWNERS) !== null);
+  // What the page did with a key, read once the key's dispatch is over. A
+  // handler that closes a popup rarely cancels the key, and a native dialog
+  // closes with no handler at all, so a change the key made counts as much
+  // as a cancel: an element added or removed, an attribute whose value is
+  // not what it was, a field edited, a dialog or popover closing. A setter
+  // that writes the value already there (a class removed twice) is no change.
+  const ANSWER_EVENTS = ["input", "cancel", "beforetoggle"] as const;
+  const watchAnswer = (event: KeyboardEvent): (() => boolean) => {
+    let heard = false;
+    const hear = (): void => {
+      heard = true;
+    };
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => records.push(...batch));
+    observer.observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+    });
+    for (const type of ANSWER_EVENTS) window.addEventListener(type, hear, true);
+    return () => {
+      records.push(...observer.takeRecords());
+      observer.disconnect();
+      for (const type of ANSWER_EVENTS)
+        window.removeEventListener(type, hear, true);
+      if (heard || event.defaultPrevented) return true;
+      const before = new Map<Element, Map<string, string | null>>();
+      for (const record of records) {
+        if (record.type === "childList") {
+          const nodes = [...record.addedNodes, ...record.removedNodes];
+          if (nodes.some((node) => node instanceof Element)) return true;
+          continue;
+        }
+        if (!(record.target instanceof Element) || !record.attributeName)
+          continue;
+        const values =
+          before.get(record.target) ?? new Map<string, string | null>();
+        if (!values.has(record.attributeName))
+          values.set(record.attributeName, record.oldValue);
+        before.set(record.target, values);
+      }
+      for (const [element, values] of before)
+        for (const [name, value] of values)
+          if (element.getAttribute(name) !== value) return true;
+      return false;
+    };
+  };
+  // A bare Escape on a board that is not being tried out is the board's: it
+  // steps selection out while editing and leaves comment mode, so the page
+  // never keeps it. A page being read keeps its own; one being commented on
+  // gives it up to leave the mode. A board being tried out asks its page
+  // first, so a popup, menu or dialog in it closes, and an Escape the page
+  // did nothing with goes on to the board, never both from one press. A
+  // fullscreen board takes it in two steps: while a control that reads
+  // arrows has the keyboard, Escape only lets go of it, so the next arrow
+  // steps the board and the next Escape leaves.
   window.addEventListener(
     "keydown",
     (event) => {
       if (reading() || event.code !== "Escape" || !bare(event)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      forwardShortcut(event);
+      const settle = (): void => {
+        if (fullscreen && mode === "play" && ownsArrows(event.target)) {
+          event.target.blur();
+          return;
+        }
+        forwardShortcut(event);
+      };
+      if (mode !== "play" || covered) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        settle();
+        return;
+      }
+      const answered = watchAnswer(event);
+      setTimeout(() => {
+        if (!answered()) settle();
+      }, 0);
     },
     true,
   );
@@ -826,16 +949,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // window listener the page added after this prelude ran. The verdict is
   // read in a task, once the whole dispatch is over, so the key is never
   // cancelled here: a page that scrolls on arrows keeps scrolling.
-  const ARROW_OWNERS =
-    "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
   window.addEventListener("keydown", (event) => {
     if (
       page ||
       mode !== "play" ||
       (event.code !== "ArrowLeft" && event.code !== "ArrowRight") ||
       !bare(event) ||
-      (event.target instanceof Element &&
-        event.target.closest(ARROW_OWNERS) !== null)
+      ownsArrows(event.target)
     )
       return;
     setTimeout(() => {

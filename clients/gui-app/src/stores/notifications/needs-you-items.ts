@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import {
   parseKnownHostNotificationPayloadForKind,
-  type HostNotificationCloudEntryV29,
-  type HostNotificationsCloudFeedRowV19,
+  type HostNotificationCloudEntryV210,
+  type HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   useRegisteredEpicLiveAgents,
@@ -39,6 +39,20 @@ const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
 };
 
 /**
+ * What an agent's request waits on the person for, by what it asks: a
+ * question is a reply, a permission an approval, a secret a secret. A request
+ * whose kind this build cannot read is drawn as a question, as its
+ * notification's own copy is.
+ */
+export function needsYouReasonOfRequest(
+  requestKind: "input" | "permission" | "secret" | null,
+): NeedsYouReason {
+  if (requestKind === "permission") return "approval";
+  if (requestKind === "secret") return "secret";
+  return "reply";
+}
+
+/**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
  * approval, interview or secret grant request whose prompt is not yet
  * resolved, read or not - the host's indicator SQL and
@@ -55,6 +69,9 @@ export function needsYouReasonOf(
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
   if (row.hostKind === "secret.grant.requested") return "secret";
+  if (row.hostKind === "request.opened") {
+    return needsYouReasonOfRequest(row.requestKind ?? null);
+  }
   return null;
 }
 
@@ -109,19 +126,25 @@ export function groupNeedsYouByEpic(
 
 /** The chat title a prompt entry carries, for the item's "task · agent" line. */
 function agentTitleOfEntry(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): string | null {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
     entry.payload,
   );
   if (known === null) return null;
-  if (known.kind !== "approval" && known.kind !== "interview") return null;
+  if (
+    known.kind !== "approval" &&
+    known.kind !== "interview" &&
+    known.kind !== "agent_request"
+  ) {
+    return null;
+  }
   return known.chatTitle.length > 0 ? known.chatTitle : null;
 }
 
 function cloudAgentTitle(
-  row: HostNotificationsCloudFeedRowV19 | undefined,
+  row: HostNotificationsCloudFeedRowV110 | undefined,
 ): string | null {
   if (row === undefined) return null;
   const title = row.presentation.chatTitle;
