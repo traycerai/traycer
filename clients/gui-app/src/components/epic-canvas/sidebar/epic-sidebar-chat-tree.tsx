@@ -69,6 +69,10 @@ import {
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import { useBotRowDeleteReason } from "@/hooks/epic/use-bot-delete-refusal";
+import { botDeleteBlock } from "@/lib/task-bots/bot-delete-guard";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
+import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
@@ -2225,6 +2229,8 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     "epic.setChatArchived",
   );
   const deleteRoute = useChatWriteRoute(isChat, nodeId, "epic.deleteChat");
+  // A bot the task cannot lose is not deleted from here either.
+  const botDeleteReason = useBotRowDeleteReason(epicId, nodeId);
   const writeRoutes = useMemo<ChatRowWriteRoutes>(
     () => ({ rename: renameRoute, archive: archiveRoute, delete: deleteRoute }),
     [archiveRoute, deleteRoute, renameRoute],
@@ -2357,13 +2363,27 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   );
 
   const performDelete = () => {
-    if (!canMutate) return;
+    if (!canMutate || botDeleteReason !== null) return;
     setConfirmDeleteOpen(true);
   };
 
   const confirmDelete = () => {
     if (artifactType !== "chat") return;
-    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
+    const now = epicHandle.store.getState();
+    if (isProvisionalRecordRow(now, nodeId)) return;
+    // A bot this deletes is leaving from here on, so no other bot's archive
+    // or delete counts on it.
+    const leavingBots = beginBotsDelete(epicId, now, [nodeId]);
+    if (leavingBots === null) return;
+    const settleBots = (deleted: boolean): void => {
+      for (const botId of leavingBots) {
+        settleBotDelete(epicId, botId, epicHandle.store, deleted);
+      }
+    };
+    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) {
+      settleBots(false);
+      return;
+    }
     const rollback = prepareAgentDelete(nodeId);
     const deletion = deleteChat.mutateAsync({
       epicId,
@@ -2371,10 +2391,17 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
       hostId: mutationHostId,
     });
     settleDetachedEpicMutation(
-      deletion.then(({ deleted }) => {
-        if (!deleted) rollback();
-        setConfirmDeleteOpen(false);
-      }, rollback),
+      deletion.then(
+        ({ deleted }) => {
+          settleBots(deleted);
+          if (!deleted) rollback();
+          setConfirmDeleteOpen(false);
+        },
+        () => {
+          settleBots(false);
+          rollback();
+        },
+      ),
       "sidebar tree",
       "delete settlement",
     );
@@ -2439,6 +2466,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
       onClick={rowClick}
       onDoubleClick={rowDoubleClick}
       writeRoutes={writeRoutes}
+      botDeleteReason={botDeleteReason}
       onStartRename={startRename}
       onPerformDelete={performDelete}
       confirmDeleteOpen={confirmDeleteOpen}
@@ -2462,6 +2490,8 @@ interface ChatNodeShellProps {
    *  archive hover button and `startRename` cannot disagree about whether this
    *  row's registry-backed mutations may be sent. */
   readonly writeRoutes: ChatRowWriteRoutes;
+  /** Why Delete would take a bot the task cannot lose; `null` when it would not. */
+  readonly botDeleteReason: string | null;
   /** The row's OWN owner host, resolved once in `ChatNode` and threaded down
    *  so the leading icon and the archive affordances read the same session. */
   readonly ownerHostId: string | null;
@@ -2648,6 +2678,7 @@ function ChatNodeShellBody(
     nodeId,
     canMutate,
     writeRoutes,
+    botDeleteReason: props.botDeleteReason,
     childCreateSurface,
     archiveEntry: decision.entry,
     sharingEntry: sharing.entry,
@@ -2736,7 +2767,7 @@ function ChatNodeShellBody(
       </SidebarReparentRowDropWrapper>
       <AgentDeleteConfirmDialog
         nodeId={nodeId}
-        blockedReason={null}
+        blockedReason={props.botDeleteReason}
         open={confirmDeleteOpen}
         onOpenChange={onConfirmDeleteOpenChange}
         title={`Delete ${EPIC_NODE_SENTENCE_NOUNS[artifactType]} "${nodeName}"?`}
@@ -3909,6 +3940,8 @@ interface ChatRowMenuEntriesProps {
    * the UI can say. Always `"registry-rpc"` for a non-chat row.
    */
   readonly writeRoutes: ChatRowWriteRoutes;
+  /** Why Delete would take a bot the task cannot lose; `null` when it would not. */
+  readonly botDeleteReason: string | null;
   readonly childCreateSurface: Pick<
     ChatTreeSurface,
     "newChatUnavailable"
@@ -4113,8 +4146,14 @@ function chatRowMenuEntries(
       id: "delete",
       label: "Delete",
       icon: <Trash2 className="size-3.5" />,
-      disabled: !props.canMutate || props.writeRoutes.delete !== "registry-rpc",
-      disabledTooltip: chatWriteBlockedTooltip(props, props.writeRoutes.delete),
+      disabled:
+        !props.canMutate ||
+        props.writeRoutes.delete !== "registry-rpc" ||
+        props.botDeleteReason !== null,
+      disabledTooltip:
+        props.canMutate && props.botDeleteReason !== null
+          ? props.botDeleteReason
+          : chatWriteBlockedTooltip(props, props.writeRoutes.delete),
       variant: "destructive",
       testIds: {
         dropdown: `epic-sidebar-delete-${props.nodeId}`,

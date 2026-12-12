@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-destructive-dialog";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 const dialogRuntime = vi.hoisted(() => {
@@ -57,6 +58,24 @@ vi.mock("@/hooks/use-epic-store", () => ({
   ): T => selector(dialogRuntime.state),
 }));
 
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  // A task with no bots in it: the nested delete records the bots it takes as
+  // leaving, and takes none here.
+  useOpenEpicHandle: () => ({
+    epicId: "epic-1",
+    store: {
+      getState: () => ({
+        ...dialogRuntime.state,
+        chats: { allIds: [], byId: {} },
+        artifacts: { allIds: [], byId: {} },
+        deletedArtifacts: { allIds: [], byId: {} },
+        chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+      }),
+      subscribe: () => () => undefined,
+    },
+  }),
+}));
+
 vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
   useEpicDeleteAgentSubtree: () => {
     const [error, setError] = useState<Error | null>(null);
@@ -64,6 +83,7 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
       deleteSubtree: async (
         nodeId: string,
         confirmedIds: readonly string[],
+        _recheck: null,
       ) => {
         const deleted = await dialogRuntime.deleteSubtree(nodeId, confirmedIds);
         if (!deleted) {
@@ -71,7 +91,10 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
             dialogRuntime.failure ?? new Error(dialogRuntime.errorAfterFailure),
           );
         }
-        return deleted;
+        return {
+          complete: deleted,
+          deletedIds: new Set(deleted ? confirmedIds : []),
+        };
       },
       mutation: {
         isPending: false,
@@ -227,7 +250,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
   it("disables the subtree option and names the busy descendant while keeping single delete available", () => {
     dialogRuntime.blockedReason =
-      "“nested-terminal” is working. You can still delete only the selected agent.";
+      "“nested-terminal” is working. Stop it first.";
     const props = dialogProps({});
     render(<AgentDeleteConfirmDialog {...props} />);
 

@@ -10,6 +10,7 @@ import { useEpicRecordLifecycleMutationClient } from "@/hooks/epic/use-epic-reco
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { renderHook } from "@testing-library/react";
@@ -124,6 +125,9 @@ afterEach(() => {
   session = null;
   resetNegotiatedManifests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
+  // A bot this file deleted stays recorded as leaving until the task stops
+  // listing it, which these fixtures never project.
+  useBotLeavingStore.setState(useBotLeavingStore.getInitialState(), true);
 });
 
 function isDisabled(element: HTMLElement): boolean {

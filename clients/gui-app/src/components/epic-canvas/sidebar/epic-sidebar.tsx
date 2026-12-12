@@ -116,6 +116,16 @@ import {
   CHAT_PANEL_EXCLUDED_TYPES,
 } from "@/components/epic-canvas/add-node-options";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  botDeleteBlock,
+  describeBotDeleteBlock,
+} from "@/lib/task-bots/bot-delete-guard";
+import {
+  leavingBotIds,
+  leavingBotIdsOf,
+  useBotLeavingStore,
+} from "@/stores/task-bots/bot-leaving-store";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
@@ -1675,6 +1685,7 @@ function SidebarBulkDeleteController(props: {
   const liveRecords = useEpicArtifactRecords();
   const tree = useEpicTreeIndex();
   const nestedAgentsKnown = useEpicStore(selectNestedAgentsKnown);
+  const epicHandle = useOpenEpicHandle();
   const navigateNested = useEpicNestedFocusNavigation();
   const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
   const markArtifactSelfDeleted = useEpicCanvasStore(
@@ -1714,7 +1725,30 @@ function SidebarBulkDeleteController(props: {
   // what it can: a partial delete of a confirmed multi-select is the worse
   // failure, because that is exactly where a user is least likely to notice
   // the one row that silently remained.
-  const blockedDeleteReason = useMemo(() => {
+  // A bot the task cannot lose is never in the batch: the whole delete is
+  // refused, naming the bot.
+  const pendingBulkDeleteIds = useMemo(
+    () =>
+      pendingDeleteIds === null
+        ? null
+        : sidebarBulkDeleteIds({
+            ids: pendingDeleteIds,
+            tree,
+            isAgentId: (id) => isAgentRecord(recordById.get(id)),
+          }),
+    [pendingDeleteIds, recordById, tree],
+  );
+  const botLeaving = useBotLeavingStore((state) => state.leaving);
+  const botBlockedReason = useEpicStore((state) => {
+    if (pendingBulkDeleteIds === null) return null;
+    const block = botDeleteBlock(
+      state,
+      pendingBulkDeleteIds,
+      leavingBotIdsOf(botLeaving, props.epicId),
+    );
+    return block === null ? null : describeBotDeleteBlock(state, block);
+  });
+  const routeBlockedReason = useMemo(() => {
     if (pendingDeleteIds === null) return null;
     const blockedTitles = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
@@ -1733,6 +1767,7 @@ function SidebarBulkDeleteController(props: {
     });
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
+  const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
 
   const confirmedArtifacts = useEpicStore((state) =>
     pendingDeleteIds !== null ? state.artifacts : null,
@@ -1747,6 +1782,25 @@ function SidebarBulkDeleteController(props: {
       tree,
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
+    const now = epicHandle.store.getState();
+    // The bots this deletes are leaving from here on, so no other bot's
+    // archive or delete counts on one of them.
+    const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
+    if (leavingBots === null) return;
+    const settleBots = (deletedIds: ReadonlySet<string>): void => {
+      for (const botId of leavingBots) {
+        settleBotDelete(
+          props.epicId,
+          botId,
+          epicHandle.store,
+          deletedIds.has(botId),
+        );
+      }
+    };
+    if (botDeleteBlock(now, deleteIds, leavingBotIds(props.epicId)) !== null) {
+      settleBots(new Set());
+      return;
+    }
     const selectedRows = sidebarBulkDeleteSelectedRows({
       ids: pendingDeleteIds,
       tree,
@@ -1764,6 +1818,7 @@ function SidebarBulkDeleteController(props: {
       return target === null ? [] : [target];
     });
     if (targets.length === 0) {
+      settleBots(new Set());
       closeDeleteDialog();
       return;
     }
@@ -1805,6 +1860,13 @@ function SidebarBulkDeleteController(props: {
                 reason: new Error("Deletion was refused."),
               }
             : result,
+        );
+        settleBots(
+          new Set(
+            targets.flatMap((target, index) =>
+              results[index].status === "fulfilled" ? [target.id] : [],
+            ),
+          ),
         );
         // In selection order, not dispatch order: the notice lists refusal
         // advice in the order it first appears in the selection.
@@ -1924,6 +1986,7 @@ function SidebarBulkDeleteController(props: {
     deleteArtifact,
     deleteChat,
     deletePending,
+    epicHandle,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,

@@ -30,6 +30,8 @@
  * fires exactly ONCE per batch (a per-item loop fires N times) with a target
  * that is a genuine survivor / the unchanged current focus.
  */
+import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   act,
@@ -441,26 +443,31 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     epicId: "epic-1",
     store: {
-      getState: () => ({
-        ...idleWriteAdmission,
-        deleteArtifact: testState.localDeleteArtifact,
-        // The unread marker computes its variant from BOTH stores, reading
-        // the tree non-reactively through this handle so a body-write stamp
-        // cannot re-render the row. That makes `tree` part of the state this
-        // double has to carry.
-        tree: testState.tree,
-        renameArtifact: vi.fn(),
-        chats: { byId: {} },
-        artifacts: {
-          byId: {
-            [testState.createdArtifactId]: {
-              id: testState.createdArtifactId,
-              kind: "spec",
-              title: "Spec",
+      getState: () => {
+        // The task fields are the ones `useEpicStore` reads, so a press-time
+        // re-read of the store (the bot rule's) sees the same task.
+        const task = fakeEpicStoreState();
+        return {
+          ...task,
+          ...idleWriteAdmission,
+          deleteArtifact: testState.localDeleteArtifact,
+          // The unread marker computes its variant from BOTH stores, reading
+          // the tree non-reactively through this handle so a body-write stamp
+          // cannot re-render the row.
+          renameArtifact: vi.fn(),
+          artifacts: {
+            ...task.artifacts,
+            byId: {
+              ...task.artifacts.byId,
+              [testState.createdArtifactId]: {
+                id: testState.createdArtifactId,
+                kind: "spec",
+                title: "Spec",
+              },
             },
           },
-        },
-      }),
+        };
+      },
       subscribe: () => () => undefined,
     },
   }),
@@ -659,12 +666,39 @@ function fakeEpicStoreState() {
     },
     // Fed to `useEpicNodeHostIds`/`useSurfaceHostPin` (`useMaybeEpicStore`),
     // built from the same `testState.records` the tree/artifacts above read.
+    // What the bot rule reads of a chat. A parentless chat is a bot, so a
+    // second bot the deletes never touch keeps the task from losing its last.
     chats: {
-      allIds: chatRecords.map((record) => record.id),
+      allIds: [...chatRecords.map((record) => record.id), "chat-survivor"],
       byId: Object.fromEntries(
-        chatRecords.map((record) => [record.id, { hostId: record.hostId }]),
+        [
+          ...chatRecords.map((record) => ({
+            id: record.id,
+            title: record.name,
+            hostId: record.hostId,
+            chatKind: record.parentId === null ? "bot" : "agent",
+          })),
+          {
+            id: "chat-survivor",
+            title: "Survivor bot",
+            hostId: "host-1",
+            chatKind: "bot",
+          },
+        ].map((chat) => [
+          chat.id,
+          {
+            ...chat,
+            archivedAt: null,
+            pendingMove: false,
+            createdAt: 0,
+            updatedAt: 0,
+          },
+        ]),
       ),
     },
+    recordStandIns: EMPTY_RECORD_STAND_INS,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    deletedArtifacts: { allIds: [], byId: {} },
   };
 }
 
