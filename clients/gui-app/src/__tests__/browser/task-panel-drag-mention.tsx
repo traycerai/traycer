@@ -364,6 +364,7 @@ function MessageBox(props: {
       <ComposerAttachmentDropZone
         viewTabId={props.viewTabId}
         hostId={HOST_ID}
+        chatId={null}
         editorRef={editorRef}
       >
         <div

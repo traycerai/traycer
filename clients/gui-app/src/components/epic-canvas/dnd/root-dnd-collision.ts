@@ -130,10 +130,14 @@ const SIDEBAR_NODE_TARGET_KINDS: ReadonlyArray<EpicRootDropTargetKind> = [
   "sidebar-reparent-panel",
 ];
 
-function targetKindsForSourceKind(
+function targetKindsForSource(
   sourceKind: string | null,
+  source: EpicCanvasDragSourceData | null,
 ): ReadonlyArray<EpicRootDropTargetKind> {
   if (sourceKind === null) return [];
+  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly) {
+    return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
+  }
   if (sourceKind === HEADER_TAB_DND_TYPE) {
     return [HEADER_TAB_SLOT_DND_TYPE, TOP_LEVEL_FILLABLE_TARGET];
   }
@@ -224,7 +228,7 @@ export const epicRootCollisionDetection: CollisionDetection = (args) => {
   };
   const activeKind = readActiveDragKind(args.active);
   const activeSource = readActiveDragSource(args.active);
-  const compatibleKinds = targetKindsForSourceKind(activeKind);
+  const compatibleKinds = targetKindsForSource(activeKind, activeSource);
   if (compatibleKinds.length === 0) return [];
   const kindByContainerId = new Map<
     string | number,
@@ -252,7 +256,7 @@ export const epicRootCollisionDetection: CollisionDetection = (args) => {
       if (
         activeSource === null ||
         target === null ||
-        !target.accepts(activeSource)
+        !(target.accepts(activeSource) || target.swallows(activeSource))
       ) {
         return [];
       }
