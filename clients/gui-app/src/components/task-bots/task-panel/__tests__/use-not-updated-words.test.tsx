@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { useNotUpdatedWords } from "../task-panel-teammate-rows";
+import { useNotUpdatedWords } from "../use-not-updated-words";
 
 /**
  * The words a not-updated row says, from the real hook over a host directory

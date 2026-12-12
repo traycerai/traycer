@@ -10,6 +10,7 @@ import {
   cleanup,
   render,
   screen,
+  waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -517,6 +518,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
   it("unmounts an uncontrolled Dialog and calls onOpenChange(false) once on pre-arm Escape", async () => {
     const keydownTracker = trackDocumentKeydownListeners();
     const onOpenChange = vi.fn();
+    const onFocusReturnComplete = vi.fn();
     const view = await renderSettledBackgroundTooltip(keydownTracker);
 
     const result = dispatchEscapeOnPreArmFocusIn({
@@ -528,7 +530,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
         view.rerender(
           <WithBackgroundTooltip>
             <Dialog defaultOpen onOpenChange={onOpenChange}>
-              <DialogContent>
+              <DialogContent onFocusReturnComplete={onFocusReturnComplete}>
                 <DialogTitle>Uncontrolled dialog</DialogTitle>
               </DialogContent>
             </Dialog>
@@ -542,6 +544,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onOpenChange).toHaveBeenCalledOnce();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(onFocusReturnComplete).toHaveBeenCalledOnce());
   });
 
   it("honors caller preventDefault during the pre-arm window", async () => {

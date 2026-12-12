@@ -367,6 +367,27 @@ function restorable(chat: TaskChatRow): boolean {
   return chat.title.length > 0;
 }
 
+/** Whether the archive contains a bot the person can see. */
+export function hasArchivedTaskBots(input: {
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly artifactIds: ReadonlyArray<string> | null;
+}): boolean {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    artifactIds: input.artifactIds,
+  });
+  return input.chats.some((chat) => isArchivedBot(chat, census));
+}
+
+function isArchivedBot(chat: TaskChatRow, census: TaskChatCensus): boolean {
+  return (
+    chat.archivedAt !== null &&
+    restorable(chat) &&
+    !chat.pendingMove &&
+    roleOf(chat, census) === "bot"
+  );
+}
+
 /** The task's archived bots that were used, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -380,19 +401,65 @@ export function archivedTaskBots(input: {
   const threadIdsByBot = archivedThreadIdsByBot(input.chats);
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
-    if (chat.archivedAt === null || !restorable(chat)) continue;
-    // A terminal agent the host is still converting is no bot yet, archived
-    // or not; its id stays in the census above, for its children.
-    if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
+    // A pending move remains in the census, but is not offered as a bot.
+    if (!isArchivedBot(chat, census) || chat.archivedAt === null) continue;
     archived.push({ chat, at: chat.archivedAt });
   }
+  const archivedIds = new Set(archived.map(({ chat }) => chat.id));
+  const agentsByBot = archivedAgentsByBot(input.chats, census, archivedIds);
   return archived
     .sort((left, right) => right.at - left.at)
     .map(({ chat }) => ({
       chat,
       threadIds: threadIdsByBot.get(chat.id) ?? [],
-      agents: botGroup({ ...input, botId: chat.id, archived: true }).agents,
+      agents: agentsByBot.get(chat.id) ?? [],
     }));
+}
+
+/** Archived agents retain chat order, including those below live ancestors. */
+function archivedAgentsByBot(
+  chats: ReadonlyArray<TaskChatRow>,
+  census: TaskChatCensus,
+  archivedIds: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<BotGroupMember>> {
+  const children = childrenByParent(
+    chats.filter((chat) => roleOf(chat, census) === "agent"),
+  );
+  const roots = new Map<string, string>();
+  for (const id of archivedIds) roots.set(id, id);
+  for (const chat of chats) {
+    if (
+      chat.threadOf !== null &&
+      archivedIds.has(chat.threadOf) &&
+      roleOf(chat, census) === "thread"
+    ) {
+      roots.set(chat.id, chat.threadOf);
+    }
+  }
+  const ownerByAgent = new Map<string, string>();
+  for (const [rootId, botId] of roots) {
+    const queue = [...(children.get(rootId) ?? [])];
+    for (let index = 0; index < queue.length; index += 1) {
+      const id = queue[index];
+      if (ownerByAgent.has(id)) continue;
+      ownerByAgent.set(id, botId);
+      queue.push(...(children.get(id) ?? []));
+    }
+  }
+  const agentsByBot = new Map<string, BotGroupMember[]>();
+  for (const chat of chats) {
+    const botId = ownerByAgent.get(chat.id);
+    if (botId === undefined || chat.archivedAt === null) continue;
+    const member: BotGroupMember = {
+      id: chat.id,
+      title: chat.title,
+      hostId: chat.hostId,
+    };
+    const agents = agentsByBot.get(botId);
+    if (agents === undefined) agentsByBot.set(botId, [member]);
+    else agents.push(member);
+  }
+  return agentsByBot;
 }
 
 /**

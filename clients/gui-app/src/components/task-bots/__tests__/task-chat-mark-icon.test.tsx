@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
   chatProjection,
@@ -94,6 +95,63 @@ describe("TaskChatTabIcon", () => {
     renderIcon([BOT], live("bot"));
     expect(screen.queryByTestId("bot-mascot-bot")).not.toBeNull();
     expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
+  it("keeps bot, worker and thread marks beside one another across a rerender", () => {
+    const thread = chat("thread", { chatKind: "thread", threadOf: "bot" });
+    const agent = chat("agent", { chatKind: "agent", parentId: "bot" });
+    warmEpic(EPIC_ID, [BOT, thread, agent]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    function Session(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <EpicSessionContext.Provider value={handle}>
+          {props.children}
+        </EpicSessionContext.Provider>
+      );
+    }
+    function Marks(): ReactNode {
+      return (
+        <div>
+          <TaskChatTabIcon
+            tab={live("bot")}
+            worker={<WorkerMark className="size-3.5" />}
+            fallback={<span data-testid="bot-fallback" />}
+          />
+          <TaskChatTabIcon
+            tab={live("thread")}
+            worker={<WorkerMark className="size-3.5" />}
+            fallback={<span data-testid="thread-fallback" />}
+          />
+          <TaskChatTabIcon
+            tab={live("agent")}
+            worker={<WorkerMark className="size-3.5" />}
+            fallback={<span data-testid="agent-fallback" />}
+          />
+        </div>
+      );
+    }
+    const view = render(<Marks />, { wrapper: Session });
+    const firstSvg = screen.getByTestId("bot-mascot-bot").querySelector("svg");
+    if (firstSvg === null) throw new Error("the bot mascot has no drawing");
+    const firstPaths = [...firstSvg.querySelectorAll("path")].map((path) =>
+      path.getAttribute("d"),
+    );
+    expect(screen.getAllByTestId("thread-mark")).toHaveLength(1);
+    expect(screen.getAllByTestId("worker-mark")).toHaveLength(1);
+    expect(screen.queryByTestId("bot-fallback")).toBeNull();
+
+    view.rerender(<Marks />);
+
+    const nextSvg = screen.getByTestId("bot-mascot-bot").querySelector("svg");
+    if (nextSvg === null) throw new Error("the bot mascot has no drawing");
+    expect(
+      [...nextSvg.querySelectorAll("path")].map((path) =>
+        path.getAttribute("d"),
+      ),
+    ).toEqual(firstPaths);
+    expect(screen.getAllByTestId("thread-mark")).toHaveLength(1);
+    expect(screen.getAllByTestId("worker-mark")).toHaveLength(1);
   });
 
   it("draws a stated bot's own mascot over a legacy threadOf", () => {

@@ -8,6 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
@@ -31,6 +32,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 // The drawer draws only for the task on screen; which task that is, is the
 // tab strip's, not under test here.
@@ -153,6 +160,8 @@ function searchInput(): HTMLInputElement {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
+  chatTreeLayout.setViewport(240);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -167,6 +176,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useMobileTaskPanelStore.setState({ openTabId: null });
+  chatTreeLayout.reset();
 });
 
 describe("the phone's task drawer with the Bots search box", () => {

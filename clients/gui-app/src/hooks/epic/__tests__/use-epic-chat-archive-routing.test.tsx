@@ -9,8 +9,18 @@ import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-req
  */
 import { type ReactNode, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -72,6 +82,16 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -93,6 +113,12 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     }) => unknown;
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
   useWorktreeDeleteStreamTransportFactory: () => () => () => null,
@@ -400,6 +426,9 @@ function createRoutingFixture(): RoutingFixture {
   const sessionSlot: { current: HostClient<HostRpcRegistry> | null } = {
     current: null,
   };
+  const archiveStoreHandle: { current: OpenedStoreForTest | null } = {
+    current: null,
+  };
   const sessionListeners = new Set<() => void>();
   const mutable: {
     holdRemoteArchive: Promise<unknown> | null;
@@ -499,6 +528,22 @@ function createRoutingFixture(): RoutingFixture {
           return { updated: true, outcome: "applied" as const };
         }
         bumpArchived(localRecords, request.chatId, request.archived);
+        const handle = archiveStoreHandle.current;
+        const current = handle?.store.getState().chats.byId[request.chatId];
+        if (handle !== null && current !== undefined) {
+          handle.store.setState((state) => ({
+            chats: {
+              ...state.chats,
+              byId: {
+                ...state.chats.byId,
+                [request.chatId]: {
+                  ...current,
+                  archivedAt: request.archived ? 5 : null,
+                },
+              },
+            },
+          }));
+        }
         return { updated: true, outcome: "applied" as const };
       },
       "epic.deleteChat": (request: DeleteChatRequest) => {
@@ -592,6 +637,7 @@ function createRoutingFixture(): RoutingFixture {
   const registry = __getOpenEpicRegistryForTests();
   registry.disposeAll();
   const handle = withHostId(newSession(), LOCAL.hostId);
+  archiveStoreHandle.current = handle;
   registry.acquireMounted(EPIC_ID, () => handle);
 
   const swapSession = (client: HostClient<HostRpcRegistry>): void => {
@@ -693,6 +739,23 @@ function createRoutingFixture(): RoutingFixture {
 
 let fixture: RoutingFixture;
 
+function RestoreBotsTab(): ReactNode {
+  const bots = useOpenTaskBots(EPIC_ID);
+  return (
+    <TooltipProvider>
+      <TeammateTaskBotsContext value={[]}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId="restore-integration-tab"
+          sessionHostId={LOCAL.hostId}
+          bots={bots}
+          frontBotId={null}
+        />
+      </TeammateTaskBotsContext>
+    </TooltipProvider>
+  );
+}
+
 beforeEach(() => {
   useAuthStore.getState().setSignedIn(
     {
@@ -704,12 +767,91 @@ beforeEach(() => {
     [],
   );
   fixture = createRoutingFixture();
+  chatTreeLayout.reset();
+  chatTreeLayout.setViewport(240);
 });
 
 afterEach(() => {
   cleanup();
   fixture.dispose();
+  chatTreeLayout.reset();
+  resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+});
+
+describe("task panel Restore through the archive hook", () => {
+  it("restores an archived bot and its descendants through the host and updates the rows", async () => {
+    const chats = [
+      chatProjection("restore-bot", {
+        title: "Archived helper",
+        userId: VIEWER_ID,
+        hostId: LOCAL.hostId,
+        chatKind: "bot",
+        archivedAt: 9,
+      }),
+      chatProjection("restore-thread", {
+        title: "Archived thread",
+        userId: VIEWER_ID,
+        hostId: LOCAL.hostId,
+        chatKind: "thread",
+        threadOf: "restore-bot",
+        archivedAt: 8,
+      }),
+      chatProjection("restore-agent", {
+        title: "Archived agent",
+        userId: VIEWER_ID,
+        hostId: LOCAL.hostId,
+        chatKind: "agent",
+        parentId: "restore-bot",
+        archivedAt: 7,
+      }),
+    ];
+    fixture.handle.store.setState({
+      permissionRole: "owner",
+      snapshotLoaded: true,
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+    recordNegotiatedHostManifest(LOCAL.hostId, {
+      "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+    });
+    useLeftPanelStore
+      .getState()
+      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Archived);
+    useThreadReadStore.getState().setThreadFollowing("restore-thread", true);
+    render(<RestoreBotsTab />, { wrapper: fixture.wrapper });
+
+    const archivedBot = await screen.findByTestId(
+      "task-panel-archived-bot-row",
+    );
+    await userEvent
+      .setup()
+      .click(within(archivedBot).getByRole("button", { name: "Restore" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("task-panel-archived-bot-row")).toBeNull();
+      expect(
+        screen.getByTestId("task-panel-bot-row").getAttribute("data-chat-id"),
+      ).toBe("restore-bot");
+      expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+        "Archived thread",
+      );
+      expect(
+        fixture.handle.store.getState().chats.byId["restore-agent"]?.archivedAt,
+      ).toBeNull();
+      expect(fixture.archiveCalls).toHaveLength(3);
+    });
+    expect(fixture.archiveCalls.map((call) => call.params)).toEqual([
+      { epicId: EPIC_ID, chatId: "restore-bot", archived: false },
+      { epicId: EPIC_ID, chatId: "restore-thread", archived: false },
+      { epicId: EPIC_ID, chatId: "restore-agent", archived: false },
+    ]);
+  });
 });
 
 function seedRemoteChat(): void {
