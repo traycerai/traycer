@@ -553,8 +553,6 @@ function ProviderSkillsTabBody({
 
         {openSkill === null ? null : (
           <ProviderSkillDetailDialog
-            policyControl={null}
-            policyFeedback={null}
             skill={openSkill}
             sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
             removal={
@@ -605,8 +603,6 @@ function ProviderSkillsTabBody({
               setDetailError(null);
             }}
             fileEpoch={detailFileEpoch}
-            // A provider's own list carries no content key to follow.
-            contentKey={null}
           />
         )}
 
