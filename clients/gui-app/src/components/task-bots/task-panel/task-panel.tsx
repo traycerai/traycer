@@ -488,25 +488,72 @@ function DrawerTabRow(props: {
 type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The task's views beyond the six tabs, and the task's own upkeep, in the
- * panel menu board's order: how its changes are syncing, first and read
- * rather than pressed, with outstanding changes and the paused export under it
- * while either applies; then, in the phone's drawer, the Detailed view of the
- * chat behind it; then Files, Comments, Sharing and the factory; then
+ * The desktop column's menu: the factory and archived bots, offered while
+ * either applies. The task's status, pending changes, Usage, cleanup and
+ * music are on the status row above the canvas.
+ */
+export function TaskColumnMoreMenu(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const { epicId, tabId } = props;
+  const placement = useColumnOverlayPlacement("top");
+  const factoryOffered = useFactoryOfferShown();
+  const archivedBots = useArchivedBotsOffer(epicId);
+  if (!factoryOffered && archivedBots === null) return null;
+  return (
+    <DropdownMenu>
+      <TooltipWrapper
+        label="More"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="More"
+            data-testid="task-panel-more"
+          >
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
+        sideOffset={8}
+        className="w-max max-w-64"
+      >
+        <FactoryMenuItem />
+        {archivedBots === null ? null : (
+          <ShowArchivedBotsItem
+            epicId={epicId}
+            tabId={tabId}
+            offer={archivedBots}
+          />
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The phone drawer's menu: the task's views beyond the six tabs, and the
+ * task's own upkeep, in the panel menu board's order: how its changes are
+ * syncing, first and read rather than pressed, with outstanding changes and
+ * the paused export under it while either applies; then the Detailed view of
+ * the chat behind it; then Files, Comments, Sharing and the factory; then
  * Usage, worktree cleanup and archived bots; then the music. A status that
  * wants a person to look marks the button too.
- *
- * The desktop column draws Files, Comments and Sharing on its rail, so there
- * the menu is the upkeep alone (`moreRegion` null).
  */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  /**
-   * The body a chosen view shows in, which takes the focus the menu gives
-   * back; null where the menu offers no views.
-   */
-  readonly moreRegion: RefObject<HTMLElement | null> | null;
+  /** The body a chosen view shows in, which takes the focus the menu gives back. */
+  readonly moreRegion: RefObject<HTMLElement | null>;
 }): ReactNode {
   // Usage and cleanup read host data the snapshot makes valid, and before it
   // loads the durability legs are unset: "Storage status unknown" for the
@@ -534,7 +581,7 @@ export function TaskPanelMoreMenu(props: {
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly moreRegion: RefObject<HTMLElement | null> | null;
+  readonly moreRegion: RefObject<HTMLElement | null>;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
@@ -543,8 +590,7 @@ function TaskPanelMoreMenuBody(props: {
   const frontItems = useTaskPanelDrawerFrontItems();
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
-  const viewsOffered = props.moreRegion !== null;
-  const factoryOffered = useFactoryOfferShown();
+  const archivedBots = useArchivedBotsOffer(epicId);
   const chose = useRef(false);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
@@ -595,7 +641,7 @@ function TaskPanelMoreMenuBody(props: {
             // than crossing the icon row, whose tabs show what they focus.
             if (!chose.current) return;
             chose.current = false;
-            const region = props.moreRegion?.current ?? null;
+            const region = props.moreRegion.current;
             if (region === null) return;
             event.preventDefault();
             region.focus();
@@ -606,14 +652,9 @@ function TaskPanelMoreMenuBody(props: {
             onSelect={() => setDialog("write-commands")}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          {/* Drawn only where something follows before the Usage group's own
-              separator: the desktop column offers no views, and the factory
-              item shows only for a task that can become one. */}
-          {viewsOffered || factoryOffered || !snapshotLoaded ? (
-            <DropdownMenuSeparator />
-          ) : null}
+          <DropdownMenuSeparator />
           {frontItems}
-          {(viewsOffered ? MORE_VIEW_ORDER : []).map((view) => {
+          {MORE_VIEW_ORDER.map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
             return (
               <DropdownMenuItem
@@ -640,7 +681,13 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
-          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
+          {archivedBots === null ? null : (
+            <ShowArchivedBotsItem
+              epicId={epicId}
+              tabId={tabId}
+              offer={archivedBots}
+            />
+          )}
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -670,16 +717,17 @@ function TaskPanelMoreMenuBody(props: {
   );
 }
 
+/** Where "Show archived bots" applies: whether they show, and on desktop the panel that lists them. */
+interface ArchivedBotsOffer {
+  readonly showing: boolean;
+  readonly railPanel: LeftPanelId | null;
+}
+
 /**
- * Lists the removed bots under the live ones in Bots, where each can be
- * restored. Offered while there is one to show, or while they show. The view
- * is the task's archive view, which its agent tree shares.
+ * Offered while there is an archived bot to show, or while they show, and on
+ * desktop while a panel can list them.
  */
-function ShowArchivedBotsItem(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}): ReactNode {
-  const { epicId, tabId } = props;
+function useArchivedBotsOffer(epicId: string): ArchivedBotsOffer | null {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const overrides = usePanelVisibilityOverrides();
   // On desktop the archived bots show in Bots, or in Agents' tree, which
@@ -693,6 +741,21 @@ function ShowArchivedBotsItem(props: {
   const archivedCount = useArchivedTaskBots().length;
   if (!showing && archivedCount === 0) return null;
   if (!inDrawer && railPanel === null) return null;
+  return { showing, railPanel };
+}
+
+/**
+ * Lists the removed bots under the live ones in Bots, where each can be
+ * restored. The view is the task's archive view, which its agent tree shares.
+ */
+function ShowArchivedBotsItem(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly offer: ArchivedBotsOffer;
+}): ReactNode {
+  const { epicId, tabId } = props;
+  const { showing, railPanel } = props.offer;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   return (
     <DropdownMenuCheckboxItem
       checked={showing}
