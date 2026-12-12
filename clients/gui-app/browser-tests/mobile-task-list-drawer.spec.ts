@@ -38,7 +38,7 @@ async function openDrawer(page: Page, mode: Mode): Promise<void> {
 }
 
 /** Whether the element at the box's centre is the locator's element or inside it. */
-async function isHitTestable(page: Page, target: Locator): Promise<boolean> {
+async function isHitTestable(target: Locator): Promise<boolean> {
   await target.scrollIntoViewIfNeeded();
   const { x, y } = await centreOf(target);
   return target.evaluate(
@@ -83,7 +83,7 @@ for (const phone of PHONES) {
       await expect(signOut).toBeVisible();
       // Capped to the screen: the list scrolls rather than running past it.
       for (const target of [hostRows.first(), signOut]) {
-        expect(await isHitTestable(page, target)).toBe(true);
+        expect(await isHitTestable(target)).toBe(true);
       }
       const last = hostRows.last();
       await last.scrollIntoViewIfNeeded();
