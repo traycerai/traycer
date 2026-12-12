@@ -500,7 +500,7 @@ describe("a reveal in the Workers tree shows every worker", () => {
     });
   });
 
-  it("does the same with the panel closed at the reveal call and opened after", async () => {
+  it("does the same with the panel closed at the reveal call and opened after", () => {
     mount(CHATS, {});
     bringToFront("a1");
     expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);

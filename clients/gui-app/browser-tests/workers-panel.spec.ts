@@ -19,7 +19,7 @@ declare global {
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-async function openPanel(page: Page, query = ""): Promise<void> {
+async function openPanel(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("workers-panel")}${query}`);
   await page.waitForFunction(() => window.__workersPanelProbe?.ready === true);
   await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
@@ -29,7 +29,7 @@ async function openPanel(page: Page, query = ""): Promise<void> {
 test("with one bot picked, no row is drawn for it and its worker is a level-1 row", async ({
   page,
 }) => {
-  await openPanel(page);
+  await openPanel(page, "");
   const bot = page.getByRole("treeitem", { level: 1 }).filter({
     hasText: "Docs writer",
   });
@@ -60,7 +60,7 @@ test("with one bot picked, no row is drawn for it and its worker is a level-1 ro
 });
 
 test("All bots brings the bot rows back", async ({ page }) => {
-  await openPanel(page);
+  await openPanel(page, "");
   await page.getByTestId("chat-tree-bot-picker").click();
   await page.getByRole("option", { name: /Docs writer/ }).click();
   await page.getByTestId("chat-tree-bot-picker").click();
