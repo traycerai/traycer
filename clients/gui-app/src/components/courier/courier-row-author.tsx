@@ -56,14 +56,7 @@ export function CourierRowAuthor(props: {
   if (!marks.group) return children;
   const opensRun = marks.authorStart.has(rowKey);
   if (message.role === "assistant") {
-    return (
-      <div className="flex w-full min-w-0 gap-2" data-courier-author="bot">
-        <div className={FACE_COLUMN}>
-          {opensRun ? <CourierBotFace /> : null}
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
-      </div>
-    );
+    return <CourierBotColumn face={opensRun}>{children}</CourierBotColumn>;
   }
   if (!marks.otherPersonRows.has(rowKey)) return children;
   const author = personFace(message);
@@ -90,6 +83,24 @@ export function CourierRowAuthor(props: {
         ) : null}
         <CourierOtherPersonContext value>{children}</CourierOtherPersonContext>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The bot's bubbles in a group chat, beside the face column, which holds the
+ * bot's mascot where `face` says a run of them opens.
+ */
+export function CourierBotColumn(props: {
+  readonly face: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex w-full min-w-0 gap-2" data-courier-author="bot">
+      <div className={FACE_COLUMN}>
+        {props.face ? <CourierBotFace /> : null}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
     </div>
   );
 }

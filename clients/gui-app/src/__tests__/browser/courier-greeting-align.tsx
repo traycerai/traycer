@@ -93,7 +93,6 @@ function conversation(): ChatMessage[] {
     {
       ...makeMessageAt(0, "user", at),
       content: "Can you check the release notes?",
-      senderUserId: VIEWER_ID,
     },
     {
       ...makeMessageAt(1, "assistant", at + 10),
