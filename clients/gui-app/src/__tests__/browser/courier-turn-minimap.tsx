@@ -18,6 +18,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -249,15 +250,17 @@ export function CourierTurnMinimapFixture(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <EpicViewTabContext value={VIEW_TAB_ID}>
-          <TabHostContext value={HOST_ID}>
-            <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-              <Conversation />
-            </div>
-          </TabHostContext>
-        </EpicViewTabContext>
-      </EpicSessionContext>
+      <ThemeProvider>
+        <EpicSessionContext value={SESSION}>
+          <EpicViewTabContext value={VIEW_TAB_ID}>
+            <TabHostContext value={HOST_ID}>
+              <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                <Conversation />
+              </div>
+            </TabHostContext>
+          </EpicViewTabContext>
+        </EpicSessionContext>
+      </ThemeProvider>
     </FixtureProviders>
   );
 }
