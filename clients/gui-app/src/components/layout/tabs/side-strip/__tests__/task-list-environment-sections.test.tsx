@@ -164,7 +164,7 @@ function sharedWithMe(id: string): ListTaskLight {
 function epicTab(epicId: string): HeaderTab {
   return {
     kind: "epic",
-    id: `tab-${epicId}`,
+    id: epicId,
     epicId,
     hostId: null,
     route: `/epics/${epicId}`,
@@ -200,9 +200,12 @@ function openTabs(
   listed: readonly ListTaskLight[],
   active: string | null,
 ): void {
+  const activeTab = tabs.find((tab) => tab.id === active);
+  const activeItemId =
+    activeTab === undefined ? null : tabItemId(refOf(activeTab));
   world.tasks = listed;
   world.tabs = tabs;
-  world.active = active;
+  world.active = activeItemId;
   world.items = tabs.map((tab) => ({
     kind: "tab",
     id: tabItemId(refOf(tab)),
@@ -222,7 +225,7 @@ function openTabs(
       id: tabItemId(refOf(tab)),
       ref: refOf(tab),
     })),
-    activeItemId: active,
+    activeItemId,
     stripOrder: tabs.map(refOf),
     systemTabs: { history: null, settings: null },
   });
@@ -589,11 +592,7 @@ describe("the + of a section", () => {
       accountId: VIEWER,
       hostId: null,
     });
-    openTabs(
-      [draftTab(draftId)],
-      [],
-      tabItemId({ kind: "draft", id: draftId }),
-    );
+    openTabs([draftTab(draftId)], [], draftId);
     await renderList();
     expect(rowsOf("personal")).toHaveLength(1);
 
