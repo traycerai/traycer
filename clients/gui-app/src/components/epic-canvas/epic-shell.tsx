@@ -352,7 +352,7 @@ interface EpicShellStatusRowProps {
  * establishes, but defer host-backed usage/sweep controls until its snapshot
  * makes their data dependencies valid.
  */
-function EpicShellStatusRow(props: EpicShellStatusRowProps) {
+export function EpicShellStatusRow(props: EpicShellStatusRowProps) {
   return (
     <EpicStatusRow>
       {props.sessionReady ? (
@@ -361,16 +361,28 @@ function EpicShellStatusRow(props: EpicShellStatusRowProps) {
           snapshotLoaded={props.snapshotLoaded}
         />
       ) : null}
+      {/* The row clips from its start, where the pill and pending changes
+          sit, so in a short row the actions after them leave first, at the
+          widths where they would push those out: clean-up, then Usage, then
+          the export. Each stays on the task's hover card. */}
       {props.snapshotLoaded ? (
         <>
           {/* Usage also opens the dialog a sandbox's usage request asks for,
               so only the pane on screen draws it: a task open in two tabs
               would otherwise answer one request with two dialogs. */}
-          {props.active ? <EpicUsageEntryPoint epicId={props.epicId} /> : null}
+          {props.active ? (
+            <span className="contents @max-[10.5rem]:hidden">
+              <EpicUsageEntryPoint epicId={props.epicId} />
+            </span>
+          ) : null}
           {/* The durability plane's only in-row presence: its paused-only
               actions. Its statement is the connection pill's tooltip. */}
-          <EpicDurabilityRemedies />
-          <EpicSweepAction epicId={props.epicId} tabId={props.tabId} />
+          <span className="contents @max-[8.75rem]:hidden">
+            <EpicDurabilityRemedies />
+          </span>
+          <span className="contents @max-[12.5rem]:hidden">
+            <EpicSweepAction epicId={props.epicId} tabId={props.tabId} />
+          </span>
         </>
       ) : null}
     </EpicStatusRow>
