@@ -16,7 +16,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
@@ -35,7 +35,8 @@ const COURIER_WORKING_LINE_HOLD_MS = 600;
  * quieter "Waiting on N workers…". While workers run, a chip at the head of
  * the row's chips counts them and opens their list under the row, above the
  * box; Escape closes it. Each row of the list names the worker and what it is
- * doing, and, from a Stop shown while the row is hovered or holds focus,
+ * doing, opens the worker's own chat as its tab beside this one, and, from a
+ * Stop shown while the row is hovered or holds focus,
  * stops it with everything it started.
  *
  * The line is not a live region: a screen reader is not told each step, and
@@ -85,9 +86,9 @@ export function CourierWorkingLine(props: {
       chip.removeEventListener("keydown", onKeyDown);
     };
   }, [chatId, listShown]);
-  const onOpenAgent = (): void => {
+  const onOpenAgent = (agent: AgentRow): void => {
     setWorkingAgentsOpen(chatId, false);
-    setCourierDetailedView(chatId, true);
+    openTaskChat(epicId, agent.id);
   };
   const workersWorking = agents.some((agent) => agent.activity === "turn");
   return (
@@ -257,7 +258,7 @@ function CourierAgentRow(props: {
   readonly epicId: string;
   readonly agent: AgentRow;
   readonly doing: string;
-  readonly onOpenAgent: () => void;
+  readonly onOpenAgent: (agent: AgentRow) => void;
 }) {
   const { epicId, agent } = props;
   return (
@@ -270,7 +271,7 @@ function CourierAgentRow(props: {
         />
       </span>
       <TooltipWrapper
-        label="Open the detailed view"
+        label="Open this agent"
         side="top"
         sideOffset={undefined}
         align="start"
@@ -281,7 +282,9 @@ function CourierAgentRow(props: {
           size="inline-xs-wrap"
           // A long name wraps in its half, leaving the rest for what it does.
           className="max-w-1/2"
-          onClick={props.onOpenAgent}
+          onClick={() => {
+            props.onOpenAgent(agent);
+          }}
         >
           {agent.title}
         </Button>

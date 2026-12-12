@@ -1,10 +1,18 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { openInSidePane } from "@/lib/bots-in-tasks";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  classifiableChat,
+  openInSidePane,
+  openThread,
+  settledTaskChatRole,
+} from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   isMobileViewport,
   useIsMobileViewport,
@@ -33,7 +41,7 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
-import type { TaskChatRow } from "./task-bots-model";
+import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -190,4 +198,34 @@ export function openAgentChat(
       sessionHostId,
     }),
   );
+}
+
+/**
+ * Opens a chat of the open task by what it is: a bot as its tab
+ * ({@link openBotTab}), a thread beside its bot ({@link openThread}), and an
+ * agent, or an artifact's chat, as its own tab beside its bot
+ * ({@link openAgentChat}). It never changes how another chat is shown. Opens
+ * nothing while the task is not open, for a chat it does not hold, or for one
+ * whose kind is not settled yet.
+ */
+export function openTaskChat(taskId: string, chatId: string): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const state = handle.store.getState();
+  const chat = chatRow(state.chats.byId, chatId);
+  if (chat === null) return;
+  switch (settledTaskChatRole(classifiableChat(chat), taskChatCensus(state))) {
+    case "bot":
+      openBotTab(taskId, taskChatRowOf(chat), handle.hostId);
+      return;
+    case "thread":
+      openThread(taskId, chatId);
+      return;
+    case "agent":
+    case "artifact-chat":
+      openAgentChat(taskId, handle.hostId, taskChatRowOf(chat));
+      return;
+    case null:
+      return;
+  }
 }
