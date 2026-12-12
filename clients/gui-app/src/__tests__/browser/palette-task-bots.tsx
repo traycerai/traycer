@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
@@ -9,10 +10,15 @@ import {
 } from "@/components/command-palette/command-palette-shell";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { botsSource } from "@/lib/commands/sources/bots.source";
+import { useCommandItems } from "@/lib/commands/use-command-items";
 import type { CommandContext } from "@/lib/commands/types";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
-import { openFixtureSession } from "./chat-tree-fixture-session";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -20,9 +26,10 @@ import "@/index.css";
  * THE COMMAND PALETTE LISTING A TASK'S BOTS.
  *
  * The real `CommandPaletteShell`, open, over a task whose session is
- * registered: two live bots and one archived bot. The root list runs the real
- * bots source for that task and hands its rows to `RootView`, so the "Bots"
- * heading, the filtering and the row come from the product.
+ * registered: two live bots and one archived bot. The root list reads the
+ * palette's own `useCommandItems`, as the app's palette does, and hands its
+ * rows to `RootView`, so the registration, the "Bots" heading, the filtering
+ * and the row come from the product.
  * `browser-tests/palette-task-bots.spec.ts` types part of a name.
  */
 const EPIC_ID = "palette-task-bots-epic";
@@ -111,15 +118,30 @@ const ctx: CommandContext = {
 };
 
 function BotsList(props: PaletteRootListProps): ReactElement {
-  const items = botsSource.useItems(ctx);
-  return <RootView {...props} items={items} loading={false} />;
+  const { items, loading } = useCommandItems(ctx);
+  return <RootView {...props} items={items} loading={loading} />;
 }
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "palette-task-bots",
+  extra: {},
+});
 
 export function Fixture(): ReactElement {
   return (
-    <TooltipProvider>
-      <CommandPaletteShell ctx={ctx} RootList={BotsList} />
-    </TooltipProvider>
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <TooltipProvider>
+        <CommandPaletteShell ctx={ctx} RootList={BotsList} />
+      </TooltipProvider>
+    </FixtureProviders>
   );
 }
 
