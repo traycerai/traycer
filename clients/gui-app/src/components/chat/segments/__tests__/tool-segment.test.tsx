@@ -873,7 +873,9 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       });
 
       it("is the receiver bot's own mascot, not the robot glyph", () => {
-        holdTask([chatProjection(CROSS_ID, { chatKind: "bot" })]);
+        holdTask([
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-2" }),
+        ]);
         resolveReceiverIn(OPEN_TASK_ID, null);
 
         const picture = receiverPicture("Sent message");
@@ -886,8 +888,23 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         ).toBeTruthy();
       });
 
+      it("is the robot glyph for a receiver whose chat id is held on another host", () => {
+        holdTask([
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-other" }),
+        ]);
+        resolveReceiverIn(OPEN_TASK_ID, null);
+
+        const picture = receiverPicture("Sent message");
+        expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(
+          within(picture).queryByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeNull();
+      });
+
       it("is the worker mark for a worker receiver", () => {
-        holdTask([chatProjection(CROSS_ID, { chatKind: "agent" })]);
+        holdTask([
+          chatProjection(CROSS_ID, { chatKind: "agent", hostId: "host-2" }),
+        ]);
         resolveReceiverIn(OPEN_TASK_ID, null);
 
         const picture = receiverPicture("Sent message");
@@ -896,7 +913,9 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       });
 
       it("is the thread mark for a thread receiver", () => {
-        holdTask([chatProjection(CROSS_ID, { chatKind: "thread" })]);
+        holdTask([
+          chatProjection(CROSS_ID, { chatKind: "thread", hostId: "host-2" }),
+        ]);
         resolveReceiverIn(OPEN_TASK_ID, null);
 
         const picture = receiverPicture("Sent message");
@@ -931,7 +950,9 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
 
         it("leaves a bot receiver's mascot untinted while the header still says not delivered", () => {
           hostDirectoryMocks.labels = new Map([["host-2", "Work Laptop"]]);
-          holdTask([chatProjection(CROSS_ID, { chatKind: "bot" })]);
+          holdTask([
+            chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-2" }),
+          ]);
           resolveReceiverIn(OPEN_TASK_ID, UNDELIVERED);
 
           const picture = receiverPicture("Undelivered message");

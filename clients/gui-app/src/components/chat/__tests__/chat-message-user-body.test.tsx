@@ -1589,6 +1589,8 @@ describe("<UserMessageBody /> agent messages", () => {
 
     describe("the sender's picture in the card's header", () => {
       const WARM_EPIC_ID = "epic-warm-marks";
+      /** The host the resolved sender lives on; a row the task holds for it is on this host too. */
+      const PEER_HOST_ID = "host-2";
 
       afterEach(() => {
         openEpicHandleMocks.warm = null;
@@ -1616,7 +1618,7 @@ describe("<UserMessageBody /> agent messages", () => {
         peerMocks.byId[CROSS_ID] = {
           epicId,
           agentId: CROSS_ID,
-          hostId: "host-2",
+          hostId: PEER_HOST_ID,
           title: "Cross Task Sender",
           surface: "gui",
           bot: null,
@@ -1635,7 +1637,7 @@ describe("<UserMessageBody /> agent messages", () => {
 
       it("is the sender bot's own mascot, not the robot glyph", () => {
         resolveSender(WARM_EPIC_ID, [
-          chatProjection(CROSS_ID, { chatKind: "bot" }),
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: PEER_HOST_ID }),
         ]);
 
         expect(
@@ -1647,9 +1649,20 @@ describe("<UserMessageBody /> agent messages", () => {
         ).toBeTruthy();
       });
 
+      it("is the robot glyph for a sender whose chat id is held on another host", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-other" }),
+        ]);
+
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(
+          within(pictureOf()).queryByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeNull();
+      });
+
       it("is the worker mark for a worker sender", () => {
         resolveSender(WARM_EPIC_ID, [
-          chatProjection(CROSS_ID, { chatKind: "agent" }),
+          chatProjection(CROSS_ID, { chatKind: "agent", hostId: PEER_HOST_ID }),
         ]);
 
         expect(within(pictureOf()).getByTestId("worker-mark")).toBeTruthy();
@@ -1658,7 +1671,10 @@ describe("<UserMessageBody /> agent messages", () => {
 
       it("is the thread mark for a thread sender", () => {
         resolveSender(WARM_EPIC_ID, [
-          chatProjection(CROSS_ID, { chatKind: "thread" }),
+          chatProjection(CROSS_ID, {
+            chatKind: "thread",
+            hostId: PEER_HOST_ID,
+          }),
         ]);
 
         expect(within(pictureOf()).getByTestId("thread-mark")).toBeTruthy();
