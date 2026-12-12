@@ -280,7 +280,7 @@ function ChartFrame(
     content = (
       <EChartsContainer
         option={option(data, metric, props.totals)}
-        className="h-32 w-full"
+        className="h-[clamp(7rem,16vh,9rem)] w-full"
         ariaLabel={`${frame.title} over time`}
         testId={`resource-chart-${props.index}`}
       />
@@ -297,7 +297,7 @@ function ChartFrame(
         <span className="text-muted-foreground">{frame.unit}</span>
       </div>
       {state ? (
-        <div className="flex h-32 flex-col items-center justify-center gap-2 text-ui-xs text-muted-foreground">
+        <div className="flex h-[clamp(7rem,16vh,9rem)] flex-col items-center justify-center gap-2 text-ui-xs text-muted-foreground">
           {content}
         </div>
       ) : (
@@ -321,10 +321,10 @@ function legendClass(label: string): string {
 }
 
 export function ResourceCharts(props: ResourceChartsProps): ReactNode {
-  let columns = "@lg:grid-cols-2";
+  let columns = "@sm:grid-cols-2";
   if (props.layout === "totals") columns = "@lg:grid-cols-4";
   else if (props.data?.diskActivityMeasured === false)
-    columns = "@lg:grid-cols-3";
+    columns = "@sm:grid-cols-3";
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
   return (

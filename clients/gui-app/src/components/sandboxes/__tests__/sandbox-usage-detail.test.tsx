@@ -396,6 +396,23 @@ afterEach(() => {
   useSandboxUsageNavigation.setState({ request: null });
 });
 
+describe("sandbox resource history", () => {
+  it("starts at 24 hours and changes the selected range", async () => {
+    mountUsage("a", false, "task");
+    await screen.findByRole("heading", { name: "Resources" });
+    expect(
+      screen.getByRole("button", { name: "24h" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+    expect(
+      screen.getByRole("button", { name: "7d" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "24h" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+});
+
 describe("sandbox usage resource subscriptions", () => {
   it.each(["detail", "monitor"] as const)(
     "shares the monitor and detail stream when %s closes first",
