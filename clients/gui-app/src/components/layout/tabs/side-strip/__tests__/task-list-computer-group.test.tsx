@@ -1434,6 +1434,18 @@ describe("a computer's group, as the list lays it out", () => {
         headings([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
       ).toEqual(["Personal", "acme"]);
     });
+
+    it("names the open task's team when it is the only group and the switcher shows another environment", () => {
+      expect(
+        headings([inTeam("t", "task")], new Set(["personal"]), "t"),
+      ).toEqual(["acme"]);
+    });
+
+    it("names Personal over the open Personal task when the switcher shows only a team", () => {
+      expect(headings([mine], new Set([TEAM.environmentId]), "mine")).toEqual([
+        "Personal",
+      ]);
+    });
   });
 
   it("says The host, as a host's heading does, while the computer has no name", async () => {
