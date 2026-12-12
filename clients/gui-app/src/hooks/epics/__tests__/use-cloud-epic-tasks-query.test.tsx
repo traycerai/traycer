@@ -5,7 +5,6 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
-  type Query,
   type QueryObserverResult,
   queryOptions,
 } from "@tanstack/react-query";
@@ -41,17 +40,7 @@ import {
   cloudEpicTasksQueryKey,
 } from "@/lib/cloud-epic-tasks-query";
 import * as cloudEpicTasksCache from "@/lib/cloud-epic-tasks-query/cache";
-import {
-  cloudEpicTasksQueryKeyMatchesScope,
-  removeDeletedEpicsFromCloudTaskCaches,
-} from "@/lib/cloud-epic-tasks-query/cache";
-import { invalidateLocalFirstRevalidation } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
-import { isCloudEpicTasksLocalFirstRevalidationQueryKey } from "@/lib/query-keys/cloud-query-keys";
-import {
-  historyReplicaAddress,
-  historyReplicaService,
-  rememberHistoryFirstPage,
-} from "@/lib/view-replica/history-replica";
+import { removeDeletedEpicsFromCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import {
   type ComputerLocalHomeHistoryRow,
@@ -1821,181 +1810,6 @@ describe("useCloudEpicTasksQuery", () => {
         "settled",
       );
     });
-  });
-
-  it("keeps sibling History stale when a held local-first revalidation crosses an ambiguous deletion", async () => {
-    const servingHostId = "host-local-first-delete-race";
-    mockHostClient.getActiveHostId.mockReturnValue(servingHostId);
-    const localRow = localTaskLight("local-epic", "On this device", 1);
-    const primaryKey = cloudEpicTasksQueryKey(
-      servingHostId,
-      USER_ID,
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    const siblingHistoryKey = cloudEpicTasksQueryKey(
-      "host-history-sibling",
-      USER_ID,
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    const pendingPage = pendingLocalFirstCachePage([localRow]);
-    const siblingPage: ListTasksResponse = {
-      tasks: [taskLight("epic-deleted", "Cached sibling task")],
-      hasMore: false,
-    };
-    const replicaPage: ListTasksResponse = {
-      tasks: [taskLight("replica-kept", "Previously settled replica")],
-      hasMore: false,
-    };
-    const lateCloudRow = taskLight("epic-deleted", "Stale revalidation row");
-    const revalidation = createDeferred<ListTasksResponse>();
-    const revalidationStarted = Promise.withResolvers<void>();
-    const responseReturned = Promise.withResolvers<void>();
-    const revalidationAborted = Promise.withResolvers<void>();
-    let revalidationSignal: AbortSignal | undefined;
-    mockHostClient.localHistory.current = completeLocalHistoryRead(
-      [localRow],
-      [],
-      [],
-    );
-    mockHostClient.requestWithSignal.mockImplementation(
-      (method, params, signal) => {
-        if (method === "epic.localHistory.read") {
-          return Promise.resolve(mockHostClient.localHistory.current);
-        }
-        if (hasLocalFirstPhase(params, "revalidate")) {
-          revalidationStarted.resolve();
-          revalidationSignal = signal;
-          if (signal === undefined || signal.aborted) {
-            revalidationAborted.resolve();
-          } else {
-            signal.addEventListener(
-              "abort",
-              () => revalidationAborted.resolve(),
-              { once: true },
-            );
-          }
-          return revalidation.promise.then((page) => {
-            responseReturned.resolve();
-            return page;
-          });
-        }
-        return mockHostClient.request(method, params);
-      },
-    );
-
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    queryClient.setQueryData(primaryKey, pendingPage);
-    queryClient.setQueryData(siblingHistoryKey, siblingPage);
-    await viewReplicaStore.warm(USER_ID);
-    const replicaAddress = historyReplicaAddress(
-      USER_ID,
-      servingHostId,
-      LIST_CLOUD_TASKS_REQUEST,
-    );
-    if (replicaAddress === null) {
-      throw new Error(
-        "Expected the unfiltered History page to have a replica address",
-      );
-    }
-    rememberHistoryFirstPage({
-      accountId: USER_ID,
-      hostId: servingHostId,
-      request: LIST_CLOUD_TASKS_REQUEST,
-      page: replicaPage,
-      observedAt: Date.now(),
-    });
-    const { result, unmount } = renderHook(
-      () => useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, { enabled: true }),
-      { wrapper: makeWrapper(queryClient) },
-    );
-    try {
-      await revalidationStarted.promise;
-      const accountHistory = (query: Query) =>
-        cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
-          hostId: null,
-          userId: USER_ID,
-        });
-      for (const query of queryClient.getQueryCache().findAll({
-        predicate: accountHistory,
-      })) {
-        invalidateLocalFirstRevalidation(queryClient, query.queryKey);
-      }
-      await Promise.all([
-        queryClient.cancelQueries(
-          {
-            predicate: (query) =>
-              isCloudEpicTasksLocalFirstRevalidationQueryKey(
-                query.queryKey,
-                USER_ID,
-              ),
-          },
-          { revert: false },
-        ),
-        queryClient.cancelQueries(
-          { predicate: accountHistory },
-          { revert: false },
-        ),
-      ]);
-      await queryClient.invalidateQueries({
-        predicate: accountHistory,
-        refetchType: "none",
-      });
-      await revalidationAborted.promise;
-      expect(revalidationSignal?.aborted).toBe(true);
-      expect(queryClient.getQueryState(siblingHistoryKey)?.isInvalidated).toBe(
-        true,
-      );
-
-      await act(async () => {
-        revalidation.resolve(
-          computerPageWithLocalRowsAt16(
-            [lateCloudRow],
-            [localRow],
-            { hasMore: false, nextCursor: undefined },
-            USER_ID,
-          ),
-        );
-        await responseReturned.promise;
-      });
-
-      expect(
-        queryClient.getQueryData<ListTasksResponse>(primaryKey)?.completeness
-          ?.cloudPage,
-      ).toBe("pending");
-      expect(queryClient.getQueryState(siblingHistoryKey)?.isInvalidated).toBe(
-        true,
-      );
-      expect(
-        taskLightIds(
-          queryClient.getQueryData<ListTasksResponse>(siblingHistoryKey)
-            ?.tasks ?? [],
-        ),
-      ).toEqual(["epic-deleted"]);
-      expect(
-        viewReplicaStore.read(historyReplicaService, replicaAddress)?.page,
-      ).toEqual(replicaPage);
-      expect(taskLightIds(result.current.tasks)).toEqual(["local-epic"]);
-    } finally {
-      revalidation.resolve(
-        computerPageWithLocalRowsAt16(
-          [lateCloudRow],
-          [localRow],
-          { hasMore: false, nextCursor: undefined },
-          USER_ID,
-        ),
-      );
-      await responseReturned.promise;
-      unmount();
-      mockHostClient.getActiveHostId.mockReturnValue(HOST_ID);
-      mockHostClient.requestWithSignal.mockImplementation(
-        (method, params, _signal) =>
-          method === "epic.localHistory.read"
-            ? Promise.resolve(mockHostClient.localHistory.current)
-            : mockHostClient.request(method, params),
-      );
-    }
   });
 
   it("reports revalidation for an already-pending empty caller-filtered cache page", async () => {

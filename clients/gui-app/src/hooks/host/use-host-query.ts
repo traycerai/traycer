@@ -73,6 +73,7 @@ import {
   stampHostRpcMethod,
 } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
+import { admitTaskContextsWrite } from "@/lib/cloud-epic-tasks-query/cache";
 
 type ConditionHostRpcMethod = {
   [
@@ -570,6 +571,19 @@ export function useHostQueryWithResponseMap<
       ...(computerNeeded ? { retry: false } : {}),
       ...(method === "host.status"
         ? { structuralSharing: shareHostStatus }
+        : {}),
+      ...(method === "epic.getTaskContexts"
+        ? {
+            structuralSharing: (previous: unknown, incoming: unknown) => {
+              const share = baseOptions.structuralSharing;
+              let shared: unknown = incoming;
+              if (typeof share === "function")
+                shared = share(previous, incoming);
+              else if (share !== false)
+                shared = replaceEqualDeep(previous, incoming);
+              return admitTaskContextsWrite(queryKey, shared);
+            },
+          }
         : {}),
       // A throw inside a caller-supplied `select` is stored by the observer
       // as `result.error` - the same `HostRpcError`-typed channel the queryFn

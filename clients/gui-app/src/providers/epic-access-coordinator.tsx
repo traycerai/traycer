@@ -12,8 +12,7 @@ import {
   recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
-import { invalidateLocalFirstRevalidation } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
-import { isCloudEpicTasksLocalFirstRevalidationQueryKey } from "@/lib/query-keys/cloud-query-keys";
+import { recordAmbiguousHistoryDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { epicAccessToast } from "@/lib/toast/channels";
 import {
   subscribeDeletedEpicNotifications,
@@ -587,6 +586,9 @@ function removeDeletedSessionFromHistory(
   const cloudHome = durability === "cloud" || durability === "offline";
   const localHome = durability === "local" || durability === "promoting";
   const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
+  if (!cloudHome && !localHome) {
+    recordAmbiguousHistoryDelete(queryClient, userId, epicId);
+  }
   if (cloudHome || hostId !== null) {
     removeDeletedEpicsFromCloudTaskCaches(
       queryClient,
@@ -597,36 +599,39 @@ function removeDeletedSessionFromHistory(
     recheckTaskContextAnswers(queryClient, { hostId: null, userId }, [epicId]);
   }
   if (!cloudHome && !localHome) {
-    const matchesHistory = (query: Query): boolean =>
-      cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
-        hostId: null,
-        userId,
-      });
-    for (const query of queryClient.getQueryCache().findAll({
-      predicate: matchesHistory,
-    })) {
-      invalidateLocalFirstRevalidation(queryClient, query.queryKey);
-    }
-    void (async (): Promise<void> => {
-      await Promise.all([
-        queryClient.cancelQueries(
-          { predicate: matchesHistory },
-          { revert: false },
-        ),
-        queryClient.cancelQueries({
-          predicate: (query) =>
-            isCloudEpicTasksLocalFirstRevalidationQueryKey(
-              query.queryKey,
-              userId,
-            ),
-        }),
-      ]);
-      await queryClient.invalidateQueries({
-        predicate: matchesHistory,
-        refetchType: "none",
-      });
-    })();
+    invalidateAmbiguousHistory(queryClient, userId);
   }
+}
+
+function invalidateAmbiguousHistory(
+  queryClient: QueryClient,
+  userId: string,
+): void {
+  const matchesHistory = (query: Query): boolean =>
+    cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
+      hostId: null,
+      userId,
+    });
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ predicate: matchesHistory })) {
+    const pending =
+      query.state.fetchStatus === "fetching" ? query.promise : undefined;
+    if (pending !== undefined) {
+      void pending.then(
+        () =>
+          queryClient.invalidateQueries({
+            queryKey: query.queryKey,
+            exact: true,
+          }),
+        () => undefined,
+      );
+    }
+  }
+  void queryClient.invalidateQueries(
+    { predicate: matchesHistory },
+    { cancelRefetch: false },
+  );
 }
 
 function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {

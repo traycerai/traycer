@@ -26,7 +26,11 @@ import {
   queryKeys,
 } from "@/lib/query-keys";
 import { taskReferenceLookupTaskId } from "@/lib/query-keys/host-query-keys";
-import { recordTaskLoss } from "@/stores/epics/task-loss-register-store";
+import {
+  recordTaskLoss,
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import {
   removeDeletedEpicsFromCloudTasksResponse,
   setEpicLocalHomeInCloudTasksResponse,
@@ -101,13 +105,6 @@ export function removeDeletedEpicsFromCloudTaskCaches(
   // answer, so neither one read before the delete nor one still in flight
   // keeps a deleted task resolvable.
   recordTaskLoss(scope, epicIds, "gone");
-  void queryClient.cancelQueries(
-    {
-      predicate: (query) =>
-        taskContextsQueryReadsAny(query, scope, deletedEpicIds),
-    },
-    { revert: false },
-  );
   patchMatchingQueries(
     queryClient,
     (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
@@ -209,26 +206,33 @@ function taskReferenceLookupReadsAny(
   );
 }
 
-/** An unscoped task-context read can also include a deleted task. */
-function taskContextsQueryReadsAny(
-  query: Query,
-  scope: CloudEpicTasksCacheScope,
-  taskIds: ReadonlySet<string>,
-): boolean {
-  if (!epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope))
-    return false;
-  const params: unknown = query.queryKey[3];
+/** Preserve unrelated batch answers while admitting scoped task tombstones. */
+export function admitTaskContextsWrite(
+  queryKey: readonly unknown[],
+  value: unknown,
+): unknown {
   if (
-    params === null ||
-    typeof params !== "object" ||
-    !("taskIds" in params) ||
-    !Array.isArray(params.taskIds)
+    !isEpicTaskContextsQueryKey(queryKey) ||
+    typeof queryKey[4] !== "string" ||
+    value === null ||
+    typeof value !== "object" ||
+    !("tasks" in value) ||
+    value.tasks === null ||
+    typeof value.tasks !== "object"
   )
-    return true;
-  const requested: ReadonlyArray<unknown> = params.taskIds;
-  return requested.some(
-    (taskId) => typeof taskId === "string" && taskIds.has(taskId),
-  );
+    return value;
+  const userId = queryKey[4];
+  const hostId = typeof queryKey[1] === "string" ? queryKey[1] : null;
+  const state = useTaskLossRegister.getState();
+  const tasks: Record<string, unknown> = { ...value.tasks };
+  let changed = false;
+  for (const taskId of Object.keys(tasks)) {
+    if (taskLossFor(state, userId, hostId, taskId)?.loss === "gone") {
+      tasks[taskId] = { status: "confirmed-absent" };
+      changed = true;
+    }
+  }
+  return changed ? { ...value, tasks } : value;
 }
 
 /**
