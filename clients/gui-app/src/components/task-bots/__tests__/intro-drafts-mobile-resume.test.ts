@@ -265,7 +265,7 @@ describe("on the installed phone, the draft a + resumes is restored while its na
 
     runQueuedNavigation();
 
-    const [minted] = useLandingDraftStore.getState().drafts;
+    const minted = useLandingDraftStore.getState().drafts.at(0);
     expect(minted?.intro).toMatchObject({
       kind: "factory",
       environment: { id: TEAM.id },
