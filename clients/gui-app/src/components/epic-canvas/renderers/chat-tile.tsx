@@ -900,6 +900,7 @@ function useChatTileTranscript(
     retryAcquisition: enabled ? retryLiveAcquisition : admission.retry,
     waitingForRecord: !enabled && !tile.parked,
     retryOwnerProbe,
+    routingOwnerUserId,
     eviction,
     ...streamEvidence,
   };
@@ -1216,6 +1217,7 @@ function LiveChatTile(props: ChatTileProps) {
     retryAcquisition,
     waitingForRecord,
     retryOwnerProbe,
+    routingOwnerUserId,
     eviction,
     snapshotLoaded,
     identityMismatch,
@@ -1262,7 +1264,8 @@ function LiveChatTile(props: ChatTileProps) {
   const lease = useHostLease(servingHostId);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
   const ownerRetryAction = useChatOriginalComputerRetryAction(
-    tabHostId,
+    { ...servingKey, instanceId: node.instanceId },
+    routingOwnerUserId,
     retryOwnerProbe,
   );
   const originalComputerRetry = explainsLoad ? null : ownerRetryAction;

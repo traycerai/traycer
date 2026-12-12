@@ -12,6 +12,10 @@ import {
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  clearChatOwnerRetry,
+  readChatOwnerRetry,
+} from "@/stores/chats/chat-tile-load-waits";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   ChatStreamClient,
@@ -634,9 +638,12 @@ function useChatSessionHandleInContainer(
   const { hostId, enabled } = input;
   const owner = input.ownerPoolState ?? "legacy";
   const runtime = useChatSessionRuntime();
-  const [explicitOwnerRetry, setExplicitOwnerRetry] = useState(false);
+  const [explicitOwnerRetry, setExplicitOwnerRetry] = useState(() =>
+    pendingChatOwnerRetry(input, runtime.userId),
+  );
   const [phase, setPhase] = useState<ChatRoutePhase>(() => {
     if (owner === "legacy" || input.instanceId === undefined) return "initial";
+    if (explicitOwnerRetry) return "pool";
     const prior = registry.peek(
       input.epicId,
       {
@@ -668,6 +675,7 @@ function useChatSessionHandleInContainer(
     explicitOwnerRetry,
     holdOwnerReturn: input.holdOwnerReturn === true,
   });
+  useClearChatOwnerRetryOnReturn(input, runtime.userId, ownerVerdict, usePool);
   useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -705,7 +713,46 @@ function useChatSessionHandleInContainer(
   };
 }
 
-/** Start a missing or stalled owner read without replacing a proven or busy store. */
+function pendingChatOwnerRetry(
+  input: ChatSessionBindingInput,
+  viewer: string | null,
+): boolean {
+  const { epicId, chatId, hostId, instanceId, ownerUserId } = input;
+  if (instanceId === undefined || ownerUserId === undefined) return false;
+  const attempt = readChatOwnerRetry(
+    { epicId, chatId, hostId, instanceId, ownerUserId },
+    viewer,
+  );
+  return attempt !== null && attempt.deadline > Date.now();
+}
+
+function useClearChatOwnerRetryOnReturn(
+  input: ChatSessionBindingInput,
+  viewer: string | null,
+  verdict: OwnerStreamVerdict,
+  usePool: boolean,
+): void {
+  const { epicId, chatId, hostId, instanceId, ownerUserId, enabled } = input;
+  useLayoutEffect(() => {
+    if (!enabled || usePool || verdict !== "snapshot") return;
+    if (instanceId === undefined || ownerUserId === undefined) return;
+    const scope = { epicId, chatId, hostId, instanceId, ownerUserId };
+    const attempt = readChatOwnerRetry(scope, viewer);
+    if (attempt !== null) clearChatOwnerRetry(scope, attempt);
+  }, [
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+    ownerUserId,
+    enabled,
+    viewer,
+    verdict,
+    usePool,
+  ]);
+}
+
+/** Start a missing or stalled owner read while preserving writes on the live connection. */
 export function retryUnresolvedChatOwnerProbe(
   handle: ChatSessionStoreHandle | null,
   expectedOwnerUserId: string | undefined,
@@ -727,13 +774,29 @@ export function retryUnresolvedChatOwnerProbe(
 }
 
 function canRestartOwnerRead(state: ChatSessionState): boolean {
-  return (
-    (state.connectionStatus === "open" ||
-      state.connectionStatus === "closed") &&
-    state.pendingUserMessages.length === 0 &&
-    state.unconfirmedSendActionIds.size === 0 &&
-    Object.keys(state.pendingActions).length === 0
-  );
+  if (
+    state.connectionStatus !== "open" &&
+    state.connectionStatus !== "closed"
+  ) {
+    return false;
+  }
+  const { connectionEpoch, pendingActions, acceptedActions } = state;
+  if (
+    Object.values(pendingActions).some(
+      (action) => action.connectionEpoch >= connectionEpoch,
+    )
+  ) {
+    return false;
+  }
+  // An authoritative snapshot reconciles older sends by message ID. A user
+  // row without an action stamp could still be waiting for its dispatch.
+  return !state.pendingUserMessages.some(({ clientActionId }) => {
+    if (Object.hasOwn(pendingActions, clientActionId)) return false;
+    return (
+      !Object.hasOwn(acceptedActions, clientActionId) ||
+      acceptedActions[clientActionId].connectionEpoch >= connectionEpoch
+    );
+  });
 }
 
 export function useOwnerProbeStoreRefusal(input: {

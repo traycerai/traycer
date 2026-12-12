@@ -22,6 +22,7 @@ import {
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
+import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -166,18 +167,8 @@ export interface ChatTilePreContentFrame {
   readonly sandboxFooter: boolean;
 }
 
-export interface ChatOriginalComputerRetry {
-  readonly hostId: string;
+export interface ChatOriginalComputerRetry extends ChatOwnerRetryScope {
   readonly retryProbe: () => void;
-  readonly attempt: ChatOriginalComputerRetryAttempt | null;
-  readonly setAttempt: (
-    attempt: ChatOriginalComputerRetryAttempt | null,
-  ) => void;
-}
-
-export interface ChatOriginalComputerRetryAttempt {
-  readonly viewer: string;
-  readonly deadline: number;
 }
 
 /**

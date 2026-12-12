@@ -1586,6 +1586,7 @@ function useCurrentOwnerProof(args: {
 
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
+  readonly occurrenceId: string;
 }): ReactNode {
   const { node } = props;
   const ownerLease = useHostLease(node.ownerHostId);
@@ -1604,7 +1605,13 @@ function PoolCopyOwnerProbe(props: {
     ownerProbeRequest,
   });
   const retry = useChatOriginalComputerRetryAction(
-    node.ownerHostId,
+    {
+      hostId: node.ownerHostId,
+      instanceId: props.occurrenceId,
+      epicId: node.taskId,
+      chatId: node.chatId,
+    },
+    node.ownerUserId,
     available
       ? () =>
           retryUnresolvedChatOwnerProbe(handle, node.ownerUserId, () => {
@@ -2594,7 +2601,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
             />
           </QualifiedPublishedCopyContext>
           {probePoolCopyOwner ? (
-            <PoolCopyOwnerProbe node={publishedFallbackRef} />
+            <PoolCopyOwnerProbe
+              node={publishedFallbackRef}
+              occurrenceId={activeTab.instanceId}
+            />
           ) : null}
         </div>
       </>

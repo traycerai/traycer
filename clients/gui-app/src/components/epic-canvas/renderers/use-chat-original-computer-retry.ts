@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -15,15 +15,27 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { useHostBinding } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hostTransportKey } from "@/lib/host/transport-key";
 import { appLogger } from "@/lib/logger";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import {
+  clearChatOwnerRetry,
+  evictChatOwnerRetry,
+  readChatOwnerRetry,
+  recordChatOwnerRetry,
+  subscribeChatOwnerRetry,
+  type ChatOwnerRetryAttempt,
+  type ChatOwnerRetryScope,
+  type ChatTileWaitIdentity,
+} from "@/stores/chats/chat-tile-load-waits";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   hostDoorStateFor,
   useHostDoorState,
@@ -32,7 +44,6 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import {
   CHAT_LOAD_DEADLINE_MS,
   type ChatOriginalComputerRetry,
-  type ChatOriginalComputerRetryAttempt,
 } from "./chat-pre-content";
 
 function ownerCanRetry(
@@ -49,117 +60,146 @@ function ownerCanRetry(
   );
 }
 
-interface OwnerRetryScope {
-  readonly hostId: string | null;
-  readonly attempt: ChatOriginalComputerRetryAttempt | null;
-}
-
-/** Keep the guard across the pool handle arriving, until this route ends. */
 export function useChatOriginalComputerRetryAction(
-  hostId: string,
+  identity: ChatTileWaitIdentity,
+  ownerUserId: string | undefined,
   retryProbe: (() => void) | null,
 ): ChatOriginalComputerRetry | null {
-  const target = retryProbe === null ? null : hostId;
-  const [scope, setScope] = useState<OwnerRetryScope>({
-    hostId: target,
-    attempt: null,
-  });
-  if (scope.hostId !== target) setScope({ hostId: target, attempt: null });
-  return useMemo<ChatOriginalComputerRetry | null>(() => {
-    if (retryProbe === null) return null;
-    return {
-      hostId,
-      retryProbe,
-      attempt: scope.hostId === hostId ? scope.attempt : null,
-      setAttempt: (attempt) => setScope({ hostId, attempt }),
+  const { hostId, instanceId, epicId, chatId } = identity;
+  useEffect(() => {
+    if (ownerUserId === undefined) return;
+    return () => {
+      // Hosted bodies can disappear while their canvas occurrence is live.
+      // A standalone renderer has no such lifetime to own the attempt.
+      const canvases = useEpicCanvasStore.getState().canvasByTabId;
+      const retained = Object.values(canvases).some(
+        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+      );
+      if (!retained) evictChatOwnerRetry(instanceId);
     };
-  }, [hostId, retryProbe, scope]);
+  }, [instanceId, ownerUserId]);
+  return useMemo(
+    () =>
+      ownerUserId === undefined || retryProbe === null
+        ? null
+        : { hostId, instanceId, epicId, chatId, ownerUserId, retryProbe },
+    [hostId, instanceId, epicId, chatId, ownerUserId, retryProbe],
+  );
+}
+
+function readEligibleOwner(
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+  hostId: string,
+  viewer: string,
+): {
+  readonly entry: HostDirectoryEntry | null;
+  readonly ready: boolean;
+} | null {
+  const auth = useAuthStore.getState();
+  const entry = binding.directory.findById(hostId);
+  const lease = useSelectionAuthorityStore
+    .getState()
+    .leases.find((item) => item.hostId === hostId);
+  return authorizesCloudCapability(auth.status) &&
+    auth.profile?.userId === viewer &&
+    ownerCanRetry(entry, lease, hostDoorStateFor(hostId))
+    ? { entry, ready: lease?.status === "ready" }
+    : null;
+}
+
+/** Returns false when refreshing the directory may give this attempt an endpoint. */
+function contactColdOwner(
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+  scope: ChatOwnerRetryScope,
+  attempt: ChatOwnerRetryAttempt,
+): boolean {
+  const { hostId } = scope;
+  const { viewer, deadline } = attempt;
+  if (deadline <= Date.now() || readChatOwnerRetry(scope, viewer) !== attempt) {
+    return true;
+  }
+  const peer = readEligibleOwner(binding, hostId, viewer);
+  if (peer === null || peer.ready) return true;
+
+  const client = resolveNamedHostClient(binding, hostId);
+  const readiness = readHostReadiness(client);
+  if (
+    client === null ||
+    !readiness.canExecute ||
+    readiness.hostId !== hostId ||
+    readiness.requestContextUserId !== viewer ||
+    hostTransportKey(peer.entry) === null
+  ) {
+    return false;
+  }
+  // The addressed read can establish a cold connection before chat admission.
+  void client.request("host.status", {}).catch(() => undefined);
+  return true;
 }
 
 /** Prod the named peer while the existing owner probe retains control of chat admission. */
 export function useChatOriginalComputerRetry(
   action: ChatOriginalComputerRetry,
 ): { readonly retry: () => void; readonly pending: boolean } | null {
-  const { hostId, retryProbe, attempt, setAttempt } = action;
+  const { hostId, instanceId, retryProbe } = action;
   const entry = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
   const door = useHostDoorState(hostId);
   const binding = useHostBinding();
-  const directory = binding?.directory ?? null;
   const viewer = useAuthStore((state) =>
     authorizesCloudCapability(state.status)
       ? (state.profile?.userId ?? null)
       : null,
   );
-  const synchronousAttempt = useRef<ChatOriginalComputerRetryAttempt | null>(
-    null,
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeChatOwnerRetry(instanceId, listener),
+    [instanceId],
   );
-  const currentAttempt = attempt?.viewer === viewer ? attempt : null;
+  const currentAttempt = useSyncExternalStore(
+    subscribe,
+    () => readChatOwnerRetry(action, viewer),
+    () => null,
+  );
   const expired = useDeadlineReached(currentAttempt?.deadline ?? null);
   if (
-    directory === null ||
+    binding === null ||
     viewer === null ||
     !ownerCanRetry(entry, lease, door)
   ) {
     return null;
   }
 
-  const contactColdOwner = (liveEntry: HostDirectoryEntry | null): void => {
-    const client = resolveNamedHostClient(binding, hostId);
-    const readiness = readHostReadiness(client);
-    if (
-      client !== null &&
-      readiness.canExecute &&
-      readiness.hostId === hostId &&
-      readiness.requestContextUserId === viewer &&
-      hostTransportKey(liveEntry) !== null
-    ) {
-      // The addressed read can establish a cold connection before admission.
-      void client.request("host.status", {}).catch(() => undefined);
-    } else {
-      void directory.refresh().catch(() => {
-        appLogger.warn("[chat] Original computer directory refresh failed", {
-          hostId,
-        });
-      });
-    }
-  };
-
   const retry = (): void => {
-    const auth = useAuthStore.getState();
-    const liveEntry = directory.findById(hostId);
-    const liveLease = useSelectionAuthorityStore
-      .getState()
-      .leases.find((item) => item.hostId === hostId);
-    if (
-      !authorizesCloudCapability(auth.status) ||
-      auth.profile?.userId !== viewer ||
-      !ownerCanRetry(liveEntry, liveLease, hostDoorStateFor(hostId))
-    ) {
-      return;
-    }
+    if (readEligibleOwner(binding, hostId, viewer) === null) return;
     const now = Date.now();
-    const previous = synchronousAttempt.current ?? currentAttempt;
-    if (previous?.viewer === viewer && previous.deadline > now) {
-      return;
-    }
+    const previous = readChatOwnerRetry(action, viewer);
+    if (previous !== null && previous.deadline > now) return;
     const next = { viewer, deadline: now + CHAT_LOAD_DEADLINE_MS };
-    synchronousAttempt.current = next;
-    setAttempt(next);
+    recordChatOwnerRetry(action, next);
     redialHostForRetry(hostId);
     reopenHostConnectionNow(hostId);
     try {
       retryProbe();
     } catch (cause) {
-      synchronousAttempt.current = null;
-      setAttempt(null);
+      clearChatOwnerRetry(action, next);
       appLogger.error(
         "[chat] Original computer retry failed",
         { hostId },
         cause,
       );
+      return;
     }
-    if (liveLease?.status !== "ready") contactColdOwner(liveEntry);
+    if (contactColdOwner(binding, action, next)) return;
+    void binding.directory
+      .refresh()
+      .then(() => {
+        contactColdOwner(binding, action, next);
+      })
+      .catch(() => {
+        appLogger.warn("[chat] Original computer directory refresh failed", {
+          hostId,
+        });
+      });
   };
 
   return { retry, pending: currentAttempt !== null && !expired };

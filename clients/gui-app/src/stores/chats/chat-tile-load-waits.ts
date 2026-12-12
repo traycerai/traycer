@@ -50,5 +50,84 @@ export function recordChatTileLoadEpisode(
 export function evictChatTileLoadEpisodes(
   instanceIds: readonly string[],
 ): void {
-  for (const instanceId of instanceIds) episodes.delete(instanceId);
+  for (const instanceId of instanceIds) {
+    episodes.delete(instanceId);
+    evictChatOwnerRetry(instanceId);
+  }
+}
+
+export interface ChatOwnerRetryScope extends ChatTileWaitIdentity {
+  readonly ownerUserId: string;
+}
+
+export interface ChatOwnerRetryAttempt {
+  readonly viewer: string;
+  readonly deadline: number;
+}
+
+const ownerRetries = new Map<
+  string,
+  {
+    readonly scope: ChatOwnerRetryScope;
+    readonly attempt: ChatOwnerRetryAttempt;
+  }
+>();
+const ownerRetryListeners = new Map<string, Set<() => void>>();
+
+export function readChatOwnerRetry(
+  scope: ChatOwnerRetryScope,
+  viewer: string | null,
+): ChatOwnerRetryAttempt | null {
+  const entry = ownerRetries.get(scope.instanceId);
+  return entry?.scope.epicId === scope.epicId &&
+    entry.scope.chatId === scope.chatId &&
+    entry.scope.hostId === scope.hostId &&
+    entry.scope.ownerUserId === scope.ownerUserId &&
+    entry.attempt.viewer === viewer
+    ? entry.attempt
+    : null;
+}
+
+export function recordChatOwnerRetry(
+  scope: ChatOwnerRetryScope,
+  attempt: ChatOwnerRetryAttempt,
+): void {
+  const { instanceId, epicId, chatId, hostId, ownerUserId } = scope;
+  ownerRetries.set(instanceId, {
+    scope: { instanceId, epicId, chatId, hostId, ownerUserId },
+    attempt,
+  });
+  notifyOwnerRetry(instanceId);
+}
+
+export function clearChatOwnerRetry(
+  scope: ChatOwnerRetryScope,
+  attempt: ChatOwnerRetryAttempt,
+): void {
+  if (readChatOwnerRetry(scope, attempt.viewer) !== attempt) return;
+  evictChatOwnerRetry(scope.instanceId);
+}
+
+export function evictChatOwnerRetry(instanceId: string): void {
+  if (ownerRetries.delete(instanceId)) notifyOwnerRetry(instanceId);
+}
+
+export function subscribeChatOwnerRetry(
+  instanceId: string,
+  listener: () => void,
+): () => void {
+  const listeners =
+    ownerRetryListeners.get(instanceId) ?? new Set<() => void>();
+  ownerRetryListeners.set(instanceId, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) ownerRetryListeners.delete(instanceId);
+  };
+}
+
+function notifyOwnerRetry(instanceId: string): void {
+  const listeners = ownerRetryListeners.get(instanceId);
+  if (listeners === undefined) return;
+  for (const listener of [...listeners]) listener();
 }
