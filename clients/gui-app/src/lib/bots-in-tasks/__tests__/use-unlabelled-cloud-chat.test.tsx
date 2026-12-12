@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -76,8 +80,10 @@ let client: HostClient<HostRpcRegistry>;
 let clock = 0;
 /** How many times the host was asked for the task's list. */
 let listRequests = 0;
-/** Whether the host refuses every list request after the first answer. */
+/** Whether the host holds every list request after the first answer, to refuse it when the test says. */
 let refuseAfterFirst = false;
+/** The refusals the test has not yet given: one for each request the host holds. */
+let pendingRefusals: Array<(error: HostRpcError) => void> = [];
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -109,7 +115,10 @@ beforeEach(() => {
   clock = 1000;
   listRequests = 0;
   refuseAfterFirst = false;
+  pendingRefusals = [];
   vi.spyOn(Date, "now").mockImplementation(() => clock);
+  // The query tells its observers in a microtask, so a flush of microtasks is a flush of it.
+  notifyManager.setScheduler(queueMicrotask);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -121,18 +130,12 @@ beforeEach(() => {
     registry: hostRpcRegistry,
     requestId: () => "unlabelled-hook",
     handlers: {
-      "epic.listCloudChats": async () => {
+      "epic.listCloudChats": () => {
         listRequests += 1;
-        // A refusal no retry can change: the list's own retry policy adds nothing.
+        // Held until the test refuses it, so the list shows as fetching meanwhile.
         if (refuseAfterFirst && listRequests > 1) {
-          // The refusal takes a moment, so the list shows as fetching meanwhile.
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          throw new HostRpcError({
-            code: "E_INVALID_ARGUMENT",
-            message: "The host refuses the list",
-            requestId: "unlabelled-hook",
-            method: "epic.listCloudChats",
-            fatalDetails: null,
+          return new Promise<never>((_resolve, reject) => {
+            pendingRefusals.push(reject);
           });
         }
         return {
@@ -164,6 +167,7 @@ afterEach(() => {
   // The computer is forgotten, so the next test reads it for the first time.
   resetNegotiatedManifests();
   vi.mocked(Date.now).mockRestore();
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
 });
 
 /** The hook mounted at the current time, whose list then answers a millisecond later. */
@@ -290,13 +294,29 @@ describe("useUnlabelledCloudChat", () => {
   });
 
   describe("when the host refuses the list again", () => {
-    /** Lets every pending fetch, retry and effect run, several times over. */
-    async function settleSeveralTimes(): Promise<void> {
-      for (let tick = 0; tick < 5; tick += 1) {
+    const REFUSAL = new HostRpcError({
+      code: "E_INVALID_ARGUMENT",
+      message: "The host refuses the list",
+      requestId: "unlabelled-hook",
+      method: "epic.listCloudChats",
+      fatalDetails: null,
+    });
+
+    /** Lets the query, the re-render and the effects run, with no timer. */
+    async function flushMicrotasks(): Promise<void> {
+      for (let turn = 0; turn < 5; turn += 1) {
         await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          await Promise.resolve();
         });
       }
+    }
+
+    /** Refuses the oldest held request, and lets what follows run. */
+    async function refuseOne(): Promise<void> {
+      await act(async () => {
+        pendingRefusals.shift()?.(REFUSAL);
+      });
+      await flushMicrotasks();
     }
 
     /** Cached rows, older than the moment the hook first reads the host. */
@@ -308,29 +328,29 @@ describe("useUnlabelledCloudChat", () => {
         expect(reader.result.current.data).toBeDefined();
       });
       clock = 2000;
-      return mountThenFetchAfter(UNLABELLED);
+      const mounted = mountThenFetchAfter(UNLABELLED);
+      await flushMicrotasks();
+      return mounted;
     }
 
     it("asks once more for the stale rows, not again and again, and stays false", async () => {
       const unlabelled = await mountOverStaleCachedRows();
+      expect(listRequests).toBe(2);
+      expect(pendingRefusals).toHaveLength(1);
 
-      await waitFor(() => {
-        expect(listRequests).toBe(2);
-      });
-      await settleSeveralTimes();
+      await refuseOne();
+
+      expect(listRequests).toBe(2);
+      expect(pendingRefusals).toHaveLength(0);
       clock += 1;
-      await settleSeveralTimes();
-
+      await flushMicrotasks();
       expect(listRequests).toBe(2);
       expect(unlabelled.result.current).toBe(false);
     });
 
     it("may ask once more after what the host states changes, and then stops again", async () => {
       const unlabelled = await mountOverStaleCachedRows();
-      await waitFor(() => {
-        expect(listRequests).toBe(2);
-      });
-      await settleSeveralTimes();
+      await refuseOne();
       expect(listRequests).toBe(2);
 
       // The list stops stating kinds, and later states them again: a new moment.
@@ -342,13 +362,17 @@ describe("useUnlabelledCloudChat", () => {
         recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
       });
       clock = 4001;
+      await flushMicrotasks();
 
-      // The re-enabled list fetches itself once, and the hook asks once more.
-      await waitFor(() => {
-        expect(listRequests).toBe(4);
-      });
-      await settleSeveralTimes();
+      // The re-enabled list fetches itself once...
+      expect(listRequests).toBe(3);
+      await refuseOne();
+      // ...and the hook asks once more.
       expect(listRequests).toBe(4);
+      await refuseOne();
+
+      expect(listRequests).toBe(4);
+      expect(pendingRefusals).toHaveLength(0);
       expect(unlabelled.result.current).toBe(false);
     });
   });
