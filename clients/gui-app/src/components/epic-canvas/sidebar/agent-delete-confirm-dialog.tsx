@@ -16,6 +16,7 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 
 interface AgentDeleteConfirmDialogProps extends ConfirmDestructiveDialogProps {
   readonly nodeId: string;
@@ -111,7 +112,14 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         nestedCount={nestedCount}
         pending={pending}
         blockedReason={blockedReason}
-        error={deletion.mutation.error?.message ?? null}
+        error={
+          deletion.mutation.error === null
+            ? null
+            : (reportedSaveFailure(
+                deletion.mutation.error,
+                deletion.mutation.error.message,
+              )?.message ?? null)
+        }
         onCheckedChange={(checked) => {
           setIncludeNestedAgents(checked);
           deletion.mutation.reset();
