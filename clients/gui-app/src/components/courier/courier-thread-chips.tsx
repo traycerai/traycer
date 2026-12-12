@@ -6,6 +6,7 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
@@ -121,6 +122,7 @@ function ThreadChipNewest(props: {
   readonly summary: CourierThreadSummary;
 }): ReactNode {
   const newest = props.summary.newest;
+  const newestText = useMentionNamesInText(newest?.text ?? "");
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
@@ -132,7 +134,7 @@ function ThreadChipNewest(props: {
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">
-        {threadTitleFromText(newest.text)}
+        {threadTitleFromText(newestText)}
       </span>
       {newest.at === null ? null : (
         <span className="shrink-0 tabular-nums">

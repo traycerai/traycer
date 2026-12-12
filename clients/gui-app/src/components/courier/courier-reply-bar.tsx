@@ -8,6 +8,7 @@ import {
 import { X } from "lucide-react";
 import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { Button } from "@/components/ui/button";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   clearCourierReply,
@@ -16,8 +17,8 @@ import {
 
 /**
  * At the top of the message box while the person is replying to a message:
- * who sent it, on its own line in the bot's colour, and one line of it, with
- * a cancel. Escape in the message box cancels it too, once nothing in the box
+ * who sent it, on its own line in the bot's colour, and one line of it, each
+ * mention in it read as its name, with a cancel. Escape in the message box cancels it too, once nothing in the box
  * has taken the key.
  */
 export function CourierReplyBar(props: {
@@ -27,6 +28,9 @@ export function CourierReplyBar(props: {
   const { hostId, chatId } = props;
   const replyKey = useMemo(() => ({ hostId, chatId }), [chatId, hostId]);
   const reply = useCourierReply(replyKey);
+  const excerpt = useMentionNamesInText(
+    reply === null ? "" : replyExcerpt(reply.text),
+  );
   const quoteColor = useCourierQuoteColor(chatId);
   const phone = useIsMobileViewport();
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -62,9 +66,7 @@ export function CourierReplyBar(props: {
         className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
       >
         <b className="font-semibold text-foreground">{reply.author}</b>
-        <span className="truncate text-foreground">
-          {replyExcerpt(reply.text)}
-        </span>
+        <span className="truncate text-foreground">{excerpt}</span>
       </span>
       <Button
         type="button"

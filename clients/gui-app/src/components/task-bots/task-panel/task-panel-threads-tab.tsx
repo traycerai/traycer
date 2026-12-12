@@ -7,6 +7,7 @@ import {
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
@@ -171,6 +172,7 @@ function ThreadRow(props: {
       hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
+  const newestText = useMentionNamesInText(newest?.text ?? "");
   const inFront = useInFrontOnCanvas([thread.chat.id]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const drag = useTaskPanelChatDrag({
@@ -220,7 +222,11 @@ function ThreadRow(props: {
       lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
       title={title}
       bold={props.unread}
-      subtitle={threadRowSubtitle(powers, newest, bot.chat.title)}
+      subtitle={threadRowSubtitle(
+        powers,
+        newest === null ? null : { ...newest, text: newestText },
+        bot.chat.title,
+      )}
       right={
         <>
           {thread.needsYou ? <PanelNeedsYouDot /> : null}

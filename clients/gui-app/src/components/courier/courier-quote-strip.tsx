@@ -11,6 +11,7 @@ import {
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { cn } from "@/lib/utils";
 
 /** The strip's own frame, the same whether it is a control or only text. */
@@ -35,7 +36,7 @@ const PRESSABLE = {
 
 /**
  * A reply's quote at the top of its bubble: who wrote the message it answers
- * and that message's first line. A press takes the reader to the message
+ * and that message's first line, each mention in it read as its name. A press takes the reader to the message
  * through the tile's transcript jump, which finds it whether or not it is
  * loaded and flashes it where it lands. Where no message is found for it
  * (`replyQuoteLandingId`), or outside a bot's chat, the strip is only text.
@@ -48,7 +49,8 @@ export function CourierQuoteStrip(props: {
   /** The message it answers; `null` where none can be named. */
   readonly target: ReplyQuoteTarget | null;
 }): ReactNode {
-  const { side, author, text, target } = props;
+  const { side, author, target } = props;
+  const text = useMentionNamesInText(props.text);
   const quoteColor = useCourierBubbleQuoteColor();
   const quoteJump = useChatQuoteJump();
   const landing = useReplyQuoteLanding(quoteJump, target);
