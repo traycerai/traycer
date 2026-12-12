@@ -42,10 +42,12 @@ import {
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,
+  CourierBotDoingContext,
   CourierSkinContext,
   CourierWorkingContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
+import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   useCourierChatSkin,
   useDrawnOldHistory,
@@ -2154,6 +2156,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     viewHandle.store,
     (s) => chatActivityIndicator(s) === "turn",
   );
+  // A string, so the working line re-renders when the step changes and not
+  // on every token the rows take.
+  const courierDoing = useMemo(
+    () =>
+      courierSkin
+        ? courierBotDoing(view.messages, view.activeTurnId)
+        : "working",
+    [courierSkin, view.messages, view.activeTurnId],
+  );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same
   // `hostId`, and a verdict keyed by it retires on the upgrade.
@@ -3006,42 +3017,48 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
                             <CourierWorkingContext value={courierWorking}>
-                              <ChatReadOnlyReasonContext
-                                value={view.lower.readOnlyReason}
-                              >
-                                <ComposerStartupTileContext value={startupTile}>
-                                  <ChatLowerInteractionSurfaces
-                                    epicId={view.currentEpicId}
-                                    viewTabId={view.viewTabId}
-                                    chatId={view.node.id}
-                                    hostId={hostId}
-                                    runtime={composerRuntime}
-                                    access={view.lower.access}
-                                    turn={view.lower.turn}
-                                    interview={view.lower.interview}
-                                    approvals={view.lower.approvals}
-                                    queue={view.lower.queue}
-                                    composer={view.lower.composer}
-                                    todo={view.todo}
-                                    restoreContext={view.restoreContext}
-                                    providerFallback={view.lower.fallback}
-                                    backgroundItems={view.lower.backgroundItems}
-                                    backgroundStopPendingTaskIds={
-                                      view.lower.backgroundStopPendingTaskIds
-                                    }
-                                    backgroundStopAllPending={
-                                      view.lower.backgroundStopAllPending
-                                    }
-                                    backgroundSessionStopPending={
-                                      view.lower.backgroundSessionStopPending
-                                    }
-                                    onBackgroundItemClick={
-                                      scrollToBackgroundItem
-                                    }
-                                    subagentView={subagentDockView}
-                                  />
-                                </ComposerStartupTileContext>
-                              </ChatReadOnlyReasonContext>
+                              <CourierBotDoingContext value={courierDoing}>
+                                <ChatReadOnlyReasonContext
+                                  value={view.lower.readOnlyReason}
+                                >
+                                  <ComposerStartupTileContext
+                                    value={startupTile}
+                                  >
+                                    <ChatLowerInteractionSurfaces
+                                      epicId={view.currentEpicId}
+                                      viewTabId={view.viewTabId}
+                                      chatId={view.node.id}
+                                      hostId={hostId}
+                                      runtime={composerRuntime}
+                                      access={view.lower.access}
+                                      turn={view.lower.turn}
+                                      interview={view.lower.interview}
+                                      approvals={view.lower.approvals}
+                                      queue={view.lower.queue}
+                                      composer={view.lower.composer}
+                                      todo={view.todo}
+                                      restoreContext={view.restoreContext}
+                                      providerFallback={view.lower.fallback}
+                                      backgroundItems={
+                                        view.lower.backgroundItems
+                                      }
+                                      backgroundStopPendingTaskIds={
+                                        view.lower.backgroundStopPendingTaskIds
+                                      }
+                                      backgroundStopAllPending={
+                                        view.lower.backgroundStopAllPending
+                                      }
+                                      backgroundSessionStopPending={
+                                        view.lower.backgroundSessionStopPending
+                                      }
+                                      onBackgroundItemClick={
+                                        scrollToBackgroundItem
+                                      }
+                                      subagentView={subagentDockView}
+                                    />
+                                  </ComposerStartupTileContext>
+                                </ChatReadOnlyReasonContext>
+                              </CourierBotDoingContext>
                             </CourierWorkingContext>
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
